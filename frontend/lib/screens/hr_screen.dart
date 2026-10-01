@@ -352,14 +352,14 @@ class _WagesTabState extends State<WagesTab> {
     final fromCtrl = TextEditingController(text: fromDate.toIso8601String().split('T').first);
     final toCtrl = TextEditingController(text: toDate.toIso8601String().split('T').first);
 
-    String selectedWageType = 'Daily';
+    Set<String> selectedWageTypes = {'Daily'};
     List<Map<String, dynamic>> filteredEmployees = [];
     Set<int> selectedEmployeeIds = {};
 
     void updateFilteredEmployees() {
       filteredEmployees = allEmployees.where((e) {
         final wt = (e['wage_type']?.toString().trim().isNotEmpty ?? false) ? e['wage_type'].toString().trim() : 'Daily';
-        return wt == selectedWageType;
+        return selectedWageTypes.contains(wt);
       }).map((e) => e as Map<String, dynamic>).toList();
       selectedEmployeeIds = filteredEmployees.map((e) => e['id'] as int).toSet();
     }
@@ -383,20 +383,31 @@ class _WagesTabState extends State<WagesTab> {
                       style: TextStyle(fontSize: 13, color: Colors.grey),
                     ),
                     const SizedBox(height: 16),
-                    DropdownButtonFormField<String>(
-                      value: selectedWageType,
-                      decoration: const InputDecoration(labelText: 'Wage Type'),
-                      items: ['Hourly', 'Daily', 'Monthly']
-                          .map((wt) => DropdownMenuItem(value: wt, child: Text(wt)))
-                          .toList(),
-                      onChanged: (val) {
-                        if (val != null) {
-                          setDialogState(() {
-                            selectedWageType = val;
-                            updateFilteredEmployees();
-                          });
-                        }
-                      },
+                    const Align(
+                      alignment: Alignment.centerLeft,
+                      child: Text('Select Wage Types:', style: TextStyle(fontWeight: FontWeight.bold)),
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8.0,
+                      children: ['Hourly', 'Daily', 'Monthly'].map((wt) {
+                        return FilterChip(
+                          label: Text(wt),
+                          selected: selectedWageTypes.contains(wt),
+                          onSelected: (bool selected) {
+                            setDialogState(() {
+                              if (selected) {
+                                selectedWageTypes.add(wt);
+                              } else {
+                                if (selectedWageTypes.length > 1) {
+                                  selectedWageTypes.remove(wt);
+                                }
+                              }
+                              updateFilteredEmployees();
+                            });
+                          },
+                        );
+                      }).toList(),
                     ),
                     const SizedBox(height: 12),
                     ExpansionTile(
@@ -465,7 +476,7 @@ class _WagesTabState extends State<WagesTab> {
                     final api = Provider.of<ApiService>(context, listen: false);
                     Navigator.pop(context);
                     try {
-                      final count = await api.createPayroll(fromCtrl.text, toCtrl.text, selectedWageType, selectedEmployeeIds.toList());
+                      final count = await api.createPayroll(fromCtrl.text, toCtrl.text, selectedWageTypes.toList(), selectedEmployeeIds.toList());
                       await _loadPayrollHistory();
                       if (!mounted) return;
                       if (count == 0) {
@@ -1637,9 +1648,8 @@ class _PayslipScreenState extends State<PayslipScreen> {
 
     final currentDeduction = double.tryParse(_deductionCtrl.text) ?? 0;
     final currentPaid = double.tryParse(_paidCtrl.text) ?? 0;
-    final unroundedNet = grossSalary - currentDeduction - permDeduction;
-    final roundedNet = (unroundedNet / 10).round() * 10.0;
-    final currentBalance = roundedNet - currentPaid;
+    final netSalary = grossSalary - currentDeduction - permDeduction;
+    final currentBalance = netSalary - currentPaid;
 
     return Scaffold(
       appBar: AppBar(
@@ -1670,7 +1680,8 @@ class _PayslipScreenState extends State<PayslipScreen> {
                   const Text('EARNINGS', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, letterSpacing: 1)),
                   const Divider(height: 16),
                   _payslipRow('Wage Type', 0, Colors.transparent, customValue: wageType),
-                  _payslipRow('Hourly Based Salary', hourlyRate, Colors.black87),
+                  if (wageType == 'Hourly')
+                    _payslipRow('Hourly Based Salary', hourlyRate, Colors.black87),
                   _payslipRow('Attendance Salary', attendanceSalary, Colors.black87),
                   _payslipRow('Job Work Salary', jobworkSalary, Colors.black87),
                   const Divider(height: 16),
@@ -1702,8 +1713,7 @@ class _PayslipScreenState extends State<PayslipScreen> {
 
                   const Text('SUMMARY', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, letterSpacing: 1)),
                   const Divider(height: 16),
-                  _payslipRow('Net Salary', unroundedNet, Colors.black87, bold: true, fontSize: 16),
-                  _payslipRow('Round Off', roundedNet, Colors.green.shade800, bold: true, fontSize: 16),
+                  _payslipRow('Net Salary', netSalary, Colors.green.shade800, bold: true, fontSize: 16),
                   const SizedBox(height: 12),
                   if (widget.payroll['status'] == 'Paid')
                     _payslipRow('Payment Paid', double.tryParse(_paidCtrl.text) ?? 0, Colors.blue.shade700)

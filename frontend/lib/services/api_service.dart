@@ -404,7 +404,7 @@ class ApiService {
   }
 
   /// Create payroll for a date range — processes payroll based on employee wage type & rate
-  Future<int> createPayroll(String fromDate, String toDate, String targetWageType, List<int> selectedEmployeeIds) async {
+  Future<int> createPayroll(String fromDate, String toDate, List<String> targetWageTypes, List<int> selectedEmployeeIds) async {
     final db = await _db.database;
     final createDate = DateTime.now().toIso8601String().split('T').first;
     int recordsCreated = 0;
@@ -428,7 +428,7 @@ class ApiService {
             ? emp['wage_type'].toString().trim()
             : 'Daily';
         
-        if (empWageType != targetWageType) continue;
+        if (!targetWageTypes.contains(empWageType)) continue;
 
         final double empWageRate = (emp['wage_rate'] as num? ?? 0.0).toDouble();
 
@@ -551,10 +551,8 @@ class ApiService {
         double allowances = jobworkSalary;
         double deductions = advanceDeduction + permissionDeduction;
         double grossSalary = double.parse((baseWage + allowances).toStringAsFixed(2));
-        double preRoundNet = double.parse((grossSalary - deductions).toStringAsFixed(2));
-        double roundedNet = (preRoundNet / 10).round() * 10.0;
-        double roundOff = roundedNet - preRoundNet;
-        double netSalary = roundedNet;
+        double netSalary = double.parse((grossSalary - deductions).toStringAsFixed(2));
+        double roundOff = 0.0; // Exact net salary calculation
         double balance = double.parse((netSalary - paidAmount).toStringAsFixed(2));
 
         // Skip employees with no activity in this period and 0 wage rate
