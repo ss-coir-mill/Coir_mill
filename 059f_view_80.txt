@@ -1,0 +1,558 @@
+Created At: 2026-08-16T17:48:53+05:30
+Completed At: 2026-08-16T17:48:54+05:30
+File Path: `file:///c:/work/SampleApps/ssms_account_manager/frontend/lib/screens/gst_invoice_screen.dart`
+Total Lines: 550
+Total Bytes: 25879
+Showing lines 1 to 550
+The following code has been modified to include a line number before every line, in the format: <line_number>: <original_line>. Please note that any changes targeting the original code should remove the line number, colon, and leading space.
+1: import 'dart:convert';
+2: import 'dart:io';
+3: import 'package:flutter/material.dart';
+4: import 'package:path_provider/path_provider.dart';
+5: import 'package:provider/provider.dart';
+6: import 'package:url_launcher/url_launcher.dart';
+7: import '../services/invoice_service.dart';
+8: import '../services/api_service.dart';
+9: import '../templates/gst_invoice_template.dart';
+10: import '../widgets/custom_scaffold.dart';
+11: 
+12: class GstInvoiceScreen extends StatelessWidget {
+13:   const GstInvoiceScreen({super.key});
+14:   @override
+15:   Widget build(BuildContext context) {
+16:     return DefaultTabController(
+17:       length: 2,
+18:       child: CustomScaffold(
+19:         title: 'GST Invoices',
+20:         bottom: const TabBar(tabs: [
+21:           Tab(text: 'New Invoice', icon: Icon(Icons.add_circle_outline)),
+22:           Tab(text: 'Invoice List', icon: Icon(Icons.list_alt)),
+23:         ]),
+24:         body: const TabBarView(children: [
+25:           GstInvoiceFormTab(),
+26:           GstInvoiceListTab(),
+27:         ]),
+28:       ),
+29:     );
+30:   }
+31: }
+32: 
+33: // ─────────────────────────────────────────────────────────────────────────────
+34: // LIST TAB
+35: // ─────────────────────────────────────────────────────────────────────────────
+36: class GstInvoiceListTab extends StatefulWidget {
+37:   const GstInvoiceListTab({super.key});
+38:   @override
+39:   State<GstInvoiceListTab> createState() => _GstInvoiceListTabState();
+40: }
+41: 
+42: class _GstInvoiceListTabState extends State<GstInvoiceListTab> {
+43:   final _svc = InvoiceService();
+44:   List<Map<String, dynamic>> _invoices = [];
+45:   bool _loading = true;
+46: 
+47:   @override
+48:   void initState() { super.initState(); _load(); }
+49: 
+50:   Future<void> _load() async {
+51:     final list = await _svc.getGstInvoices();
+52:     if (mounted) setState(() { _invoices = list; _loading = false; });
+53:   }
+54: 
+55:   Future<void> _open(int id) async {
+56:     final inv = await _svc.getGstInvoiceById(id);
+57:     if (inv == null || !mounted) return;
+58:     final api = Provider.of<ApiService>(context, listen: false);
+59:     final company = await api.getCompanyProfile() ?? {};
+60:     await _openInBrowser(inv, company);
+61:   }
+62: 
+63:   Future<void> _delete(int id) async {
+64:     final ok = await showDialog<bool>(context: context,
+65:       builder: (_) => AlertDialog(
+66:         title: const Text('Delete Invoice?'),
+67:         content: const Text('This cannot be undone.'),
+68:         actions: [
+69:           TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+70:           TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('Delete', style: TextStyle(color: Colors.red))),
+71:         ],
+72:       ));
+73:     if (ok == true) { await _svc.deleteGstInvoice(id); _load(); }
+74:   }
+75: 
+76:   @override
+77:   Widget build(BuildContext context) {
+78:     if (_loading) return const Center(child: CircularProgressIndicator());
+79:     if (_invoices.isEmpty) return const Center(child: Text('No GST invoices yet.\nCreate one from the New Invoice tab.', textAlign: TextAlign.center));
+80:     return ListView.builder(
+81:       itemCount: _invoices.length,
+82:       padding: const EdgeInsets.all(8),
+83:       itemBuilder: (_, i) {
+84:         final inv = _invoices[i];
+85:         return Card(
+86:           child: ListTile(
+87:             leading: CircleAvatar(backgroundColor: Colors.green.shade700, child: const Icon(Icons.receipt, color: Colors.white)),
+88:             title: Text(inv['invoice_no'] ?? '', style: const TextStyle(fontWeight: FontWeight.bold)),
+89:             subtitle: Text('${inv['customer_name'] ?? 'Unknown'}\n${inv['date'] ?? ''}'),
+90:             isThreeLine: true,
+91:             trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+92:               Text('₹${(inv['grand_total'] ?? 0).toStringAsFixed(0)}',
+93:                   style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.green, fontSize: 15)),
+94:               PopupMenuButton<String>(
+95:                 onSelected: (v) { if (v == 'print') _open(inv['id']); if (v == 'delete') _delete(inv['id']); },
+96:                 itemBuilder: (_) => [
+97:                   const PopupMenuItem(value: 'print', child: ListTile(leading: Icon(Icons.print), title: Text('View / Print'))),
+98:                   const PopupMenuItem(value: 'delete', child: ListTile(leading: Icon(Icons.delete, color: Colors.red), title: Text('Delete', style: TextStyle(color: Colors.red)))),
+99:                 ],
+100:               ),
+101:             ]),
+102:           ),
+103:         );
+104:       },
+105:     );
+106:   }
+107: }
+108: 
+109: // ─────────────────────────────────────────────────────────────────────────────
+110: // FORM TAB
+111: // ─────────────────────────────────────────────────────────────────────────────
+112: class GstInvoiceFormTab extends StatefulWidget {
+113:   const GstInvoiceFormTab({super.key});
+114:   @override
+115:   State<GstInvoiceFormTab> createState() => _GstInvoiceFormTabState();
+116: }
+117: 
+118: class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
+119:   final _svc = InvoiceService();
+120:   final _form = GlobalKey<FormState>();
+121:   bool _saving = false;
+122: 
+123:   // Invoice meta
+124:   String _invoiceNo = '';
+125:   DateTime _date = DateTime.now();
+126: 
+127:   // Customer
+128:   List<Map<String, dynamic>> _customers = [];
+129:   int? _selectedCustomerId;
+130:   final _nameCtrl = TextEditingController();
+131:   final _gstinCtrl = TextEditingController();
+132:   final _stateCtrl = TextEditingController();
+133:   final _addrCtrl = TextEditingController();
+134:   final _contactCtrl = TextEditingController();
+135:   final _phoneCtrl = TextEditingController();
+136: 
+137:   // Items
+138:   final List<Map<String, TextEditingController>> _items = [];
+139: 
+140:   // Transport
+141:   final _weightCtrl = TextEditingController(text: '0');
+142:   final _weightAdjCtrl = TextEditingController(text: '0');
+143:   final _loadingCtrl = TextEditingController(text: '0');
+144:   final _freightCtrl = TextEditingController(text: '0');
+145:   String _freightPaidBy = 'Buyer';
+146:   final _vehicleCtrl = TextEditingController();
+147:   final _lrCtrl = TextEditingController();
+148:   final _transporterCtrl = TextEditingController();
+149: 
+150:   // GST
+151:   double _gstRate = 18.0;
+152:   String _companyState = '';
+153: 
+154:   // Remarks / Bank
+155:   final _remarksCtrl = TextEditingController();
+156:   final _bankCtrl = TextEditingController();
+157: 
+158:   @override
+159:   void initState() {
+160:     super.initState();
+161:     _init();
+162:     _addItem();
+163:   }
+164: 
+165:   Future<void> _init() async {
+166:     _invoiceNo = await _svc.generateInvoiceNo();
+167:     _customers = await _svc.getGstCustomers();
+168:     final api = Provider.of<ApiService>(context, listen: false);
+169:     final company = await api.getCompanyProfile();
+170:     _companyState = company?['state'] ?? company?['address'] ?? '';
+171:     final bankInfo = '${company?['company_name'] ?? ''}\n${company?['bank_details'] ?? ''}';
+172:     _bankCtrl.text = bankInfo;
+173:     if (mounted) setState(() {});
+174:   }
+175: 
+176:   void _addItem() {
+177:     setState(() {
+178:       _items.add({
+179:         'desc': TextEditingController(),
+180:         'hsn': TextEditingController(),
+181:         'qty': TextEditingController(text: '1'),
+182:         'rate': TextEditingController(text: '0'),
+183:       });
+184:     });
+185:   }
+186: 
+187:   void _removeItem(int i) { if (_items.length > 1) setState(() => _items.removeAt(i)); }
+188: 
+189:   double get _subtotal => _items.fold(0.0, (s, it) {
+190:     final q = double.tryParse(it['qty']!.text) ?? 0;
+191:     final r = double.tryParse(it['rate']!.text) ?? 0;
+192:     return s + q * r;
+193:   });
+194: 
+195:   Map<String, double> get _gst {
+196:     final loading = double.tryParse(_loadingCtrl.text) ?? 0;
+197:     final freight = double.tryParse(_freightCtrl.text) ?? 0;
+198:     final customerState = _stateCtrl.text.trim().toLowerCase();
+199:     final companyState = _companyState.toLowerCase();
+200:     final isInter = customerState.isNotEmpty && companyState.isNotEmpty && customerState != companyState;
+201:     return _svc.calculateGst(
+202:       subtotal: _subtotal,
+203:       loadingCharges: loading,
+204:       freightCharges: freight,
+205:       freightPaidBy: _freightPaidBy,
+206:       gstRate: _gstRate,
+207:       isInterState: isInter,
+208:     );
+209:   }
+210: 
+211:   void _fillCustomer(int id) {
+212:     final c = _customers.firstWhere((c) => c['id'] == id);
+213:     _nameCtrl.text = c['name_board'] ?? '';
+214:     _gstinCtrl.text = c['gstin'] ?? '';
+215:     _stateCtrl.text = c['state'] ?? '';
+216:     _addrCtrl.text = c['address'] ?? '';
+217:     _contactCtrl.text = c['contact_person'] ?? '';
+218:     _phoneCtrl.text = c['phone'] ?? '';
+219:     setState(() {});
+220:   }
+221: 
+222:   Future<void> _selectDate() async {
+223:     final d = await showDatePicker(context: context, initialDate: _date, firstDate: DateTime(2020), lastDate: DateTime(2030));
+224:     if (d != null) setState(() => _date = d);
+225:   }
+226: 
+227:   Future<void> _generate() async {
+228:     if (!_form.currentState!.validate()) return;
+229:     if (_nameCtrl.text.isEmpty) { _msg('Customer name is required'); return; }
+230: 
+231:     setState(() => _saving = true);
+232:     try {
+233:       // Save/update customer
+234:       int custId = _selectedCustomerId ?? 0;
+235:       final custData = {
+236:         'name_board': _nameCtrl.text,
+237:         'gstin': _gstinCtrl.text,
+238:         'state': _stateCtrl.text,
+239:         'address': _addrCtrl.text,
+240:         'contact_person': _contactCtrl.text,
+241:         'phone': _phoneCtrl.text,
+242:       };
+243:       if (custId == 0) custId = await _svc.saveGstCustomer(custData);
+244: 
+245:       final loading = double.tryParse(_loadingCtrl.text) ?? 0;
+246:       final freight = double.tryParse(_freightCtrl.text) ?? 0;
+247:       final weight = double.tryParse(_weightCtrl.text) ?? 0;
+248:       final weightAdj = double.tryParse(_weightAdjCtrl.text) ?? 0;
+249:       final gstResult = _gst;
+250:       final isInter = gstResult['igst']! > 0 ? 1 : 0;
+251: 
+252:       final invData = {
+253:         'invoice_no': _invoiceNo,
+254:         'date': '${_date.day}/${_date.month}/${_date.year}',
+255:         'customer_id': custId,
+256:         'customer_snapshot': jsonEncode(custData),
+257:         'weight': weight,
+258:         'weight_adj': weightAdj,
+259:         'total_weight': weight + weightAdj,
+260:         'loading_charges': loading,
+261:         'freight_charges': freight,
+262:         'freight_paid_by': _freightPaidBy,
+263:         'vehicle_no': _vehicleCtrl.text,
+264:         'lr_no': _lrCtrl.text,
+265:         'transporter': _transporterCtrl.text,
+266:         'gst_rate': _gstRate,
+267:         'is_inter_state': isInter,
+268:         'subtotal': _subtotal,
+269:         'taxable_amount': gstResult['taxable_amount'],
+270:         'cgst_amount': gstResult['cgst'],
+271:         'sgst_amount': gstResult['sgst'],
+272:         'igst_amount': gstResult['igst'],
+273:         'round_off': gstResult['round_off'],
+274:         'grand_total': gstResult['grand_total'],
+275:         'remarks': _remarksCtrl.text,
+276:         'bank_details': _bankCtrl.text,
+277:         'created_at': DateTime.now().toIso8601String(),
+278:       };
+279: 
+280:       final itemList = _items.map((it) => {
+281:         'description': it['desc']!.text,
+282:         'hsn': it['hsn']!.text,
+283:         'qty': double.tryParse(it['qty']!.text) ?? 0,
+284:         'rate': double.tryParse(it['rate']!.text) ?? 0,
+285:         'amount': (double.tryParse(it['qty']!.text) ?? 0) * (double.tryParse(it['rate']!.text) ?? 0),
+286:       }).toList();
+287: 
+288:       final id = await _svc.saveGstInvoice(invoiceData: invData, items: itemList);
+289: 
+290:       final fullInv = await _svc.getGstInvoiceById(id);
+291:       final api = Provider.of<ApiService>(context, listen: false);
+292:       final company = await api.getCompanyProfile() ?? {};
+293: 
+294:       await _openInBrowser(fullInv!, company);
+295:       if (mounted) {
+296:         _msg('Invoice generated!');
+297:         // Reset form for next invoice
+298:         setState(() {
+299:           _saving = false;
+300:           _items.clear();
+301:           _addItem();
+302:           _selectedCustomerId = null;
+303:           _nameCtrl.clear(); _gstinCtrl.clear(); _stateCtrl.clear();
+304:           _addrCtrl.clear(); _contactCtrl.clear(); _phoneCtrl.clear();
+305:           _vehicleCtrl.clear(); _lrCtrl.clear(); _transporterCtrl.clear();
+306:           _remarksCtrl.clear();
+307:         });
+308:         _invoiceNo = await _svc.generateInvoiceNo();
+309:         setState(() {});
+310:       }
+311:     } catch (e) {
+312:       if (mounted) { setState(() => _saving = false); _msg('Error: $e'); }
+313:     }
+314:   }
+315: 
+316:   void _msg(String m) => ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m)));
+317: 
+318:   Widget _field(TextEditingController ctrl, String label, {TextInputType? keyboard, String? hint, bool required = false}) {
+319:     return Padding(
+320:       padding: const EdgeInsets.only(bottom: 10),
+321:       child: TextFormField(
+322:         controller: ctrl,
+323:         keyboardType: keyboard,
+324:         decoration: InputDecoration(labelText: label, hintText: hint, border: const OutlineInputBorder(), isDense: true, contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10)),
+325:         validator: required ? (v) => v == null || v.isEmpty ? 'Required' : null : null,
+326:         onChanged: (_) => setState(() {}),
+327:       ),
+328:     );
+329:   }
+330: 
+331:   Widget _sectionTitle(String t) => Padding(
+332:     padding: const EdgeInsets.symmetric(vertical: 10),
+333:     child: Row(children: [
+334:       Container(width: 4, height: 18, color: Colors.green.shade700),
+335:       const SizedBox(width: 8),
+336:       Text(t, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+337:     ]),
+338:   );
+339: 
+340:   @override
+341:   Widget build(BuildContext context) {
+342:     final gstResult = _gst;
+343:     return SingleChildScrollView(
+344:       padding: const EdgeInsets.all(14),
+345:       child: Form(
+346:         key: _form,
+347:         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+348:           // Invoice Meta
+349:           _sectionTitle('Invoice Details'),
+350:           Row(children: [
+351:             Expanded(child: InputDecorator(
+352:               decoration: const InputDecoration(labelText: 'Invoice No', border: OutlineInputBorder(), isDense: true, contentPadding: EdgeInsets.all(10)),
+353:               child: Text(_invoiceNo, style: const TextStyle(fontWeight: FontWeight.bold)),
+354:             )),
+355:             const SizedBox(width: 10),
+356:             Expanded(child: InkWell(
+357:               onTap: _selectDate,
+358:               child: InputDecorator(
+359:                 decoration: const InputDecoration(labelText: 'Invoice Date', border: OutlineInputBorder(), isDense: true, contentPadding: EdgeInsets.all(10), suffixIcon: Icon(Icons.calendar_today, size: 16)),
+360:                 child: Text('${_date.day}/${_date.month}/${_date.year}'),
+361:               ),
+362:             )),
+363:           ]),
+364:           const SizedBox(height: 8),
+365: 
+366:           // Customer
+367:           _sectionTitle('Customer Details'),
+368:           if (_customers.isNotEmpty) ...[
+369:             DropdownButtonFormField<int?>(
+370:               value: _selectedCustomerId,
+371:               isExpanded: true,
+372:               decoration: const InputDecoration(labelText: 'Select Existing Customer', border: OutlineInputBorder(), isDense: true, contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 10)),
+373:               items: [
+374:                 const DropdownMenuItem(value: null, child: Text('-- New Customer --')),
+375:                 ..._customers.map((c) => DropdownMenuItem(value: c['id'] as int, child: Text(c['name_board'] ?? ''))),
+376:               ],
+377:               onChanged: (v) { setState(() => _selectedCustomerId = v); if (v != null) _fillCustomer(v); },
+378:             ),
+379:             const SizedBox(height: 10),
+380:           ],
+381:           _field(_nameCtrl, 'Name Board / Customer Name', required: true),
+382:           Row(children: [
+383:             Expanded(child: _field(_gstinCtrl, 'GSTIN (15 chars)')),
+384:             const SizedBox(width: 10),
+385:             Expanded(child: _field(_stateCtrl, 'State', required: true)),
+386:           ]),
+387:           _field(_addrCtrl, 'Address'),
+388:           Row(children: [
+389:             Expanded(child: _field(_contactCtrl, 'Contact Person')),
+390:             const SizedBox(width: 10),
+391:             Expanded(child: _field(_phoneCtrl, 'Phone (10 digits)', keyboard: TextInputType.phone)),
+392:           ]),
+393: 
+394:           // Items
+395:           _sectionTitle('Item Details'),
+396:           ..._items.asMap().entries.map((e) {
+397:             final i = e.key; final it = e.value;
+398:             final qty = double.tryParse(it['qty']!.text) ?? 0;
+399:             final rate = double.tryParse(it['rate']!.text) ?? 0;
+400:             return Card(
+401:               margin: const EdgeInsets.only(bottom: 8),
+402:               child: Padding(
+403:                 padding: const EdgeInsets.all(10),
+404:                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+405:                   Row(children: [
+406:                     Text('Item ${i + 1}', style: const TextStyle(fontWeight: FontWeight.bold)),
+407:                     const Spacer(),
+408:                     if (_items.length > 1) IconButton(icon: const Icon(Icons.remove_circle, color: Colors.red), onPressed: () => _removeItem(i)),
+409:                   ]),
+410:                   TextFormField(controller: it['desc'], decoration: const InputDecoration(labelText: 'Description', border: OutlineInputBorder(), isDense: true, contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 10)), onChanged: (_) => setState(() {})),
+411:                   const SizedBox(height: 6),
+412:                   Row(children: [
+413:                     Expanded(child: TextFormField(controller: it['hsn'], decoration: const InputDecoration(labelText: 'HSN/SAC', border: OutlineInputBorder(), isDense: true, contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 10)))),
+414:                     const SizedBox(width: 6),
+415:                     Expanded(child: TextFormField(controller: it['qty'], keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Qty', border: OutlineInputBorder(), isDense: true, contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 10)), onChanged: (_) => setState(() {}))),
+416:                     const SizedBox(width: 6),
+417:                     Expanded(child: TextFormField(controller: it['rate'], keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Rate ₹', border: OutlineInputBorder(), isDense: true, contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 10)), onChanged: (_) => setState(() {}))),
+418:                     const SizedBox(width: 6),
+419:                     SizedBox(width: 90, child: InputDecorator(decoration: const InputDecoration(labelText: 'Amount', border: OutlineInputBorder(), isDense: true, contentPadding: EdgeInsets.all(10)), child: Text('₹${(qty * rate).toStringAsFixed(2)}', style: const TextStyle(fontWeight: FontWeight.bold)))),
+420:                   ]),
+421:                 ]),
+422:               ),
+423:             );
+424:           }),
+425:           ElevatedButton.icon(onPressed: _addItem, icon: const Icon(Icons.add), label: const Text('Add Item')),
+426:           const SizedBox(height: 4),
+427:           Align(alignment: Alignment.centerRight, child: Text('Sub Total: ₹${_subtotal.toStringAsFixed(2)}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14))),
+428: 
+429:           // Transport
+430:           _sectionTitle('Transport & Weight Details'),
+431:           Row(children: [
+432:             Expanded(child: _field(_weightCtrl, 'Weight (kg)', keyboard: TextInputType.number)),
+433:             const SizedBox(width: 10),
+434:             Expanded(child: _field(_weightAdjCtrl, 'Adjustment ±kg', keyboard: TextInputType.number)),
+435:             const SizedBox(width: 10),
+436:             Expanded(child: InputDecorator(
+437:               decoration: const InputDecoration(labelText: 'Total Weight', border: OutlineInputBorder(), isDense: true, contentPadding: EdgeInsets.all(10)),
+438:               child: Text('${((double.tryParse(_weightCtrl.text) ?? 0) + (double.tryParse(_weightAdjCtrl.text) ?? 0)).toStringAsFixed(2)} kg', style: const TextStyle(fontWeight: FontWeight.bold)),
+439:             )),
+440:           ]),
+441:           Row(children: [
+442:             Expanded(child: _field(_loadingCtrl, 'Loading Charges ₹', keyboard: TextInputType.number)),
+443:             const SizedBox(width: 10),
+444:             Expanded(child: _field(_freightCtrl, 'Freight Charges ₹', keyboard: TextInputType.number)),
+445:           ]),
+446:           const Text('Freight Paid By:', style: TextStyle(fontWeight: FontWeight.bold)),
+447:           Row(children: [
+448:             Expanded(child: RadioListTile<String>(title: const Text('Buyer'), value: 'Buyer', groupValue: _freightPaidBy, onChanged: (v) => setState(() => _freightPaidBy = v!))),
+449:             Expanded(child: RadioListTile<String>(title: const Text('Company'), value: 'Company', groupValue: _freightPaidBy, onChanged: (v) => setState(() => _freightPaidBy = v!))),
+450:           ]),
+451:           Row(children: [
+452:             Expanded(child: _field(_vehicleCtrl, 'Vehicle No')),
+453:             const SizedBox(width: 10),
+454:             Expanded(child: _field(_lrCtrl, 'LR / RR No')),
+455:             const SizedBox(width: 10),
+456:             Expanded(child: _field(_transporterCtrl, 'Transporter')),
+457:           ]),
+458: 
+459:           // GST
+460:           _sectionTitle('GST Details'),
+461:           Row(children: [
+462:             Expanded(child: DropdownButtonFormField<double>(
+463:               value: _gstRate,
+464:               decoration: const InputDecoration(labelText: 'GST Rate %', border: OutlineInputBorder(), isDense: true, contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 10)),
+465:               items: [0.0, 5.0, 12.0, 18.0, 28.0].map((r) => DropdownMenuItem(value: r, child: Text('$r%'))).toList(),
+466:               onChanged: (v) => setState(() => _gstRate = v!),
+467:             )),
+468:             const SizedBox(width: 10),
+469:             Expanded(child: InputDecorator(
+470:               decoration: const InputDecoration(labelText: 'GST Type', border: OutlineInputBorder(), isDense: true, contentPadding: EdgeInsets.all(10)),
+471:               child: Text(gstResult['igst']! > 0 ? 'Inter-State (IGST)' : 'Intra-State (CGST+SGST)', style: TextStyle(color: gstResult['igst']! > 0 ? Colors.orange : Colors.green, fontWeight: FontWeight.bold)),
+472:             )),
+473:           ]),
+474:           const SizedBox(height: 10),
+475: 
+476:           // Summary Card
+477:           Card(
+478:             color: Colors.green.shade50,
+479:             child: Padding(
+480:               padding: const EdgeInsets.all(12),
+481:               child: Column(children: [
+482:                 _sumRow('Sub Total', _subtotal),
+483:                 if (_freightPaidBy == 'Buyer') ...[
+484:                   _sumRow('Loading Charges', double.tryParse(_loadingCtrl.text) ?? 0),
+485:                   _sumRow('Freight Charges', double.tryParse(_freightCtrl.text) ?? 0),
+486:                 ] else ...[
+487:                   _sumRow('Loading (Company Expense)', double.tryParse(_loadingCtrl.text) ?? 0, grey: true),
+488:                   _sumRow('Freight (Company Expense)', double.tryParse(_freightCtrl.text) ?? 0, grey: true),
+489:                 ],
+490:                 _sumRow('Taxable Amount', gstResult['taxable_amount']!),
+491:                 if (gstResult['igst']! > 0) _sumRow('IGST @ $_gstRate%', gstResult['igst']!) else ...[
+492:                   _sumRow('CGST @ ${_gstRate / 2}%', gstResult['cgst']!),
+493:                   _sumRow('SGST @ ${_gstRate / 2}%', gstResult['sgst']!),
+494:                 ],
+495:                 if ((gstResult['round_off'] ?? 0).abs() > 0.001) _sumRow('Round Off', gstResult['round_off']!),
+496:                 const Divider(),
+497:                 Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+498:                   const Text('GRAND TOTAL', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+499:                   Text('₹${gstResult['grand_total']!.toStringAsFixed(0)}', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: Colors.green.shade800)),
+500:                 ]),
+501:               ]),
+502:             ),
+503:           ),
+504:           const SizedBox(height: 10),
+505: 
+506:           // Remarks & Bank
+507:           _sectionTitle('Remarks & Bank Details'),
+508:           _field(_remarksCtrl, 'Remarks / Terms & Conditions', hint: 'E.g. Subject to local jurisdiction...'),
+509:           _field(_bankCtrl, 'Bank Details for Payment', hint: 'Bank name, A/C No, IFSC...'),
+510: 
+511:           const SizedBox(height: 16),
+512:           SizedBox(
+513:             width: double.infinity,
+514:             height: 50,
+515:             child: ElevatedButton.icon(
+516:               onPressed: _saving ? null : _generate,
+517:               icon: _saving ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)) : const Icon(Icons.picture_as_pdf),
+518:               label: Text(_saving ? 'Generating...' : 'Generate Invoice'),
+519:               style: ElevatedButton.styleFrom(backgroundColor: Colors.green.shade700, foregroundColor: Colors.white, textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+520:             ),
+521:           ),
+522:           const SizedBox(height: 30),
+523:         ]),
+524:       ),
+525:     );
+526:   }
+527: 
+528:   Widget _sumRow(String label, double value, {bool grey = false}) => Padding(
+529:     padding: const EdgeInsets.symmetric(vertical: 2),
+530:     child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+531:       Text(label, style: TextStyle(color: grey ? Colors.grey : null)),
+532:       Text('₹${value.toStringAsFixed(2)}', style: TextStyle(fontWeight: FontWeight.bold, color: grey ? Colors.grey : null)),
+533:     ]),
+534:   );
+535: }
+536: 
+537: // ─────────────────────────────────────────────────────────────────────────────
+538: // Helper: open HTML in browser
+539: // ─────────────────────────────────────────────────────────────────────────────
+540: Future<void> _openInBrowser(Map<String, dynamic> inv, Map<String, dynamic> company) async {
+541:   final html = generateInvoiceHtml(inv, company);
+542:   final dir = await getTemporaryDirectory();
+543:   final file = File('${dir.path}/invoice_${inv['invoice_no']?.replaceAll('/', '_') ?? 'temp'}.html');
+544:   await file.writeAsString(html);
+545:   final uri = Uri.file(file.path);
+546:   if (await canLaunchUrl(uri)) {
+547:     await launchUrl(uri, mode: LaunchMode.externalApplication);
+548:   }
+549: }
+550: 
+The above content shows the entire, complete file contents of the requested file.

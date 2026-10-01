@@ -1,0 +1,808 @@
+Created At: 2026-08-16T17:48:53+05:30
+Completed At: 2026-08-16T17:48:53+05:30
+File Path: `file:///c:/work/SampleApps/ssms_account_manager/frontend/lib/screens/sales_screen.dart`
+Total Lines: 1061
+Total Bytes: 48046
+Showing lines 1 to 800
+The following code has been modified to include a line number before every line, in the format: <line_number>: <original_line>. Please note that any changes targeting the original code should remove the line number, colon, and leading space.
+1: import 'package:flutter/material.dart';
+2: import 'package:provider/provider.dart';
+3: import '../services/api_service.dart';
+4: import '../widgets/custom_scaffold.dart';
+5: import 'dart:convert';
+6: 
+7: class SalesScreen extends StatelessWidget {
+8:   const SalesScreen({super.key});
+9: 
+10:   @override
+11:   Widget build(BuildContext context) {
+12:     return DefaultTabController(
+13:       length: 3,
+14:       child: CustomScaffold(
+15:         title: 'Sales',
+16:         bottom: const TabBar(
+17:           tabs: [
+18:             Tab(text: 'Sales', icon: Icon(Icons.point_of_sale)),
+19:             Tab(text: 'Invoices', icon: Icon(Icons.receipt_long)),
+20:             Tab(text: 'Clients', icon: Icon(Icons.people)),
+21:           ],
+22:         ),
+23:         body: const TabBarView(
+24:           children: [
+25:             SalesListTab(),
+26:             SalesInvoicesTab(),
+27:             ClientsTab(),
+28:           ],
+29:         ),
+30:       ),
+31:     );
+32:   }
+33: }
+34: 
+35: // --- TAB 1: SALES (ENTRY & LIST) ---
+36: class SalesListTab extends StatefulWidget {
+37:   const SalesListTab({super.key});
+38:   @override
+39:   State<SalesListTab> createState() => _SalesListTabState();
+40: }
+41: 
+42: class _SalesListTabState extends State<SalesListTab> {
+43:   List<dynamic> _invoices = [];
+44:   List<dynamic> _clients = [];
+45:   List<dynamic> _products = [];
+46:   bool _isLoading = true;
+47:   
+48:   DateTime? _startDate;
+49:   DateTime? _endDate;
+50:   int? _selectedClientId;
+51: 
+52:   void _showFilterSheet() {
+53:     showModalBottomSheet(
+54:       context: context,
+55:       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+56:       builder: (context) => StatefulBuilder(
+57:         builder: (context, setSheetState) => Padding(
+58:           padding: const EdgeInsets.all(20),
+59:           child: Column(
+60:             mainAxisSize: MainAxisSize.min,
+61:             crossAxisAlignment: CrossAxisAlignment.start,
+62:             children: [
+63:               Row(
+64:                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
+65:                 children: [
+66:                   const Text("Filter Sales", style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+67:                   IconButton(onPressed: () => Navigator.pop(context), icon: const Icon(Icons.close)),
+68:                 ],
+69:               ),
+70:               const SizedBox(height: 20),
+71:               DropdownButtonFormField<int?>(
+72:                 value: _selectedClientId,
+73:                 decoration: const InputDecoration(labelText: "Client", border: OutlineInputBorder()),
+74:                 items: [
+75:                   const DropdownMenuItem(value: null, child: Text("All Clients")),
+76:                   ..._clients.map((c) => DropdownMenuItem(value: c['id'] as int?, child: Text(c['company_name']))),
+77:                 ],
+78:                 onChanged: (v) {
+79:                   setSheetState(() => _selectedClientId = v);
+80:                   setState(() => _selectedClientId = v);
+81:                 },
+82:               ),
+83:               const SizedBox(height: 16),
+84:               OutlinedButton.icon(
+85:                 style: OutlinedButton.styleFrom(minimumSize: const Size(double.infinity, 50)),
+86:                 onPressed: () async {
+87:                   final d = await showDateRangePicker(context: context, firstDate: DateTime(2020), lastDate: DateTime(2030));
+88:                   if (d != null) {
+89:                     setSheetState(() { _startDate = d.start; _endDate = d.end; });
+90:                     setState(() { _startDate = d.start; _endDate = d.end; });
+91:                   }
+92:                 },
+93:                 icon: const Icon(Icons.date_range),
+94:                 label: Text(_startDate == null ? "Select Date Range" : "${_startDate!.day}/${_startDate!.month}/${_startDate!.year} - ${_endDate!.day}/${_endDate!.month}/${_endDate!.year}"),
+95:               ),
+96:               const SizedBox(height: 20),
+97:               SizedBox(
+98:                 width: double.infinity,
+99:                 child: ElevatedButton(
+100:                   onPressed: () => Navigator.pop(context),
+101:                   style: ElevatedButton.styleFrom(backgroundColor: Colors.blue, foregroundColor: Colors.white, padding: const EdgeInsets.symmetric(vertical: 12)),
+102:                   child: const Text("Apply Filters"),
+103:                 ),
+104:               ),
+105:             ],
+106:           ),
+107:         ),
+108:       ),
+109:     );
+110:   }
+111: 
+112:   @override
+113:   void initState() {
+114:     super.initState();
+115:     _loadData();
+116:   }
+117: 
+118:   Future<void> _loadData() async {
+119:     try {
+120:       final api = Provider.of<ApiService>(context, listen: false);
+121:       final invs = await api.getInvoices();
+122:       final cls = await api.getClients();
+123:       final prods = await api.getProducts();
+124:       if (mounted) {
+125:         setState(() {
+126:           _invoices = invs;
+127:           _clients = cls;
+128:           _products = prods;
+129:           _isLoading = false;
+130:         });
+131:       }
+132:     } catch (e) {
+133:       if (mounted) setState(() => _isLoading = false);
+134:     }
+135:   }
+136: 
+137:   void _showDetails(dynamic invoice) {
+138:     final client = _clients.firstWhere((c) => c['id'] == invoice['client_id'], orElse: () => {'company_name': 'Unknown'});
+139:     final dtStr = invoice['date'] ?? '';
+140:     final dt = dtStr.isNotEmpty ? DateTime.parse(dtStr).toLocal() : DateTime.now();
+141: 
+142:     showDialog(
+143:       context: context,
+144:       builder: (context) => AlertDialog(
+145:         title: Text("Invoice Details #${invoice['id']}"),
+146:         content: SizedBox(
+147:           width: double.maxFinite,
+148:           child: SingleChildScrollView(
+149:             child: Column(
+150:               crossAxisAlignment: CrossAxisAlignment.start,
+151:               mainAxisSize: MainAxisSize.min,
+152:               children: [
+153:                 _infoRow("Client", client['company_name']),
+154:                 _infoRow("Date", "${dt.day}/${dt.month}/${dt.year}"),
+155:                 if (invoice['additional_notes'] != null && invoice['additional_notes'].toString().isNotEmpty)
+156:                   _infoRow("Notes", invoice['additional_notes']),
+157:                 const Divider(),
+158:                 const Text("Payment Summary", style: TextStyle(fontWeight: FontWeight.bold, color: Colors.blue)),
+159:                 _infoRow("Total Amount", "₹${invoice['total_amount']}"),
+160:                 _infoRow("Paid Amount", "₹${invoice['paid_amount'] ?? 0.0}"),
+161:                 _infoRow("Discount", "₹${invoice['discount'] ?? 0.0}"),
+162:                 _infoRow("Balance", "₹${(invoice['total_amount'] ?? 0) - (invoice['paid_amount'] ?? 0) - (invoice['discount'] ?? 0)}"),
+163:                 _infoRow("Status", invoice['payment_status'] ?? 'Unpaid'),
+164:                 if (invoice['payment_date'] != null)
+165:                   _infoRow("Payment Date", invoice['payment_date'].split('T')[0]),
+166:                 const Divider(),
+167:                 const Text("Items", style: TextStyle(fontWeight: FontWeight.bold)),
+168:                 const SizedBox(height: 8),
+169:                 if (invoice['items'] != null)
+170:                   ...List<dynamic>.from(invoice['items']).map((item) {
+171:                     final p = item['product'] ?? {'name': 'Unknown'};
+172:                     return Padding(
+173:                       padding: const EdgeInsets.symmetric(vertical: 4.0),
+174:                       child: Row(
+175:                         children: [
+176:                           Expanded(child: Text(p['name'])),
+177:                           Text("${item['quantity']} ${item['unit_type'] ?? ''} x ₹${item['price_per_unit']} = "),
+178:                           Text("₹${item['amount']}", style: const TextStyle(fontWeight: FontWeight.bold)),
+179:                         ],
+180:                       ),
+181:                     );
+182:                   }),
+183:               ],
+184:             ),
+185:           ),
+186:         ),
+187:         actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text("Close"))],
+188:       ),
+189:     );
+190:   }
+191: 
+192:   Widget _infoRow(String label, String value) {
+193:     return Padding(
+194:       padding: const EdgeInsets.symmetric(vertical: 2.0),
+195:       child: Row(
+196:         crossAxisAlignment: CrossAxisAlignment.start,
+197:         children: [
+198:           Text("$label: ", style: const TextStyle(fontWeight: FontWeight.bold)),
+199:           Expanded(child: Text(value)),
+200:         ],
+201:       ),
+202:     );
+203:   }
+204: 
+205:   void _showAddEditDialog([dynamic invoice]) {
+206:     final isEdit = invoice != null;
+207:     int? selectedClientId = isEdit ? invoice['client_id'] : (_clients.isNotEmpty ? _clients.first['id'] : null);
+208:     final notesCtrl = TextEditingController(text: isEdit ? invoice['additional_notes'] : '');
+209:     
+210:     List<Map<String, dynamic>> items = [];
+211:     if (isEdit && invoice['items'] != null) {
+212:       items = List<Map<String, dynamic>>.from(invoice['items'].map((it) => {
+213:         'product_id': it['product_id'] ?? (it['product'] != null ? it['product']['id'] : null),
+214:         'quantity': it['quantity'].toString(),
+215:         'price_per_unit': it['price_per_unit'].toString(),
+216:         'unit_type': it['unit_type'] ?? 'Primary',
+217:       }));
+218:     } else {
+219:       items.add({'product_id': null, 'quantity': '1', 'price_per_unit': '0', 'unit_type': 'Primary'});
+220:     }
+221:     
+222:     DateTime selectedDate = isEdit ? DateTime.parse(invoice['date']) : DateTime.now();
+223: 
+224:     showDialog(
+225:       context: context,
+226:       builder: (context) => StatefulBuilder(
+227:         builder: (context, setDialogState) {
+228:           double total = 0;
+229:           for (var it in items) {
+230:             double q = double.tryParse(it['quantity'] ?? '0') ?? 0;
+231:             double p = double.tryParse(it['price_per_unit'] ?? '0') ?? 0;
+232:             total += q * p;
+233:           }
+234: 
+235:           return AlertDialog(
+236:             title: Text(isEdit ? "Edit Sale" : "New Sale"),
+237:             content: SizedBox(
+238:               width: double.maxFinite,
+239:               child: SingleChildScrollView(
+240:                 child: Column(
+241:                   mainAxisSize: MainAxisSize.min,
+242:                   children: [
+243:                     DropdownButtonFormField<int>(
+244:                       value: selectedClientId,
+245:                       decoration: const InputDecoration(labelText: "Client"),
+246:                       items: _clients.map((c) => DropdownMenuItem<int>(value: c['id'], child: Text(c['company_name']))).toList(),
+247:                       onChanged: (v) => setDialogState(() => selectedClientId = v),
+248:                     ),
+249:                     ListTile(
+250:                       contentPadding: EdgeInsets.zero,
+251:                       title: const Text("Date"),
+252:                       subtitle: Text("${selectedDate.day}/${selectedDate.month}/${selectedDate.year}"),
+253:                       trailing: const Icon(Icons.calendar_today),
+254:                       onTap: () async {
+255:                         final d = await showDatePicker(context: context, initialDate: selectedDate, firstDate: DateTime(2020), lastDate: DateTime(2030));
+256:                         if (d != null) setDialogState(() => selectedDate = d);
+257:                       },
+258:                     ),
+259:                     const Divider(),
+260:                     Row(
+261:                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
+262:                       children: [
+263:                         const Text("Items", style: TextStyle(fontWeight: FontWeight.bold)),
+264:                         IconButton(icon: const Icon(Icons.add_circle, color: Colors.green), onPressed: () {
+265:                           setDialogState(() => items.add({'product_id': null, 'quantity': '1', 'price_per_unit': '0', 'unit_type': 'Primary'}));
+266:                         }),
+267:                       ],
+268:                     ),
+269:                     ...items.asMap().entries.map((entry) {
+270:                       int i = entry.key;
+271:                       var it = entry.value;
+272:                       dynamic selectedProd = it['product_id'] != null ? _products.cast<Map<String, dynamic>?>().firstWhere((p) => p?['id'] == it['product_id'], orElse: () => null) : null;
+273:                       
+274:                       return Card(
+275:                         child: Padding(
+276:                           padding: const EdgeInsets.all(8.0),
+277:                           child: Column(
+278:                             children: [
+279:                               Row(
+280:                                 children: [
+281:                                   Expanded(
+282:                                     child: DropdownButtonFormField<int>(
+283:                                       value: it['product_id'],
+284:                                       hint: const Text("Select Product"),
+285:                                       items: _products.map((p) => DropdownMenuItem<int>(value: p['id'], child: Text(p['name']))).toList(),
+286:                                       onChanged: (v) => setDialogState(() {
+287:                                         it['product_id'] = v;
+288:                                         final p = _products.firstWhere((p) => p['id'] == v);
+289:                                         it['unit_type'] = p['primary_unit'] ?? 'Primary';
+290:                                       }),
+291:                                     ),
+292:                                   ),
+293:                                   IconButton(icon: const Icon(Icons.remove_circle, color: Colors.red), onPressed: () => setDialogState(() => items.removeAt(i))),
+294:                                 ],
+295:                               ),
+296:                               Row(
+297:                                 children: [
+298:                                   Expanded(child: TextField(
+299:                                     decoration: const InputDecoration(labelText: "Qty"),
+300:                                     keyboardType: TextInputType.number,
+301:                                     controller: TextEditingController(text: it['quantity'])..selection = TextSelection.collapsed(offset: it['quantity'].length),
+302:                                     onChanged: (v) => setDialogState(() => it['quantity'] = v),
+303:                                   )),
+304:                                   const SizedBox(width: 8),
+305:                                   Expanded(
+306:                                     child: () {
+307:                                       final List<String> unitOptions = [];
+308:                                       if (selectedProd == null) {
+309:                                         unitOptions.add(it['unit_type'] ?? 'Primary');
+310:                                       } else {
+311:                                         unitOptions.add(selectedProd['primary_unit'] ?? 'Primary');
+312:                                         if (selectedProd['secondary_unit'] != null) {
+313:                                           unitOptions.add(selectedProd['secondary_unit']);
+314:                                         }
+315:                                       }
+316:                                       
+317:                                       // Ensure currentValue is in the options
+318:                                       String? currentValue = it['unit_type'];
+319:                                       if (!unitOptions.contains(currentValue)) {
+320:                                         currentValue = unitOptions.isNotEmpty ? unitOptions.first : null;
+321:                                       }
+322: 
+323:                                       return DropdownButtonFormField<String>(
+324:                                         value: currentValue,
+325:                                         decoration: const InputDecoration(labelText: "Unit"),
+326:                                         items: unitOptions.toSet().map((u) => DropdownMenuItem(value: u, child: Text(u, style: const TextStyle(fontSize: 12)))).toList(),
+327:                                         onChanged: (v) => setDialogState(() => it['unit_type'] = v!),
+328:                                       );
+329:                                     }(),
+330:                                   ),
+331:                                   const SizedBox(width: 8),
+332:                                   Expanded(child: TextField(
+333:                                     decoration: const InputDecoration(labelText: "Price"),
+334:                                     keyboardType: TextInputType.number,
+335:                                     controller: TextEditingController(text: it['price_per_unit'])..selection = TextSelection.collapsed(offset: it['price_per_unit'].length),
+336:                                     onChanged: (v) => setDialogState(() => it['price_per_unit'] = v),
+337:                                   )),
+338:                                 ],
+339:                               ),
+340:                             ],
+341:                           ),
+342:                         ),
+343:                       );
+344:                     }),
+345:                     const Divider(),
+346:                     TextField(controller: notesCtrl, decoration: const InputDecoration(labelText: "Additional Notes")),
+347:                     const SizedBox(height: 12),
+348:                     Text("Total: ₹${total.toStringAsFixed(2)}", style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.green)),
+349:                   ],
+350:                 ),
+351:               ),
+352:             ),
+353:             actions: [
+354:               TextButton(onPressed: () => Navigator.pop(context), child: const Text("Cancel")),
+355:               ElevatedButton(
+356:                 onPressed: () async {
+357:                   if (selectedClientId == null) return;
+358:                   Navigator.pop(context);
+359:                   setState(() => _isLoading = true);
+360:                   
+361:                   try {
+362:                     final api = Provider.of<ApiService>(context, listen: false);
+363:                     
+364:                     final itemData = items.where((it) => it['product_id'] != null).map((it) {
+365:                       double q = double.tryParse(it['quantity'].toString()) ?? 0;
+366:                       double p = double.tryParse(it['price_per_unit'].toString()) ?? 0;
+367:                       return {
+368:                         'product_id': it['product_id'],
+369:                         'quantity': q,
+370:                         'unit_type': it['unit_type'],
+371:                         'price_per_unit': p,
+372:                         'amount': q * p,
+373:                       };
+374:                     }).toList();
+375: 
+376:                     final data = {
+377:                       'client_id': selectedClientId,
+378:                       'total_amount': total,
+379:                       'additional_notes': notesCtrl.text,
+380:                       'items': itemData,
+381:                       'date': selectedDate.toIso8601String(),
+382:                     };
+383: 
+384:                     bool success;
+385:                     if (isEdit) {
+386:                       success = await api.updateInvoice(invoice['id'], data);
+387:                     } else {
+388:                       success = await api.addInvoice(data);
+389:                     }
+390:                     
+391:                     if (mounted) {
+392:                       ScaffoldMessenger.of(context).showSnackBar(
+393:                         SnackBar(
+394:                           content: Text(success ? "Sale saved successfully!" : "Error saving sale. Check quantities."),
+395:                           backgroundColor: success ? Colors.green : Colors.red,
+396:                         ),
+397:                       );
+398:                     }
+399:                   } catch (e) {
+400:                     if (mounted) {
+401:                       ScaffoldMessenger.of(context).showSnackBar(
+402:                         SnackBar(content: Text("Error: ${e.toString()}"), backgroundColor: Colors.red),
+403:                       );
+404:                     }
+405:                   } finally {
+406:                     _loadData();
+407:                   }
+408:                 },
+409:                 child: Text(isEdit ? "Update" : "Create Sale"),
+410:               ),
+411:             ],
+412:           );
+413:         },
+414:       ),
+415:     );
+416:   }
+417: 
+418:   Color _getStatusColor(String status) {
+419:     switch (status) {
+420:       case 'Paid': return Colors.green;
+421:       case 'Partial': return Colors.orange;
+422:       default: return Colors.red;
+423:     }
+424:   }
+425: 
+426:   void _showPaymentDialog(dynamic inv) {
+427:     final double total = (inv['total_amount'] ?? 0).toDouble();
+428:     final double initialPaid = (inv['paid_amount'] ?? 0).toDouble();
+429:     final double initialDiscount = (inv['discount'] ?? 0).toDouble();
+430:     
+431:     final paidCtrl = TextEditingController(text: initialPaid.toString());
+432:     final discCtrl = TextEditingController(text: initialDiscount.toString());
+433:     DateTime selectedPayDate = inv['payment_date'] != null ? DateTime.parse(inv['payment_date']) : DateTime.now();
+434: 
+435:     showDialog(
+436:       context: context,
+437:       builder: (context) => StatefulBuilder(
+438:         builder: (context, setDialogState) {
+439:           double p = double.tryParse(paidCtrl.text) ?? 0;
+440:           double d = double.tryParse(discCtrl.text) ?? 0;
+441:           double bal = total - p - d;
+442: 
+443:           return AlertDialog(
+444:             title: const Text("Manage Payment"),
+445:             content: Column(
+446:               mainAxisSize: MainAxisSize.min,
+447:               children: [
+448:                 Text("Total Invoice: ₹$total", style: const TextStyle(fontWeight: FontWeight.bold)),
+449:                 const Divider(),
+450:                 TextField(
+451:                   controller: paidCtrl,
+452:                   decoration: const InputDecoration(labelText: "Paid Amount"),
+453:                   keyboardType: TextInputType.number,
+454:                   onChanged: (v) => setDialogState(() {}),
+455:                 ),
+456:                 TextField(
+457:                   controller: discCtrl,
+458:                   decoration: const InputDecoration(labelText: "Discount"),
+459:                   keyboardType: TextInputType.number,
+460:                   onChanged: (v) => setDialogState(() {}),
+461:                 ),
+462:                 const SizedBox(height: 12),
+463:                 ListTile(
+464:                   contentPadding: EdgeInsets.zero,
+465:                   title: const Text("Payment Date"),
+466:                   subtitle: Text("${selectedPayDate.day}/${selectedPayDate.month}/${selectedPayDate.year}"),
+467:                   trailing: const Icon(Icons.calendar_today),
+468:                   onTap: () async {
+469:                     final dt = await showDatePicker(context: context, initialDate: selectedPayDate, firstDate: DateTime(2020), lastDate: DateTime(2030));
+470:                     if (dt != null) setDialogState(() => selectedPayDate = dt);
+471:                   },
+472:                 ),
+473:                 const Divider(),
+474:                 Row(
+475:                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
+476:                   children: [
+477:                     const Text("Balance: ", style: TextStyle(fontWeight: FontWeight.bold)),
+478:                     Text("₹${bal.toStringAsFixed(2)}", style: TextStyle(color: bal <= 0 ? Colors.green : Colors.red, fontWeight: FontWeight.bold)),
+479:                   ],
+480:                 ),
+481:               ],
+482:             ),
+483:             actions: [
+484:               TextButton(onPressed: () => Navigator.pop(context), child: const Text("Cancel")),
+485:               ElevatedButton(
+486:                 onPressed: () async {
+487:                   Navigator.pop(context);
+488:                   setState(() => _isLoading = true);
+489:                   
+490:                   double finalPaid = double.tryParse(paidCtrl.text) ?? 0;
+491:                   double finalDisc = double.tryParse(discCtrl.text) ?? 0;
+492:                   String status = "Unpaid";
+493:                   if (finalPaid + finalDisc >= total) {
+494:                     status = "Paid";
+495:                   } else if (finalPaid > 0) {
+496:                     status = "Partial";
+497:                   }
+498: 
+499:                   final api = Provider.of<ApiService>(context, listen: false);
+500:                   await api.recordPayment('sale', inv['id'], {
+501:                     'paid_amount': finalPaid,
+502:                     'discount': finalDisc,
+503:                     'payment_status': status,
+504:                     'payment_date': selectedPayDate.toIso8601String(),
+505:                   });
+506:                   _loadData();
+507:                 },
+508:                 child: const Text("Save Payment"),
+509:               ),
+510:             ],
+511:           );
+512:         },
+513:       ),
+514:     );
+515:   }
+516: 
+517:   Future<void> _deleteInvoice(int id) async {
+518:     final confirm = await showDialog<bool>(
+519:       context: context,
+520:       builder: (context) => AlertDialog(
+521:         title: const Text("Delete Sale"),
+522:         content: const Text("Are you sure? This will reverse the stock deduction."),
+523:         actions: [
+524:           TextButton(onPressed: () => Navigator.pop(context, false), child: const Text("Cancel")),
+525:           TextButton(onPressed: () => Navigator.pop(context, true), child: const Text("Delete", style: TextStyle(color: Colors.red))),
+526:         ],
+527:       ),
+528:     );
+529: 
+530:     if (confirm == true) {
+531:       setState(() => _isLoading = true);
+532:       final api = Provider.of<ApiService>(context, listen: false);
+533:       await api.deleteInvoice(id);
+534:       _loadData();
+535:     }
+536:   }
+537: 
+538:   @override
+539:   Widget build(BuildContext context) {
+540:     if (_isLoading) return const Center(child: CircularProgressIndicator());
+541: 
+542:     final filtered = _invoices.where((inv) {
+543:       if (_selectedClientId != null && inv['client_id'] != _selectedClientId) return false;
+544:       if (_startDate != null && _endDate != null) {
+545:         final d = DateTime.parse(inv['date']).toLocal();
+546:         final dateOnly = DateTime(d.year, d.month, d.day);
+547:         if (dateOnly.isBefore(_startDate!) || dateOnly.isAfter(_endDate!)) return false;
+548:       }
+549:       return true;
+550:     }).toList();
+551: 
+552:     return Column(
+553:       children: [
+554:         // ... (Filters and list code follows)
+555:         // Filter & Action Row
+556:         Padding(
+557:           padding: const EdgeInsets.symmetric(horizontal: 12.0, vertical: 8.0),
+558:           child: Row(
+559:             children: [
+560:               ActionChip(
+561:                 avatar: Icon(Icons.filter_list, size: 16, color: (_startDate != null || _selectedClientId != null) ? Colors.blue : null),
+562:                 label: Text((_startDate != null || _selectedClientId != null) ? "Filters Active" : "Filters"),
+563:                 onPressed: () => _showFilterSheet(),
+564:               ),
+565:               if (_startDate != null || _selectedClientId != null)
+566:                 Padding(
+567:                   padding: const EdgeInsets.only(left: 8.0),
+568:                   child: IconButton(
+569:                     icon: const Icon(Icons.refresh, color: Colors.red),
+570:                     onPressed: () => setState(() { _startDate = null; _endDate = null; _selectedClientId = null; }),
+571:                     tooltip: "Clear Filters",
+572:                   ),
+573:                 ),
+574:               const Spacer(),
+575:               ElevatedButton.icon(
+576:                 onPressed: () => _showAddEditDialog(),
+577:                 icon: const Icon(Icons.add),
+578:                 label: const Text("New Sale"),
+579:                 style: ElevatedButton.styleFrom(
+580:                   backgroundColor: Colors.blue,
+581:                   foregroundColor: Colors.white,
+582:                   padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+583:                 ),
+584:               ),
+585:             ],
+586:           ),
+587:         ),
+588:         const Divider(height: 1),
+589:         Container(
+590:           color: Colors.grey[200],
+591:           padding: const EdgeInsets.symmetric(vertical: 8.0, horizontal: 4.0),
+592:           child: Row(
+593:             children: const [
+594:               SizedBox(width: 40),
+595:               SizedBox(width: 80, child: Text("Date", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11))),
+596:               Expanded(flex: 3, child: Text("Client", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11))),
+597:               Expanded(flex: 3, child: Text("Amount", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11))),
+598:               Expanded(flex: 2, child: Text("Status", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11))),
+599:             ],
+600:           ),
+601:         ),
+602:         Expanded(
+603:           child: ListView.builder(
+604:             itemCount: filtered.length,
+605:             itemBuilder: (context, index) {
+606:               final inv = filtered[index];
+607:               final client = _clients.firstWhere((c) => c['id'] == inv['client_id'], orElse: () => {'company_name': 'Unknown'});
+608:               final dtStr = inv['date'] ?? '';
+609:               final dt = dtStr.isNotEmpty ? DateTime.parse(dtStr).toLocal() : DateTime.now();
+610: 
+611:               return Card(
+612:                 margin: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+613:                 child: Padding(
+614:                   padding: const EdgeInsets.symmetric(vertical: 8),
+615:                   child: Row(
+616:                     children: [
+617:                       SizedBox(
+618:                         width: 40,
+619:                         child: PopupMenuButton<String>(
+620:                           icon: const Icon(Icons.more_vert, size: 20),
+621:                           onSelected: (val) {
+622:                             if (val == 'details') _showDetails(inv);
+623:                             if (val == 'edit') _showAddEditDialog(inv);
+624:                             if (val == 'payment') _showPaymentDialog(inv);
+625:                             if (val == 'delete') _deleteInvoice(inv['id']);
+626:                           },
+627:                           itemBuilder: (context) => [
+628:                             const PopupMenuItem(value: 'details', child: ListTile(leading: Icon(Icons.info), title: Text("Details"))),
+629:                             const PopupMenuItem(value: 'edit', child: ListTile(leading: Icon(Icons.edit), title: Text("Edit"))),
+630:                             const PopupMenuItem(value: 'payment', child: ListTile(leading: Icon(Icons.payments, color: Colors.green), title: Text("Manage Payment"))),
+631:                             const PopupMenuItem(value: 'delete', child: ListTile(leading: Icon(Icons.delete, color: Colors.red), title: Text("Delete", style: TextStyle(color: Colors.red)))),
+632:                           ],
+633:                         ),
+634:                       ),
+635:                       SizedBox(width: 80, child: Text("${dt.day}/${dt.month}/${dt.year}", style: const TextStyle(fontSize: 10, color: Colors.black))),
+636:                       Expanded(flex: 3, child: Text(client['company_name'] ?? 'Unknown', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12))),
+637:                       Expanded(
+638:                         flex: 3,
+639:                         child: Column(
+640:                           crossAxisAlignment: CrossAxisAlignment.start,
+641:                           children: [
+642:                             Text("₹${inv['total_amount']}", style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.green, fontSize: 11)),
+643:                             if ((inv['paid_amount'] ?? 0) > 0)
+644:                               Text("Paid: ₹${inv['paid_amount']}", style: const TextStyle(fontSize: 9, color: Colors.blueGrey)),
+645:                           ],
+646:                         ),
+647:                       ),
+648:                       Expanded(
+649:                         flex: 2, 
+650:                         child: Column(
+651:                           crossAxisAlignment: CrossAxisAlignment.start,
+652:                           children: [
+653:                             Text(inv['payment_status'] ?? 'Unpaid', style: TextStyle(fontSize: 10, color: _getStatusColor(inv['payment_status'] ?? 'Unpaid'), fontWeight: FontWeight.bold)),
+654:                             if ((inv['payment_status'] ?? 'Unpaid') != 'Paid')
+655:                               Text("Bal: ₹${(inv['total_amount'] ?? 0) - (inv['paid_amount'] ?? 0) - (inv['discount'] ?? 0)}", style: const TextStyle(fontSize: 9, color: Colors.red)),
+656:                           ],
+657:                         ),
+658:                       ),
+659:                     ],
+660:                   ),
+661:                 ),
+662:               );
+663:             },
+664:           ),
+665:         ),
+666:         Container(
+667:           padding: const EdgeInsets.all(12),
+668:           color: Colors.blueGrey[50],
+669:           child: Row(
+670:             mainAxisAlignment: MainAxisAlignment.spaceBetween,
+671:             children: [
+672:               Text("Sales: ${filtered.length}", style: const TextStyle(fontWeight: FontWeight.bold)),
+673:               Text(
+674:                 "Total Revenue: ₹${filtered.fold<double>(0, (sum, item) => sum + (item['total_amount'] ?? 0)).toStringAsFixed(2)}",
+675:                 style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.green),
+676:               ),
+677:             ],
+678:           ),
+679:         ),
+680:       ],
+681:     );
+682:   }
+683: }
+684: 
+685: // --- TAB 2: SALES INVOICES ---
+686: class SalesInvoicesTab extends StatefulWidget {
+687:   const SalesInvoicesTab({super.key});
+688:   @override
+689:   State<SalesInvoicesTab> createState() => _SalesInvoicesTabState();
+690: }
+691: 
+692: class _SalesInvoicesTabState extends State<SalesInvoicesTab> {
+693:   List<dynamic> _invoices = [];
+694:   bool _isLoading = true;
+695: 
+696:   @override
+697:   void initState() {
+698:     super.initState();
+699:     _loadData();
+700:   }
+701: 
+702:   Future<void> _loadData() async {
+703:     try {
+704:       final api = Provider.of<ApiService>(context, listen: false);
+705:       _invoices = await api.getInvoices();
+706:       if (mounted) setState(() => _isLoading = false);
+707:     } catch (e) {
+708:       if (mounted) setState(() => _isLoading = false);
+709:     }
+710:   }
+711: 
+712:   @override
+713:   Widget build(BuildContext context) {
+714:     if (_isLoading) return const Center(child: CircularProgressIndicator());
+715:     return ListView.builder(
+716:       itemCount: _invoices.length,
+717:       itemBuilder: (context, i) {
+718:         final inv = _invoices[i];
+719:         final dtStr = inv['date'] ?? '';
+720:         final datePart = dtStr.isNotEmpty ? dtStr.split('T')[0] : 'Unknown';
+721:         return Card(
+722:           margin: const EdgeInsets.all(8),
+723:           child: ListTile(
+724:             leading: const Icon(Icons.receipt, color: Colors.teal),
+725:             title: Text("Sales Invoice #${inv['id']}"),
+726:             subtitle: Text(datePart),
+727:             trailing: Text("₹${inv['total_amount']}", style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.green)),
+728:           ),
+729:         );
+730:       },
+731:     );
+732:   }
+733: }
+734: 
+735: // --- TAB 3: CLIENTS ---
+736: class ClientsTab extends StatefulWidget {
+737:   const ClientsTab({super.key});
+738:   @override
+739:   State<ClientsTab> createState() => _ClientsTabState();
+740: }
+741: 
+742: class _ClientsTabState extends State<ClientsTab> {
+743:   List<dynamic> _clients = [];
+744:   bool _isLoading = true;
+745: 
+746:   @override
+747:   void initState() {
+748:     super.initState();
+749:     _loadClients();
+750:   }
+751: 
+752:   Future<void> _loadClients() async {
+753:     try {
+754:       final api = Provider.of<ApiService>(context, listen: false);
+755:       final clients = await api.getClients();
+756:       if (mounted) {
+757:         setState(() {
+758:           _clients = clients;
+759:           _isLoading = false;
+760:         });
+761:       }
+762:     } catch (e) {
+763:       if (mounted) setState(() => _isLoading = false);
+764:     }
+765:   }
+766: 
+767:   void _showDetails(dynamic client) {
+768:     List<dynamic> banks = [];
+769:     List<dynamic> upis = [];
+770:     try {
+771:       if (client['bank_accounts'] != null) banks = jsonDecode(client['bank_accounts']);
+772:       if (client['upi_ids'] != null) upis = jsonDecode(client['upi_ids']);
+773:     } catch (_) {}
+774: 
+775:     showDialog(
+776:       context: context,
+777:       builder: (context) => AlertDialog(
+778:         title: Text(client['company_name']),
+779:         content: SizedBox(
+780:           width: double.maxFinite,
+781:           child: SingleChildScrollView(
+782:             child: Column(
+783:               crossAxisAlignment: CrossAxisAlignment.start,
+784:               mainAxisSize: MainAxisSize.min,
+785:               children: [
+786:                 _infoRow("Contact Person", client['contact_person'] ?? '-'),
+787:                 _infoRow("Phone", client['phone'] ?? '-'),
+788:                 _infoRow("Address", client['address'] ?? '-'),
+789:                 const Divider(),
+790:                 const Text("Bank Accounts", style: TextStyle(fontWeight: FontWeight.bold, color: Colors.blue)),
+791:                 if (banks.isEmpty) const Text("No bank accounts added", style: TextStyle(fontSize: 12, color: Colors.grey)),
+792:                 ...banks.map((b) => Card(
+793:                   color: Colors.blue.withOpacity(0.05),
+794:                   child: Padding(
+795:                     padding: const EdgeInsets.all(8.0),
+796:                     child: Column(
+797:                       crossAxisAlignment: CrossAxisAlignment.start,
+798:                       children: [
+799:                         Text("${b['bank_name']} (${b['ac_type']})", style: const TextStyle(fontWeight: FontWeight.bold)),
+800:                         Text("A/C: ${b['ac_no']}"),
+The above content does NOT show the entire file contents. If you need to view any lines of the file which were not shown to complete your task, call this tool again to view those lines.

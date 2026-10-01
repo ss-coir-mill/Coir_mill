@@ -1,0 +1,54 @@
+Created At: 2026-09-23T18:21:58+05:30
+Completed At: 2026-09-23T18:21:58+05:30
+File Path: `file:///c:/work/SampleApps/ssms_account_manager/frontend/lib/screens/sales_screen.dart`
+Total Lines: 1191
+Total Bytes: 54614
+Showing lines 835 to 880
+The following code has been modified to include a line number before every line, in the format: <line_number>: <original_line>. Please note that any changes targeting the original code should remove the line number, colon, and leading space.
+835:           child: ListTile(
+836:             leading: const Icon(Icons.receipt, color: Colors.teal),
+837:             title: Text("Sales Invoice #${inv['id']}"),
+838:             subtitle: Text(datePart),
+839:             trailing: Text("₹${inv['total_amount']}", style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.green)),
+840:           ),
+841:         );
+842:       },
+843:     );
+844:   }
+845: }
+846: 
+847: // --- TAB 3: CLIENTS ---
+848: class ClientsTab extends StatefulWidget {
+849:   const ClientsTab({super.key});
+850:   @override
+851:   State<ClientsTab> createState() => _ClientsTabState();
+852: }
+853: 
+854: class _ClientsTabState extends State<ClientsTab> {
+855:   List<dynamic> _clients = [];
+856:   bool _isLoading = true;
+857: 
+858:   @override
+859:   void initState() {
+860:     super.initState();
+861:     _loadClients();
+862:   }
+863: 
+864:   Future<void> _loadClients() async {
+865:     try {
+866:       final api = Provider.of<ApiService>(context, listen: false);
+867:       final clients = await api.getClients();
+868:       if (mounted) {
+869:         setState(() {
+870:           _clients = clients;
+871:           _isLoading = false;
+872:         });
+873:       }
+874:     } catch (e) {
+875:       if (mounted) setState(() => _isLoading = false);
+876:     }
+877:   }
+878: 
+879:   void _showDetails(dynamic client) {
+880:     List<dynamic> banks = [];
+The above content does NOT show the entire file contents. If you need to view any lines of the file which were not shown to complete your task, call this tool again to view those lines.

@@ -1,0 +1,1634 @@
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import '../services/api_service.dart';
+
+import 'package:shared_preferences/shared_preferences.dart';
+import 'dart:convert';
+
+class PurchaseTab extends StatelessWidget {
+  const PurchaseTab({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return DefaultTabController(
+      length: 3,
+      child: Column(
+        children: [
+          Container(
+            color: Theme.of(context).primaryColor,
+            child: const TabBar(
+              labelColor: Colors.white,
+              unselectedLabelColor: Colors.white70,
+              tabs: [
+                Tab(text: 'Purchases', icon: Icon(Icons.shopping_cart)),
+                Tab(text: 'Invoices', icon: Icon(Icons.receipt)),
+                Tab(text: 'Vendors', icon: Icon(Icons.business)),
+              ],
+            ),
+          ),
+          const Expanded(
+            child: TabBarView(
+              children: [
+                PurchaseListTab(),
+                PurchaseInvoicesTab(),
+                VendorsTab(),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// --- TAB 1: PURCHASES (ENTRY & LIST) ---
+class PurchaseListTab extends StatefulWidget {
+  const PurchaseListTab({super.key});
+  @override
+  State<PurchaseListTab> createState() => _PurchaseListTabState();
+}
+
+class _PurchaseListTabState extends State<PurchaseListTab> {
+  List<dynamic> _items = [];
+  List<dynamic> _products = [];
+  List<dynamic> _employees = [];
+  List<dynamic> _vendors = [];
+  bool _isLoading = true;
+
+  DateTime? _startDate;
+  DateTime? _endDate;
+  int? _selectedVendorId;
+
+  void _showFilterSheet() {
+    showModalBottomSheet(
+      context: context,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (context) => StatefulBuilder(
+        builder: (context, setSheetState) => Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text(
+                    "Filter Purchases",
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                  ),
+                  IconButton(
+                    onPressed: () => Navigator.pop(context),
+                    icon: const Icon(Icons.close),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 20),
+              DropdownButtonFormField<int?>(
+                value: _selectedVendorId,
+                decoration: const InputDecoration(
+                  labelText: "Vendor",
+                  border: OutlineInputBorder(),
+                ),
+                items: [
+                  const DropdownMenuItem(
+                    value: null,
+                    child: Text("All Vendors"),
+                  ),
+                  ..._vendors.map(
+                    (v) => DropdownMenuItem(
+                      value: v['id'] as int?,
+                      child: Text(v['name']),
+                    ),
+                  ),
+                ],
+                onChanged: (v) {
+                  setSheetState(() => _selectedVendorId = v);
+                  setState(() => _selectedVendorId = v);
+                },
+              ),
+              const SizedBox(height: 16),
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(double.infinity, 50),
+                ),
+                onPressed: () async {
+                  final d = await showDateRangePicker(
+                    context: context,
+                    firstDate: DateTime(2020),
+                    lastDate: DateTime(2030),
+                  );
+                  if (d != null) {
+                    setSheetState(() {
+                      _startDate = d.start;
+                      _endDate = d.end;
+                    });
+                    setState(() {
+                      _startDate = d.start;
+                      _endDate = d.end;
+                    });
+                  }
+                },
+                icon: const Icon(Icons.date_range),
+                label: Text(
+                  _startDate == null
+                      ? "Select Date Range"
+                      : "${_startDate!.day}/${_startDate!.month}/${_startDate!.year} - ${_endDate!.day}/${_endDate!.month}/${_endDate!.year}",
+                ),
+              ),
+              const SizedBox(height: 20),
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton(
+                  onPressed: () => Navigator.pop(context),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Colors.blue,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                  ),
+                  child: const Text("Apply Filters"),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _loadData();
+  }
+
+  Future<void> _loadData() async {
+    try {
+      final api = Provider.of<ApiService>(context, listen: false);
+      final items = await api.getRawMaterials();
+      final prods = await api.getProducts();
+      final emps = await api.getEmployees();
+      final vends = await api.getVendors();
+      final prefs = await SharedPreferences.getInstance();
+      final unitPref = prefs.getString('default_inventory_unit') ?? 'Primary';
+
+      if (mounted) {
+        setState(() {
+          _items = items;
+          _products = prods;
+          _employees = emps;
+          _vendors = vends;
+          _isLoading = false;
+        });
+      }
+    } catch (e) {
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  Color _getStatusColor(String status) {
+    switch (status) {
+      case 'Paid':
+        return Colors.green;
+      case 'Partial':
+        return Colors.orange;
+      default:
+        return Colors.red;
+    }
+  }
+
+  void _showPaymentDialog(dynamic item) {
+    final double total = (item['cost'] ?? 0).toDouble();
+    final double initialPaid = (item['paid_amount'] ?? 0).toDouble();
+    final double initialDiscount = (item['discount'] ?? 0).toDouble();
+
+    final paidCtrl = TextEditingController(text: initialPaid.toString());
+    final discCtrl = TextEditingController(text: initialDiscount.toString());
+    DateTime selectedPayDate = item['payment_date'] != null
+        ? DateTime.parse(item['payment_date'])
+        : DateTime.now();
+
+    showDialog(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) {
+          double p = double.tryParse(paidCtrl.text) ?? 0;
+          double d = double.tryParse(discCtrl.text) ?? 0;
+          double bal = total - p - d;
+
+          return AlertDialog(
+            title: const Text("Manage Payment"),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  "Total Cost: ₹$total",
+                  style: const TextStyle(fontWeight: FontWeight.bold),
+                ),
+                const Divider(),
+                TextField(
+                  controller: paidCtrl,
+                  decoration: const InputDecoration(labelText: "Paid Amount"),
+                  keyboardType: TextInputType.number,
+                  onChanged: (v) => setDialogState(() {}),
+                ),
+                TextField(
+                  controller: discCtrl,
+                  decoration: const InputDecoration(labelText: "Discount"),
+                  keyboardType: TextInputType.number,
+                  onChanged: (v) => setDialogState(() {}),
+                ),
+                const SizedBox(height: 12),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text("Payment Date"),
+                  subtitle: Text(
+                    "${selectedPayDate.day}/${selectedPayDate.month}/${selectedPayDate.year}",
+                  ),
+                  trailing: const Icon(Icons.calendar_today),
+                  onTap: () async {
+                    final dt = await showDatePicker(
+                      context: context,
+                      initialDate: selectedPayDate,
+                      firstDate: DateTime(2020),
+                      lastDate: DateTime(2030),
+                    );
+                    if (dt != null) setDialogState(() => selectedPayDate = dt);
+                  },
+                ),
+                const Divider(),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text(
+                      "Balance: ",
+                      style: TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                    Text(
+                      "₹${bal.toStringAsFixed(2)}",
+                      style: TextStyle(
+                        color: bal <= 0 ? Colors.green : Colors.red,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text("Cancel"),
+              ),
+              ElevatedButton(
+                onPressed: () async {
+                  Navigator.pop(context);
+                  setState(() => _isLoading = true);
+
+                  double finalPaid = double.tryParse(paidCtrl.text) ?? 0;
+                  double finalDisc = double.tryParse(discCtrl.text) ?? 0;
+                  String status = "Unpaid";
+                  if (finalPaid + finalDisc >= total) {
+                    status = "Paid";
+                  } else if (finalPaid > 0) {
+                    status = "Partial";
+                  }
+
+                  final api = Provider.of<ApiService>(context, listen: false);
+                  await api.recordPayment('purchase', item['id'], {
+                    'paid_amount': finalPaid,
+                    'discount': finalDisc,
+                    'payment_status': status,
+                    'payment_date': selectedPayDate.toIso8601String(),
+                  });
+                  _loadData();
+                },
+                child: const Text("Save Payment"),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  void _showDetails(dynamic item) {
+    final dt = DateTime.parse(item['date']).toLocal();
+    final emp = _employees.firstWhere(
+      (e) => e['id'] == item['handled_by_employee_id'],
+      orElse: () => {'name': 'Unknown'},
+    );
+    final vendor = _vendors.firstWhere(
+      (v) => v['id'] == item['vendor_id'],
+      orElse: () => {'name': 'None'},
+    );
+    final p = item['product'] ?? {};
+
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text("Purchase Details"),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _detailRow("Material", p['name'] ?? 'Unknown'),
+              _detailRow(
+                "Quantity",
+                "${item['unit_type'] == p['secondary_unit'] ? (item['quantity_secondary'] ?? 0) : item['quantity_primary']} ${item['unit_type'] ?? ''}",
+              ),
+              if (p['secondary_unit'] != null)
+                _detailRow(
+                  "Equivalent",
+                  "${item['unit_type'] == p['secondary_unit'] ? item['quantity_primary'] : (item['quantity_secondary'] ?? 0)} ${item['unit_type'] == p['secondary_unit'] ? p['primary_unit'] : p['secondary_unit']}",
+                ),
+              _detailRow("Price per Unit", "₹${item['price_per_unit'] ?? 0}"),
+              _detailRow("Date", "${dt.day}/${dt.month}/${dt.year}"),
+              _detailRow("Vendor", vendor['name']),
+              _detailRow("Handled By", emp['name']),
+              const Divider(),
+              const Text(
+                "Payment Summary",
+                style: TextStyle(
+                  fontWeight: FontWeight.bold,
+                  color: Colors.blue,
+                ),
+              ),
+              _detailRow("Total Cost", "₹${item['cost']}"),
+              _detailRow("Paid Amount", "₹${item['paid_amount'] ?? 0.0}"),
+              _detailRow("Discount", "₹${item['discount'] ?? 0.0}"),
+              _detailRow(
+                "Balance",
+                "₹${(item['cost'] ?? 0) - (item['paid_amount'] ?? 0) - (item['discount'] ?? 0)}",
+              ),
+              _detailRow("Status", item['payment_status'] ?? 'Unpaid'),
+              if (item['payment_date'] != null)
+                _detailRow("Payment Date", item['payment_date'].split('T')[0]),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text("Close"),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _detailRow(String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4.0),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text("$label: ", style: const TextStyle(fontWeight: FontWeight.bold)),
+          Expanded(child: Text(value)),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _deleteItem(int id) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text("Confirm Delete"),
+        content: const Text(
+          "Are you sure? This will reverse the stock addition.",
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text("Cancel"),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(context, true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.red,
+              foregroundColor: Colors.white,
+            ),
+            child: const Text("Delete"),
+          ),
+        ],
+      ),
+    );
+    if (confirm == true) {
+      setState(() => _isLoading = true);
+      await Provider.of<ApiService>(
+        context,
+        listen: false,
+      ).deleteRawMaterial(id);
+      _loadData();
+    }
+  }
+
+  Future<void> _showAddEditDialog([dynamic item]) async {
+    final isEdit = item != null;
+    int? selectedProductId = isEdit ? item['product_id'] : null;
+    String? initialQty;
+    if (isEdit) {
+      final p = item['product'];
+      if (p != null && item['unit_type'] == p['secondary_unit']) {
+        initialQty =
+            (item['quantity_secondary'] ??
+                    (item['quantity_primary'] /
+                        (p['conversion_factor'] ?? 1.0)))
+                .toString();
+      } else {
+        initialQty = item['quantity_primary'].toString();
+      }
+    }
+    final qtyCtrl = TextEditingController(text: initialQty ?? '');
+    final ppuCtrl = TextEditingController(
+      text: isEdit ? (item['price_per_unit']?.toString() ?? '') : '',
+    );
+    final costCtrl = TextEditingController(
+      text: isEdit ? item['cost'].toString() : '',
+    );
+    String selectedUnit = (isEdit && item['unit_type'] != null)
+        ? item['unit_type']
+        : 'Primary';
+    int? selectedEmpId = isEdit
+        ? item['handled_by_employee_id']
+        : (_employees.isNotEmpty ? _employees.first['id'] : null);
+    int? selectedVendorId = isEdit
+        ? item['vendor_id']
+        : (_vendors.isNotEmpty ? _vendors.first['id'] : null);
+    DateTime selectedDateTime = isEdit
+        ? DateTime.parse(item['date'])
+        : DateTime.now();
+
+    void calculateTotal(StateSetter setDialogState) {
+      double qty = double.tryParse(qtyCtrl.text) ?? 0;
+      double ppu = double.tryParse(ppuCtrl.text) ?? 0;
+      if (qty > 0 && ppu > 0) {
+        setDialogState(() => costCtrl.text = (qty * ppu).toStringAsFixed(2));
+      }
+    }
+
+    final formKey = GlobalKey<FormState>();
+
+    await showDialog(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: Text(isEdit ? 'Edit Purchase' : 'New Purchase'),
+          content: SingleChildScrollView(
+            child: Form(
+              key: formKey,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  DropdownButtonFormField<int>(
+                    value: selectedProductId,
+                    decoration: const InputDecoration(labelText: 'Material'),
+                    items: _products
+                        .where((p) {
+                          final type =
+                              p['product_type']?['name']?.toLowerCase() ?? '';
+                          return type.contains('raw') ||
+                              type.contains('material') ||
+                              type.isEmpty ||
+                              type == 'uncategorized';
+                        })
+                        .map(
+                          (p) => DropdownMenuItem<int>(
+                            value: p['id'],
+                            child: Text(p['name']),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: (v) => setDialogState(() {
+                      selectedProductId = v;
+                      if (v != null) {
+                        final p = _products.firstWhere((p) => p['id'] == v);
+                        selectedUnit = p['primary_unit'] ?? 'Primary';
+                      }
+                    }),
+                    validator: (v) => v == null ? 'Required' : null,
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextFormField(
+                          controller: qtyCtrl,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(
+                            labelText: 'Quantity',
+                          ),
+                          onChanged: (_) => calculateTotal(setDialogState),
+                          validator: (v) => (double.tryParse(v ?? '') ?? 0) <= 0
+                              ? 'Required'
+                              : null,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: DropdownButtonFormField<String>(
+                          value: selectedUnit,
+                          decoration: const InputDecoration(labelText: 'Unit'),
+                          items:
+                              () {
+                                    if (selectedProductId == null)
+                                      return <String>['Primary'];
+                                    final p = _products
+                                        .cast<Map<String, dynamic>?>()
+                                        .firstWhere(
+                                          (p) => p?['id'] == selectedProductId,
+                                          orElse: () => null,
+                                        );
+                                    if (p == null) return <String>['Primary'];
+                                    final list = <String>[
+                                      p['primary_unit'] ?? 'Primary',
+                                    ];
+                                    if (p['secondary_unit'] != null)
+                                      list.add(p['secondary_unit']);
+                                    return list;
+                                  }()
+                                  .map(
+                                    (u) => DropdownMenuItem(
+                                      value: u,
+                                      child: Text(u),
+                                    ),
+                                  )
+                                  .toList(),
+                          onChanged: (v) =>
+                              setDialogState(() => selectedUnit = v!),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextFormField(
+                          controller: ppuCtrl,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(
+                            labelText: 'Price / Unit',
+                          ),
+                          onChanged: (_) => calculateTotal(setDialogState),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: TextFormField(
+                          controller: costCtrl,
+                          decoration: const InputDecoration(
+                            labelText: 'Total (₹)',
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<int>(
+                    value: selectedVendorId,
+                    decoration: const InputDecoration(labelText: 'Vendor'),
+                    items: _vendors
+                        .map(
+                          (v) => DropdownMenuItem<int>(
+                            value: v['id'],
+                            child: Text(v['name']),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: (v) =>
+                        setDialogState(() => selectedVendorId = v),
+                    validator: (v) => v == null ? 'Required' : null,
+                  ),
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<int>(
+                    value: selectedEmpId,
+                    decoration: const InputDecoration(labelText: 'Handled By'),
+                    items: _employees
+                        .map(
+                          (e) => DropdownMenuItem<int>(
+                            value: e['id'],
+                            child: Text(e['name']),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: (v) => setDialogState(() => selectedEmpId = v),
+                    validator: (v) => v == null ? 'Required' : null,
+                  ),
+                  const SizedBox(height: 12),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text("Date"),
+                    subtitle: Text(
+                      "${selectedDateTime.day}/${selectedDateTime.month}/${selectedDateTime.year}",
+                    ),
+                    trailing: const Icon(Icons.calendar_today),
+                    onTap: () async {
+                      final d = await showDatePicker(
+                        context: context,
+                        initialDate: selectedDateTime,
+                        firstDate: DateTime(2020),
+                        lastDate: DateTime(2030),
+                      );
+                      if (d != null) setDialogState(() => selectedDateTime = d);
+                    },
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              onPressed: () async {
+                if (!formKey.currentState!.validate()) return;
+                Navigator.pop(context);
+                setState(() => _isLoading = true);
+                final api = Provider.of<ApiService>(context, listen: false);
+                final p = _products.firstWhere(
+                  (p) => p['id'] == selectedProductId,
+                );
+                double enteredQty = double.tryParse(qtyCtrl.text) ?? 0;
+                double primaryQty = enteredQty;
+                double? secondaryQty;
+                if (selectedUnit == p['secondary_unit']) {
+                  secondaryQty = enteredQty;
+                  primaryQty = enteredQty * (p['conversion_factor'] ?? 1.0);
+                } else {
+                  primaryQty = enteredQty;
+                  if (p['secondary_unit'] != null)
+                    secondaryQty = enteredQty / (p['conversion_factor'] ?? 1.0);
+                }
+                final data = {
+                  'product_id': selectedProductId,
+                  'quantity_primary': primaryQty,
+                  'quantity_secondary': secondaryQty,
+                  'unit_type': selectedUnit,
+                  'price_per_unit': double.tryParse(ppuCtrl.text) ?? 0,
+                  'handled_by_employee_id': selectedEmpId,
+                  'vendor_id': selectedVendorId,
+                  'cost': double.tryParse(costCtrl.text) ?? 0,
+                  'date': selectedDateTime.toIso8601String(),
+                };
+                if (isEdit)
+                  await api.updateRawMaterial(item['id'], data);
+                else
+                  await api.addRawMaterial(data);
+                _loadData();
+              },
+              child: Text(isEdit ? 'Update' : 'Save'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_isLoading) return const Center(child: CircularProgressIndicator());
+
+    final filtered = _items.where((item) {
+      if (_selectedVendorId != null && item['vendor_id'] != _selectedVendorId)
+        return false;
+      if (_startDate != null && _endDate != null) {
+        final d = DateTime.parse(item['date']).toLocal();
+        final dateOnly = DateTime(d.year, d.month, d.day);
+        if (dateOnly.isBefore(_startDate!) || dateOnly.isAfter(_endDate!))
+          return false;
+      }
+      return true;
+    }).toList();
+
+    return Column(
+      children: [
+        // Filter & Action Row
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12.0, vertical: 8.0),
+          child: Row(
+            children: [
+              ActionChip(
+                avatar: Icon(
+                  Icons.filter_list,
+                  size: 16,
+                  color: (_startDate != null || _selectedVendorId != null)
+                      ? Colors.blue
+                      : null,
+                ),
+                label: Text(
+                  (_startDate != null || _selectedVendorId != null)
+                      ? "Filters Active"
+                      : "Filters",
+                ),
+                onPressed: () => _showFilterSheet(),
+              ),
+              if (_startDate != null || _selectedVendorId != null)
+                Padding(
+                  padding: const EdgeInsets.only(left: 8.0),
+                  child: IconButton(
+                    icon: const Icon(Icons.refresh, color: Colors.red),
+                    onPressed: () => setState(() {
+                      _startDate = null;
+                      _endDate = null;
+                      _selectedVendorId = null;
+                    }),
+                    tooltip: "Clear Filters",
+                  ),
+                ),
+              const Spacer(),
+              ElevatedButton.icon(
+                onPressed: () => _showAddEditDialog(),
+                icon: const Icon(Icons.add),
+                label: const Text("Add Purchase"),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.blue,
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 8,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const Divider(height: 1),
+        Container(
+          color: Colors.grey[200],
+          padding: const EdgeInsets.symmetric(vertical: 8.0, horizontal: 4.0),
+          child: Row(
+            children: const [
+              SizedBox(width: 40),
+              SizedBox(
+                width: 80,
+                child: Text(
+                  "Date",
+                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11),
+                ),
+              ),
+              Expanded(
+                flex: 3,
+                child: Text(
+                  "Material",
+                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11),
+                ),
+              ),
+              Expanded(
+                flex: 3,
+                child: Text(
+                  "Cost / Paid",
+                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11),
+                ),
+              ),
+              Expanded(
+                flex: 2,
+                child: Text(
+                  "Status / Bal",
+                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11),
+                ),
+              ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: ListView.builder(
+            itemCount: filtered.length,
+            itemBuilder: (context, index) {
+              final item = filtered[index];
+              final p = item['product'] ?? {};
+              final dt = DateTime.parse(item['date']).toLocal();
+              final emp = _employees.firstWhere(
+                (e) => e['id'] == item['handled_by_employee_id'],
+                orElse: () => {'name': 'Unknown'},
+              );
+
+              return Card(
+                margin: const EdgeInsets.symmetric(
+                  horizontal: 4.0,
+                  vertical: 2.0,
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 8.0),
+                  child: Row(
+                    children: [
+                      SizedBox(
+                        width: 40,
+                        child: PopupMenuButton<String>(
+                          icon: const Icon(Icons.more_vert, size: 20),
+                          onSelected: (value) {
+                            if (value == 'edit') _showAddEditDialog(item);
+                            if (value == 'details') _showDetails(item);
+                            if (value == 'payment') _showPaymentDialog(item);
+                            if (value == 'delete') _deleteItem(item['id']);
+                          },
+                          itemBuilder: (context) => [
+                            const PopupMenuItem(
+                              value: 'details',
+                              child: ListTile(
+                                leading: Icon(Icons.info),
+                                title: Text("Details"),
+                              ),
+                            ),
+                            const PopupMenuItem(
+                              value: 'edit',
+                              child: ListTile(
+                                leading: Icon(Icons.edit),
+                                title: Text("Edit"),
+                              ),
+                            ),
+                            const PopupMenuItem(
+                              value: 'payment',
+                              child: ListTile(
+                                leading: Icon(
+                                  Icons.payments,
+                                  color: Colors.green,
+                                ),
+                                title: Text("Manage Payment"),
+                              ),
+                            ),
+                            const PopupMenuItem(
+                              value: 'delete',
+                              child: ListTile(
+                                leading: Icon(Icons.delete, color: Colors.red),
+                                title: Text(
+                                  "Delete",
+                                  style: TextStyle(color: Colors.red),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      SizedBox(
+                        width: 80,
+                        child: Text(
+                          "${dt.day}/${dt.month}/${dt.year}",
+                          style: const TextStyle(
+                            fontSize: 10,
+                            color: Colors.black,
+                          ),
+                        ),
+                      ),
+                      Expanded(
+                        flex: 3,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              p['name'] ?? 'Unknown',
+                              style: const TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 12,
+                              ),
+                            ),
+                            Text(
+                              "By: ${emp['name']}",
+                              style: const TextStyle(fontSize: 10),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Expanded(
+                        flex: 3,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Text(
+                              "₹${item['cost']}",
+                              style: const TextStyle(
+                                fontSize: 11,
+                                color: Colors.green,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            if ((item['paid_amount'] ?? 0) > 0)
+                              Text(
+                                "Paid: ₹${item['paid_amount']}",
+                                style: const TextStyle(
+                                  fontSize: 9,
+                                  color: Colors.blueGrey,
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                      Expanded(
+                        flex: 2,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Text(
+                              item['payment_status'] ?? 'Unpaid',
+                              style: TextStyle(
+                                fontSize: 10,
+                                color: _getStatusColor(
+                                  item['payment_status'] ?? 'Unpaid',
+                                ),
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            if ((item['payment_status'] ?? 'Unpaid') != 'Paid')
+                              Text(
+                                "Bal: ₹${(item['cost'] ?? 0) - (item['paid_amount'] ?? 0) - (item['discount'] ?? 0)}",
+                                style: const TextStyle(
+                                  fontSize: 9,
+                                  color: Colors.red,
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+        Container(
+          padding: const EdgeInsets.all(12),
+          color: Colors.blueGrey[50],
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                "Purchases: ${filtered.length}",
+                style: const TextStyle(fontWeight: FontWeight.bold),
+              ),
+              Text(
+                "Total Cost: ₹${filtered.fold<double>(0, (sum, item) => sum + (item['cost'] ?? 0)).toStringAsFixed(2)}",
+                style: const TextStyle(
+                  fontWeight: FontWeight.bold,
+                  color: Colors.redAccent,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+// --- TAB 2: PURCHASE INVOICES (BILL VIEW) ---
+class PurchaseInvoicesTab extends StatefulWidget {
+  const PurchaseInvoicesTab({super.key});
+  @override
+  State<PurchaseInvoicesTab> createState() => _PurchaseInvoicesTabState();
+}
+
+class _PurchaseInvoicesTabState extends State<PurchaseInvoicesTab> {
+  List<dynamic> _items = [];
+  bool _isLoading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadInvoices();
+  }
+
+  Future<void> _loadInvoices() async {
+    try {
+      final api = Provider.of<ApiService>(context, listen: false);
+      final items = await api.getRawMaterials();
+      if (mounted) {
+        setState(() {
+          _items = items;
+          _isLoading = false;
+        });
+      }
+    } catch (e) {
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_isLoading) return const Center(child: CircularProgressIndicator());
+    return ListView.builder(
+      itemCount: _items.length,
+      itemBuilder: (context, i) {
+        final item = _items[i];
+        return Card(
+          margin: const EdgeInsets.all(8),
+          child: ListTile(
+            leading: const Icon(Icons.receipt_long, color: Colors.blue),
+            title: Text(
+              "Invoice #${item['id']} - ${item['product']?['name'] ?? ''}",
+            ),
+            subtitle: Text(item['date'].split('T')[0]),
+            trailing: Text(
+              "₹${item['cost']}",
+              style: const TextStyle(
+                fontWeight: FontWeight.bold,
+                color: Colors.green,
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+// --- TAB 3: VENDORS ---
+class VendorsTab extends StatefulWidget {
+  const VendorsTab({super.key});
+  @override
+  State<VendorsTab> createState() => _VendorsTabState();
+}
+
+class _VendorsTabState extends State<VendorsTab> {
+  List<dynamic> _vendors = [];
+  bool _isLoading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadVendors();
+  }
+
+  Future<void> _loadVendors() async {
+    final api = Provider.of<ApiService>(context, listen: false);
+    final vendors = await api.getVendors();
+    if (mounted) {
+      setState(() {
+        _vendors = vendors;
+        _isLoading = false;
+      });
+    }
+  }
+
+  void _showDetails(dynamic vendor) {
+    List<dynamic> banks = [];
+    List<dynamic> upis = [];
+    try {
+      if (vendor['bank_accounts'] != null)
+        banks = jsonDecode(vendor['bank_accounts']);
+      if (vendor['upi_ids'] != null) upis = jsonDecode(vendor['upi_ids']);
+    } catch (_) {}
+
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(vendor['name']),
+        content: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _infoRow("Contact Person", vendor['contact_person'] ?? '-'),
+              _infoRow("Phone", vendor['phone'] ?? '-'),
+              _infoRow("Address", vendor['address'] ?? '-'),
+              _infoRow("GSTIN", vendor['gstin'] ?? '-'),
+              _infoRow("State", vendor['state'] ?? '-'),
+              const Divider(),
+              const Text(
+                "Bank Accounts",
+                style: TextStyle(
+                  fontWeight: FontWeight.bold,
+                  color: Colors.blue,
+                ),
+              ),
+              if (banks.isEmpty)
+                const Text(
+                  "No bank accounts added",
+                  style: TextStyle(fontSize: 12, color: Colors.grey),
+                ),
+              ...banks.map(
+                (b) => Card(
+                  color: Colors.blue.withOpacity(0.05),
+                  child: Padding(
+                    padding: const EdgeInsets.all(8.0),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          "${b['bank_name']} (${b['ac_type']})",
+                          style: const TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                        Text("A/C: ${b['ac_no']}"),
+                        Text("IFSC: ${b['ifsc']}"),
+                        Text("Address: ${b['bank_address']}"),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              const Text(
+                "UPI IDs",
+                style: TextStyle(
+                  fontWeight: FontWeight.bold,
+                  color: Colors.deepPurple,
+                ),
+              ),
+              if (upis.isEmpty)
+                const Text(
+                  "No UPI IDs added",
+                  style: TextStyle(fontSize: 12, color: Colors.grey),
+                ),
+              ...upis.map(
+                (u) => ListTile(
+                  dense: true,
+                  leading: const Icon(Icons.payment, size: 16),
+                  title: Text(u['upi_id']),
+                  subtitle: Text(u['label']),
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text("Close"),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _infoRow(String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2.0),
+      child: Row(
+        children: [
+          Text(
+            "$label: ",
+            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+          ),
+          Expanded(child: Text(value, style: const TextStyle(fontSize: 12))),
+        ],
+      ),
+    );
+  }
+
+  void _showAddEditDialog([dynamic vendor]) {
+    final isEdit = vendor != null;
+    final nameCtrl = TextEditingController(text: isEdit ? vendor['name'] : '');
+    final contactCtrl = TextEditingController(
+      text: isEdit ? vendor['contact_person'] : '',
+    );
+    final phoneCtrl = TextEditingController(
+      text: isEdit ? vendor['phone'] : '',
+    );
+    final addressCtrl = TextEditingController(
+      text: isEdit ? vendor['address'] : '',
+    );
+    final gstinCtrl = TextEditingController(
+      text: isEdit ? vendor['gstin'] : '',
+    );
+    final stateCtrl = TextEditingController(
+      text: isEdit ? vendor['state'] : '',
+    );
+
+    List<Map<String, String>> banks = [];
+    List<Map<String, String>> upis = [];
+
+    if (isEdit) {
+      try {
+        if (vendor['bank_accounts'] != null) {
+          banks = List<Map<String, String>>.from(
+            jsonDecode(
+              vendor['bank_accounts'],
+            ).map((x) => Map<String, String>.from(x)),
+          );
+        }
+        if (vendor['upi_ids'] != null) {
+          upis = List<Map<String, String>>.from(
+            jsonDecode(
+              vendor['upi_ids'],
+            ).map((x) => Map<String, String>.from(x)),
+          );
+        }
+      } catch (_) {}
+    }
+
+    showDialog(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: Text(isEdit ? "Edit Vendor" : "Add Vendor"),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: nameCtrl,
+                  decoration: const InputDecoration(labelText: "Vendor Name"),
+                ),
+                TextField(
+                  controller: contactCtrl,
+                  decoration: const InputDecoration(
+                    labelText: "Contact Person",
+                  ),
+                ),
+                TextField(
+                  controller: phoneCtrl,
+                  decoration: const InputDecoration(labelText: "Phone"),
+                ),
+                TextField(
+                  controller: addressCtrl,
+                  decoration: const InputDecoration(labelText: "Address"),
+                ),
+                TextField(
+                  controller: gstinCtrl,
+                  decoration: const InputDecoration(labelText: "GSTIN"),
+                ),
+                TextField(
+                  controller: stateCtrl,
+                  decoration: const InputDecoration(labelText: "State"),
+                ),
+                const Divider(),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text(
+                      "Bank Details",
+                      style: TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.add_circle, color: Colors.blue),
+                      onPressed: () {
+                        setDialogState(() {
+                          banks.add({
+                            "ac_no": "",
+                            "ifsc": "",
+                            "bank_name": "",
+                            "ac_type": "Savings",
+                            "bank_address": "",
+                          });
+                        });
+                      },
+                    ),
+                  ],
+                ),
+                ...banks.asMap().entries.map((entry) {
+                  int i = entry.key;
+                  var b = entry.value;
+                  return Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(8.0),
+                      child: Column(
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(child: Text("Account #${i + 1}")),
+                              IconButton(
+                                icon: const Icon(
+                                  Icons.remove_circle,
+                                  color: Colors.red,
+                                ),
+                                onPressed: () =>
+                                    setDialogState(() => banks.removeAt(i)),
+                              ),
+                            ],
+                          ),
+                          TextField(
+                            onChanged: (v) => b['bank_name'] = v,
+                            decoration: const InputDecoration(
+                              labelText: "Bank Name",
+                            ),
+                            controller: TextEditingController(
+                              text: b['bank_name'],
+                            ),
+                          ),
+                          TextField(
+                            onChanged: (v) => b['ac_no'] = v,
+                            decoration: const InputDecoration(
+                              labelText: "A/C Number",
+                            ),
+                            controller: TextEditingController(text: b['ac_no']),
+                          ),
+                          TextField(
+                            onChanged: (v) => b['ifsc'] = v,
+                            decoration: const InputDecoration(
+                              labelText: "IFSC",
+                            ),
+                            controller: TextEditingController(text: b['ifsc']),
+                          ),
+                          TextField(
+                            onChanged: (v) => b['ac_type'] = v,
+                            decoration: const InputDecoration(
+                              labelText: "A/C Type (Savings/Current)",
+                            ),
+                            controller: TextEditingController(
+                              text: b['ac_type'],
+                            ),
+                          ),
+                          TextField(
+                            onChanged: (v) => b['bank_address'] = v,
+                            decoration: const InputDecoration(
+                              labelText: "Bank Address",
+                            ),
+                            controller: TextEditingController(
+                              text: b['bank_address'],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                }),
+                const Divider(),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text(
+                      "UPI Details",
+                      style: TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                    IconButton(
+                      icon: const Icon(
+                        Icons.add_circle,
+                        color: Colors.deepPurple,
+                      ),
+                      onPressed: () {
+                        setDialogState(() {
+                          upis.add({"label": "Primary", "upi_id": ""});
+                        });
+                      },
+                    ),
+                  ],
+                ),
+                ...upis.asMap().entries.map((entry) {
+                  int i = entry.key;
+                  var u = entry.value;
+                  return Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          onChanged: (v) => u['label'] = v,
+                          decoration: const InputDecoration(labelText: "Label"),
+                          controller: TextEditingController(text: u['label']),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        flex: 2,
+                        child: TextField(
+                          onChanged: (v) => u['upi_id'] = v,
+                          decoration: const InputDecoration(
+                            labelText: "UPI ID",
+                          ),
+                          controller: TextEditingController(text: u['upi_id']),
+                        ),
+                      ),
+                      IconButton(
+                        icon: const Icon(
+                          Icons.remove_circle,
+                          color: Colors.red,
+                        ),
+                        onPressed: () => setDialogState(() => upis.removeAt(i)),
+                      ),
+                    ],
+                  );
+                }),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text("Cancel"),
+            ),
+            ElevatedButton(
+              onPressed: () async {
+                Navigator.pop(context);
+                setState(() => _isLoading = true);
+                final api = Provider.of<ApiService>(context, listen: false);
+                final data = {
+                  'name': nameCtrl.text,
+                  'contact_person': contactCtrl.text,
+                  'phone': phoneCtrl.text,
+                  'address': addressCtrl.text,
+                  'gstin': gstinCtrl.text,
+                  'state': stateCtrl.text,
+                  'bank_accounts': jsonEncode(banks),
+                  'upi_ids': jsonEncode(upis),
+                };
+                try {
+                  if (isEdit) {
+                    await api.updateVendor(vendor['id'], data);
+                  } else {
+                    await api.addVendor(data);
+                  }
+                  await _loadVendors();
+                } catch (e) {
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          'Error saving vendor: Please restart app to apply database update',
+                        ),
+                      ),
+                    );
+                  }
+                } finally {
+                  if (mounted) setState(() => _isLoading = false);
+                }
+              },
+              child: Text(isEdit ? "Update" : "Add"),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _deleteVendor(int id) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text("Delete Vendor"),
+        content: const Text(
+          "Are you sure? This will not remove their purchase history.",
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text("Cancel"),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text("Delete", style: TextStyle(color: Colors.red)),
+          ),
+        ],
+      ),
+    );
+    if (confirm == true) {
+      setState(() => _isLoading = true);
+      await Provider.of<ApiService>(context, listen: false).deleteVendor(id);
+      _loadVendors();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_isLoading) return const Center(child: CircularProgressIndicator());
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.all(8.0),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                "Total Vendors: ${_vendors.length}",
+                style: const TextStyle(fontWeight: FontWeight.bold),
+              ),
+              ElevatedButton.icon(
+                onPressed: () => _showAddEditDialog(),
+                icon: const Icon(Icons.add),
+                label: const Text("Add Vendor"),
+              ),
+            ],
+          ),
+        ),
+        const Divider(height: 1),
+        Container(
+          color: Colors.grey[200],
+          padding: const EdgeInsets.symmetric(vertical: 8.0, horizontal: 4.0),
+          child: Row(
+            children: const [
+              SizedBox(width: 40),
+              SizedBox(
+                width: 30,
+                child: Text(
+                  "S.No",
+                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11),
+                ),
+              ),
+              Expanded(
+                flex: 3,
+                child: Text(
+                  "Vendor Name",
+                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11),
+                ),
+              ),
+              Expanded(
+                flex: 3,
+                child: Text(
+                  "Contact Info",
+                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11),
+                ),
+              ),
+              Expanded(
+                flex: 2,
+                child: Text(
+                  "Address",
+                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11),
+                ),
+              ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: ListView.builder(
+            itemCount: _vendors.length,
+            itemBuilder: (context, index) {
+              final v = _vendors[index];
+              return Card(
+                margin: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  child: Row(
+                    children: [
+                      SizedBox(
+                        width: 40,
+                        child: PopupMenuButton<String>(
+                          icon: const Icon(Icons.more_vert, size: 20),
+                          onSelected: (val) {
+                            if (val == 'details') _showDetails(v);
+                            if (val == 'edit') _showAddEditDialog(v);
+                            if (val == 'delete') _deleteVendor(v['id']);
+                          },
+                          itemBuilder: (context) => [
+                            const PopupMenuItem(
+                              value: 'details',
+                              child: ListTile(
+                                leading: Icon(Icons.info),
+                                title: Text("Details"),
+                              ),
+                            ),
+                            const PopupMenuItem(
+                              value: 'edit',
+                              child: ListTile(
+                                leading: Icon(Icons.edit),
+                                title: Text("Edit"),
+                              ),
+                            ),
+                            const PopupMenuItem(
+                              value: 'delete',
+                              child: ListTile(
+                                leading: Icon(Icons.delete, color: Colors.red),
+                                title: Text(
+                                  "Delete",
+                                  style: TextStyle(color: Colors.red),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      SizedBox(
+                        width: 30,
+                        child: Text(
+                          "${index + 1}",
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                      ),
+                      Expanded(
+                        flex: 3,
+                        child: Text(
+                          v['name'],
+                          style: const TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                      Expanded(
+                        flex: 3,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              v['contact_person'] ?? '-',
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                            Text(
+                              v['phone'] ?? '-',
+                              style: const TextStyle(
+                                fontSize: 11,
+                                color: Colors.blue,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Expanded(
+                        flex: 2,
+                        child: Text(
+                          v['address'] ?? '-',
+                          style: const TextStyle(fontSize: 11),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+}

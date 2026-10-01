@@ -1,0 +1,108 @@
+Created At: 2026-09-23T18:46:49+05:30
+Completed At: 2026-09-23T18:46:49+05:30
+File Path: `file:///c:/work/SampleApps/ssms_account_manager/frontend/lib/screens/sales_screen.dart`
+Total Lines: 1272
+Total Bytes: 58051
+Showing lines 851 to 950
+The following code has been modified to include a line number before every line, in the format: <line_number>: <original_line>. Please note that any changes targeting the original code should remove the line number, colon, and leading space.
+851:     super.dispose();
+852:   }
+853: 
+854:   Future<void> _loadData() async {
+855:     try {
+856:       final api = Provider.of<ApiService>(context, listen: false);
+857:       final invs = await api.getInvoices();
+858:       final gstSvc = InvoiceService();
+859:       final gstInvs = await gstSvc.getGstInvoices();
+860:       if (mounted) {
+861:         setState(() {
+862:           _invoices = invs;
+863:           _gstInvoices = gstInvs;
+864:           _isLoading = false;
+865:         });
+866:       }
+867:     } catch (e) {
+868:       if (mounted) setState(() => _isLoading = false);
+869:     }
+870:   }
+871: 
+872:   bool _hasGstInvoice(dynamic inv) {
+873:     final int? saleId = inv['id'];
+874:     if (saleId != null && _gstInvoices.any((gi) => gi['sale_id'] == saleId)) {
+875:       return true;
+876:     }
+877:     return false;
+878:   }
+879: 
+880:   @override
+881:   Widget build(BuildContext context) {
+882:     if (_isLoading) return const Center(child: CircularProgressIndicator());
+883:     return ListView.builder(
+884:       itemCount: _invoices.length,
+885:       itemBuilder: (context, i) {
+886:         final inv = _invoices[i];
+887:         final dtStr = inv['date'] ?? '';
+888:         final datePart = dtStr.isNotEmpty ? dtStr.split('T')[0] : 'Unknown';
+889:         final bool hasInvoice = _hasGstInvoice(inv);
+890:         return Card(
+891:           margin: const EdgeInsets.all(8),
+892:           child: ListTile(
+893:             leading: const Icon(Icons.receipt, color: Colors.teal),
+894:             title: Text("Sales Invoice #${inv['id']}"),
+895:             subtitle: Text(datePart),
+896:             trailing: Row(
+897:               mainAxisSize: MainAxisSize.min,
+898:               children: [
+899:                 Container(
+900:                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+901:                   margin: const EdgeInsets.only(right: 12),
+902:                   decoration: BoxDecoration(
+903:                     color: hasInvoice ? Colors.green.shade50 : Colors.red.shade50,
+904:                     borderRadius: BorderRadius.circular(4),
+905:                     border: Border.all(
+906:                       color: hasInvoice ? Colors.green.shade300 : Colors.red.shade200,
+907:                     ),
+908:                   ),
+909:                   child: Text(
+910:                     hasInvoice ? "Invoice: Yes" : "Invoice: No",
+911:                     style: TextStyle(
+912:                       fontSize: 10,
+913:                       fontWeight: FontWeight.bold,
+914:                       color: hasInvoice ? Colors.green.shade700 : Colors.red.shade700,
+915:                     ),
+916:                   ),
+917:                 ),
+918:                 Text("₹${inv['total_amount']}", style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.green)),
+919:               ],
+920:             ),
+921:           ),
+922:         );
+923:       },
+924:     );
+925:   }
+926: }
+927: 
+928: // --- TAB 3: CLIENTS ---
+929: class ClientsTab extends StatefulWidget {
+930:   const ClientsTab({super.key});
+931:   @override
+932:   State<ClientsTab> createState() => _ClientsTabState();
+933: }
+934: 
+935: class _ClientsTabState extends State<ClientsTab> {
+936:   List<dynamic> _clients = [];
+937:   bool _isLoading = true;
+938: 
+939:   @override
+940:   void initState() {
+941:     super.initState();
+942:     _loadClients();
+943:   }
+944: 
+945:   Future<void> _loadClients() async {
+946:     try {
+947:       final api = Provider.of<ApiService>(context, listen: false);
+948:       final clients = await api.getClients();
+949:       if (mounted) {
+950:         setState(() {
+The above content does NOT show the entire file contents. If you need to view any lines of the file which were not shown to complete your task, call this tool again to view those lines.

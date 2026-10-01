@@ -1,0 +1,315 @@
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import '../services/api_service.dart';
+import '../widgets/custom_scaffold.dart';
+
+class ProductScreen extends StatefulWidget {
+  const ProductScreen({super.key});
+
+  @override
+  State<ProductScreen> createState() => _ProductScreenState();
+}
+
+class _ProductScreenState extends State<ProductScreen> {
+  List<dynamic> _products = [];
+  List<dynamic> _types = [];
+  bool _isLoading = true;
+
+  final List<String> _unitTypes = [
+    "None",
+    "KG",
+    "Gram",
+    "Litre",
+    "Metric Tonne",
+    "Numbers",
+    "Pieces",
+    "Bundle",
+    "Load",
+    "Packet",
+    "Sack",
+    "Box",
+    "Bucket",
+    "Cubic Foot",
+    "Sacks",
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    _loadProducts();
+  }
+
+  Future<void> _loadProducts() async {
+    final api = Provider.of<ApiService>(context, listen: false);
+    final products = await api.getProducts();
+    final types = await api.getProductTypes();
+    setState(() {
+      _products = products;
+      _types = types;
+      _isLoading = false;
+    });
+  }
+
+  void _showAddEditDialog([dynamic product]) {
+    final isEdit = product != null;
+    final nameCtrl = TextEditingController(text: isEdit ? product['name'] : '');
+    final convCtrl = TextEditingController(
+      text: isEdit ? product['conversion_factor'].toString() : '1.0',
+    );
+
+    int? selectedType = isEdit
+        ? product['type_id']
+        : (_types.isNotEmpty ? _types.first['id'] : null);
+    String selectedPrimary =
+        (isEdit && _unitTypes.contains(product['primary_unit']))
+        ? product['primary_unit']
+        : 'KG';
+    String selectedSecondary =
+        (isEdit &&
+            product['secondary_unit'] != null &&
+            _unitTypes.contains(product['secondary_unit']))
+        ? product['secondary_unit']
+        : 'None';
+
+    showDialog(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: Text(isEdit ? "Edit Product" : "Add Product"),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: nameCtrl,
+                  decoration: const InputDecoration(
+                    labelText: "Product Name (e.g. Brown Fiber)",
+                  ),
+                ),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<int>(
+                  value: selectedType,
+                  decoration: const InputDecoration(labelText: "Product Type"),
+                  items: _types
+                      .map(
+                        (t) => DropdownMenuItem<int>(
+                          value: t['id'],
+                          child: Text(t['name']),
+                        ),
+                      )
+                      .toList(),
+                  onChanged: (v) => setDialogState(() => selectedType = v),
+                ),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<String>(
+                  value: selectedPrimary,
+                  decoration: const InputDecoration(labelText: "Primary Unit"),
+                  items: _unitTypes
+                      .map((u) => DropdownMenuItem(value: u, child: Text(u)))
+                      .toList(),
+                  onChanged: (v) {
+                    setDialogState(() => selectedPrimary = v!);
+                  },
+                ),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<String>(
+                  value: selectedSecondary,
+                  decoration: const InputDecoration(
+                    labelText: "Secondary Unit",
+                  ),
+                  items: _unitTypes
+                      .map((u) => DropdownMenuItem(value: u, child: Text(u)))
+                      .toList(),
+                  onChanged: (v) {
+                    setDialogState(() => selectedSecondary = v!);
+                  },
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: convCtrl,
+                  decoration: const InputDecoration(
+                    labelText: "Conversion Factor",
+                    helperText: "1 Secondary unit = X Primary units",
+                  ),
+                  keyboardType: TextInputType.number,
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text("Cancel"),
+            ),
+            ElevatedButton(
+              onPressed: () async {
+                if (selectedType == null) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text("Please select a Product Type"),
+                    ),
+                  );
+                  return;
+                }
+                final api = Provider.of<ApiService>(context, listen: false);
+                final data = {
+                  'name': nameCtrl.text,
+                  'type_id': selectedType,
+                  'primary_unit': selectedPrimary,
+                  'secondary_unit': selectedSecondary == 'None'
+                      ? null
+                      : selectedSecondary,
+                  'conversion_factor': selectedSecondary == 'None'
+                      ? 1.0
+                      : (double.tryParse(convCtrl.text) ?? 1.0),
+                  'stock_primary': isEdit
+                      ? (product['stock_primary'] ?? 0.0)
+                      : 0.0,
+                };
+
+                Navigator.pop(context);
+                setState(() => _isLoading = true);
+
+                bool success;
+                if (isEdit) {
+                  success = await api.updateProduct(product['id'], data);
+                } else {
+                  success = await api.addProduct(data);
+                }
+
+                if (!success && mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text(
+                        "Failed to save product. Please ensure the name is unique and all fields are valid.",
+                      ),
+                    ),
+                  );
+                }
+                _loadProducts();
+              },
+              child: Text(isEdit ? "Update" : "Add"),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _deleteProduct(int id) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text("Delete Product Type"),
+        content: const Text(
+          "Are you sure? This will remove the configuration. Existing production records will remain but may cause issues if the product is missing.",
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text("Cancel"),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text("Delete", style: TextStyle(color: Colors.red)),
+          ),
+        ],
+      ),
+    );
+
+    if (confirm == true) {
+      setState(() => _isLoading = true);
+      final api = Provider.of<ApiService>(context, listen: false);
+      await api.deleteProduct(id);
+      _loadProducts();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return CustomScaffold(
+      title: "Product Master",
+      body: _isLoading
+          ? const Center(child: CircularProgressIndicator())
+          : Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.all(16.0),
+                  child: ElevatedButton.icon(
+                    onPressed: () => _showAddEditDialog(),
+                    icon: const Icon(Icons.add),
+                    label: const Text("Add New Product Type"),
+                  ),
+                ),
+                Expanded(
+                  child: ListView.builder(
+                    itemCount: _products.length,
+                    itemBuilder: (context, index) {
+                      final p = _products[index];
+                      return Card(
+                        margin: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 4,
+                        ),
+                        child: ListTile(
+                          title: Text(
+                            p['name'],
+                            style: const TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 16,
+                            ),
+                          ),
+                          subtitle: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              if (p['product_type'] != null)
+                                Text(
+                                  "Type: ${p['product_type']['name']}",
+                                  style: const TextStyle(
+                                    color: Colors.orange,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              Text(
+                                "Primary: ${p['primary_unit']}${p['secondary_unit'] != null ? ' | Secondary: ${p['secondary_unit']}' : ''}",
+                              ),
+                              if (p['secondary_unit'] != null)
+                                Text(
+                                  "Conversion: 1 ${p['secondary_unit']} = ${p['conversion_factor']} ${p['primary_unit']}",
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    color: Colors.blueGrey,
+                                  ),
+                                ),
+                            ],
+                          ),
+                          isThreeLine: true,
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              IconButton(
+                                icon: const Icon(
+                                  Icons.edit,
+                                  color: Colors.blue,
+                                ),
+                                onPressed: () => _showAddEditDialog(p),
+                              ),
+                              IconButton(
+                                icon: const Icon(
+                                  Icons.delete,
+                                  color: Colors.red,
+                                ),
+                                onPressed: () => _deleteProduct(p['id']),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+    );
+  }
+}

@@ -1,0 +1,348 @@
+from pydantic import BaseModel
+from typing import Optional, List
+from datetime import datetime
+
+class UserBase(BaseModel):
+    username: str
+    designation: Optional[str] = None
+    phone: Optional[str] = None
+    role: str = "User"
+
+class UserCreate(UserBase):
+    password: str
+
+class User(UserBase):
+    id: int
+
+    class Config:
+        from_attributes = True
+
+class Token(BaseModel):
+    access_token: str
+    token_type: str
+
+class TokenData(BaseModel):
+    username: Optional[str] = None
+
+class CompanyProfileBase(BaseModel):
+    company_name: str
+    address: str
+    phone: str
+    gst: str
+    email: str
+    owner: str
+    logo_filename: Optional[str] = None
+
+class CompanyProfile(CompanyProfileBase):
+    id: int
+
+    class Config:
+        from_attributes = True
+
+class EmployeeBase(BaseModel):
+    name: str
+    designation: str
+    phone: Optional[str] = ""
+    wage_type: str = "Daily"
+    wage_rate: float = 0.0
+
+class Employee(EmployeeBase):
+    id: int
+
+    class Config:
+        from_attributes = True
+
+class EmployeeCreate(EmployeeBase):
+    pass
+
+class EmployeeUpdate(BaseModel):
+    name: Optional[str] = None
+    designation: Optional[str] = None
+    phone: Optional[str] = None
+    wage_type: Optional[str] = None
+    wage_rate: Optional[float] = None
+
+
+class UnitConfigBase(BaseModel):
+    entity_name: str
+    primary_unit: str
+    secondary_unit: Optional[str] = None
+    conversion_factor: float
+
+class UnitConfig(UnitConfigBase):
+    id: int
+
+    class Config:
+        from_attributes = True
+
+class ProductTypeBase(BaseModel):
+    name: str
+
+class ProductTypeCreate(ProductTypeBase):
+    pass
+
+class ProductType(ProductTypeBase):
+    id: int
+    products: List['Product'] = []
+
+    class Config:
+        from_attributes = True
+
+class RatioConfigBase(BaseModel):
+    product_id: int
+    raw_material_product_id: int
+    fg_qty: float = 1.0
+    fg_unit_type: str = "Primary"
+    rm_qty: float = 1.0
+    rm_unit_type: str = "Primary"
+    raw_material_qty_required: Optional[float] = 1.0
+
+class RatioConfig(RatioConfigBase):
+    id: int
+    product: Optional['Product'] = None
+    raw_material: Optional['Product'] = None
+
+    class Config:
+        from_attributes = True
+
+class RawMaterialPurchaseBase(BaseModel):
+    product_id: Optional[int] = None
+    quantity_primary: float
+    quantity_secondary: Optional[float] = None
+    unit_type: Optional[str] = "Numbers" # Numbers, Load, KG, Bundle, etc.
+    price_per_unit: float = 0.0
+    handled_by_employee_id: Optional[int] = None
+    vendor_id: Optional[int] = None
+    supplier: Optional[str] = None
+    cost: float = 0.0
+
+class RawMaterialPurchaseCreate(RawMaterialPurchaseBase):
+    date: Optional[datetime] = None # Support custom date from frontend
+
+class RawMaterialPurchaseUpdate(BaseModel):
+    product_id: Optional[int] = None
+    quantity_primary: Optional[float] = None
+    unit_type: Optional[str] = None
+    price_per_unit: Optional[float] = None
+    handled_by_employee_id: Optional[int] = None
+    vendor_id: Optional[int] = None
+    cost: Optional[float] = None
+    date: Optional[datetime] = None
+
+class VendorBase(BaseModel):
+    name: str
+    contact_person: Optional[str] = None
+    phone: Optional[str] = None
+    address: Optional[str] = None
+    bank_accounts: Optional[str] = None
+    upi_ids: Optional[str] = None
+    gstin: Optional[str] = None
+    state: Optional[str] = None
+
+class VendorCreate(VendorBase):
+    pass
+
+class Vendor(VendorBase):
+    id: int
+
+    class Config:
+        from_attributes = True
+
+class RawMaterialPurchase(RawMaterialPurchaseBase):
+    id: int
+    date: datetime
+    product: Optional['Product'] = None
+    employee: Optional[Employee] = None
+    vendor: Optional[Vendor] = None
+
+    class Config:
+        from_attributes = True
+
+class ProductBase(BaseModel):
+    name: str
+    type_id: Optional[int] = None
+    primary_unit: str
+    secondary_unit: Optional[str] = None
+    conversion_factor: float = 1.0
+    stock_primary: float = 0.0
+
+class Product(ProductBase):
+    id: int
+    product_type: Optional[ProductType] = None
+
+    class Config:
+        from_attributes = True
+
+class ProductCreate(ProductBase):
+    pass
+
+class ProductEntryBase(BaseModel):
+    product_id: int
+    quantity_entered: float
+    unit_type: str = "Primary" 
+    quantity_primary_produced: float = 0.0 # Calculated by backend
+    handled_by_employee_id: int
+
+class ProductEntryCreate(ProductEntryBase):
+    pass
+
+class ProductEntryUpdate(BaseModel):
+    product_id: Optional[int] = None
+    quantity_entered: Optional[float] = None
+    unit_type: Optional[str] = None
+    quantity_primary_produced: Optional[float] = None
+    handled_by_employee_id: Optional[int] = None
+    date: Optional[datetime] = None
+
+class ProductEntry(ProductEntryBase):
+    id: int
+    date: datetime
+    product: Optional['Product'] = None
+    employee: Optional[Employee] = None
+
+    class Config:
+        from_attributes = True
+
+class ClientBase(BaseModel):
+    company_name: str
+    contact_person: str
+    phone: str
+    address: str
+    bank_accounts: Optional[str] = None
+    upi_ids: Optional[str] = None
+    gstin: Optional[str] = None
+    state: Optional[str] = None
+
+class ClientCreate(ClientBase):
+    pass
+
+class Client(ClientBase):
+    id: int
+
+    class Config:
+        from_attributes = True
+
+class InvoiceItemBase(BaseModel):
+    product_id: int
+    quantity: float
+    unit_type: Optional[str] = "Primary"
+    price_per_unit: float
+    amount: float
+
+class InvoiceItemCreate(InvoiceItemBase):
+    pass
+
+class InvoiceItem(InvoiceItemBase):
+    id: int
+    invoice_id: int
+
+    class Config:
+        from_attributes = True
+
+class InvoiceBase(BaseModel):
+    client_id: int
+    total_amount: float
+    additional_notes: Optional[str] = None
+
+class InvoiceCreate(InvoiceBase):
+    items: List[InvoiceItemCreate]
+
+class Invoice(InvoiceBase):
+    id: int
+    date: datetime
+    items: List[InvoiceItem]
+
+    class Config:
+        from_attributes = True
+
+class WageRecordBase(BaseModel):
+    employee_id: int
+    description: str
+    amount: float
+    is_paid: bool = False
+
+class WageRecordCreate(WageRecordBase):
+    pass
+
+class WageRecord(WageRecordBase):
+    id: int
+    date: datetime
+
+    class Config:
+        from_attributes = True
+
+class AttendanceBase(BaseModel):
+    employee_id: int
+    date: Optional[datetime] = None
+    status: str = "Present"
+    hours_worked: float = 0.0
+    notes: Optional[str] = None
+    permission_hours: float = 0.0
+    permission_reason: Optional[str] = None
+
+class AttendanceCreate(AttendanceBase):
+    pass
+
+class Attendance(AttendanceBase):
+    id: int
+    date: datetime
+    employee: Optional[Employee] = None
+
+    class Config:
+        from_attributes = True
+
+class AppConfigurationBase(BaseModel):
+    category: str
+    name: str
+    status: Optional[str] = "Active"
+    sort_order: Optional[int] = 0
+    description: Optional[str] = None
+
+class AppConfigurationCreate(AppConfigurationBase):
+    pass
+
+class AppConfiguration(AppConfigurationBase):
+    id: int
+    created_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None
+
+    class Config:
+        from_attributes = True
+
+class PayrollBase(BaseModel):
+    employee_id: int
+    from_date: str
+    to_date: str
+    wage_type: Optional[str] = None
+    wage_rate: Optional[float] = 0.0
+    payable_hours: Optional[float] = 0.0
+    payable_days: Optional[float] = 0.0
+    base_wage: Optional[float] = 0.0
+    attendance_salary: Optional[float] = 0.0
+    jobwork_salary: Optional[float] = 0.0
+    gross_salary: Optional[float] = 0.0
+    allowances: Optional[float] = 0.0
+    deductions: Optional[float] = 0.0
+    advance_received: Optional[float] = 0.0
+    advance_deduction: Optional[float] = 0.0
+    net_salary: Optional[float] = 0.0
+    paid_amount: Optional[float] = 0.0
+    balance: Optional[float] = 0.0
+    status: Optional[str] = "Unpaid"
+    permission_hours: Optional[float] = 0.0
+    hourly_based_salary: Optional[float] = 0.0
+    permission_deduction: Optional[float] = 0.0
+
+class PayrollCreate(BaseModel):
+    from_date: str
+    to_date: str
+
+class Payroll(PayrollBase):
+    id: int
+    create_date: Optional[str] = None
+    employee: Optional[Employee] = None
+
+    class Config:
+        from_attributes = True
+
+

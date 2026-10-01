@@ -1,0 +1,69 @@
+Created At: 2026-09-23T16:21:21+05:30
+Completed At: 2026-09-23T16:21:21+05:30
+File Path: `file:///c:/work/SampleApps/ssms_account_manager/frontend/lib/screens/sales_screen.dart`
+Total Lines: 1183
+Total Bytes: 54733
+Showing lines 800 to 860
+The following code has been modified to include a line number before every line, in the format: <line_number>: <original_line>. Please note that any changes targeting the original code should remove the line number, colon, and leading space.
+800:   @override
+801:   void initState() {
+802:     super.initState();
+803:     _loadData();
+804:   }
+805: 
+806:   Future<void> _loadData() async {
+807:     try {
+808:       final api = Provider.of<ApiService>(context, listen: false);
+809:       _invoices = await api.getInvoices();
+810:       if (mounted) setState(() => _isLoading = false);
+811:     } catch (e) {
+812:       if (mounted) setState(() => _isLoading = false);
+813:     }
+814:   }
+815: 
+816:   @override
+817:   Widget build(BuildContext context) {
+818:     if (_isLoading) return const Center(child: CircularProgressIndicator());
+819:     return ListView.builder(
+820:       itemCount: _invoices.length,
+821:       itemBuilder: (context, i) {
+822:         final inv = _invoices[i];
+823:         final dtStr = inv['date'] ?? '';
+824:         final datePart = dtStr.isNotEmpty ? dtStr.split('T')[0] : 'Unknown';
+825:         return Card(
+826:           margin: const EdgeInsets.all(8),
+827:           child: ListTile(
+828:             leading: const Icon(Icons.receipt, color: Colors.teal),
+829:             title: Text("Sales Invoice #${inv['id']}"),
+830:             subtitle: Text(datePart),
+831:             trailing: Text("₹${inv['total_amount']}", style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.green)),
+832:           ),
+833:         );
+834:       },
+835:     );
+836:   }
+837: }
+838: 
+839: // --- TAB 3: CLIENTS ---
+840: class ClientsTab extends StatefulWidget {
+841:   const ClientsTab({super.key});
+842:   @override
+843:   State<ClientsTab> createState() => _ClientsTabState();
+844: }
+845: 
+846: class _ClientsTabState extends State<ClientsTab> {
+847:   List<dynamic> _clients = [];
+848:   bool _isLoading = true;
+849: 
+850:   @override
+851:   void initState() {
+852:     super.initState();
+853:     _loadClients();
+854:   }
+855: 
+856:   Future<void> _loadClients() async {
+857:     try {
+858:       final api = Provider.of<ApiService>(context, listen: false);
+859:       final clients = await api.getClients();
+860:       if (mounted) {
+The above content does NOT show the entire file contents. If you need to view any lines of the file which were not shown to complete your task, call this tool again to view those lines.

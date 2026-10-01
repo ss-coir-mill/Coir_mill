@@ -1,0 +1,1831 @@
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import '../services/api_service.dart';
+import '../widgets/custom_scaffold.dart';
+import 'attendance_view_screen.dart';
+import 'employees_screen.dart';
+import 'config_screen.dart';
+
+class HrEmployeesScreen extends StatelessWidget {
+  const HrEmployeesScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return DefaultTabController(
+      length: 5,
+      child: CustomScaffold(
+        title: 'HR & Payroll',
+        bottom: const TabBar(
+          isScrollable: true,
+          tabs: [
+            Tab(text: 'Employees', icon: Icon(Icons.people)),
+            Tab(text: 'Attendance', icon: Icon(Icons.calendar_month)),
+            Tab(text: 'Job Work', icon: Icon(Icons.work)),
+            Tab(text: 'Payroll', icon: Icon(Icons.payments)),
+            Tab(text: 'Wage-Based Pay', icon: Icon(Icons.price_change)),
+          ],
+        ),
+        body: const TabBarView(
+          children: [
+            EmployeesTab(),
+            AttendanceViewerTab(),
+            JobWorkTab(),
+            WagesTab(),
+            WageBasedPayTab(),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class AttendanceTab extends StatefulWidget {
+  const AttendanceTab({super.key});
+
+  @override
+  State<AttendanceTab> createState() => _AttendanceTabState();
+}
+
+class _AttendanceTabState extends State<AttendanceTab> {
+  DateTime _selectedDate = DateTime.now();
+  List<dynamic> _employees = [];
+  bool _isLoading = true;
+  bool _isSaving = false;
+
+  final Map<int, Map<String, dynamic>> _attendanceData = {};
+  final Map<int, TextEditingController> _hoursControllers = {};
+
+  @override
+  void initState() {
+    super.initState();
+    _loadData();
+  }
+
+  @override
+  void dispose() {
+    for (var ctrl in _hoursControllers.values) {
+      ctrl.dispose();
+    }
+    super.dispose();
+  }
+
+  Future<void> _loadData() async {
+    setState(() => _isLoading = true);
+    final api = Provider.of<ApiService>(context, listen: false);
+    final emps = await api.getEmployees();
+    final dateStr = _selectedDate.toIso8601String().split('T').first;
+    final existingAtt = await api.getAttendance(dateStr);
+
+    final Map<int, dynamic> attMap = {};
+    for (var att in existingAtt) {
+      attMap[att['employee_id']] = att;
+    }
+
+    _attendanceData.clear();
+    for (var ctrl in _hoursControllers.values) {
+      ctrl.dispose();
+    }
+    _hoursControllers.clear();
+
+    for (var emp in emps) {
+      final int empId = emp['id'];
+      final existing = attMap[empId];
+      final status = existing!= null? existing['status'] : 'Present';
+      final double hours = existing!= null? (existing['hours_worked'] as num).toDouble() : 8.0;
+
+      _attendanceData[empId] = {
+        'status': status,
+        'hours_worked': hours,
+        'notes': existing!= null? existing['notes']?? '' : '',
+      };
+      _hoursControllers[empId] = TextEditingController(text: hours.toString());
+    }
+
+    setState(() {
+      _employees = emps;
+      _isLoading = false;
+    });
+  }
+
+  Future<void> _selectDate() async {
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _selectedDate,
+      firstDate: DateTime(2020),
+      lastDate: DateTime(2030),
+    );
+    if (picked!= null && picked!= _selectedDate) {
+      setState(() => _selectedDate = picked);
+      _loadData();
+    }
+  }
+
+  Future<void> _saveAttendance() async {
+    setState(() => _isSaving = true);
+    final api = Provider.of<ApiService>(context, listen: false);
+    final dateStr = _selectedDate.toIso8601String().split('T').first;
+
+    for (var emp in _employees) {
+      final int empId = emp['id'];
+      final data = _attendanceData[empId];
+      if (data!= null) {
+        double hours = 0.0;
+        if (emp['wage_type'] == 'Hourly') {
+          hours = double.tryParse(_hoursControllers[empId]?.text?? '')?? 0.0;
+        }
+
+        await api.saveAttendanceRecord({
+          'employee_id': empId,
+          'date': dateStr,
+          'status': data['status'],
+          'hours_worked': hours,
+          'notes': data['notes'],
+        });
+      }
+    }
+
+    setState(() => _isSaving = false);
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Attendance registered successfully!')),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_isLoading) return const Center(child: CircularProgressIndicator());
+    final dateFormatted = "${_selectedDate.day}/${_selectedDate.month}/${_selectedDate.year}";
+
+    return Column(
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          color: Theme.of(context).primaryColor.withOpacity(0.08),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Row(
+                children: [
+                  Text(
+                    'Date: $dateFormatted',
+                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.calendar_today, size: 20),
+                    onPressed: _selectDate,
+                    tooltip: 'Select Date',
+                  ),
+                ],
+              ),
+              ElevatedButton.icon(
+                onPressed: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (context) => const AttendanceViewScreen()),
+                  );
+                },
+                icon: const Icon(Icons.grid_view, size: 18),
+                label: const Text('View Attendance'),
+              ),
+            ],
+          ),
+        ),
+        const Divider(height: 1),
+        Expanded(
+          child: _employees.isEmpty
+             ? const Center(child: Text('No employees found. Add employees first.'))
+              : ListView.builder(
+                  padding: const EdgeInsets.all(8),
+                  itemCount: _employees.length,
+                  itemBuilder: (context, idx) {
+                    final emp = _employees[idx];
+                    final int empId = emp['id'];
+                    final String wageType = emp['wage_type']?? '';
+                    final data = _attendanceData[empId]?? {'status': 'Present', 'hours_worked': 8.0};
+                    final bool isHourly = wageType == 'Hourly';
+
+                    return Card(
+                      margin: const EdgeInsets.symmetric(vertical: 6),
+                      child: Padding(
+                        padding: const EdgeInsets.all(12.0),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(emp['name'], style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                                    Text('${emp['designation']} • $wageType (₹${emp['wage_rate']}${isHourly? '/hr' : ''})',
+                                        style: TextStyle(color: Colors.grey[600], fontSize: 13)),
+                                  ],
+                                ),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                  decoration: BoxDecoration(
+                                    color: isHourly? Colors.orange.shade100 : Colors.blue.shade100,
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  child: Text(
+                                    wageType,
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      color: isHourly? Colors.orange.shade900 : Colors.blue.shade900,
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 12),
+                            Row(
+                              children: [
+                                const Text('Status: ', style: TextStyle(fontWeight: FontWeight.w500)),
+                                const SizedBox(width: 8),
+                                SegmentedButton<String>(
+                                  segments: isHourly
+                                     ? const [
+                                          ButtonSegment(value: 'Present', label: Text('Present')),
+                                          ButtonSegment(value: 'Absent', label: Text('Absent')),
+                                        ]
+                                      : const [
+                                          ButtonSegment(value: 'Present', label: Text('Present')),
+                                          ButtonSegment(value: 'Half Day', label: Text('Half Day')),
+                                          ButtonSegment(value: 'Absent', label: Text('Absent')),
+                                        ],
+                                  selected: {data['status']?? 'Present'},
+                                  onSelectionChanged: (newSelection) {
+                                    setState(() {
+                                      _attendanceData[empId]!['status'] = newSelection.first;
+                                    });
+                                  },
+                                ),
+                              ],
+                            ),
+                            if (isHourly && data['status'] == 'Present')...[
+                              const SizedBox(height: 10),
+                              Row(
+                                children: [
+                                  const Icon(Icons.access_time, size: 20, color: Colors.indigo),
+                                  const SizedBox(width: 8),
+                                  const Text('Hours Worked: ', style: TextStyle(fontWeight: FontWeight.w500)),
+                                  SizedBox(
+                                    width: 100,
+                                    child: TextField(
+                                      controller: _hoursControllers[empId],
+                                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                      decoration: const InputDecoration(
+                                        isDense: true,
+                                        contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                                        border: OutlineInputBorder(),
+                                        suffixText: 'hrs',
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+        ),
+        Padding(
+          padding: const EdgeInsets.all(12.0),
+          child: SizedBox(
+            width: double.infinity,
+            height: 48,
+            child: ElevatedButton.icon(
+              onPressed: _isSaving? null : _saveAttendance,
+              icon: _isSaving
+                 ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
+                  : const Icon(Icons.check_circle),
+              label: Text(_isSaving? 'Saving...' : 'Register Attendance', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class WagesTab extends StatefulWidget {
+  const WagesTab({super.key});
+
+  @override
+  State<WagesTab> createState() => _WagesTabState();
+}
+
+class _WagesTabState extends State<WagesTab> {
+  List<Map<String, dynamic>> _payrollHistory = [];
+  bool _isLoading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadPayrollHistory();
+  }
+
+  Future<void> _loadPayrollHistory() async {
+    setState(() => _isLoading = true);
+    final api = Provider.of<ApiService>(context, listen: false);
+    final data = await api.getPayrollHistory();
+    if (!mounted) return;
+    setState(() {
+      _payrollHistory = data;
+      _isLoading = false;
+    });
+  }
+
+  Future<void> _showCreatePayrollDialog() async {
+    final api = Provider.of<ApiService>(context, listen: false);
+    final allEmployees = await api.getEmployees();
+    if (!mounted) return;
+
+    DateTime fromDate = DateTime.now().subtract(const Duration(days: 30));
+    DateTime toDate = DateTime.now();
+    final fromCtrl = TextEditingController(text: fromDate.toIso8601String().split('T').first);
+    final toCtrl = TextEditingController(text: toDate.toIso8601String().split('T').first);
+
+    String selectedWageType = 'Daily';
+    List<Map<String, dynamic>> filteredEmployees = [];
+    Set<int> selectedEmployeeIds = {};
+
+    void updateFilteredEmployees() {
+      filteredEmployees = allEmployees.where((e) {
+        final wt = (e['wage_type']?.toString().trim().isNotEmpty ?? false) ? e['wage_type'].toString().trim() : 'Daily';
+        return wt == selectedWageType;
+      }).map((e) => e as Map<String, dynamic>).toList();
+      selectedEmployeeIds = filteredEmployees.map((e) => e['id'] as int).toSet();
+    }
+    
+    updateFilteredEmployees();
+
+    showDialog(
+      context: context,
+      builder: (context) {
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            return AlertDialog(
+              title: const Text('Create Payroll'),
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Text(
+                      'Select the parameters to create payroll.\n'
+                      'This will combine attendance wages and job work earnings for all selected employees in this period.',
+                      style: TextStyle(fontSize: 13, color: Colors.grey),
+                    ),
+                    const SizedBox(height: 16),
+                    DropdownButtonFormField<String>(
+                      value: selectedWageType,
+                      decoration: const InputDecoration(labelText: 'Wage Type'),
+                      items: ['Hourly', 'Daily', 'Monthly']
+                          .map((wt) => DropdownMenuItem(value: wt, child: Text(wt)))
+                          .toList(),
+                      onChanged: (val) {
+                        if (val != null) {
+                          setDialogState(() {
+                            selectedWageType = val;
+                            updateFilteredEmployees();
+                          });
+                        }
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                    ExpansionTile(
+                      title: Text('Select Person (${selectedEmployeeIds.length} selected)'),
+                      children: filteredEmployees.map((emp) {
+                        final empId = emp['id'] as int;
+                        return CheckboxListTile(
+                          title: Text(emp['name'] ?? ''),
+                          value: selectedEmployeeIds.contains(empId),
+                          onChanged: (bool? checked) {
+                            setDialogState(() {
+                              if (checked == true) {
+                                selectedEmployeeIds.add(empId);
+                              } else {
+                                selectedEmployeeIds.remove(empId);
+                              }
+                            });
+                          },
+                        );
+                      }).toList(),
+                    ),
+                    const SizedBox(height: 12),
+                    InkWell(
+                    onTap: () async {
+                      final date = await showDatePicker(context: context, initialDate: fromDate, firstDate: DateTime(2020), lastDate: DateTime(2030));
+                      if (date != null) {
+                        setDialogState(() {
+                          fromDate = date;
+                          fromCtrl.text = date.toIso8601String().split('T').first;
+                        });
+                      }
+                    },
+                    child: IgnorePointer(
+                      child: TextField(controller: fromCtrl, decoration: const InputDecoration(labelText: 'From Date', suffixIcon: Icon(Icons.calendar_today))),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  InkWell(
+                    onTap: () async {
+                      final date = await showDatePicker(context: context, initialDate: toDate, firstDate: DateTime(2020), lastDate: DateTime(2030));
+                      if (date != null) {
+                        setDialogState(() {
+                          toDate = date;
+                          toCtrl.text = date.toIso8601String().split('T').first;
+                        });
+                      }
+                    },
+                    child: IgnorePointer(
+                      child: TextField(controller: toCtrl, decoration: const InputDecoration(labelText: 'To Date', suffixIcon: Icon(Icons.calendar_today))),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+              actions: [
+                TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+                FilledButton.icon(
+                  onPressed: () async {
+                    if (selectedEmployeeIds.isEmpty) {
+                      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                        content: Text('Please select at least one employee.'),
+                        backgroundColor: Colors.orange,
+                      ));
+                      return;
+                    }
+                    final api = Provider.of<ApiService>(context, listen: false);
+                    Navigator.pop(context);
+                    try {
+                      final count = await api.createPayroll(fromCtrl.text, toCtrl.text, selectedWageType, selectedEmployeeIds.toList());
+                      await _loadPayrollHistory();
+                      if (!mounted) return;
+                      if (count == 0) {
+                        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                          content: Text('No payroll created — no employees with wage data or attendance in this period.'),
+                          duration: Duration(seconds: 4),
+                        ));
+                      } else {
+                        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                          content: Text('Payroll created for $count employee(s)!'),
+                          backgroundColor: Colors.green,
+                        ));
+                      }
+                    } catch (e) {
+                      await _loadPayrollHistory();
+                      if (!mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                        content: Text('Error creating payroll: $e'),
+                        backgroundColor: Colors.red,
+                        duration: const Duration(seconds: 6),
+                      ));
+                    }
+                  },
+                  icon: const Icon(Icons.payments),
+                  label: const Text('Create Payroll'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+  void _openPayrollBatchScreen(Map<String, dynamic> batch) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (context) => PayrollBatchScreen(
+          batch: batch,
+          onPayrollUpdated: _loadPayrollHistory,
+        ),
+      ),
+    );
+  }
+
+  Widget _payslipRow(String label, double amount, Color color, {bool bold = false, double fontSize = 14}) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 3),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Text(label, style: TextStyle(fontSize: fontSize - 1, fontWeight: bold ? FontWeight.bold : FontWeight.normal)),
+          Text(
+            '₹${amount.toStringAsFixed(0)}',
+            style: TextStyle(fontSize: fontSize, fontWeight: bold ? FontWeight.bold : FontWeight.w600, color: color),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_isLoading) return const Center(child: CircularProgressIndicator());
+
+    return Column(
+      children: [
+        // Create Payroll button
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+          color: Theme.of(context).primaryColor.withValues(alpha: 0.06),
+          child: Row(
+            children: [
+              const Expanded(
+                child: Text('Payroll History', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+              ),
+              FilledButton.icon(
+                onPressed: _showCreatePayrollDialog,
+                icon: const Icon(Icons.add, size: 18),
+                label: const Text('Create Payroll'),
+              ),
+            ],
+          ),
+        ),
+        const Divider(height: 1),
+        Expanded(
+          child: _payrollHistory.isEmpty
+              ? const Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.payments_outlined, size: 64, color: Colors.grey),
+                      SizedBox(height: 12),
+                      Text('No payroll history yet', style: TextStyle(fontSize: 16, color: Colors.grey)),
+                      SizedBox(height: 4),
+                      Text('Create a payroll to get started', style: TextStyle(fontSize: 13, color: Colors.grey)),
+                    ],
+                  ),
+                )
+              : ListView.builder(
+                  itemCount: _payrollHistory.length,
+                  itemBuilder: (context, idx) {
+                    final batch = _payrollHistory[idx];
+                    final fromDate = batch['from_date']?.toString() ?? '';
+                    final toDate = batch['to_date']?.toString() ?? '';
+                    final createDate = batch['create_date']?.toString() ?? '';
+                    final empCount = (batch['employee_count'] as num? ?? 0).toInt();
+                    final totalGross = ((batch['total_gross'] as num?) ?? 0).toDouble();
+                    final totalNet = ((batch['total_net'] as num?) ?? 0).toDouble();
+                    final totalPaid = ((batch['total_paid'] as num?) ?? 0).toDouble();
+
+                    return Card(
+                      margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                      child: InkWell(
+                        onTap: () => _openPayrollBatchScreen(batch),
+                        borderRadius: BorderRadius.circular(12),
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(14, 14, 4, 14),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Icon(Icons.date_range, size: 18, color: Colors.blue.shade700),
+                                  const SizedBox(width: 6),
+                                  Expanded(
+                                    child: Text(
+                                      '$fromDate  →  $toDate',
+                                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: Colors.blue.shade800),
+                                    ),
+                                  ),
+                                  IconButton(
+                                    icon: const Icon(Icons.delete_outline, color: Colors.red, size: 20),
+                                    tooltip: 'Delete this payroll',
+                                    onPressed: () async {
+                                      final confirm = await showDialog<bool>(
+                                        context: context,
+                                        builder: (ctx) => AlertDialog(
+                                          title: const Text('Delete Payroll?'),
+                                          content: Text(
+                                            'This will delete the payroll batch for:\n'
+                                            '$fromDate → $toDate\n\n'
+                                            '• All $empCount employee payroll record(s) will be removed.\n'
+                                            '• Attendance records for this period will be re-opened.\n'
+                                            '• Job work, advances and payments will be unlinked (not deleted).\n\n'
+                                            'This action cannot be undone.',
+                                          ),
+                                          actions: [
+                                            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+                                            FilledButton(
+                                              style: FilledButton.styleFrom(backgroundColor: Colors.red),
+                                              onPressed: () => Navigator.pop(ctx, true),
+                                              child: const Text('Delete'),
+                                            ),
+                                          ],
+                                        ),
+                                      );
+                                      if (confirm == true && mounted) {
+                                        try {
+                                          final api = Provider.of<ApiService>(context, listen: false);
+                                          await api.deletePayrollBatch(fromDate, toDate, createDate);
+                                          if (mounted) {
+                                            ScaffoldMessenger.of(context).showSnackBar(
+                                              const SnackBar(content: Text('Payroll batch deleted.'), backgroundColor: Colors.orange),
+                                            );
+                                            _loadPayrollHistory();
+                                          }
+                                        } catch (e) {
+                                          if (mounted) {
+                                            ScaffoldMessenger.of(context).showSnackBar(
+                                              SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red),
+                                            );
+                                          }
+                                        }
+                                      }
+                                    },
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 8),
+                              Row(
+                                children: [
+                                  _infoBadge('Employees', '$empCount', Colors.indigo),
+                                  const SizedBox(width: 8),
+                                  _infoBadge('Gross', '₹${totalGross.toStringAsFixed(0)}', Colors.blue),
+                                  const SizedBox(width: 8),
+                                  _infoBadge('Net', '₹${totalNet.toStringAsFixed(0)}', Colors.green),
+                                  const SizedBox(width: 8),
+                                  _infoBadge('Paid', '₹${totalPaid.toStringAsFixed(0)}', Colors.teal),
+                                ],
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                'Created: $createDate',
+                                style: TextStyle(fontSize: 11, color: Colors.grey.shade600),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+        ),
+        const Divider(height: 1),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          child: SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              onPressed: () async {
+                final confirm = await showDialog<bool>(
+                  context: context,
+                  builder: (ctx) => AlertDialog(
+                    title: const Text('Clear Payroll Data'),
+                    content: const Text(
+                      'This will delete all payroll and wage/salary records for every employee.\n\n'
+                      'Attendance records will NOT be affected.\n\n'
+                      'This action cannot be undone.',
+                    ),
+                    actions: [
+                      TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+                      FilledButton(
+                        style: FilledButton.styleFrom(backgroundColor: Colors.red),
+                        onPressed: () => Navigator.pop(ctx, true),
+                        child: const Text('Clear All'),
+                      ),
+                    ],
+                  ),
+                );
+                if (confirm == true) {
+                  final api = Provider.of<ApiService>(context, listen: false);
+                  await api.clearPayrollData();
+                  _loadPayrollHistory();
+                }
+              },
+              icon: const Icon(Icons.delete_sweep, color: Colors.red),
+              label: const Text('Clear Payroll Data', style: TextStyle(color: Colors.red)),
+              style: OutlinedButton.styleFrom(side: const BorderSide(color: Colors.red)),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _infoBadge(String label, String value, MaterialColor color) {
+    return Expanded(
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        decoration: BoxDecoration(
+          color: color.shade50,
+          borderRadius: BorderRadius.circular(6),
+        ),
+        child: Column(
+          children: [
+            Text(value, style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: color.shade800)),
+            Text(label, style: TextStyle(fontSize: 10, color: color.shade600)),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class AttendanceViewerTab extends StatefulWidget {
+  const AttendanceViewerTab({super.key});
+
+  @override
+  State<AttendanceViewerTab> createState() => _AttendanceViewerTabState();
+}
+
+class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
+  DateTime _currentDate = DateTime.now();
+  String _viewType = 'Weekly';
+  List<dynamic> _employees = [];
+  Map<int, Map<String, dynamic>> _attendanceMap = {};
+  bool _isLoading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadData();
+  }
+
+  Future<void> _loadData() async {
+    setState(() => _isLoading = true);
+    final api = Provider.of<ApiService>(context, listen: false);
+    final emps = await api.getEmployees();
+
+    final dates = _displayDates;
+    final firstMonth = "${dates.first.year}-${dates.first.month.toString().padLeft(2, '0')}";
+    final lastMonth = "${dates.last.year}-${dates.last.month.toString().padLeft(2, '0')}";
+
+    final attData = await api.getAttendance(firstMonth);
+    List<dynamic> allAttData = List.from(attData);
+    if (firstMonth!= lastMonth) {
+      final attData2 = await api.getAttendance(lastMonth);
+      allAttData.addAll(attData2);
+    }
+
+    final Map<int, Map<String, dynamic>> map = {};
+    for (var emp in emps) {
+      map[emp['id']] = {};
+    }
+
+    for (var att in allAttData) {
+      final int empId = att['employee_id'];
+      final String date = att['date'];
+      if (map.containsKey(empId)) {
+        map[empId]![date] = att;
+      }
+    }
+
+    setState(() {
+      _employees = emps;
+      _attendanceMap = map;
+      _isLoading = false;
+    });
+  }
+
+  List<DateTime> get _displayDates {
+    if (_viewType == 'Monthly') {
+      final daysInMonth = DateUtils.getDaysInMonth(_currentDate.year, _currentDate.month);
+      return List.generate(daysInMonth, (i) => DateTime(_currentDate.year, _currentDate.month, i + 1));
+    } else {
+      final weekday = _currentDate.weekday;
+      final monday = _currentDate.subtract(Duration(days: weekday - 1));
+      return List.generate(7, (i) => monday.add(Duration(days: i)));
+    }
+  }
+
+  void _changeDate(int monthsDelta, int weeksDelta) {
+    setState(() {
+      if (_viewType == 'Monthly') {
+        _currentDate = DateTime(_currentDate.year, _currentDate.month + monthsDelta, 1);
+      } else {
+        _currentDate = _currentDate.add(Duration(days: 7 * weeksDelta));
+      }
+    });
+    _loadData();
+  }
+
+
+
+  void _showEditAttendanceDialog(DateTime date, Map<String, dynamic> emp) {
+    final dateStr = date.toIso8601String().split('T').first;
+    final existingRecord = _attendanceMap[emp['id']]?[dateStr];
+    final String wageType = emp['wage_type']?.toString()?? '';
+    final List<String> statusOptions = wageType == 'Hourly'? ['Present', 'Absent'] : ['Present', 'Half Day', 'Absent'];
+    String status = existingRecord?['status']?.toString()?? 'Present';
+    if (!statusOptions.contains(status)) status = 'Present';
+    final hoursCtrl = TextEditingController(text: existingRecord?['hours_worked']?.toString()?? '0');
+    final notesCtrl = TextEditingController(text: existingRecord?['notes']?.toString()?? '');
+    final permHoursCtrl = TextEditingController(text: existingRecord?['permission_hours']?.toString()?? '0');
+    final permReasonCtrl = TextEditingController(text: existingRecord?['permission_reason']?.toString()?? '');
+
+    showDialog(
+      context: context,
+      builder: (context) {
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            return AlertDialog(
+              title: Text('Attendance: ${emp['name']}'),
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Date: $dateStr', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.grey)),
+                    const SizedBox(height: 12),
+                    const Text('Status', style: TextStyle(fontSize: 13, color: Colors.grey, fontWeight: FontWeight.w600)),
+                    const SizedBox(height: 4),
+                   ...statusOptions.map((s) {
+                      Color tileColor;
+                      IconData icon;
+                      switch (s) {
+                        case 'Present':
+                          tileColor = Colors.green.shade50;
+                          icon = Icons.check_circle_outline;
+                          break;
+                        case 'Half Day':
+                          tileColor = Colors.orange.shade50;
+                          icon = Icons.timelapse;
+                          break;
+                        default:
+                          tileColor = Colors.red.shade50;
+                          icon = Icons.cancel_outlined;
+                      }
+                      return GestureDetector(
+                        onTap: () {
+                          setDialogState(() {
+                            status = s;
+                            if (wageType == 'Hourly') hoursCtrl.text = '0';
+                          });
+                        },
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 150),
+                          margin: const EdgeInsets.symmetric(vertical: 4),
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                          decoration: BoxDecoration(
+                            color: status == s? tileColor : Colors.grey.shade50,
+                            border: Border.all(
+                              color: status == s? (s == 'Present'? Colors.green.shade400 : s == 'Half Day'? Colors.orange.shade400 : Colors.red.shade400) : Colors.grey.shade300,
+                              width: status == s? 2 : 1,
+                            ),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Row(
+                            children: [
+                              Radio<String>(
+                                value: s,
+                                groupValue: status,
+                                onChanged: (v) {
+                                  setDialogState(() {
+                                    status = v!;
+                                    if (wageType == 'Hourly') hoursCtrl.text = '0';
+                                  });
+                                },
+                                activeColor: s == 'Present'? Colors.green : s == 'Half Day'? Colors.orange : Colors.red,
+                                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                visualDensity: VisualDensity.compact,
+                              ),
+                              const SizedBox(width: 6),
+                              Icon(icon, size: 18, color: s == 'Present'? Colors.green.shade700 : s == 'Half Day'? Colors.orange.shade700 : Colors.red.shade700),
+                              const SizedBox(width: 6),
+                              Text(s, style: TextStyle(fontWeight: status == s? FontWeight.bold : FontWeight.normal)),
+                            ],
+                          ),
+                        ),
+                      );
+                    }),
+                    if (wageType == 'Hourly')...[
+                      const SizedBox(height: 12),
+                      TextField(controller: hoursCtrl, decoration: const InputDecoration(labelText: 'Hours Worked'), keyboardType: const TextInputType.numberWithOptions(decimal: true)),
+                    ],
+                    const SizedBox(height: 12),
+                    const Text('Permission', style: TextStyle(fontSize: 13, color: Colors.grey, fontWeight: FontWeight.w600)),
+                    const SizedBox(height: 4),
+                    TextField(controller: permHoursCtrl, decoration: const InputDecoration(labelText: 'Permission Hours'), keyboardType: const TextInputType.numberWithOptions(decimal: true)),
+                    const SizedBox(height: 12),
+                    TextField(controller: permReasonCtrl, decoration: const InputDecoration(labelText: 'Permission Reason')),
+                    const SizedBox(height: 12),
+                    TextField(controller: notesCtrl, decoration: const InputDecoration(labelText: 'Notes (Optional)')),
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+                FilledButton(
+                  onPressed: () async {
+                    final api = Provider.of<ApiService>(context, listen: false);
+                    final double hoursVal = double.tryParse(hoursCtrl.text)?? 0.0;
+                    final double permHoursVal = double.tryParse(permHoursCtrl.text)?? 0.0;
+                    await api.saveAttendanceRecord({
+                      'employee_id': emp['id'],
+                      'date': dateStr,
+                      'status': status,
+                      'hours_worked': (wageType == 'Hourly' && status == 'Present')? hoursVal : 0.0,
+                      'permission_hours': permHoursVal,
+                      'permission_reason': permReasonCtrl.text,
+                      'notes': notesCtrl.text,
+                    });
+                    if (mounted) Navigator.pop(context);
+                    _loadData();
+                  },
+                  child: const Text('Save'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _buildCell(DateTime date, Map<String, dynamic> emp) {
+    final int empId = emp['id'];
+    final String wageType = emp['wage_type']?? '';
+    final dateStr = date.toIso8601String().split('T').first;
+    final record = _attendanceMap[empId]?[dateStr];
+    String text = '';
+    Color color = Colors.green.shade50;
+    bool isClosed = false;
+    if (record!= null) {
+      isClosed = (record['is_closed'] as int? ?? 0) == 1;
+      final status = record['status'];
+      if (status == 'Present') {
+        if (wageType == 'Hourly') {
+          double hrs = (record['hours_worked'] as num?)?.toDouble()?? 0;
+          text = hrs == hrs.toInt()? '${hrs.toInt()}h' : '${hrs.toStringAsFixed(1)}h';
+          color = isClosed ? Colors.grey.shade200 : Colors.green.shade300;
+        } else {
+          text = '✓';
+          color = isClosed ? Colors.grey.shade200 : Colors.green.shade300;
+        }
+      } else if (status == 'Half Day') {
+        text = '½';
+        color = isClosed ? Colors.grey.shade200 : Colors.orange.shade200;
+      } else if (status == 'Absent') {
+        text = '✗';
+        color = isClosed ? Colors.grey.shade200 : Colors.red.shade200;
+      }
+    }
+    return InkWell(
+      onTap: isClosed ? null : () => _showEditAttendanceDialog(date, emp),
+      child: Container(
+        width: 40,
+        height: 40,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(color: color, border: Border.all(color: isClosed ? Colors.grey.shade300 : Colors.green.shade300, width: 0.8)),
+        child: Text(text, style: TextStyle(
+          fontWeight: FontWeight.bold,
+          color: isClosed
+              ? Colors.grey.shade500
+              : (text == '✗' ? Colors.red.shade800 : (text == '✓' || text.endsWith('h') ? Colors.green.shade900 : Colors.black87)),
+        )),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_isLoading) return const Center(child: CircularProgressIndicator());
+    final dates = _displayDates;
+    final dateLabel = _viewType == 'Monthly'? "${_currentDate.year}-${_currentDate.month.toString().padLeft(2, '0')}" : "${dates.first.day}/${dates.first.month} - ${dates.last.day}/${dates.last.month}";
+    return Column(
+      children: [
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            color: Theme.of(context).primaryColor.withOpacity(0.08),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Row(
+                  children: [
+                    IconButton(icon: const Icon(Icons.chevron_left), onPressed: () => _changeDate(_viewType == 'Monthly'? -1 : 0, _viewType == 'Weekly'? -1 : 0)),
+                    Text(dateLabel, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                    IconButton(icon: const Icon(Icons.chevron_right), onPressed: () => _changeDate(_viewType == 'Monthly'? 1 : 0, _viewType == 'Weekly'? 1 : 0)),
+                  ],
+                ),
+                const SizedBox(width: 8),
+                SegmentedButton<String>(
+                  segments: const [ButtonSegment(value: 'Weekly', label: Text('Weekly')), ButtonSegment(value: 'Monthly', label: Text('Monthly'))],
+                  selected: {_viewType},
+                  onSelectionChanged: (newSelection) {
+                    setState(() {
+                      _viewType = newSelection.first;
+                      _currentDate = DateTime.now();
+                    });
+                    _loadData();
+                  },
+                ),
+              ],
+            ),
+          ),
+        ),
+        const Divider(height: 1),
+        Expanded(
+          child: _employees.isEmpty
+             ? const Center(child: Text('No employees found.'))
+              : SingleChildScrollView(
+                  scrollDirection: Axis.vertical,
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Padding(
+                      padding: const EdgeInsets.all(16.0),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Container(width: 120, height: 40, alignment: Alignment.centerLeft, padding: const EdgeInsets.only(left: 8), child: const Text('Employee', style: TextStyle(fontWeight: FontWeight.bold))),
+                             ...dates.map((d) => Container(
+                                    width: 40,
+                                    height: 40,
+                                    alignment: Alignment.center,
+                                    decoration: BoxDecoration(color: Colors.grey.shade200, border: Border.all(color: Colors.grey.shade300, width: 0.5)),
+                                    child: Text('${d.day}', style: TextStyle(fontWeight: FontWeight.bold, color: d.weekday == 7? Colors.red : Colors.black87, fontSize: 13)),
+                                  )),
+                            ],
+                          ),
+                         ..._employees.map((emp) {
+                            return Row(
+                              children: [
+                                Container(
+                                  width: 120,
+                                  height: 40,
+                                  alignment: Alignment.centerLeft,
+                                  padding: const EdgeInsets.only(left: 8),
+                                  decoration: BoxDecoration(border: Border(left: BorderSide(color: Colors.grey.shade300, width: 0.5), bottom: BorderSide(color: Colors.grey.shade300, width: 0.5), right: BorderSide(color: Colors.grey.shade300, width: 0.5))),
+                                  child: Text(emp['name'], overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13)),
+                                ),
+                               ...dates.map((d) => _buildCell(d, emp)),
+                              ],
+                            );
+                          }),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+        ),
+
+      ],
+    );
+  }
+}
+
+// --- Job Work Tab ---
+class JobWorkTab extends StatefulWidget {
+  const JobWorkTab({super.key});
+
+  @override
+  State<JobWorkTab> createState() => _JobWorkTabState();
+}
+
+class _JobWorkTabState extends State<JobWorkTab> {
+  List<dynamic> _entries = [];
+  bool _isLoading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadData();
+  }
+
+  Future<void> _loadData() async {
+    final api = Provider.of<ApiService>(context, listen: false);
+    final data = await api.getJobWorkEntries();
+    if (mounted) {
+      setState(() {
+        _entries = data;
+        _isLoading = false;
+      });
+    }
+  }
+
+  void _showAddDialog() async {
+    final api = Provider.of<ApiService>(context, listen: false);
+    final jobTypes = await api.getJobTypes();
+    final employees = await api.getEmployees();
+
+    if (!mounted) return;
+
+    if (jobTypes.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('No Job Types configured. Please add Job Types in Settings & Config first.')),
+      );
+      return;
+    }
+
+    if (employees.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('No employees found. Please add employees first.')),
+      );
+      return;
+    }
+
+    String selectedJobType = jobTypes.first['name'];
+    final priceCtrl = TextEditingController(text: '0');
+    final qtyCtrl = TextEditingController(text: '1');
+    DateTime selectedDate = DateTime.now();
+    final dateCtrl = TextEditingController(text: selectedDate.toIso8601String().split('T').first);
+    final List<Map<String, dynamic>> selectedEmployees = [];
+
+    showDialog(
+      context: context,
+      builder: (context) {
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            final price = double.tryParse(priceCtrl.text) ?? 0.0;
+            final qty = double.tryParse(qtyCtrl.text) ?? 0.0;
+            final total = price * qty;
+            final empShare = selectedEmployees.isNotEmpty ? total / selectedEmployees.length : 0.0;
+
+            return AlertDialog(
+              title: const Text('Add Job Work Entry'),
+              content: SizedBox(
+                width: double.maxFinite,
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      DropdownButtonFormField<String>(
+                        value: selectedJobType,
+                        items: jobTypes.map((jt) {
+                          return DropdownMenuItem<String>(
+                            value: jt['name']?.toString() ?? '',
+                            child: Text(jt['name']?.toString() ?? ''),
+                          );
+                        }).toList(),
+                        onChanged: (v) {
+                          if (v != null) {
+                            setDialogState(() => selectedJobType = v);
+                          }
+                        },
+                        decoration: const InputDecoration(labelText: 'Job Type'),
+                      ),
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: priceCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'Price / Unit (₹)',
+                          prefixText: '₹ ',
+                        ),
+                        keyboardType: TextInputType.number,
+                        onChanged: (_) => setDialogState(() {}),
+                      ),
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: qtyCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'Quantity',
+                        ),
+                        keyboardType: TextInputType.number,
+                        onChanged: (_) => setDialogState(() {}),
+                      ),
+                      const SizedBox(height: 12),
+                      InkWell(
+                        onTap: () async {
+                          final date = await showDatePicker(
+                            context: context,
+                            initialDate: selectedDate,
+                            firstDate: DateTime(2020),
+                            lastDate: DateTime(2030),
+                          );
+                          if (date != null) {
+                            setDialogState(() {
+                              selectedDate = date;
+                              dateCtrl.text = date.toIso8601String().split('T').first;
+                            });
+                          }
+                        },
+                        child: IgnorePointer(
+                          child: TextField(
+                            controller: dateCtrl,
+                            decoration: const InputDecoration(
+                              labelText: 'Date',
+                              suffixIcon: Icon(Icons.calendar_today),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: Colors.blue.shade50,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Column(
+                          children: [
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                const Text('Total Amount:', style: TextStyle(fontWeight: FontWeight.bold)),
+                                Text('₹${total.toStringAsFixed(2)}', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.blue.shade800, fontSize: 16)),
+                              ],
+                            ),
+                            if (selectedEmployees.isNotEmpty) ...[
+                              const Divider(height: 12),
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Text('Per Employee (${selectedEmployees.length}):', style: const TextStyle(fontSize: 12)),
+                                  Text('₹${empShare.toStringAsFixed(2)}', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.green.shade800, fontSize: 13)),
+                                ],
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      const Text('Assign Employees:', style: TextStyle(fontWeight: FontWeight.bold)),
+                      const SizedBox(height: 8),
+                      Container(
+                        decoration: BoxDecoration(
+                          border: Border.all(color: Colors.grey.shade300),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: SizedBox(
+                          height: 180,
+                          child: ListView.builder(
+                            itemCount: employees.length,
+                            itemBuilder: (context, idx) {
+                              final emp = Map<String, dynamic>.from(employees[idx]);
+                              final isSelected = selectedEmployees.any((e) => e['id'] == emp['id']);
+                              return CheckboxListTile(
+                                dense: true,
+                                title: Text(emp['name'] ?? ''),
+                                subtitle: Text(emp['designation'] ?? ''),
+                                value: isSelected,
+                                onChanged: (bool? checked) {
+                                  setDialogState(() {
+                                    if (checked == true) {
+                                      selectedEmployees.add(emp);
+                                    } else {
+                                      selectedEmployees.removeWhere((e) => e['id'] == emp['id']);
+                                    }
+                                  });
+                                },
+                              );
+                            },
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              actions: [
+                TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+                FilledButton(
+                  onPressed: () async {
+                    if (price <= 0 || qty <= 0) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('Please enter valid Price and Quantity.')),
+                      );
+                      return;
+                    }
+                    if (selectedEmployees.isEmpty) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('Please select at least one employee for the job.')),
+                      );
+                      return;
+                    }
+
+                    Navigator.pop(context);
+                    setState(() => _isLoading = true);
+
+                    await api.addJobWorkEntry(
+                      jobType: selectedJobType,
+                      pricePerUnit: price,
+                      quantity: qty,
+                      date: dateCtrl.text,
+                      selectedEmployees: selectedEmployees,
+                    );
+
+                    _loadData();
+                  },
+                  child: const Text('Save Job Work'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_isLoading) return const Center(child: CircularProgressIndicator());
+
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.all(8.0),
+          child: ElevatedButton.icon(
+            onPressed: _showAddDialog,
+            icon: const Icon(Icons.add_task),
+            label: const Text('Add Job Work Entry'),
+          ),
+        ),
+        Expanded(
+          child: _entries.isEmpty
+              ? const Center(child: Text('No Job Work entries found. Add one to get started.'))
+              : ListView.builder(
+                  itemCount: _entries.length,
+                  itemBuilder: (context, idx) {
+                    final item = _entries[idx];
+                    final double total = (item['total_amount'] as num? ?? 0).toDouble();
+                    final double share = (item['share_per_employee'] as num? ?? 0).toDouble();
+                    final double price = (item['price_per_unit'] as num? ?? 0).toDouble();
+                    final double qty = (item['quantity'] as num? ?? 0).toDouble();
+                    final String empNames = item['employee_names']?.toString() ?? 'None';
+
+                    return Card(
+                      margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                      child: Padding(
+                        padding: const EdgeInsets.all(12.0),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Text(
+                                  item['job_type'] ?? '',
+                                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                                ),
+                                Text(
+                                  '₹${total.toStringAsFixed(2)}',
+                                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: Colors.blue.shade800),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              'Date: ${item['date']}  •  ${qty.toStringAsFixed(1)} units @ ₹${price.toStringAsFixed(2)}/unit',
+                              style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
+                            ),
+                            const Divider(height: 12),
+                            Row(
+                              children: [
+                                const Icon(Icons.people, size: 16, color: Colors.grey),
+                                const SizedBox(width: 4),
+                                Expanded(
+                                  child: Text(
+                                    'Employees: $empNames',
+                                    style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              'Equal Split: ₹${share.toStringAsFixed(2)} each',
+                              style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.green.shade700),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+        ),
+      ],
+    );
+  }
+}
+
+class PayrollBatchScreen extends StatefulWidget {
+  final Map<String, dynamic> batch;
+  final VoidCallback onPayrollUpdated;
+
+  const PayrollBatchScreen({super.key, required this.batch, required this.onPayrollUpdated});
+
+  @override
+  State<PayrollBatchScreen> createState() => _PayrollBatchScreenState();
+}
+
+class _PayrollBatchScreenState extends State<PayrollBatchScreen> {
+  List<Map<String, dynamic>> _employees = [];
+  bool _isLoading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadData();
+  }
+
+  Future<void> _loadData() async {
+    setState(() => _isLoading = true);
+    final api = Provider.of<ApiService>(context, listen: false);
+    final fromDate = widget.batch['from_date']?.toString() ?? '';
+    final toDate = widget.batch['to_date']?.toString() ?? '';
+    final createDate = widget.batch['create_date']?.toString() ?? '';
+    final emps = await api.getPayrollsByBatch(fromDate, toDate, createDate);
+    setState(() {
+      _employees = emps;
+      _isLoading = false;
+    });
+  }
+
+  void _openPayslip(Map<String, dynamic> payroll) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (context) => PayslipScreen(
+          payroll: payroll,
+          onUpdated: () {
+            _loadData();
+            widget.onPayrollUpdated();
+          },
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final fromDate = widget.batch['from_date']?.toString() ?? '';
+    final toDate = widget.batch['to_date']?.toString() ?? '';
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Text('Payroll: $fromDate to $toDate', style: const TextStyle(fontSize: 16)),
+      ),
+      body: _isLoading
+          ? const Center(child: CircularProgressIndicator())
+          : _employees.isEmpty
+              ? const Center(child: Text('No employee records found.'))
+              : ListView.builder(
+                  itemCount: _employees.length,
+                  itemBuilder: (context, idx) {
+                    final emp = _employees[idx];
+                    return Card(
+                      margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                      child: InkWell(
+                        onTap: () => _openPayslip(emp),
+                        borderRadius: BorderRadius.circular(12),
+                        child: Padding(
+                          padding: const EdgeInsets.all(12),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                flex: 3,
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(emp['employee_name'] ?? '', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 16)),
+                                    const SizedBox(height: 4),
+                                    Text(emp['designation'] ?? '', style: TextStyle(fontSize: 13, color: Colors.grey[600])),
+                                  ],
+                                ),
+                              ),
+                              Column(
+                                crossAxisAlignment: CrossAxisAlignment.end,
+                                children: [
+                                  Text(
+                                    '₹${((emp['net_salary'] as num?) ?? 0).toStringAsFixed(0)}',
+                                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                    decoration: BoxDecoration(
+                                      color: emp['status'] == 'Paid'
+                                          ? Colors.green.shade50
+                                          : emp['status'] == 'Partial'
+                                              ? Colors.orange.shade50
+                                              : Colors.red.shade50,
+                                      borderRadius: BorderRadius.circular(6),
+                                    ),
+                                    child: Text(
+                                      emp['status'] ?? 'Unpaid',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.bold,
+                                        color: emp['status'] == 'Paid'
+                                            ? Colors.green.shade700
+                                            : emp['status'] == 'Partial'
+                                                ? Colors.orange.shade700
+                                                : Colors.red.shade700,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(width: 8),
+                              const Icon(Icons.chevron_right, color: Colors.grey),
+                            ],
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+    );
+  }
+}
+
+class PayslipScreen extends StatefulWidget {
+  final Map<String, dynamic> payroll;
+  final VoidCallback onUpdated;
+
+  const PayslipScreen({super.key, required this.payroll, required this.onUpdated});
+
+  @override
+  State<PayslipScreen> createState() => _PayslipScreenState();
+}
+
+class _PayslipScreenState extends State<PayslipScreen> {
+  bool _isLoading = true;
+  List<Map<String, dynamic>> _details = [];
+  double _advanceBalance = 0;
+  
+  late TextEditingController _deductionCtrl;
+  late TextEditingController _paidCtrl;
+
+  late double attendanceSalary;
+  late double jobworkSalary;
+  late double grossSalary;
+  late double advanceReceived;
+
+  @override
+  void initState() {
+    super.initState();
+    attendanceSalary = ((widget.payroll['attendance_salary'] as num?) ?? 0).toDouble();
+    jobworkSalary = ((widget.payroll['jobwork_salary'] as num?) ?? 0).toDouble();
+    grossSalary = ((widget.payroll['gross_salary'] as num?) ?? 0).toDouble();
+    advanceReceived = ((widget.payroll['advance_received'] as num?) ?? 0).toDouble();
+    
+    final deduction = ((widget.payroll['advance_deduction'] as num?) ?? 0).toDouble();
+    final paid = ((widget.payroll['paid_amount'] as num?) ?? 0).toDouble();
+    
+    _deductionCtrl = TextEditingController(text: deduction > 0 ? deduction.toStringAsFixed(0) : '');
+    _paidCtrl = TextEditingController(text: paid > 0 ? paid.toStringAsFixed(0) : '');
+
+    _loadData();
+  }
+
+  Future<void> _loadData() async {
+    setState(() => _isLoading = true);
+    final api = Provider.of<ApiService>(context, listen: false);
+    final payrollId = widget.payroll['id'] as int;
+    final empId = widget.payroll['employee_id'] as int;
+    
+    final details = await api.getPayrollDetail(payrollId);
+    final toDate = widget.payroll['to_date'] as String;
+    final bal = await api.getEmployeeAdvanceBalanceTillDate(empId, toDate);
+    
+    setState(() {
+      _details = details;
+      _advanceBalance = bal;
+      _isLoading = false;
+    });
+  }
+
+  Widget _payslipRow(String label, double amount, Color color, {bool bold = false, double fontSize = 14, String? customValue}) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Text(label, style: TextStyle(fontSize: fontSize - 1, fontWeight: bold ? FontWeight.bold : FontWeight.normal)),
+          Text(
+            customValue ?? '₹${amount.toStringAsFixed(0)}',
+            style: TextStyle(fontSize: fontSize, fontWeight: bold ? FontWeight.bold : FontWeight.w600, color: customValue != null ? Colors.black87 : color),
+          ),
+        ],
+      ),
+    );
+  }
+
+
+
+  Future<void> _handlePaid() async {
+    final deduction = double.tryParse(_deductionCtrl.text) ?? 0;
+    final paid = double.tryParse(_paidCtrl.text) ?? 0;
+    
+    setState(() => _isLoading = true);
+    final api = Provider.of<ApiService>(context, listen: false);
+    final date = DateTime.now().toIso8601String().split('T').first;
+    
+    await api.updatePayrollPayment(widget.payroll['id'], deduction, paid, date);
+    widget.onUpdated();
+    
+    if (mounted) {
+      Navigator.pop(context);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final empName = widget.payroll['employee_name'] ?? '';
+    final fromDate = widget.payroll['from_date'] ?? '';
+    final toDate = widget.payroll['to_date'] ?? '';
+    final wageType = widget.payroll['wage_type']?.toString() ?? '';
+    final hourlyRate = (widget.payroll['hourly_based_salary'] as num? ?? 0).toDouble();
+    final totalPermHours = (widget.payroll['permission_hours'] as num? ?? 0).toDouble();
+    final permDeduction = (widget.payroll['permission_deduction'] as num? ?? 0).toDouble();
+    final roundOff = (widget.payroll['round_off'] as num? ?? 0).toDouble();
+
+    final currentDeduction = double.tryParse(_deductionCtrl.text) ?? 0;
+    final currentPaid = double.tryParse(_paidCtrl.text) ?? 0;
+    final unroundedNet = grossSalary - currentDeduction - permDeduction;
+    final roundedNet = (unroundedNet / 10).round() * 10.0;
+    final currentBalance = roundedNet - currentPaid;
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Text('Payslip: $empName', style: const TextStyle(fontSize: 16)),
+      ),
+      body: _isLoading
+          ? const Center(child: CircularProgressIndicator())
+          : SingleChildScrollView(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: Colors.blue.shade50,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      'Period: $fromDate  to  $toDate',
+                      style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: Colors.blue.shade800),
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
+                  const SizedBox(height: 24),
+
+                  const Text('EARNINGS', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, letterSpacing: 1)),
+                  const Divider(height: 16),
+                  _payslipRow('Wage Type', 0, Colors.transparent, customValue: wageType),
+                  _payslipRow('Hourly Based Salary', hourlyRate, Colors.black87),
+                  _payslipRow('Attendance Salary', attendanceSalary, Colors.black87),
+                  _payslipRow('Job Work Salary', jobworkSalary, Colors.black87),
+                  const Divider(height: 16),
+                  _payslipRow('Gross Salary', grossSalary, Colors.blue.shade800, bold: true, fontSize: 16),
+                  const SizedBox(height: 24),
+
+                  const Text('ADVANCES & DEDUCTIONS', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, letterSpacing: 1)),
+                  const Divider(height: 16),
+                  _payslipRow('Total Permission Hours', totalPermHours, Colors.transparent, customValue: '$totalPermHours hrs'),
+                  _payslipRow('Permission Deduction', permDeduction, Colors.red.shade700),
+                  const SizedBox(height: 8),
+                  _payslipRow('Total Advance Balance', _advanceBalance, _advanceBalance > 0 ? Colors.red.shade700 : Colors.green.shade700, bold: true),
+                  const SizedBox(height: 8),
+                  
+                  if (widget.payroll['status'] == 'Paid')
+                    _payslipRow('Advance Deduction', double.tryParse(_deductionCtrl.text) ?? 0, Colors.red.shade700)
+                  else
+                    TextField(
+                      controller: _deductionCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Advance Deduction',
+                        border: OutlineInputBorder(),
+                        prefixText: '₹ ',
+                      ),
+                      keyboardType: TextInputType.number,
+                      onChanged: (v) => setState(() {}),
+                    ),
+                  const SizedBox(height: 24),
+
+                  const Text('SUMMARY', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, letterSpacing: 1)),
+                  const Divider(height: 16),
+                  _payslipRow('Net Salary', unroundedNet, Colors.black87, bold: true, fontSize: 16),
+                  _payslipRow('Round Off', roundedNet, Colors.green.shade800, bold: true, fontSize: 16),
+                  const SizedBox(height: 12),
+                  if (widget.payroll['status'] == 'Paid')
+                    _payslipRow('Payment Paid', double.tryParse(_paidCtrl.text) ?? 0, Colors.blue.shade700)
+                  else
+                    TextField(
+                      controller: _paidCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Payment Paid',
+                        border: OutlineInputBorder(),
+                        prefixText: '₹ ',
+                      ),
+                      keyboardType: TextInputType.number,
+                      onChanged: (v) => setState(() {}),
+                    ),
+                  const SizedBox(height: 16),
+                  _payslipRow(
+                    'Balance Due',
+                    currentBalance,
+                    currentBalance > 0 ? Colors.green.shade800 : (currentBalance < 0 ? Colors.red.shade800 : Colors.grey),
+                    bold: true,
+                    fontSize: 18,
+                  ),
+                  const SizedBox(height: 32),
+                  
+                  if (widget.payroll['status'] != 'Paid')
+                    SizedBox(
+                      width: double.infinity,
+                      child: ElevatedButton(
+                        onPressed: _handlePaid,
+                        style: ElevatedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(vertical: 16),
+                          backgroundColor: Colors.teal.shade600,
+                          foregroundColor: Colors.white,
+                        ),
+                        child: const Text('Update & Save', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                      ),
+                    ),
+                  
+                  if (_details.isNotEmpty) ...[
+                    const SizedBox(height: 32),
+                    const Text('TRANSACTIONS', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, letterSpacing: 1)),
+                    const Divider(height: 16),
+                    ListView.builder(
+                      shrinkWrap: true,
+                      physics: const NeverScrollableScrollPhysics(),
+                      itemCount: _details.length,
+                      itemBuilder: (context, idx) {
+                        final item = _details[idx];
+                        final double amt = (item['amount'] as num? ?? 0).toDouble();
+                        final String desc = item['description'] ?? '';
+                        final String date = item['date'] ?? '';
+                        return Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 6),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(desc, style: const TextStyle(fontSize: 14)),
+                                    Text(date, style: TextStyle(fontSize: 12, color: Colors.grey.shade600)),
+                                  ],
+                                ),
+                              ),
+                              Text('₹${amt.toStringAsFixed(0)}', style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+                  ],
+                ],
+              ),
+            ),
+    );
+  }
+}
+
+// ─── Wage-Based Pay Configuration Tab ───────────────────────────────────────
+
+class WageBasedPayTab extends StatelessWidget {
+  const WageBasedPayTab({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          decoration: BoxDecoration(
+            color: Theme.of(context).primaryColor.withOpacity(0.06),
+            border: Border(bottom: BorderSide(color: Colors.grey.shade200)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(Icons.price_change, color: Theme.of(context).primaryColor, size: 22),
+                  const SizedBox(width: 8),
+                  const Text(
+                    'Wage Types',
+                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'Configure the wage types available for employees (e.g. Hourly, Daily, Monthly). '
+                'These are used when adding or editing an employee and drive payroll calculations.',
+                style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+              ),
+            ],
+          ),
+        ),
+        const Expanded(
+          child: AppConfigList(category: 'Wage Type'),
+        ),
+      ],
+    );
+  }
+}
