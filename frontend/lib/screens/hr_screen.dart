@@ -1684,6 +1684,8 @@ class _PayslipScreenState extends State<PayslipScreen> {
                     _payslipRow('Hourly Based Salary', hourlyRate, Colors.black87),
                   _payslipRow('Attendance Salary', attendanceSalary, Colors.black87),
                   _payslipRow('Job Work Salary', jobworkSalary, Colors.black87),
+                  if (widget.payroll['allowances'] != null && (widget.payroll['allowances'] as num).toDouble() - jobworkSalary > 0)
+                    _payslipRow('Previous Balance Due', (widget.payroll['allowances'] as num).toDouble() - jobworkSalary, Colors.green.shade700, bold: true),
                   const Divider(height: 16),
                   _payslipRow('Gross Salary', grossSalary, Colors.blue.shade800, bold: true, fontSize: 16),
                   const SizedBox(height: 24),

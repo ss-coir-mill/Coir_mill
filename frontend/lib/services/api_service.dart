@@ -548,7 +548,18 @@ class ApiService {
           paidAmount += (pr['amount'] as num? ?? 0).toDouble();
         }
 
-        double allowances = jobworkSalary;
+        // 6.5 Calculate Previous Balance (Arrears)
+        final pastPayrolls = await txn.rawQuery('''
+          SELECT SUM(balance) as total_balance FROM payrolls
+          WHERE employee_id = ? AND status != 'Paid' AND status != 'Carried Forward'
+        ''', [empId]);
+        
+        double previousArrears = 0.0;
+        if (pastPayrolls.isNotEmpty && pastPayrolls.first['total_balance'] != null) {
+          previousArrears = (pastPayrolls.first['total_balance'] as num).toDouble();
+        }
+
+        double allowances = jobworkSalary + previousArrears;
         double deductions = advanceDeduction + permissionDeduction;
         double grossSalary = double.parse((baseWage + allowances).toStringAsFixed(2));
         double netSalary = double.parse((grossSalary - deductions).toStringAsFixed(2));
@@ -588,6 +599,15 @@ class ApiService {
           'permission_deduction': permissionDeduction,
           'round_off': roundOff,
         });
+
+        // 7.5 Mark old payrolls as Carried Forward to prevent double counting debt
+        if (previousArrears > 0) {
+           await txn.rawUpdate('''
+             UPDATE payrolls 
+             SET balance = 0, status = 'Carried Forward'
+             WHERE employee_id = ? AND id != ? AND status != 'Paid' AND status != 'Carried Forward'
+           ''', [empId, payrollId]);
+        }
 
         // 8. Insert attendance wage record for this payroll with clear description
         if (baseWage > 0) {

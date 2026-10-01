@@ -454,6 +454,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
   List<Map<String, dynamic>> _accountHistory = [];
   List<Map<String, dynamic>> _payrollHistory = [];
   double _advanceBalance = 0.0;
+  double _payrollBalanceDue = 0.0;
   final TextEditingController _advanceAmountCtrl = TextEditingController();
   DateTime _selectedAdvanceDate = DateTime.now();
 
@@ -505,10 +506,15 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
       final balance = await api.getEmployeeAdvanceBalance(
         widget.employee['id'],
       );
+      double balanceDue = 0.0;
+      for (var p in payrolls) {
+        balanceDue += (p['balance'] as num?)?.toDouble() ?? 0.0;
+      }
       setState(() {
         _accountHistory = history;
         _payrollHistory = payrolls;
         _advanceBalance = balance;
+        _payrollBalanceDue = balanceDue;
       });
     } finally {
       setState(() => _isLoading = false);
@@ -744,29 +750,62 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
       child: Column(
         children: [
           // Balance Card
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(16),
-            color: Colors.blue.shade50,
-            child: Column(
-              children: [
-                const Text(
-                  'Total Advance Balance',
-                  style: TextStyle(fontSize: 16, color: Colors.black54),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  '₹${_advanceBalance.toStringAsFixed(2)}',
-                  style: TextStyle(
-                    fontSize: 28,
-                    fontWeight: FontWeight.bold,
-                    color: _advanceBalance > 0
-                        ? Colors.red.shade700
-                        : Colors.green.shade700,
+          Row(
+            children: [
+              Expanded(
+                child: Container(
+                  padding: const EdgeInsets.all(16),
+                  color: Colors.blue.shade50,
+                  child: Column(
+                    children: [
+                      const Text(
+                        'Total Advance (You Owe)',
+                        style: TextStyle(fontSize: 13, color: Colors.black54),
+                        textAlign: TextAlign.center,
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        '₹${_advanceBalance.toStringAsFixed(2)}',
+                        style: TextStyle(
+                          fontSize: 22,
+                          fontWeight: FontWeight.bold,
+                          color: _advanceBalance > 0
+                              ? Colors.red.shade700
+                              : Colors.green.shade700,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-              ],
-            ),
+              ),
+              const SizedBox(width: 4),
+              Expanded(
+                child: Container(
+                  padding: const EdgeInsets.all(16),
+                  color: Colors.green.shade50,
+                  child: Column(
+                    children: [
+                      const Text(
+                        'Total Balance (Co. Owes)',
+                        style: TextStyle(fontSize: 13, color: Colors.black54),
+                        textAlign: TextAlign.center,
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        '₹${_payrollBalanceDue.toStringAsFixed(2)}',
+                        style: TextStyle(
+                          fontSize: 22,
+                          fontWeight: FontWeight.bold,
+                          color: _payrollBalanceDue > 0
+                              ? Colors.green.shade800
+                              : Colors.black54,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
           ),
 
           // Pay Advance Form
@@ -1116,6 +1155,7 @@ class _EmployeePayrollDetailScreenState
     final paid = (widget.payroll['paid_amount'] as num?)?.toDouble() ?? 0.0;
     final permHours = (widget.payroll['permission_hours'] as num?)?.toDouble() ?? 0.0;
     final permDeduction = (widget.payroll['permission_deduction'] as num?)?.toDouble() ?? 0.0;
+    final jobworkSalary = (widget.payroll['jobwork_salary'] as num?)?.toDouble() ?? 0.0;
     final roundOff = (widget.payroll['round_off'] as num?)?.toDouble() ?? 0.0;
 
     pdf.addPage(
@@ -1186,6 +1226,24 @@ class _EmployeePayrollDetailScreenState
                   ),
                 );
               }),
+              if (widget.payroll['allowances'] != null && (widget.payroll['allowances'] as num).toDouble() - jobworkSalary > 0) ...[
+                pw.Padding(
+                  padding: const pw.EdgeInsets.symmetric(vertical: 4),
+                  child: pw.Row(
+                    mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                    children: [
+                      pw.Text(
+                        'Previous Balance Due',
+                        style: pw.TextStyle(fontWeight: pw.FontWeight.bold, color: PdfColors.green700),
+                      ),
+                      pw.Text(
+                        'Rs ${((widget.payroll['allowances'] as num).toDouble() - jobworkSalary).toStringAsFixed(0)}',
+                        style: pw.TextStyle(color: PdfColors.green700),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
               pw.Divider(),
               pw.SizedBox(height: 10),
 
