@@ -1515,6 +1515,7 @@ class ClientsTab extends StatefulWidget {
 
 class _ClientsTabState extends State<ClientsTab> {
   List<dynamic> _clients = [];
+  List<String> _customerGroups = [];
   bool _isLoading = true;
 
   @override
@@ -1527,9 +1528,19 @@ class _ClientsTabState extends State<ClientsTab> {
     try {
       final api = Provider.of<ApiService>(context, listen: false);
       final clients = await api.getClients();
+      final groupConfigs = await api.getAppConfigurations(category: 'Customer Group', status: 'Active');
+      
+      List<String> groups = ['None'];
+      for (var g in groupConfigs) {
+        if (g['name'] != null && g['name'].toString().isNotEmpty && g['name'] != 'None') {
+          groups.add(g['name'].toString());
+        }
+      }
+
       if (mounted) {
         setState(() {
           _clients = clients;
+          _customerGroups = groups;
           _isLoading = false;
         });
       }
@@ -1666,6 +1677,9 @@ class _ClientsTabState extends State<ClientsTab> {
     final stateCtrl = TextEditingController(
       text: isEdit ? client['state'] : '',
     );
+    String selectedGroup = (isEdit && client['customer_group'] != null && _customerGroups.contains(client['customer_group']))
+        ? client['customer_group']
+        : 'None';
 
     List<Map<String, String>> banks = [];
     List<Map<String, String>> upis = [];
@@ -1727,6 +1741,13 @@ class _ClientsTabState extends State<ClientsTab> {
                   TextField(
                     controller: stateCtrl,
                     decoration: const InputDecoration(labelText: "State"),
+                  ),
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<String>(
+                    value: selectedGroup,
+                    decoration: const InputDecoration(labelText: "Customer Group"),
+                    items: _customerGroups.map((g) => DropdownMenuItem(value: g, child: Text(g))).toList(),
+                    onChanged: (v) => setDialogState(() => selectedGroup = v!),
                   ),
                   const Divider(),
                   Row(
@@ -1903,6 +1924,7 @@ class _ClientsTabState extends State<ClientsTab> {
                   'address': addressCtrl.text,
                   'gstin': gstinCtrl.text,
                   'state': stateCtrl.text,
+                  'customer_group': selectedGroup == 'None' ? null : selectedGroup,
                   'bank_accounts': jsonEncode(banks),
                   'upi_ids': jsonEncode(upis),
                 };

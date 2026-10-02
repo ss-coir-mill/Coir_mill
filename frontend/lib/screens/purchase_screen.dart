@@ -1049,6 +1049,7 @@ class VendorsTab extends StatefulWidget {
 
 class _VendorsTabState extends State<VendorsTab> {
   List<dynamic> _vendors = [];
+  List<String> _vendorGroups = [];
   bool _isLoading = true;
 
   @override
@@ -1060,9 +1061,19 @@ class _VendorsTabState extends State<VendorsTab> {
   Future<void> _loadVendors() async {
     final api = Provider.of<ApiService>(context, listen: false);
     final vendors = await api.getVendors();
+    final groupConfigs = await api.getAppConfigurations(category: 'Vendor Group', status: 'Active');
+    
+    List<String> groups = ['None'];
+    for (var g in groupConfigs) {
+      if (g['name'] != null && g['name'].toString().isNotEmpty && g['name'] != 'None') {
+        groups.add(g['name'].toString());
+      }
+    }
+
     if (mounted) {
       setState(() {
         _vendors = vendors;
+        _vendorGroups = groups;
         _isLoading = false;
       });
     }
@@ -1190,6 +1201,9 @@ class _VendorsTabState extends State<VendorsTab> {
     final stateCtrl = TextEditingController(
       text: isEdit ? vendor['state'] : '',
     );
+    String selectedGroup = (isEdit && vendor['vendor_group'] != null && _vendorGroups.contains(vendor['vendor_group']))
+        ? vendor['vendor_group']
+        : 'None';
 
     List<Map<String, String>> banks = [];
     List<Map<String, String>> upis = [];
@@ -1247,6 +1261,13 @@ class _VendorsTabState extends State<VendorsTab> {
                 TextField(
                   controller: stateCtrl,
                   decoration: const InputDecoration(labelText: "State"),
+                ),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<String>(
+                  value: selectedGroup,
+                  decoration: const InputDecoration(labelText: "Vendor Group"),
+                  items: _vendorGroups.map((g) => DropdownMenuItem(value: g, child: Text(g))).toList(),
+                  onChanged: (v) => setDialogState(() => selectedGroup = v!),
                 ),
                 const Divider(),
                 Row(
@@ -1413,6 +1434,7 @@ class _VendorsTabState extends State<VendorsTab> {
                   'address': addressCtrl.text,
                   'gstin': gstinCtrl.text,
                   'state': stateCtrl.text,
+                  'vendor_group': selectedGroup == 'None' ? null : selectedGroup,
                   'bank_accounts': jsonEncode(banks),
                   'upi_ids': jsonEncode(upis),
                 };

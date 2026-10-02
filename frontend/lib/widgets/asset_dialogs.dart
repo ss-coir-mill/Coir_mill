@@ -1300,19 +1300,7 @@ class AddEditAssetExpenseDialog extends StatefulWidget {
 }
 
 class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
-  List<String> _sparePartUnits = [
-    'Piece',
-    'Nos',
-    'Set',
-    'Pair',
-    'Litre',
-    'Kg',
-    'Meter',
-    'Box',
-    'Pack',
-    'Roll',
-    'Other',
-  ];
+  List<String> _sparePartUnits = [];
   final _formKey = GlobalKey<FormState>();
 
   int? _selectedAssetId;
@@ -1362,6 +1350,19 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
   void initState() {
     super.initState();
     final api = Provider.of<ApiService>(context, listen: false);
+    _sparePartUnits = api.getConfigList('Unit of Measurement', [
+      'Piece',
+      'Nos',
+      'Set',
+      'Pair',
+      'Litre',
+      'Kg',
+      'Meter',
+      'Box',
+      'Pack',
+      'Roll',
+      'Other',
+    ]);
     _vehicleExpenseTypes = api.getConfigList('Vehicle Expense Type', [
       'Fuel',
       'Service',
@@ -2847,19 +2848,7 @@ class AddEditAssetMaintenanceDialog extends StatefulWidget {
 
 class _AddEditAssetMaintenanceDialogState
     extends State<AddEditAssetMaintenanceDialog> {
-  List<String> _sparePartUnits = [
-    'Piece',
-    'Nos',
-    'Set',
-    'Pair',
-    'Litre',
-    'Kg',
-    'Meter',
-    'Box',
-    'Pack',
-    'Roll',
-    'Other',
-  ];
+  List<String> _sparePartUnits = [];
   final _formKey = GlobalKey<FormState>();
 
   int? _selectedAssetId;
@@ -2899,6 +2888,19 @@ class _AddEditAssetMaintenanceDialogState
   void initState() {
     super.initState();
     final api = Provider.of<ApiService>(context, listen: false);
+    _sparePartUnits = api.getConfigList('Unit of Measurement', [
+      'Piece',
+      'Nos',
+      'Set',
+      'Pair',
+      'Litre',
+      'Kg',
+      'Meter',
+      'Box',
+      'Pack',
+      'Roll',
+      'Other',
+    ]);
     final initialAssetType = widget.preselectedAssetType ?? 'VEHICLE';
     _maintenanceTypes = api.getConfigList(
       initialAssetType == 'VEHICLE'
