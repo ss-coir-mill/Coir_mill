@@ -165,6 +165,8 @@ class ProductBase(BaseModel):
     secondary_unit: Optional[str] = None
     conversion_factor: float = 1.0
     stock_primary: float = 0.0
+    hsn_code: Optional[str] = None
+    gst_rate: float = 0.0
 
 class Product(ProductBase):
     id: int

@@ -22,7 +22,7 @@ class DatabaseHelper {
     final path = join(documentsDirectory.path, 'ssms_account_manager.db');
     return await openDatabase(
       path,
-      version: 20,
+      version: 22,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
       onOpen: (db) async {
@@ -135,6 +135,10 @@ class DatabaseHelper {
       try { await db.execute('ALTER TABLE employees ADD COLUMN blood_group TEXT'); } catch (_) {}
       try { await db.execute('ALTER TABLE employees ADD COLUMN emergency_contact TEXT'); } catch (_) {}
       try { await db.execute('ALTER TABLE employees ADD COLUMN aadhaar_number TEXT'); } catch (_) {}
+    }
+    if (oldVersion < 22) {
+      try { await db.execute('ALTER TABLE products ADD COLUMN hsn_code TEXT'); } catch (_) {}
+      try { await db.execute('ALTER TABLE products ADD COLUMN gst_rate REAL DEFAULT 0.0'); } catch (_) {}
     }
   }
 
@@ -414,6 +418,8 @@ class DatabaseHelper {
         secondary_unit TEXT,
         conversion_factor REAL DEFAULT 1.0,
         stock_primary REAL DEFAULT 0.0,
+        hsn_code TEXT,
+        gst_rate REAL DEFAULT 0.0,
         FOREIGN KEY (type_id) REFERENCES product_types (id)
       )
     ''');
@@ -602,6 +608,7 @@ class DatabaseHelper {
     await seedCategory('Machine Type', ['Defibering Machine', 'Cleaning Machine', 'Spinning Machine', 'Rope Making Machine', 'Bristle / Fiber Processing', 'Conveyor', 'Hydraulic / Pneumatic', 'Other']);
     await seedCategory('Machine Expense Type', ['Service', 'Repair', 'Spare Parts', 'Electricity', 'Maintenance', 'Other Expense']);
     await seedCategory('Payment Method', ['Cash', 'Bank Transfer', 'UPI', 'Cheque', 'Credit Card', 'Other']);
+    await seedCategory('Unit of Measurement', ['None', 'KG', 'Gram', 'Litre', 'Metric Tonne', 'Numbers', 'Pieces', 'Bundle', 'Load', 'Packet', 'Sack', 'Box', 'Bucket', 'Cubic Foot', 'Sacks']);
     
     // New additions for missing lookups
     await seedCategory('Vehicle Maintenance Type', ['Preventive', 'Corrective', 'Breakdown', 'Inspection']);

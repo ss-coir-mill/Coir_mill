@@ -141,6 +141,15 @@ class ConfigScreen extends StatelessWidget {
                   const ProductionRatiosTab(),
                 ),
               ),
+              _buildConfigItem(
+                'Units of Measurement',
+                Icons.straighten,
+                () => _pushAppConfig(
+                  context,
+                  'Units of Measurement',
+                  'Unit of Measurement',
+                ),
+              ),
             ],
           ),
           _buildCategoryCard(

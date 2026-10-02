@@ -15,23 +15,7 @@ class _ProductScreenState extends State<ProductScreen> {
   List<dynamic> _types = [];
   bool _isLoading = true;
 
-  final List<String> _unitTypes = [
-    "None",
-    "KG",
-    "Gram",
-    "Litre",
-    "Metric Tonne",
-    "Numbers",
-    "Pieces",
-    "Bundle",
-    "Load",
-    "Packet",
-    "Sack",
-    "Box",
-    "Bucket",
-    "Cubic Foot",
-    "Sacks",
-  ];
+  List<String> _unitTypes = [];
 
   @override
   void initState() {
@@ -43,9 +27,19 @@ class _ProductScreenState extends State<ProductScreen> {
     final api = Provider.of<ApiService>(context, listen: false);
     final products = await api.getProducts();
     final types = await api.getProductTypes();
+    final uomConfigs = await api.getAppConfigurations(category: 'Unit of Measurement', status: 'Active');
+    
+    List<String> units = ['None'];
+    for (var u in uomConfigs) {
+      if (u['name'] != null && u['name'].toString().isNotEmpty && u['name'] != 'None') {
+        units.add(u['name'].toString());
+      }
+    }
+
     setState(() {
       _products = products;
       _types = types;
+      _unitTypes = units;
       _isLoading = false;
     });
   }
@@ -55,6 +49,10 @@ class _ProductScreenState extends State<ProductScreen> {
     final nameCtrl = TextEditingController(text: isEdit ? product['name'] : '');
     final convCtrl = TextEditingController(
       text: isEdit ? product['conversion_factor'].toString() : '1.0',
+    );
+    final hsnCtrl = TextEditingController(text: isEdit ? (product['hsn_code'] ?? '') : '');
+    final gstCtrl = TextEditingController(
+      text: isEdit ? (product['gst_rate'] ?? 0.0).toString() : '0.0',
     );
 
     int? selectedType = isEdit
@@ -133,6 +131,23 @@ class _ProductScreenState extends State<ProductScreen> {
                   ),
                   keyboardType: TextInputType.number,
                 ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: hsnCtrl,
+                  decoration: const InputDecoration(
+                    labelText: "HSN Code",
+                    helperText: "Harmonized System of Nomenclature code",
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: gstCtrl,
+                  decoration: const InputDecoration(
+                    labelText: "GST Rate (%)",
+                    helperText: "e.g. 5.0, 12.0, 18.0",
+                  ),
+                  keyboardType: TextInputType.number,
+                ),
               ],
             ),
           ),
@@ -162,6 +177,8 @@ class _ProductScreenState extends State<ProductScreen> {
                   'conversion_factor': selectedSecondary == 'None'
                       ? 1.0
                       : (double.tryParse(convCtrl.text) ?? 1.0),
+                  'hsn_code': hsnCtrl.text.isEmpty ? null : hsnCtrl.text,
+                  'gst_rate': double.tryParse(gstCtrl.text) ?? 0.0,
                   'stock_primary': isEdit
                       ? (product['stock_primary'] ?? 0.0)
                       : 0.0,

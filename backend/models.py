@@ -101,6 +101,8 @@ class Product(Base):
     secondary_unit = Column(String, nullable=True)
     conversion_factor = Column(Float, default=1.0) # 1 Secondary = X Primary
     stock_primary = Column(Float, default=0.0)
+    hsn_code = Column(String, nullable=True)
+    gst_rate = Column(Float, default=0.0)
 
     product_type = relationship("ProductType")
 

@@ -47,6 +47,7 @@ dependencies:
   file_picker: ^13.1.0
   open_file: ^4.0.0
   dropdown_search: 5.0.6
+  intl: ^0.20.3
 
 dev_dependencies:
   flutter_test:
