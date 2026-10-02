@@ -73,6 +73,7 @@ class Vendor(Base):
     upi_ids = Column(String, nullable=True) # JSON list
     gstin = Column(String, nullable=True)
     state = Column(String, nullable=True)
+    vendor_group = Column(String, nullable=True)
 
 class RawMaterialPurchase(Base):
     __tablename__ = "raw_material_purchases"
@@ -132,6 +133,7 @@ class Client(Base):
     upi_ids = Column(String, nullable=True) # JSON list
     gstin = Column(String, nullable=True)
     state = Column(String, nullable=True)
+    customer_group = Column(String, nullable=True)
 
 class Invoice(Base):
     __tablename__ = "invoices"

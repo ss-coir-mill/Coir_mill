@@ -221,6 +221,32 @@ class ConfigScreen extends StatelessWidget {
           ),
           _buildCategoryCard(
             context,
+            'Contacts & Parties',
+            'Customer and Vendor groups',
+            Icons.people,
+            [
+              _buildConfigItem(
+                'Customer Groups',
+                Icons.groups,
+                () => _pushAppConfig(
+                  context,
+                  'Customer Groups',
+                  'Customer Group',
+                ),
+              ),
+              _buildConfigItem(
+                'Vendor Groups',
+                Icons.business_center,
+                () => _pushAppConfig(
+                  context,
+                  'Vendor Groups',
+                  'Vendor Group',
+                ),
+              ),
+            ],
+          ),
+          _buildCategoryCard(
+            context,
             'Finance',
             'Finance-related configuration',
             Icons.attach_money,

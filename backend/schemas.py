@@ -138,6 +138,7 @@ class VendorBase(BaseModel):
     upi_ids: Optional[str] = None
     gstin: Optional[str] = None
     state: Optional[str] = None
+    vendor_group: Optional[str] = None
 
 class VendorCreate(VendorBase):
     pass
@@ -216,6 +217,7 @@ class ClientBase(BaseModel):
     upi_ids: Optional[str] = None
     gstin: Optional[str] = None
     state: Optional[str] = None
+    customer_group: Optional[str] = None
 
 class ClientCreate(ClientBase):
     pass

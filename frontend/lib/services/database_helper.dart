@@ -22,7 +22,7 @@ class DatabaseHelper {
     final path = join(documentsDirectory.path, 'ssms_account_manager.db');
     return await openDatabase(
       path,
-      version: 23,
+      version: 24,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
       onOpen: (db) async {
@@ -143,6 +143,10 @@ class DatabaseHelper {
     if (oldVersion < 23) {
       try { await db.execute('ALTER TABLE products ADD COLUMN default_selling_price REAL DEFAULT 0.0'); } catch (_) {}
       try { await db.execute('ALTER TABLE products ADD COLUMN default_purchase_price REAL DEFAULT 0.0'); } catch (_) {}
+    }
+    if (oldVersion < 24) {
+      try { await db.execute('ALTER TABLE clients ADD COLUMN customer_group TEXT'); } catch (_) {}
+      try { await db.execute('ALTER TABLE vendors ADD COLUMN vendor_group TEXT'); } catch (_) {}
     }
   }
 
@@ -455,7 +459,8 @@ class DatabaseHelper {
         bank_accounts TEXT,
         upi_ids TEXT,
         gstin TEXT,
-        state TEXT
+        state TEXT,
+        vendor_group TEXT
       )
     ''');
 
@@ -506,7 +511,8 @@ class DatabaseHelper {
         bank_accounts TEXT,
         upi_ids TEXT,
         gstin TEXT,
-        state TEXT
+        state TEXT,
+        customer_group TEXT
       )
     ''');
 
@@ -615,6 +621,8 @@ class DatabaseHelper {
     await seedCategory('Machine Expense Type', ['Service', 'Repair', 'Spare Parts', 'Electricity', 'Maintenance', 'Other Expense']);
     await seedCategory('Payment Method', ['Cash', 'Bank Transfer', 'UPI', 'Cheque', 'Credit Card', 'Other']);
     await seedCategory('Unit of Measurement', ['None', 'KG', 'Gram', 'Litre', 'Metric Tonne', 'Numbers', 'Pieces', 'Bundle', 'Load', 'Packet', 'Sack', 'Box', 'Bucket', 'Cubic Foot', 'Sacks']);
+    await seedCategory('Customer Group', ['Retailer', 'Wholesaler', 'Distributor', 'Corporate', 'Other']);
+    await seedCategory('Vendor Group', ['Raw Material Supplier', 'Service Provider', 'Logistics', 'General', 'Other']);
     
     // New additions for missing lookups
     await seedCategory('Vehicle Maintenance Type', ['Preventive', 'Corrective', 'Breakdown', 'Inspection']);
