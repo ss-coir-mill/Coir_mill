@@ -54,6 +54,12 @@ class _ProductScreenState extends State<ProductScreen> {
     final gstCtrl = TextEditingController(
       text: isEdit ? (product['gst_rate'] ?? 0.0).toString() : '0.0',
     );
+    final sellingPriceCtrl = TextEditingController(
+      text: isEdit ? (product['default_selling_price'] ?? 0.0).toString() : '0.0',
+    );
+    final purchasePriceCtrl = TextEditingController(
+      text: isEdit ? (product['default_purchase_price'] ?? 0.0).toString() : '0.0',
+    );
 
     int? selectedType = isEdit
         ? product['type_id']
@@ -148,6 +154,24 @@ class _ProductScreenState extends State<ProductScreen> {
                   ),
                   keyboardType: TextInputType.number,
                 ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: sellingPriceCtrl,
+                  decoration: const InputDecoration(
+                    labelText: "Default Selling Price",
+                    prefixText: "₹ ",
+                  ),
+                  keyboardType: TextInputType.number,
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: purchasePriceCtrl,
+                  decoration: const InputDecoration(
+                    labelText: "Default Purchase Price",
+                    prefixText: "₹ ",
+                  ),
+                  keyboardType: TextInputType.number,
+                ),
               ],
             ),
           ),
@@ -179,6 +203,8 @@ class _ProductScreenState extends State<ProductScreen> {
                       : (double.tryParse(convCtrl.text) ?? 1.0),
                   'hsn_code': hsnCtrl.text.isEmpty ? null : hsnCtrl.text,
                   'gst_rate': double.tryParse(gstCtrl.text) ?? 0.0,
+                  'default_selling_price': double.tryParse(sellingPriceCtrl.text) ?? 0.0,
+                  'default_purchase_price': double.tryParse(purchasePriceCtrl.text) ?? 0.0,
                   'stock_primary': isEdit
                       ? (product['stock_primary'] ?? 0.0)
                       : 0.0,

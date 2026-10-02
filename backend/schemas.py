@@ -167,6 +167,8 @@ class ProductBase(BaseModel):
     stock_primary: float = 0.0
     hsn_code: Optional[str] = None
     gst_rate: float = 0.0
+    default_selling_price: float = 0.0
+    default_purchase_price: float = 0.0
 
 class Product(ProductBase):
     id: int

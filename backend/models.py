@@ -103,6 +103,8 @@ class Product(Base):
     stock_primary = Column(Float, default=0.0)
     hsn_code = Column(String, nullable=True)
     gst_rate = Column(Float, default=0.0)
+    default_selling_price = Column(Float, default=0.0)
+    default_purchase_price = Column(Float, default=0.0)
 
     product_type = relationship("ProductType")
 

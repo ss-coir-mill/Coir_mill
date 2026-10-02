@@ -22,7 +22,7 @@ class DatabaseHelper {
     final path = join(documentsDirectory.path, 'ssms_account_manager.db');
     return await openDatabase(
       path,
-      version: 22,
+      version: 23,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
       onOpen: (db) async {
@@ -139,6 +139,10 @@ class DatabaseHelper {
     if (oldVersion < 22) {
       try { await db.execute('ALTER TABLE products ADD COLUMN hsn_code TEXT'); } catch (_) {}
       try { await db.execute('ALTER TABLE products ADD COLUMN gst_rate REAL DEFAULT 0.0'); } catch (_) {}
+    }
+    if (oldVersion < 23) {
+      try { await db.execute('ALTER TABLE products ADD COLUMN default_selling_price REAL DEFAULT 0.0'); } catch (_) {}
+      try { await db.execute('ALTER TABLE products ADD COLUMN default_purchase_price REAL DEFAULT 0.0'); } catch (_) {}
     }
   }
 
@@ -420,6 +424,8 @@ class DatabaseHelper {
         stock_primary REAL DEFAULT 0.0,
         hsn_code TEXT,
         gst_rate REAL DEFAULT 0.0,
+        default_selling_price REAL DEFAULT 0.0,
+        default_purchase_price REAL DEFAULT 0.0,
         FOREIGN KEY (type_id) REFERENCES product_types (id)
       )
     ''');
