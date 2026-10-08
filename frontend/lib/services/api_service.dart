@@ -1,10 +1,13 @@
-
+import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'database_helper.dart';
+import 'calculation_service.dart';
+import 'transaction_service.dart';
 
 class ApiService {
   final DatabaseHelper _db = DatabaseHelper();
+  final TransactionService _txnService = TransactionService();
   String? token;
 
   // Setup SharedPreferences
@@ -40,6 +43,18 @@ class ApiService {
 
   Future<bool> addUser(Map<String, dynamic> data) async {
     await _db.insert('users', data);
+    return true;
+  }
+
+  Future<bool> updateUser(int id, Map<String, dynamic> data) async {
+    final db = await _db.database;
+    await db.update('users', data, where: 'id = ?', whereArgs: [id]);
+    return true;
+  }
+
+  Future<bool> deleteUser(int id) async {
+    final db = await _db.database;
+    await db.delete('users', where: 'id = ?', whereArgs: [id]);
     return true;
   }
 
@@ -166,9 +181,12 @@ class ApiService {
             } else if (status == 'Half Day') {
               totalSalary += wageRate * 0.5;
             }
-          } else if (wageType == 'Monthly' && status == 'Present') {
-            // Assume monthly rate / 30 per present day
-            totalSalary += wageRate / 30.0;
+          } else if (wageType == 'Monthly') {
+            if (status == 'Present') {
+              totalSalary += wageRate / 30.0;
+            } else if (status == 'Half Day') {
+              totalSalary += (wageRate / 30.0) * 0.5;
+            }
           }
         }
 
@@ -237,8 +255,8 @@ class ApiService {
     await db.transaction((txn) async {
       // 1. Find all payroll IDs in this batch
       final rows = await txn.rawQuery(
-        'SELECT id FROM payrolls WHERE from_date = ? AND to_date = ? AND create_date = ?',
-        [fromDate, toDate, createDate],
+        'SELECT id FROM payrolls WHERE from_date = ? AND to_date = ? AND (create_date = ? OR (? = \'\' AND create_date IS NULL))',
+        [fromDate, toDate, createDate, createDate],
       );
       final ids = rows.map((r) => r['id'] as int).toList();
 
@@ -272,7 +290,19 @@ class ApiService {
         'UPDATE attendances SET is_closed = 0 WHERE date >= ? AND date <= ?',
         [fromDate, toDate],
       );
-    });
+    // Central Transaction Engine Integration
+    try {
+      for (final pid in ids) {
+        final existingTxn = await _txnService.getTransactionByRelatedRecord('HR', pid);
+        if (existingTxn != null) {
+          await _txnService.deleteTransaction(existingTxn['id']);
+        }
+      }
+    } catch (e) {
+      debugPrint('Error deleting from Daily Ledger: $e');
+    }
+    
+    }); // Close db.transaction
   }
 
   /// Clear all attendance data from DB
@@ -451,10 +481,11 @@ class ApiService {
           for (var rec in attendanceRecords) {
             final String status = rec['status']?.toString() ?? '';
             final double hours = (rec['hours_worked'] as num? ?? 0.0).toDouble();
+            final double o_hours = (rec['overtime_hours'] as num? ?? 0.0).toDouble();
             final double p_hours = (rec['permission_hours'] as num? ?? 0.0).toDouble();
             totalPermissionHours += p_hours;
-            if (status == 'Present' && hours > 0) {
-              payableHours += hours;
+            if (status == 'Present' || status == 'Half Day' || status == 'Overtime') {
+              payableHours += hours + o_hours;
             }
           }
           baseWage = empWageRate * payableHours;
@@ -462,12 +493,15 @@ class ApiService {
           hourlyRate = stdHours > 0 ? (empWageRate / stdHours) : 0.0;
           for (var rec in attendanceRecords) {
             final String status = rec['status']?.toString() ?? '';
+            final double o_hours = (rec['overtime_hours'] as num? ?? 0.0).toDouble();
             final double p_hours = (rec['permission_hours'] as num? ?? 0.0).toDouble();
             totalPermissionHours += p_hours;
-            if (status == 'Present') {
+            if (status == 'Present' || status == 'Overtime') {
               payableDays += 1.0;
+              if (stdHours > 0) payableDays += o_hours / stdHours;
             } else if (status == 'Half Day') {
-              payableDays += 0.5;
+              payableDays += 1.0;
+              totalPermissionHours += (stdHours > 0 ? stdHours / 2.0 : 4.0);
             }
           }
           baseWage = empWageRate * payableDays;
@@ -477,11 +511,15 @@ class ApiService {
             final String status = rec['status']?.toString() ?? '';
             final double p_hours = (rec['permission_hours'] as num? ?? 0.0).toDouble();
             totalPermissionHours += p_hours;
-            if (status == 'Present') {
+            if (status == 'Present' || status == 'Overtime') {
               payableDays += 1.0;
+            } else if (status == 'Half Day') {
+              payableDays += 1.0;
+              totalPermissionHours += (stdHours > 0 ? stdHours / 2.0 : 4.0);
             }
           }
-          baseWage = empWageRate;
+          // Optional: Prorate monthly wage if they didn't work all standard days
+          baseWage = empWageRate; 
         } else {
           hourlyRate = 0.0;
           for (var rec in attendanceRecords) {
@@ -551,7 +589,7 @@ class ApiService {
         // 6.5 Calculate Previous Balance (Arrears)
         final pastPayrolls = await txn.rawQuery('''
           SELECT SUM(balance) as total_balance FROM payrolls
-          WHERE employee_id = ? AND status != 'Paid' AND status != 'Carried Forward'
+          WHERE employee_id = ? AND (status = 'Unpaid' OR status = 'Partial' OR status = 'Overpaid')
         ''', [empId]);
         
         double previousArrears = 0.0;
@@ -561,10 +599,21 @@ class ApiService {
 
         double allowances = jobworkSalary + previousArrears;
         double deductions = advanceDeduction + permissionDeduction;
-        double grossSalary = double.parse((baseWage + allowances).toStringAsFixed(2));
-        double netSalary = double.parse((grossSalary - deductions).toStringAsFixed(2));
+        double grossSalary = CalculationService.calculateGrossSalary(
+          baseWage: baseWage,
+          jobworkSalary: jobworkSalary,
+          previousArrears: previousArrears,
+        );
+        double netSalary = CalculationService.calculateNetSalary(
+          grossSalary: grossSalary,
+          advanceDeduction: advanceDeduction,
+          permissionDeduction: permissionDeduction,
+        );
         double roundOff = 0.0; // Exact net salary calculation
-        double balance = double.parse((netSalary - paidAmount).toStringAsFixed(2));
+        double balance = CalculationService.calculatePayrollBalance(
+          netSalary: netSalary,
+          paidAmount: paidAmount,
+        );
 
         // Skip employees with no activity in this period and 0 wage rate
         if (grossSalary == 0 && advanceReceived == 0 && advanceDeduction == 0 && paidAmount == 0 && empWageRate <= 0) {
@@ -593,7 +642,7 @@ class ApiService {
           'net_salary': netSalary,
           'paid_amount': paidAmount,
           'balance': balance,
-          'status': paidAmount >= netSalary && netSalary > 0 ? 'Paid' : (paidAmount > 0 ? 'Partial' : 'Unpaid'),
+          'status': balance == 0 ? 'Paid' : (balance < 0 ? 'Overpaid' : (paidAmount > 0 ? 'Partial' : 'Unpaid')),
           'permission_hours': totalPermissionHours,
           'hourly_based_salary': hourlyRate,
           'permission_deduction': permissionDeduction,
@@ -647,6 +696,25 @@ class ApiService {
         for (var pr in paymentRecords) {
           await txn.update('wage_records', {'payroll_id': payrollId}, where: 'id = ?', whereArgs: [pr['id']]);
         }
+        
+        try {
+          if (paidAmount > 0) {
+            await _txnService.saveTransaction(
+              txnDate: toDate.split('T')[0],
+              txnType: 'Debit',
+              module: 'HR',
+              category: 'Salary',
+              amount: paidAmount,
+              paymentAccount: 'Cash',
+              relatedRecordId: payrollId,
+              description: 'Payroll Payment - Emp ID: $empId',
+              sourceModule: 'HR_PAYROLL',
+              sourceSection: 'PAYROLL',
+              sourceRecordId: payrollId,
+              sourceTransactionType: 'CREATE_PAYROLL',
+            );
+          }
+        } catch (e) {}
       }
 
       // 11. Mark attendance records as closed
@@ -682,9 +750,9 @@ class ApiService {
              employees.wage_type as emp_wage_type, employees.wage_rate as emp_wage_rate
       FROM payrolls
       JOIN employees ON payrolls.employee_id = employees.id
-      WHERE payrolls.from_date = ? AND payrolls.to_date = ? AND payrolls.create_date = ?
+      WHERE payrolls.from_date = ? AND payrolls.to_date = ? AND (payrolls.create_date = ? OR (? = \'\' AND payrolls.create_date IS NULL))
       ORDER BY employees.name ASC
-    ''', [fromDate, toDate, createDate]);
+    ''', [fromDate, toDate, createDate, createDate]);
     return records.map((r) => Map<String, dynamic>.from(r)).toList();
   }
 
@@ -712,12 +780,27 @@ class ApiService {
 
   Future<List<Map<String, dynamic>>> getEmployeeAccountHistory(int employeeId) async {
     final db = await _db.database;
-    final records = await db.query(
-      'wage_records',
-      where: 'employee_id = ? AND description IN (?, ?, ?)',
-      whereArgs: [employeeId, 'Advance', 'Advance Deduction', 'Payment'],
-      orderBy: 'date DESC, id DESC',
-    );
+    final records = await db.rawQuery('''
+      SELECT wage_records.*, 
+             transactions.payment_account, 
+             transactions.subcategory as payment_account_type,
+             (
+               SELECT COALESCE(a.opening_balance, 0) + 
+                 COALESCE(SUM(CASE WHEN t2.txn_type = 'Credit' THEN t2.amount ELSE -t2.amount END), 0)
+               FROM transactions t2 
+               LEFT JOIN accounts a ON a.name = t2.payment_account
+               WHERE t2.payment_account = transactions.payment_account 
+                 AND (t2.txn_date < transactions.txn_date OR (t2.txn_date = transactions.txn_date AND t2.id <= transactions.id))
+             ) AS balance_after
+      FROM wage_records 
+      LEFT JOIN transactions 
+        ON transactions.related_record_id = wage_records.id 
+       AND transactions.module = 'HR' 
+       AND transactions.category = 'Advance'
+      WHERE wage_records.employee_id = ? 
+        AND wage_records.description IN (?, ?, ?)
+      ORDER BY wage_records.date DESC, wage_records.id DESC
+    ''', [employeeId, 'Advance', 'Advance Deduction', 'Payment']);
     return records.map((r) => Map<String, dynamic>.from(r)).toList();
   }
 
@@ -753,9 +836,9 @@ class ApiService {
     return 0.0;
   }
 
-  Future<bool> addEmployeeAdvance(int employeeId, double amount, String date) async {
+  Future<bool> addEmployeeAdvance(int employeeId, double amount, String date, {String paymentAccount = 'Cash', String paymentAccountType = 'Cash'}) async {
     final db = await _db.database;
-    await db.insert('wage_records', {
+    final wageId = await db.insert('wage_records', {
       'employee_id': employeeId,
       'description': 'Advance',
       'amount': amount,
@@ -763,25 +846,59 @@ class ApiService {
       'is_paid': 0,
       'payroll_id': 0,
     });
+    
+    // Central Transaction Engine Integration
+    try {
+      if (amount > 0) {
+        await _txnService.saveTransaction(
+          txnDate: date.split('T')[0],
+          txnType: 'Debit', // Payment out to employee
+          module: 'HR',
+          category: 'Advance',
+          subcategory: paymentAccountType,
+          amount: amount,
+          paymentAccount: paymentAccount,
+          relatedRecordId: wageId,
+          description: 'Employee Advance - Emp ID: $employeeId',
+          sourceModule: 'HR_PAYROLL',
+          sourceSection: 'EMPLOYEE_ACCOUNT_LEDGER',
+          sourceRecordId: wageId,
+          sourceTransactionType: 'EMPLOYEE_ADVANCE',
+        );
+      }
+    } catch (e) {
+      debugPrint('Error saving to Daily Ledger: $e');
+    }
+    
     return true;
   }
 
   Future<bool> updatePayrollPayment(int payrollId, double newAdvanceDeduction, double newPaidAmount, String date) async {
     final db = await _db.database;
+    int? finalEmpId;
     await db.transaction((txn) async {
       final payrolls = await txn.query('payrolls', where: 'id = ?', whereArgs: [payrollId]);
       if (payrolls.isEmpty) return;
       final p = payrolls.first;
       
       final double grossSalary = (p['gross_salary'] as num).toDouble();
-      final double netSalary = grossSalary - newAdvanceDeduction;
-      final double balance = netSalary - newPaidAmount;
-      final String status = newPaidAmount >= netSalary && netSalary > 0 ? 'Paid' : (newPaidAmount > 0 ? 'Partial' : 'Unpaid');
+      final double permissionDeduction = (p['permission_deduction'] as num? ?? 0.0).toDouble();
+      final double deductions = newAdvanceDeduction + permissionDeduction;
+      final double netSalary = CalculationService.calculateNetSalary(
+        grossSalary: grossSalary,
+        advanceDeduction: newAdvanceDeduction,
+        permissionDeduction: permissionDeduction,
+      );
+      final double balance = CalculationService.calculatePayrollBalance(
+        netSalary: netSalary,
+        paidAmount: newPaidAmount,
+      );
+      final String status = balance == 0 ? 'Paid' : (balance < 0 ? 'Overpaid' : (newPaidAmount > 0 ? 'Partial' : 'Unpaid'));
 
       // Update payroll record
       await txn.update('payrolls', {
         'advance_deduction': newAdvanceDeduction,
-        'deductions': newAdvanceDeduction,
+        'deductions': deductions,
         'net_salary': netSalary,
         'paid_amount': newPaidAmount,
         'balance': balance,
@@ -789,6 +906,7 @@ class ApiService {
       }, where: 'id = ?', whereArgs: [payrollId]);
 
       final int empId = p['employee_id'] as int;
+      finalEmpId = empId;
 
       // Update or insert advance deduction wage record
       final existingDeductions = await txn.query('wage_records', 
@@ -839,7 +957,32 @@ class ApiService {
              await txn.delete('wage_records', where: 'id = ?', whereArgs: [p['id']]);
          }
       }
-    });
+    }); // End Transaction
+
+    if (finalEmpId != null) {
+      // Central Transaction Engine Integration
+      try {
+        final existingTxn = await _txnService.getTransactionByRelatedRecord('HR', payrollId);
+        if (newPaidAmount > 0) {
+          await _txnService.saveTransaction(
+            id: existingTxn?['id'],
+            txnDate: date.split('T')[0],
+            txnType: 'Debit', // Salary payment is money out
+            module: 'HR',
+            category: 'Salary',
+            amount: newPaidAmount,
+            paymentAccount: 'Cash',
+            relatedRecordId: payrollId,
+            description: 'Salary Payment - Emp ID: $finalEmpId',
+          );
+        } else if (existingTxn != null) {
+          await _txnService.deleteTransaction(existingTxn['id']);
+        }
+      } catch (e) {
+        debugPrint('Error saving to Daily Ledger: $e');
+      }
+    }
+
     return true;
   }
 
@@ -851,6 +994,7 @@ class ApiService {
              p.name as p_name, p.primary_unit as p_punit, p.secondary_unit as p_sunit, p.conversion_factor as p_cf
       FROM raw_material_purchases rmp
       LEFT JOIN products p ON rmp.product_id = p.id
+      ORDER BY rmp.id DESC
     ''');
     return list.map((m) {
       final item = Map<String, dynamic>.from(m);
@@ -866,14 +1010,54 @@ class ApiService {
 
   Future<bool> addRawMaterial(Map<String, dynamic> data) async {
     final db = await _db.database;
+    int? purchaseId;
+    
     await db.transaction((txn) async {
-      await txn.insert('raw_material_purchases', data);
+      purchaseId = await txn.insert('raw_material_purchases', data);
+      
       // Update stock
       if (data['product_id'] != null) {
         final double qty = (data['quantity_primary'] as num).toDouble();
         await txn.rawUpdate('UPDATE products SET stock_primary = stock_primary + ? WHERE id = ?', [qty, data['product_id']]);
+        
+        // Inventory Ledger Integration
+        await txn.insert('inventory_ledger', {
+          'date': data['date']?.toString() ?? DateTime.now().toIso8601String().split('T')[0],
+          'item_id': data['product_id'],
+          'item_type': 'RawMaterial',
+          'transaction_type': 'StockIn',
+          'quantity': qty,
+          'source_module': 'Purchase',
+          'source_record_id': purchaseId,
+          'notes': 'Raw Material Purchase',
+          'created_at': DateTime.now().toIso8601String()
+        });
       }
     });
+    
+    // Central Transaction Engine Integration (moved outside transaction block to prevent deadlocks)
+    try {
+      final double paid = data['paid_amount'] != null ? double.tryParse(data['paid_amount'].toString()) ?? 0.0 : 0.0;
+      if (paid > 0 && purchaseId != null) {
+        await _txnService.saveTransaction(
+          txnDate: data['date']?.toString() ?? DateTime.now().toIso8601String().split('T')[0],
+          txnType: 'Debit', // Payment out for purchase
+          module: 'Purchase',
+          category: 'Raw Material',
+          amount: paid,
+          paymentAccount: data['payment_method'] ?? 'Cash',
+          relatedRecordId: purchaseId,
+          description: 'Raw Material Purchase - Supplier: ${data['supplier'] ?? 'Unknown'}',
+          sourceModule: 'PURCHASE',
+          sourceSection: 'NEW_PURCHASE',
+          sourceRecordId: purchaseId,
+          sourceTransactionType: 'PURCHASE',
+        );
+      }
+    } catch (e) {
+      debugPrint('Error saving to Daily Ledger: $e');
+    }
+    
     return true;
   }
 
@@ -885,14 +1069,64 @@ class ApiService {
         // Reverse old stock
         if (old.first['product_id'] != null) {
           await txn.rawUpdate('UPDATE products SET stock_primary = stock_primary - ? WHERE id = ?', [old.first['quantity_primary'], old.first['product_id']]);
+          
+          await txn.insert('inventory_ledger', {
+            'date': DateTime.now().toIso8601String().split('T')[0],
+            'item_id': old.first['product_id'],
+            'item_type': 'RawMaterial',
+            'transaction_type': 'StockOut',
+            'quantity': old.first['quantity_primary'],
+            'source_module': 'Purchase (Reversal)',
+            'source_record_id': id,
+            'notes': 'Raw Material Purchase Reversal',
+            'created_at': DateTime.now().toIso8601String()
+          });
         }
       }
       await txn.update('raw_material_purchases', data, where: 'id = ?', whereArgs: [id]);
       // Apply new stock
       if (data['product_id'] != null) {
         await txn.rawUpdate('UPDATE products SET stock_primary = stock_primary + ? WHERE id = ?', [data['quantity_primary'], data['product_id']]);
+        
+        await txn.insert('inventory_ledger', {
+          'date': data['date']?.toString() ?? DateTime.now().toIso8601String().split('T')[0],
+          'item_id': data['product_id'],
+          'item_type': 'RawMaterial',
+          'transaction_type': 'StockIn',
+          'quantity': data['quantity_primary'],
+          'source_module': 'Purchase',
+          'source_record_id': id,
+          'notes': 'Raw Material Purchase (Updated)',
+          'created_at': DateTime.now().toIso8601String()
+        });
       }
     });
+      
+    // Central Transaction Engine Integration
+    try {
+      final existingTxn = await _txnService.getTransactionByRelatedRecord('Purchase', id);
+      final double paid = data['paid_amount'] != null ? double.tryParse(data['paid_amount'].toString()) ?? 0.0 : 0.0;
+      if (paid > 0) {
+        await _txnService.saveTransaction(
+          id: existingTxn?['id'],
+          txnDate: data['date']?.toString() ?? DateTime.now().toIso8601String().split('T')[0],
+          txnType: 'Debit', // Payment out for purchase
+          module: 'Purchase',
+          category: 'Raw Material',
+          amount: paid,
+          paymentAccount: data['payment_method'] ?? 'Cash',
+          relatedRecordId: id,
+          description: 'Raw Material Purchase - Supplier: ${data['supplier'] ?? 'Unknown'}',
+          sourceModule: 'PURCHASE',
+          sourceSection: 'NEW_PURCHASE',
+          sourceRecordId: id,
+          sourceTransactionType: 'PURCHASE',
+        );
+      }
+    } catch (e) {
+      debugPrint('Error saving to Daily Ledger: $e');
+    }
+    
     return true;
   }
 
@@ -902,9 +1136,31 @@ class ApiService {
       final old = await txn.query('raw_material_purchases', where: 'id = ?', whereArgs: [id]);
       if (old.isNotEmpty && old.first['product_id'] != null) {
         await txn.rawUpdate('UPDATE products SET stock_primary = stock_primary - ? WHERE id = ?', [old.first['quantity_primary'], old.first['product_id']]);
+        await txn.insert('inventory_ledger', {
+          'date': DateTime.now().toIso8601String().split('T')[0],
+          'item_id': old.first['product_id'],
+          'item_type': 'RawMaterial',
+          'transaction_type': 'StockOut',
+          'quantity': old.first['quantity_primary'],
+          'source_module': 'Purchase (Deleted)',
+          'source_record_id': id,
+          'notes': 'Raw Material Purchase Deleted',
+          'created_at': DateTime.now().toIso8601String()
+        });
       }
       await txn.delete('raw_material_purchases', where: 'id = ?', whereArgs: [id]);
     });
+    
+    // Central Transaction Engine Integration
+    try {
+      final txn = await _txnService.getTransactionByRelatedRecord('Purchase', id);
+      if (txn != null) {
+        await _txnService.deleteTransaction(txn['id']);
+      }
+    } catch (e) {
+      debugPrint('Error deleting from Daily Ledger: $e');
+    }
+    
     return true;
   }
 
@@ -1118,7 +1374,7 @@ class ApiService {
 
   Future<List<dynamic>> getInvoices() async {
     final db = await _db.database;
-    final invoices = await db.query('invoices');
+    final invoices = await db.query('invoices', orderBy: 'id DESC');
     final List<Map<String, dynamic>> result = [];
     for (var inv in invoices) {
       final items = await db.query('invoice_items', where: 'invoice_id = ?', whereArgs: [inv['id']]);
@@ -1153,6 +1409,13 @@ class ApiService {
         'payment_status': data['payment_status'] ?? 'Unpaid',
         'payment_date': data['payment_date'],
         'additional_notes': data['additional_notes'],
+        'remarks': data['remarks'],
+        'vehicle_no': data['vehicle_no'],
+        'lr_no': data['lr_no'],
+        'transporter': data['transporter'],
+        'freight_charges': data['freight_charges'],
+        'freight_gst': data['freight_gst'],
+        'bank_details': data['bank_details'],
         'date': data['date']
       };
       if (data.containsKey('id') && data['id'] != null) {
@@ -1167,7 +1430,11 @@ class ApiService {
           'quantity': item['quantity'],
           'unit_type': item['unit_type'],
           'price_per_unit': item['price_per_unit'],
-          'amount': item['amount']
+          'amount': item['amount'],
+          'secondary_unit': item['secondary_unit'],
+          'secondary_quantity': item['secondary_quantity'],
+          'secondary_price_per_unit': item['secondary_price_per_unit'],
+          'gst_rate': item['gst_rate'],
         });
         final prods = await txn.query('products', where: 'id = ?', whereArgs: [item['product_id']]);
         if (prods.isNotEmpty) {
@@ -1177,9 +1444,46 @@ class ApiService {
             qtyPrimary = qtyPrimary * (prod['conversion_factor'] as num).toDouble();
           }
           await txn.rawUpdate('UPDATE products SET stock_primary = stock_primary - ? WHERE id = ?', [qtyPrimary, prod['id']]);
+          
+          // Inventory Ledger Integration
+          await txn.insert('inventory_ledger', {
+            'date': data['date']?.toString() ?? DateTime.now().toIso8601String().split('T')[0],
+            'item_id': prod['id'],
+            'item_type': 'Product',
+            'transaction_type': 'StockOut',
+            'quantity': qtyPrimary,
+            'source_module': 'Sales',
+            'source_record_id': invId,
+            'notes': 'Sales Invoice',
+            'created_at': DateTime.now().toIso8601String()
+          });
         }
       }
     });
+
+    // Central Transaction Engine Integration (moved outside to prevent deadlocks)
+    try {
+      final double paid = data['paid_amount'] != null ? double.tryParse(data['paid_amount'].toString()) ?? 0.0 : 0.0;
+      if (paid > 0 && invId != null) {
+        await _txnService.saveTransaction(
+          txnDate: data['date']?.toString() ?? DateTime.now().toIso8601String().split('T')[0],
+          txnType: 'Credit', // Payment IN for sales
+          module: 'Sales',
+          category: 'Invoice Payment',
+          amount: paid,
+          paymentAccount: data['payment_method'] ?? 'Cash',
+          relatedRecordId: invId,
+          description: 'Sales Invoice - Client ID: ${data['client_id']}',
+          sourceModule: 'SALES',
+          sourceSection: 'NEW_SALES_ORDER',
+          sourceRecordId: invId,
+          sourceTransactionType: 'SALES_ORDER',
+        );
+      }
+    } catch (e) {
+      debugPrint('Error saving to Daily Ledger: $e');
+    }
+    
     return invId;
   }
 
@@ -1236,11 +1540,34 @@ class ApiService {
             qtyToRestore = qtyToRestore * (prod['conversion_factor'] as num).toDouble();
           }
           await txn.rawUpdate('UPDATE products SET stock_primary = stock_primary + ? WHERE id = ?', [qtyToRestore, prod['id']]);
+          
+          await txn.insert('inventory_ledger', {
+            'date': DateTime.now().toIso8601String().split('T')[0],
+            'item_id': prod['id'],
+            'item_type': 'Product',
+            'transaction_type': 'StockIn',
+            'quantity': qtyToRestore,
+            'source_module': 'Sales (Reversal)',
+            'source_record_id': id,
+            'notes': 'Sales Invoice Deleted',
+            'created_at': DateTime.now().toIso8601String()
+          });
         }
       }
       await txn.delete('invoice_items', where: 'invoice_id = ?', whereArgs: [id]);
       await txn.delete('invoices', where: 'id = ?', whereArgs: [id]);
     });
+    
+    // Central Transaction Engine Integration
+    try {
+      final txn = await _txnService.getTransactionByRelatedRecord('Sales', id);
+      if (txn != null) {
+        await _txnService.deleteTransaction(txn['id']);
+      }
+    } catch (e) {
+      debugPrint('Error deleting from Daily Ledger: $e');
+    }
+    
     return true;
   }
 
@@ -1264,7 +1591,57 @@ class ApiService {
 
   Future<bool> recordPayment(String type, int id, Map<String, dynamic> data) async {
     final table = type == 'sale' ? 'invoices' : 'raw_material_purchases';
+    
+    // Calculate difference if paid_amount was updated
+    final db = await _db.database;
+    final existing = await db.query(table, where: 'id = ?', whereArgs: [id]);
+    double oldPaid = 0.0;
+    if (existing.isNotEmpty && existing.first['paid_amount'] != null) {
+      oldPaid = double.tryParse(existing.first['paid_amount'].toString()) ?? 0.0;
+    }
+    
     await _db.update(table, data, id);
+    
+    // Central Transaction Engine Integration for Payments
+    try {
+      final double newPaid = data['paid_amount'] != null ? double.tryParse(data['paid_amount'].toString()) ?? 0.0 : 0.0;
+      final double diff = newPaid - oldPaid;
+      
+      if (diff > 0) {
+        String name = 'Unknown';
+        if (type == 'sale') {
+           final client_id = existing.first['client_id'];
+           if (client_id != null) {
+              final clientRec = await db.query('clients', where: 'id = ?', whereArgs: [client_id]);
+              if (clientRec.isNotEmpty) name = clientRec.first['company_name']?.toString() ?? clientRec.first['name']?.toString() ?? 'Unknown';
+           }
+        } else {
+           final vendor_id = existing.first['vendor_id'];
+           if (vendor_id != null) {
+              final vendorRec = await db.query('vendors', where: 'id = ?', whereArgs: [vendor_id]);
+              if (vendorRec.isNotEmpty) name = vendorRec.first['name']?.toString() ?? 'Unknown';
+           }
+        }
+
+        await _txnService.saveTransaction(
+          txnDate: data['payment_date']?.toString().split('T')[0] ?? DateTime.now().toIso8601String().split('T')[0],
+          txnType: type == 'sale' ? 'Credit' : 'Debit',
+          module: type == 'sale' ? 'Sales' : 'Purchase',
+          category: type == 'sale' ? 'Invoice Payment' : 'Raw Material',
+          amount: diff,
+          paymentAccount: data['payment_account'] ?? data['payment_method'] ?? 'Cash',
+          relatedRecordId: id,
+          description: type == 'sale' ? 'Sales Payment - Client: $name' : 'Purchase Payment - Vendor: $name',
+          sourceModule: type == 'sale' ? 'SALES' : 'PURCHASE',
+          sourceSection: type == 'sale' ? 'NEW_SALES_ORDER' : 'NEW_PURCHASE',
+          sourceRecordId: id,
+          sourceTransactionType: type == 'sale' ? 'SALES_ORDER_PAYMENT' : 'PURCHASE_PAYMENT',
+        );
+      }
+    } catch (e) {
+      debugPrint('Error saving payment to Daily Ledger: $e');
+    }
+    
     return true;
   }
 
@@ -1377,6 +1754,28 @@ class ApiService {
 
   Future<List<Map<String, dynamic>>> getAppConfigurations({String? category, String? status}) async {
     final db = await _db.database;
+    
+    // Centralized Account Migration Compatibility
+    // If the UI requests payment accounts, transparently route it to the new unified accounts table
+    if (category == 'Payment Account') {
+      String query = 'SELECT * FROM accounts WHERE 1=1';
+      if (status == 'Active') {
+        query += ' AND active = 1';
+      } else if (status == 'Inactive') {
+        query += ' AND active = 0';
+      }
+      query += ' ORDER BY CASE WHEN name = "Petty Cash" THEN 0 ELSE 1 END, name ASC';
+      final accs = await db.rawQuery(query);
+      return accs.map((a) => {
+        'id': a['id'],
+        'name': a['name'],
+        'category': 'Payment Account',
+        'status': a['active'] == 1 ? 'Active' : 'Inactive',
+        'extra_data': a['extra_data'],
+        'current_balance': a['current_balance'],
+      }).toList();
+    }
+
     String query = 'SELECT * FROM app_configurations WHERE 1=1';
     List<dynamic> args = [];
     if (category != null && category.isNotEmpty) {
@@ -1392,6 +1791,29 @@ class ApiService {
   }
 
   Future<bool> addAppConfiguration(Map<String, dynamic> data) async {
+    final db = await _db.database;
+    if (data['category'] == 'Payment Account') {
+      double openBal = 0.0;
+      if (data['extra_data'] != null) {
+        try {
+          final ed = jsonDecode(data['extra_data']);
+          openBal = (ed['opening_balance'] as num?)?.toDouble() ?? 0.0;
+        } catch (_) {}
+      }
+      
+      await db.insert('accounts', {
+        'name': data['name'],
+        'type': data['name'].toString().toLowerCase().contains('bank') ? 'Bank' : 'Cash',
+        'active': data['status'] == 'Active' ? 1 : 0,
+        'opening_balance': openBal,
+        'current_balance': openBal,
+        'extra_data': data['extra_data'],
+        'created_at': DateTime.now().toIso8601String(),
+        'updated_at': DateTime.now().toIso8601String(),
+      });
+      return true;
+    }
+    
     data['created_at'] = DateTime.now().toIso8601String();
     await _db.insert('app_configurations', data);
     await loadAppConfigurationsCache();
@@ -1399,6 +1821,27 @@ class ApiService {
   }
 
   Future<bool> updateAppConfiguration(int id, Map<String, dynamic> data) async {
+    final db = await _db.database;
+    if (data['category'] == 'Payment Account') {
+      double openBal = 0.0;
+      if (data['extra_data'] != null) {
+        try {
+          final ed = jsonDecode(data['extra_data']);
+          openBal = (ed['opening_balance'] as num?)?.toDouble() ?? 0.0;
+        } catch (_) {}
+      }
+
+      await db.update('accounts', {
+        'name': data['name'],
+        'type': data['name'].toString().toLowerCase().contains('bank') ? 'Bank' : 'Cash',
+        'active': data['status'] == 'Active' ? 1 : 0,
+        'opening_balance': openBal,
+        'extra_data': data['extra_data'],
+        'updated_at': DateTime.now().toIso8601String(),
+      }, where: 'id = ?', whereArgs: [id]);
+      return true;
+    }
+
     data['updated_at'] = DateTime.now().toIso8601String();
     await _db.update('app_configurations', data, id);
     await loadAppConfigurationsCache();
@@ -1406,6 +1849,19 @@ class ApiService {
   }
 
   Future<bool> deleteAppConfiguration(int id) async {
+    final db = await _db.database;
+    // We cannot easily know the category from just the ID here without a query.
+    // However, the UI calls delete with an ID. We can check if it exists in app_configurations.
+    final existing = await db.query('app_configurations', where: 'id = ?', whereArgs: [id]);
+    if (existing.isEmpty) {
+      // It might be an account! Let's check accounts.
+      final acc = await db.query('accounts', where: 'id = ?', whereArgs: [id]);
+      if (acc.isNotEmpty) {
+        await db.delete('accounts', where: 'id = ?', whereArgs: [id]);
+        return true;
+      }
+    }
+    
     await _db.delete('app_configurations', id);
     await loadAppConfigurationsCache();
     return true;
@@ -1479,13 +1935,21 @@ class ApiService {
   Future<List<Map<String, dynamic>>> getVehicleMaintenances({String? vehicleId}) async {
     final db = await _db.database;
     String q = '''
-      SELECT m.*, v.vehicle_number, v.vehicle_name 
-      FROM vehicle_maintenance_records m
-      JOIN vehicles v ON m.vehicle_id = v.id
+      SELECT m.*, 
+             v.id as vehicle_id,
+             v.vehicle_number, 
+             v.vehicle_name,
+             m.cost as total_amount,
+             m.cost as paid_amount,
+             0.0 as unpaid_amount,
+             'Cash' as payment_account_type,
+             'Cash' as payment_account
+      FROM asset_maintenance m
+      JOIN vehicles v ON m.asset_id = v.asset_id
     ''';
     List<dynamic> args = [];
     if (vehicleId != null && vehicleId != 'All') {
-      q += ' WHERE m.vehicle_id = ?';
+      q += ' WHERE v.id = ?';
       args.add(int.parse(vehicleId));
     }
     q += ' ORDER BY m.maintenance_date DESC, m.id DESC';
@@ -1495,43 +1959,131 @@ class ApiService {
   
   Future<Map<String, dynamic>?> getVehicleMaintenanceById(int id) async {
     final db = await _db.database;
-    final records = await db.query('vehicle_maintenance_records', where: 'id = ?', whereArgs: [id]);
+    final records = await db.query('asset_maintenance', where: 'id = ?', whereArgs: [id]);
     if (records.isEmpty) return null;
-    final data = Map<String, dynamic>.from(records.first);
     
-    data['particulars'] = await db.query('vehicle_maintenance_particulars', where: 'maintenance_id = ?', whereArgs: [id]);
-    data['documents'] = await db.query('vehicle_maintenance_documents', where: 'maintenance_id = ?', whereArgs: [id]);
+    final rawData = records.first;
+    final vQuery = await db.query('vehicles', where: 'asset_id = ?', whereArgs: [rawData['asset_id']], limit: 1);
+    
+    final data = <String, dynamic>{
+      'id': rawData['id'],
+      'vehicle_id': vQuery.isNotEmpty ? vQuery.first['id'] : null,
+      'maintenance_date': rawData['maintenance_date'],
+      'total_amount': rawData['cost'],
+      'paid_amount': rawData['cost'],
+      'unpaid_amount': 0.0,
+      'payment_account': 'Cash',
+      'payment_account_type': 'Cash',
+      'created_at': rawData['created_at'],
+    };
+    
+    final parts = await db.query('asset_maintenance_parts', where: 'maintenance_id = ?', whereArgs: [id]);
+    data['particulars'] = parts.map((p) => {
+      'id': p['id'],
+      'maintenance_id': p['maintenance_id'],
+      'type': p['spare_part'],
+      'particular': p['custom_part_name'],
+      'description': '',
+      'amount': p['unit_price']
+    }).toList();
+    
+    // We don't have vehicle_maintenance_documents in the new schema yet, but for compatibility:
+    data['documents'] = [];
     return data;
   }
   
   Future<bool> saveVehicleMaintenance(Map<String, dynamic> data, List<Map<String, dynamic>> particulars, List<Map<String, dynamic>> documents) async {
     final db = await _db.database;
+    int? recordId;
     await db.transaction((txn) async {
       final mId = data['id'];
       int newId;
+      
+      // Get asset_id for this vehicle_id
+      int assetId = 0;
+      final vQuery = await txn.query('vehicles', where: 'id = ?', whereArgs: [data['vehicle_id']], limit: 1);
+      if (vQuery.isNotEmpty) {
+        assetId = vQuery.first['asset_id'] as int;
+      }
+
+      final Map<String, dynamic> mappedData = {
+        'asset_id': assetId,
+        'maintenance_date': data['maintenance_date'] ?? data['date'],
+        'maintenance_type': data['maintenance_type'] ?? 'Service',
+        'cost': data['total_amount'] ?? data['total_cost'] ?? 0.0,
+        'status': 'Completed',
+        'created_at': DateTime.now().toIso8601String(),
+        'updated_at': DateTime.now().toIso8601String(),
+      };
+
       if (mId != null) {
-        await txn.update('vehicle_maintenance_records', data, where: 'id = ?', whereArgs: [mId]);
-        await txn.delete('vehicle_maintenance_particulars', where: 'maintenance_id = ?', whereArgs: [mId]);
+        await txn.update('asset_maintenance', mappedData, where: 'id = ?', whereArgs: [mId]);
+        await txn.delete('asset_maintenance_parts', where: 'maintenance_id = ?', whereArgs: [mId]);
         newId = mId;
       } else {
-        newId = await txn.insert('vehicle_maintenance_records', data);
+        newId = await txn.insert('asset_maintenance', mappedData);
       }
+      recordId = newId;
       
       for (var p in particulars) {
-        p['maintenance_id'] = newId;
-        await txn.insert('vehicle_maintenance_particulars', p);
-      }
-      for (var d in documents) {
-        d['maintenance_id'] = newId;
-        await txn.insert('vehicle_maintenance_documents', d);
+        await txn.insert('asset_maintenance_parts', {
+          'maintenance_id': newId,
+          'category': 'Other',
+          'spare_part': p['type'] ?? 'Part',
+          'custom_part_name': p['particular'],
+          'quantity': p['quantity'] ?? p['count'] ?? 1.0,
+          'unit_price': p['amount'] ?? 0.0,
+          'total_cost': p['amount'] ?? 0.0,
+        });
       }
     });
+    
+    // Central Transaction Engine Integration
+    try {
+      if (recordId == null) return true;
+      final existingTxn = await _txnService.getTransactionByRelatedRecord('Vehicle', recordId!);
+      final double totalCost = data['total_amount'] != null ? double.tryParse(data['total_amount'].toString()) ?? 0.0 : 
+                               (data['total_cost'] != null ? double.tryParse(data['total_cost'].toString()) ?? 0.0 : 0.0);
+      final String paymentMethod = data['payment_account']?.toString() ?? data['payment_method']?.toString() ?? 'Cash';
+      
+      if (totalCost > 0) {
+        await _txnService.saveTransaction(
+          id: existingTxn?['id'],
+          txnDate: data['maintenance_date']?.toString() ?? data['date']?.toString() ?? DateTime.now().toIso8601String().split('T')[0],
+          txnType: 'Debit',
+          module: 'Vehicle',
+          category: data['maintenance_type']?.toString() ?? 'Maintenance',
+          amount: totalCost,
+          paymentAccount: paymentMethod,
+          relatedRecordId: recordId,
+          description: 'Vehicle Maintenance - ${data['vehicle_id']}',
+          sourceModule: 'VEHICLE_MANAGEMENT',
+          sourceSection: 'VEHICLE_MAINTENANCE',
+          sourceRecordId: recordId,
+          sourceTransactionType: 'VEHICLE_MAINTENANCE',
+        );
+      }
+    } catch (e) {
+      debugPrint('Error saving to Daily Ledger: $e');
+    }
+    
     return true;
   }
   
   Future<bool> deleteVehicleMaintenance(int id) async {
     final db = await _db.database;
-    await db.delete('vehicle_maintenance_records', where: 'id = ?', whereArgs: [id]);
+    await db.delete('asset_maintenance', where: 'id = ?', whereArgs: [id]);
+    
+    // Central Transaction Engine Integration
+    try {
+      final txn = await _txnService.getTransactionByRelatedRecord('Vehicle', id);
+      if (txn != null) {
+        await _txnService.deleteTransaction(txn['id']);
+      }
+    } catch (e) {
+      debugPrint('Error deleting from Daily Ledger: $e');
+    }
+    
     return true;
   }
 
@@ -1774,60 +2326,140 @@ class ApiService {
   // --- Machines ---
 
   // --- Machine (Factory Asset) Maintenance ---
-  Future<int> addMachineMaintenance(Map<String, dynamic> data, List<Map<String, dynamic>> particulars) async {
+  Future<int> addFactoryAssetMaintenance(Map<String, dynamic> data, List<Map<String, dynamic>> particulars) async {
     final db = await _db.database;
     int recordId = 0;
     await db.transaction((txn) async {
-      data['created_at'] = DateTime.now().toIso8601String();
-      recordId = await txn.insert('machine_maintenance_records', data);
+      int assetId = 0;
+      final fQuery = await txn.query('factory_assets', where: 'id = ?', whereArgs: [data['factory_asset_id']], limit: 1);
+      if (fQuery.isNotEmpty) {
+        assetId = fQuery.first['asset_id'] as int;
+      }
+
+      final Map<String, dynamic> mappedData = {
+        'asset_id': assetId,
+        'maintenance_date': data['maintenance_date'],
+        'maintenance_type': 'Service',
+        'cost': data['total_amount'] ?? 0.0,
+        'description': data['other_description'],
+        'status': 'Completed',
+        'created_at': DateTime.now().toIso8601String(),
+        'updated_at': DateTime.now().toIso8601String(),
+      };
+
+      recordId = await txn.insert('asset_maintenance', mappedData);
       
       for (var p in particulars) {
-        p['record_id'] = recordId;
-        await txn.insert('machine_maintenance_particulars', p);
+        await txn.insert('asset_maintenance_parts', {
+          'maintenance_id': recordId,
+          'category': 'Other',
+          'spare_part': p['type'] ?? 'Part',
+          'custom_part_name': p['particular'],
+          'unit': p['unit'],
+          'quantity': p['count'] ?? 1.0,
+          'unit_price': p['amount'] ?? 0.0,
+          'total_cost': ((p['count'] as num?)?.toDouble() ?? 1.0) * ((p['amount'] as num?)?.toDouble() ?? 0.0),
+        });
       }
     });
+    
+    // Central Transaction Engine Integration
+    try {
+      final double totalCost = data['total_amount'] != null ? double.tryParse(data['total_amount'].toString()) ?? 0.0 : 0.0;
+      if (totalCost > 0) {
+        await _txnService.saveTransaction(
+          txnDate: data['maintenance_date']?.toString() ?? DateTime.now().toIso8601String().split('T')[0],
+          txnType: 'Debit',
+          module: 'Factory',
+          category: 'Maintenance',
+          amount: totalCost,
+          paymentAccount: data['payment_account'] ?? 'Cash',
+          relatedRecordId: recordId,
+          description: 'Factory Asset Maintenance',
+          sourceModule: 'FACTORY_MANAGEMENT',
+          sourceSection: 'ASSET_MAINTENANCE',
+          sourceRecordId: recordId,
+          sourceTransactionType: 'ASSET_MAINTENANCE',
+        );
+      }
+    } catch (e) {
+      debugPrint('Error saving to Daily Ledger: $e');
+    }
+    
     return recordId;
   }
 
-  Future<List<Map<String, dynamic>>> getMachineMaintenances(int machineId) async {
+  Future<List<Map<String, dynamic>>> getFactoryAssetMaintenances(int machineId) async {
     final db = await _db.database;
+    final fQuery = await db.query('factory_assets', where: 'id = ?', whereArgs: [machineId], limit: 1);
+    if (fQuery.isEmpty) return [];
+    final int assetId = fQuery.first['asset_id'] as int;
+
     final records = await db.query(
-      'machine_maintenance_records',
-      where: 'machine_id = ?',
-      whereArgs: [machineId],
+      'asset_maintenance',
+      where: 'asset_id = ?',
+      whereArgs: [assetId],
       orderBy: 'maintenance_date DESC',
     );
     
     List<Map<String, dynamic>> result = [];
     for (var r in records) {
       final m = Map<String, dynamic>.from(r);
+      m['factory_asset_id'] = machineId;
+      m['total_amount'] = m['cost'];
+      m['other_description'] = m['description'];
+      
       final parts = await db.query(
-        'machine_maintenance_particulars',
-        where: 'record_id = ?',
+        'asset_maintenance_parts',
+        where: 'maintenance_id = ?',
         whereArgs: [m['id']],
       );
-      m['particulars'] = parts;
+      
+      m['particulars'] = parts.map((p) => {
+        'id': p['id'],
+        'record_id': p['maintenance_id'],
+        'type': p['spare_part'],
+        'particular': p['custom_part_name'],
+        'unit': p['unit'],
+        'count': p['quantity'],
+        'amount': p['unit_price']
+      }).toList();
       result.add(m);
     }
     return result;
   }
 
-  Future<bool> deleteMachineMaintenance(int id) async {
+  Future<bool> deleteFactoryAssetMaintenance(int id) async {
     final db = await _db.database;
-    await db.delete('machine_maintenance_records', where: 'id = ?', whereArgs: [id]);
+    await db.delete('asset_maintenance', where: 'id = ?', whereArgs: [id]);
+    
+    // Central Transaction Engine Integration
+    try {
+      final txn = await _txnService.getTransactionByRelatedRecord('Factory', id);
+      if (txn != null) {
+        await _txnService.deleteTransaction(txn['id']);
+      }
+    } catch (e) {
+      debugPrint('Error deleting from Daily Ledger: $e');
+    }
+    
     return true;
   }
 
-  Future<List<Map<String, dynamic>>> getMachines({String? search, String? status}) async {
+  Future<List<Map<String, dynamic>>> getFactoryAssets({String? search, String? status}) async {
     try {
       final db = await _db.database;
       String query = '''
         SELECT 
           m.id as id,
           m.id as machine_id,
+          m.id as factory_asset_id,
           m.asset_id,
-          m.machine_number,
-          m.machine_type,
+          m.asset_number,
+          m.asset_number as factoryAsset_number,
+          m.asset_type,
+          m.asset_type as factoryAsset_type,
+          m.particulars,
           m.serial_number,
           m.installation_date,
           m.current_hours,
@@ -1835,6 +2467,7 @@ class ApiService {
           a.id as asset_id_alias,
           a.asset_code,
           a.name as machine_name,
+          a.name as factory_asset_name,
           a.name as name,
           a.company,
           a.model,
@@ -1844,7 +2477,7 @@ class ApiService {
           a.status,
           COALESCE((SELECT SUM(ae.amount) FROM asset_expenses ae WHERE ae.asset_id = a.id), 0.0) as total_expenses,
           (SELECT am.status FROM asset_maintenance am WHERE am.asset_id = a.id ORDER BY am.maintenance_date DESC LIMIT 1) as latest_maintenance_status
-        FROM machines m
+        FROM factory_assets m
         LEFT JOIN assets a ON m.asset_id = a.id
         WHERE 1=1
       ''';
@@ -1857,7 +2490,7 @@ class ApiService {
 
       if (search != null && search.trim().isNotEmpty) {
         final s = '%${search.trim().toLowerCase()}%';
-        query += ' AND (LOWER(a.name) LIKE ? OR LOWER(m.machine_number) LIKE ? OR LOWER(m.serial_number) LIKE ? OR LOWER(m.machine_type) LIKE ? OR LOWER(a.company) LIKE ?)';
+        query += ' AND (LOWER(a.name) LIKE ? OR LOWER(m.asset_number) LIKE ? OR LOWER(m.serial_number) LIKE ? OR LOWER(m.asset_type) LIKE ? OR LOWER(a.company) LIKE ?)';
         args.addAll([s, s, s, s, s]);
       }
 
@@ -1869,7 +2502,7 @@ class ApiService {
     }
   }
 
-  Future<Map<String, dynamic>?> getMachineById(int machineId) async {
+  Future<Map<String, dynamic>?> getFactoryAssetById(int machineId) async {
     final db = await _db.database;
     final rows = await db.rawQuery('''
       SELECT 
@@ -1885,7 +2518,7 @@ class ApiService {
         a.status,
         a.created_at,
         a.updated_at
-      FROM machines m
+      FROM factory_assets m
       JOIN assets a ON m.asset_id = a.id
       WHERE m.id = ?
     ''', [machineId]);
@@ -1931,13 +2564,13 @@ class ApiService {
     return result;
   }
 
-  Future<bool> addMachine(Map<String, dynamic> data) async {
+  Future<bool> addFactoryAsset(Map<String, dynamic> data) async {
     final db = await _db.database;
     final now = DateTime.now().toIso8601String();
-    final mNum = (data['machine_number'] ?? '').toString().trim();
+    final mNum = (data['asset_number'] ?? '').toString().trim();
 
     // Check duplicate machine number
-    final existing = await db.query('machines', where: 'machine_number = ?', whereArgs: [mNum]);
+    final existing = await db.query('factory_assets', where: 'asset_number = ?', whereArgs: [mNum]);
     if (existing.isNotEmpty) {
       throw Exception('Machine number "$mNum" already exists!');
     }
@@ -1950,7 +2583,7 @@ class ApiService {
       final assetId = await txn.insert('assets', {
         'asset_type': 'MACHINE',
         'asset_code': code,
-        'name': data['machine_name'] ?? mNum,
+        'name': data['factory_asset_name'] ?? data['machine_name'] ?? mNum,
         'description': data['notes'] ?? '',
         'company': data['company'] ?? '',
         'model': data['model'] ?? '',
@@ -1962,10 +2595,15 @@ class ApiService {
         'updated_at': now,
       });
 
-      await txn.insert('machines', {
+      try {
+        await txn.execute('ALTER TABLE factory_assets ADD COLUMN particulars TEXT');
+      } catch (_) {}
+
+      await txn.insert('factory_assets', {
         'asset_id': assetId,
-        'machine_number': mNum,
-        'machine_type': data['machine_type'] ?? 'Defibering Machine',
+        'asset_number': mNum,
+        'asset_type': data['asset_type'] ?? 'Defibering Machine',
+        'particulars': data['particulars'] ?? '',
         'serial_number': data['serial_number'] ?? '',
         'installation_date': data['installation_date'] ?? '',
         'current_hours': double.tryParse(data['current_hours']?.toString() ?? '') ?? 0.0,
@@ -1975,15 +2613,15 @@ class ApiService {
     });
   }
 
-  Future<bool> updateMachine(int machineId, Map<String, dynamic> data) async {
+  Future<bool> updateFactoryAsset(int machineId, Map<String, dynamic> data) async {
     final db = await _db.database;
-    final row = await db.query('machines', where: 'id = ?', whereArgs: [machineId]);
+    final row = await db.query('factory_assets', where: 'id = ?', whereArgs: [machineId]);
     if (row.isEmpty) return false;
     final assetId = row.first['asset_id'];
-    final mNum = (data['machine_number'] ?? row.first['machine_number']).toString().trim();
+    final mNum = (data['asset_number'] ?? row.first['asset_number']).toString().trim();
 
     // Check duplicate machine number if changed
-    final existing = await db.query('machines', where: 'machine_number = ? AND id != ?', whereArgs: [mNum, machineId]);
+    final existing = await db.query('factory_assets', where: 'asset_number = ? AND id != ?', whereArgs: [mNum, machineId]);
     if (existing.isNotEmpty) {
       throw Exception('Machine number "$mNum" is already used by another machine!');
     }
@@ -1991,7 +2629,7 @@ class ApiService {
     final now = DateTime.now().toIso8601String();
     return await db.transaction((txn) async {
       await txn.update('assets', {
-        'name': data['machine_name'] ?? mNum,
+        'name': data['factory_asset_name'] ?? data['machine_name'] ?? mNum,
         'description': data['notes'] ?? '',
         'company': data['company'] ?? '',
         'model': data['model'] ?? '',
@@ -2002,9 +2640,14 @@ class ApiService {
         'updated_at': now,
       }, where: 'id = ?', whereArgs: [assetId]);
 
-      await txn.update('machines', {
-        'machine_number': mNum,
-        'machine_type': data['machine_type'] ?? 'Defibering Machine',
+      try {
+        await txn.execute('ALTER TABLE factory_assets ADD COLUMN particulars TEXT');
+      } catch (_) {}
+
+      await txn.update('factory_assets', {
+        'asset_number': mNum,
+        'asset_type': data['asset_type'] ?? 'Defibering Machine',
+        'particulars': data['particulars'] ?? '',
         'serial_number': data['serial_number'] ?? '',
         'installation_date': data['installation_date'] ?? '',
         'current_hours': double.tryParse(data['current_hours']?.toString() ?? '') ?? 0.0,
@@ -2014,13 +2657,13 @@ class ApiService {
     });
   }
 
-  Future<bool> deleteMachine(int machineId) async {
+  Future<bool> deleteFactoryAsset(int machineId) async {
     final db = await _db.database;
-    final row = await db.query('machines', columns: ['asset_id'], where: 'id = ?', whereArgs: [machineId]);
+    final row = await db.query('factory_assets', columns: ['asset_id'], where: 'id = ?', whereArgs: [machineId]);
     if (row.isNotEmpty) {
       final assetId = row.first['asset_id'];
       await db.delete('assets', where: 'id = ?', whereArgs: [assetId]);
-      await db.delete('machines', where: 'id = ?', whereArgs: [machineId]);
+      await db.delete('factory_assets', where: 'id = ?', whereArgs: [machineId]);
       await db.delete('asset_expenses', where: 'asset_id = ?', whereArgs: [assetId]);
       await db.delete('asset_maintenance', where: 'asset_id = ?', whereArgs: [assetId]);
       await db.delete('asset_documents', where: 'asset_id = ?', whereArgs: [assetId]);
@@ -2042,11 +2685,11 @@ class ApiService {
         a.status,
         CASE 
           WHEN a.asset_type = 'VEHICLE' THEN (SELECT v.vehicle_number FROM vehicles v WHERE v.asset_id = a.id)
-          ELSE (SELECT m.machine_number FROM machines m WHERE m.asset_id = a.id)
+          ELSE (SELECT m.asset_number FROM factory_assets m WHERE m.asset_id = a.id)
         END as identifier,
         CASE 
           WHEN a.asset_type = 'VEHICLE' THEN (SELECT v.vehicle_type FROM vehicles v WHERE v.asset_id = a.id)
-          ELSE (SELECT m.machine_type FROM machines m WHERE m.asset_id = a.id)
+          ELSE (SELECT m.asset_type FROM factory_assets m WHERE m.asset_id = a.id)
         END as detail_type
       FROM assets a
       ORDER BY a.asset_type DESC, a.name ASC
@@ -2076,11 +2719,11 @@ class ApiService {
           a.asset_code,
           CASE 
             WHEN a.asset_type = 'VEHICLE' THEN (SELECT v.vehicle_number FROM vehicles v WHERE v.asset_id = a.id)
-            ELSE (SELECT m.machine_number FROM machines m WHERE m.asset_id = a.id)
+            ELSE (SELECT m.asset_number FROM factory_assets m WHERE m.asset_id = a.id)
           END as asset_identifier,
           CASE 
             WHEN a.asset_type = 'VEHICLE' THEN (SELECT v.vehicle_type FROM vehicles v WHERE v.asset_id = a.id)
-            ELSE (SELECT m.machine_type FROM machines m WHERE m.asset_id = a.id)
+            ELSE (SELECT m.asset_type FROM factory_assets m WHERE m.asset_id = a.id)
           END as asset_type_detail
         FROM asset_expenses ae
         LEFT JOIN assets a ON ae.asset_id = a.id
@@ -2126,7 +2769,7 @@ class ApiService {
       }
       if (search != null && search.trim().isNotEmpty) {
         final s = '%${search.trim().toLowerCase()}%';
-        query += ' AND (LOWER(ae.description) LIKE ? OR LOWER(ae.vendor) LIKE ? OR LOWER(ae.bill_number) LIKE ? OR LOWER(a.name) LIKE ? OR LOWER(COALESCE(ae.spare_part_name, \'\')) LIKE ? OR LOWER(COALESCE(ae.custom_spare_part_name, \'\')) LIKE ?)';
+        query += ' AND (LOWER(ae.description) LIKE ? OR LOWER(ae.vendor) LIKE ? OR LOWER(ae.bill_number) LIKE ? OR LOWER(a.name) LIKE ? OR LOWER(COALESCE(ae.spare_part_name, '')) LIKE ? OR LOWER(COALESCE(ae.custom_spare_part_name, '')) LIKE ?)';
         args.addAll([s, s, s, s, s, s]);
       }
 
@@ -2220,6 +2863,29 @@ class ApiService {
           });
         }
       }
+      
+      // Central Transaction Engine Integration
+      try {
+        if (amount > 0) {
+          await _txnService.saveTransaction(
+            txnDate: data['expense_date'] ?? DateTime.now().toString().split(' ')[0],
+            txnType: 'Debit',
+            module: 'Machine',
+            category: data['expense_type'] ?? 'Other',
+            amount: amount,
+            paymentAccount: data['payment_method'] ?? 'Cash',
+            relatedRecordId: expenseId,
+            description: 'Factory Asset Expense - ${data['asset_id']}',
+            sourceModule: 'FACTORY_MANAGEMENT',
+            sourceSection: 'ASSET_MAINTENANCE',
+            sourceRecordId: expenseId,
+            sourceTransactionType: 'ASSET_EXPENSE',
+          );
+        }
+      } catch (e) {
+        debugPrint('Error saving to Daily Ledger: $e');
+      }
+
       return true;
     });
   }
@@ -2304,6 +2970,31 @@ class ApiService {
           });
         }
       }
+      
+      // Central Transaction Engine Integration
+      try {
+        final existingTxn = await _txnService.getTransactionByRelatedRecord('Machine', id);
+        if (amount > 0) {
+          await _txnService.saveTransaction(
+            id: existingTxn?['id'],
+            txnDate: data['expense_date'] ?? DateTime.now().toString().split(' ')[0],
+            txnType: 'Debit',
+            module: 'Machine',
+            category: data['expense_type'] ?? 'Other',
+            amount: amount,
+            paymentAccount: data['payment_method'] ?? 'Cash',
+            relatedRecordId: id,
+            description: 'Factory Asset Expense - ${data['asset_id']}',
+            sourceModule: 'FACTORY_MANAGEMENT',
+            sourceSection: 'ASSET_MAINTENANCE',
+            sourceRecordId: id,
+            sourceTransactionType: 'ASSET_EXPENSE',
+          );
+        }
+      } catch (e) {
+        debugPrint('Error saving to Daily Ledger: $e');
+      }
+
       return true;
     });
   }
@@ -2335,11 +3026,11 @@ class ApiService {
           a.asset_code,
           CASE 
             WHEN a.asset_type = 'VEHICLE' THEN (SELECT v.vehicle_number FROM vehicles v WHERE v.asset_id = a.id)
-            ELSE (SELECT m.machine_number FROM machines m WHERE m.asset_id = a.id)
+            ELSE (SELECT m.asset_number FROM factory_assets m WHERE m.asset_id = a.id)
           END as asset_identifier,
           CASE 
             WHEN a.asset_type = 'VEHICLE' THEN (SELECT v.vehicle_type FROM vehicles v WHERE v.asset_id = a.id)
-            ELSE (SELECT m.machine_type FROM machines m WHERE m.asset_id = a.id)
+            ELSE (SELECT m.asset_type FROM factory_assets m WHERE m.asset_id = a.id)
           END as asset_type_detail,
           COALESCE((SELECT COUNT(*) FROM asset_maintenance_parts amp WHERE amp.maintenance_id = am.id), 0) as parts_count
         FROM asset_maintenance am
@@ -2403,7 +3094,7 @@ class ApiService {
         a.asset_code,
         CASE 
           WHEN a.asset_type = 'VEHICLE' THEN (SELECT v.vehicle_number FROM vehicles v WHERE v.asset_id = a.id)
-          ELSE (SELECT m.machine_number FROM machines m WHERE m.asset_id = a.id)
+          ELSE (SELECT m.asset_number FROM factory_assets m WHERE m.asset_id = a.id)
         END as asset_identifier
       FROM asset_maintenance am
       JOIN assets a ON am.asset_id = a.id
@@ -2721,11 +3412,11 @@ class ApiService {
         a.asset_type,
         CASE 
           WHEN a.asset_type = 'VEHICLE' THEN (SELECT v.vehicle_number FROM vehicles v WHERE v.asset_id = a.id)
-          ELSE (SELECT m.machine_number FROM machines m WHERE m.asset_id = a.id)
+          ELSE (SELECT m.asset_number FROM factory_assets m WHERE m.asset_id = a.id)
         END as asset_identifier,
         CASE 
           WHEN a.asset_type = 'VEHICLE' THEN (SELECT v.vehicle_type FROM vehicles v WHERE v.asset_id = a.id)
-          ELSE (SELECT m.machine_type FROM machines m WHERE m.asset_id = a.id)
+          ELSE (SELECT m.asset_type FROM factory_assets m WHERE m.asset_id = a.id)
         END as asset_type_detail
       FROM asset_maintenance_parts amp
       JOIN asset_maintenance am ON amp.maintenance_id = am.id
@@ -2786,11 +3477,11 @@ class ApiService {
         a.asset_type,
         CASE 
           WHEN a.asset_type = 'VEHICLE' THEN (SELECT v.vehicle_number FROM vehicles v WHERE v.asset_id = a.id)
-          ELSE (SELECT m.machine_number FROM machines m WHERE m.asset_id = a.id)
+          ELSE (SELECT m.asset_number FROM factory_assets m WHERE m.asset_id = a.id)
         END as asset_identifier,
         CASE 
           WHEN a.asset_type = 'VEHICLE' THEN (SELECT v.vehicle_type FROM vehicles v WHERE v.asset_id = a.id)
-          ELSE (SELECT m.machine_type FROM machines m WHERE m.asset_id = a.id)
+          ELSE (SELECT m.asset_type FROM factory_assets m WHERE m.asset_id = a.id)
         END as asset_type_detail
       FROM asset_maintenance am
       JOIN assets a ON am.asset_id = a.id
@@ -2851,11 +3542,11 @@ class ApiService {
         a.asset_type,
         CASE 
           WHEN a.asset_type = 'VEHICLE' THEN (SELECT v.vehicle_number FROM vehicles v WHERE v.asset_id = a.id)
-          ELSE (SELECT m.machine_number FROM machines m WHERE m.asset_id = a.id)
+          ELSE (SELECT m.asset_number FROM factory_assets m WHERE m.asset_id = a.id)
         END as asset_identifier,
         CASE 
           WHEN a.asset_type = 'VEHICLE' THEN (SELECT v.vehicle_type FROM vehicles v WHERE v.asset_id = a.id)
-          ELSE (SELECT m.machine_type FROM machines m WHERE m.asset_id = a.id)
+          ELSE (SELECT m.asset_type FROM factory_assets m WHERE m.asset_id = a.id)
         END as asset_type_detail
       FROM asset_expenses ae
       JOIN assets a ON ae.asset_id = a.id
@@ -3116,25 +3807,64 @@ class ApiService {
         sparePart: sparePart,
       );
 
-      final maintenance = await getAssetMaintenance(
-        assetId: vehicleAssetId,
-        assetType: 'VEHICLE',
-        fromDate: fromDate,
-        toDate: toDate,
-        maintenanceType: maintenanceType,
-        vendor: vendor,
-        sparePartCategory: sparePartCategory,
-        sparePart: sparePart,
-      );
+      final db = await _db.database;
+      
+      // Get maintenance records for vehicles
+      String maintQuery = '''
+        SELECT m.*, m.cost as total_amount, v.vehicle_name as asset_type_detail, v.id as vehicle_id, 'Cash' as payment_account, 'Cash' as payment_account_type
+        FROM asset_maintenance m
+        JOIN vehicles v ON m.asset_id = v.asset_id
+        WHERE 1=1
+      ''';
+      List<dynamic> maintArgs = [];
+      if (fromDate != null && fromDate.isNotEmpty) {
+        maintQuery += ' AND m.maintenance_date >= ?';
+        maintArgs.add(fromDate);
+      }
+      if (toDate != null && toDate.isNotEmpty) {
+        maintQuery += ' AND m.maintenance_date <= ?';
+        maintArgs.add(toDate);
+      }
+      if (vehicleAssetId != null) {
+        maintQuery += ' AND v.asset_id = ?';
+        maintArgs.add(vehicleAssetId);
+      }
+      if (vendor != null && vendor != 'All' && vendor.isNotEmpty) {
+        maintQuery += ' AND m.vendor_name = ?';
+        maintArgs.add(vendor);
+      }
+      final maintenance = await db.rawQuery(maintQuery, maintArgs);
 
-      final partsHistory = await getAssetSparePartsHistory(
-        assetId: vehicleAssetId,
-        assetType: 'VEHICLE',
-        fromDate: fromDate,
-        toDate: toDate,
-        category: sparePartCategory,
-        sparePart: sparePart,
-      );
+      // Get parts history for vehicles
+      String partsQuery = '''
+        SELECT p.*, p.unit_price as amount, p.custom_part_name as particular, p.spare_part as type, v.vehicle_name as asset_type_detail, v.id as vehicle_id
+        FROM asset_maintenance_parts p
+        JOIN asset_maintenance m ON p.maintenance_id = m.id
+        JOIN vehicles v ON m.asset_id = v.asset_id
+        WHERE 1=1
+      ''';
+      List<dynamic> partsArgs = [];
+      if (fromDate != null && fromDate.isNotEmpty) {
+        partsQuery += ' AND m.maintenance_date >= ?';
+        partsArgs.add(fromDate);
+      }
+      if (toDate != null && toDate.isNotEmpty) {
+        partsQuery += ' AND m.maintenance_date <= ?';
+        partsArgs.add(toDate);
+      }
+      if (vehicleAssetId != null) {
+        partsQuery += ' AND v.asset_id = ?';
+        partsArgs.add(vehicleAssetId);
+      }
+      if (sparePartCategory != null && sparePartCategory != 'All' && sparePartCategory.isNotEmpty) {
+        partsQuery += ' AND p.category = ?';
+        partsArgs.add(sparePartCategory);
+      }
+      if (sparePart != null && sparePart != 'All' && sparePart.isNotEmpty) {
+        partsQuery += ' AND (p.spare_part = ? OR p.custom_part_name = ?)';
+        partsArgs.addAll([sparePart, sparePart]);
+      }
+      final partsHistory = await db.rawQuery(partsQuery, partsArgs);
 
       // Apply vehicleType filter if set
       List<Map<String, dynamic>> filteredExpenses = expenses;
@@ -3193,31 +3923,32 @@ class ApiService {
       }
 
       for (var m in filteredMaint) {
-        final cost = (m['cost'] as num?)?.toDouble() ?? 0.0;
-        final lCost = (m['labour_cost'] as num?)?.toDouble() ?? 0.0;
-        final mType = (m['maintenance_type'] ?? 'Service').toString();
+        final cost = (m['total_amount'] as num?)?.toDouble() ?? 0.0;
         maintenanceTotal += cost;
-        labourCost += lCost;
-        if (mType.toLowerCase().contains('repair')) {
-          repairTotal += cost;
-          repairsCount++;
-        }
+        // Vehicle maintenance records don't have labour_cost or maintenance_type directly
+        // Those details are in particulars.
       }
 
       for (var p in filteredParts) {
-        final pCost = (p['parts_cost'] as num?)?.toDouble() ?? 0.0;
-        final q = (p['quantity'] as num?)?.toDouble() ?? 1.0;
-        final cat = (p['category'] ?? 'General').toString();
-        final partName = (p['spare_part'] == 'Others' || (p['spare_part'] == null || p['spare_part'].toString().isEmpty))
-            ? (p['custom_part_name'] ?? 'Other Part').toString()
-            : p['spare_part'].toString();
+        final amt = (p['amount'] as num?)?.toDouble() ?? 0.0;
+        final type = (p['type'] ?? 'General').toString();
+        final partName = (p['particular'] ?? p['description'] ?? 'Other Part').toString();
 
-        sparePartsCost += pCost;
-        quantityUsed += q;
-        replacementsCount++;
+        if (type.toLowerCase().contains('spare')) {
+          sparePartsCost += amt;
+          quantityUsed += 1; // Quantity not stored explicitly
+          replacementsCount++;
+          byCategory['Spares'] = (byCategory['Spares'] ?? 0.0) + amt;
+        } else if (type.toLowerCase().contains('service') || type.toLowerCase().contains('labour') || type.toLowerCase().contains('repair')) {
+          labourCost += amt;
+          repairTotal += amt;
+          repairsCount++;
+          byCategory['Service & Repair'] = (byCategory['Service & Repair'] ?? 0.0) + amt;
+        } else {
+          byCategory['Other Maintenance'] = (byCategory['Other Maintenance'] ?? 0.0) + amt;
+        }
 
-        byCategory[cat] = (byCategory[cat] ?? 0.0) + pCost;
-        byPart[partName] = (byPart[partName] ?? 0.0) + pCost;
+        byPart[partName] = (byPart[partName] ?? 0.0) + amt;
       }
 
       final double totalMaintenanceCost = maintenanceTotal + repairTotal + sparePartsCost;
@@ -3293,25 +4024,66 @@ class ApiService {
         sparePart: sparePart,
       );
 
-      final maintenance = await getAssetMaintenance(
-        assetId: machineAssetId,
-        assetType: 'MACHINE',
-        fromDate: fromDate,
-        toDate: toDate,
-        maintenanceType: maintenanceType,
-        vendor: vendor,
-        sparePartCategory: sparePartCategory,
-        sparePart: sparePart,
-      );
+      final db = await _db.database;
+      
+      // Get maintenance records for machines
+      String maintQuery = '''
+        SELECT m.*, m.cost as total_amount, a.name as asset_type_detail, f.asset_type, 'Cash' as payment_account, 'Cash' as payment_account_type
+        FROM asset_maintenance m
+        JOIN factory_assets f ON m.asset_id = f.asset_id
+        JOIN assets a ON f.asset_id = a.id
+        WHERE 1=1
+      ''';
+      List<dynamic> maintArgs = [];
+      if (fromDate != null && fromDate.isNotEmpty) {
+        maintQuery += ' AND m.maintenance_date >= ?';
+        maintArgs.add(fromDate);
+      }
+      if (toDate != null && toDate.isNotEmpty) {
+        maintQuery += ' AND m.maintenance_date <= ?';
+        maintArgs.add(toDate);
+      }
+      if (machineAssetId != null) {
+        maintQuery += ' AND a.id = ?';
+        maintArgs.add(machineAssetId);
+      }
+      if (vendor != null && vendor != 'All' && vendor.isNotEmpty) {
+        maintQuery += ' AND m.vendor_name = ?';
+        maintArgs.add(vendor);
+      }
+      final maintenance = await db.rawQuery(maintQuery, maintArgs);
 
-      final partsHistory = await getAssetSparePartsHistory(
-        assetId: machineAssetId,
-        assetType: 'MACHINE',
-        fromDate: fromDate,
-        toDate: toDate,
-        category: sparePartCategory,
-        sparePart: sparePart,
-      );
+      // Get parts history for machines
+      String partsQuery = '''
+        SELECT p.*, p.unit_price as amount, p.custom_part_name as particular, p.spare_part as type, a.name as asset_type_detail, f.asset_type
+        FROM asset_maintenance_parts p
+        JOIN asset_maintenance m ON p.maintenance_id = m.id
+        JOIN factory_assets f ON m.asset_id = f.asset_id
+        JOIN assets a ON f.asset_id = a.id
+        WHERE 1=1
+      ''';
+      List<dynamic> partsArgs = [];
+      if (fromDate != null && fromDate.isNotEmpty) {
+        partsQuery += ' AND m.maintenance_date >= ?';
+        partsArgs.add(fromDate);
+      }
+      if (toDate != null && toDate.isNotEmpty) {
+        partsQuery += ' AND m.maintenance_date <= ?';
+        partsArgs.add(toDate);
+      }
+      if (machineAssetId != null) {
+        partsQuery += ' AND a.id = ?';
+        partsArgs.add(machineAssetId);
+      }
+      if (sparePartCategory != null && sparePartCategory != 'All' && sparePartCategory.isNotEmpty) {
+        partsQuery += ' AND p.category = ?';
+        partsArgs.add(sparePartCategory);
+      }
+      if (sparePart != null && sparePart != 'All' && sparePart.isNotEmpty) {
+        partsQuery += ' AND (p.spare_part = ? OR p.custom_part_name = ?)';
+        partsArgs.addAll([sparePart, sparePart]);
+      }
+      final partsHistory = await db.rawQuery(partsQuery, partsArgs);
 
       List<Map<String, dynamic>> filteredExpenses = expenses;
       List<Map<String, dynamic>> filteredMaint = maintenance;
@@ -3324,94 +4096,55 @@ class ApiService {
       }
 
       double total = 0.0;
-      double partsTotal = 0.0;
-      double labourTotal = 0.0;
-      double repairTotal = 0.0;
       double maintenanceTotal = 0.0;
-      double quantityUsed = 0.0;
-      int repairsCount = 0;
-      int replacementsCount = 0;
+      double machineryCost = 0.0;
+      double electronicsCost = 0.0;
+      double othersCost = 0.0;
+      int recordsCount = filteredMaint.length;
 
-      Map<String, double> byType = {};
       Map<String, double> byMachine = {};
-      Map<String, double> byCategory = {};
-      Map<String, double> byPart = {};
       Map<String, double> monthly = {};
 
       for (var exp in filteredExpenses) {
         final amt = (exp['amount'] as num?)?.toDouble() ?? 0.0;
-        final parts = (exp['parts_cost'] as num?)?.toDouble() ?? 0.0;
-        final labour = (exp['labour_cost'] as num?)?.toDouble() ?? 0.0;
-        final type = (exp['expense_type'] ?? 'Other').toString();
         final mName = (exp['asset_identifier'] ?? exp['asset_name'] ?? 'Machine').toString();
         final date = (exp['expense_date'] ?? '').toString();
         final month = date.length >= 7 ? date.substring(0, 7) : 'Unknown';
 
         total += amt;
-        partsTotal += parts;
-        labourTotal += labour;
-
-        if (type.toLowerCase().contains('repair')) {
-          repairTotal += amt;
-          repairsCount++;
-        }
-        if (type.toLowerCase().contains('service') || type.toLowerCase().contains('maintenance')) {
-          maintenanceTotal += amt;
-        }
-
-        byType[type] = (byType[type] ?? 0.0) + amt;
         byMachine[mName] = (byMachine[mName] ?? 0.0) + amt;
         monthly[month] = (monthly[month] ?? 0.0) + amt;
       }
 
       for (var m in filteredMaint) {
-        final cost = (m['cost'] as num?)?.toDouble() ?? 0.0;
-        final lCost = (m['labour_cost'] as num?)?.toDouble() ?? 0.0;
-        final mType = (m['maintenance_type'] ?? 'Service').toString();
+        final cost = (m['total_amount'] as num?)?.toDouble() ?? 0.0;
         maintenanceTotal += cost;
-        labourTotal += lCost;
-        if (mType.toLowerCase().contains('repair')) {
-          repairTotal += cost;
-          repairsCount++;
-        }
       }
 
       for (var p in filteredParts) {
-        final pCost = (p['parts_cost'] as num?)?.toDouble() ?? 0.0;
-        final q = (p['quantity'] as num?)?.toDouble() ?? 1.0;
-        final cat = (p['category'] ?? 'General').toString();
-        final partName = (p['spare_part'] == 'Others' || (p['spare_part'] == null || p['spare_part'].toString().isEmpty))
-            ? (p['custom_part_name'] ?? 'Other Part').toString()
-            : p['spare_part'].toString();
+        final amt = (p['amount'] as num?)?.toDouble() ?? 0.0;
+        final type = (p['type'] ?? 'Others').toString();
 
-        quantityUsed += q;
-        replacementsCount++;
-
-        byCategory[cat] = (byCategory[cat] ?? 0.0) + pCost;
-        byPart[partName] = (byPart[partName] ?? 0.0) + pCost;
+        if (type.toLowerCase().contains('machinery')) {
+          machineryCost += amt;
+        } else if (type.toLowerCase().contains('electronics')) {
+          electronicsCost += amt;
+        } else {
+          othersCost += amt;
+        }
       }
-
-      final double totalMaintenanceCost = maintenanceTotal + repairTotal + partsTotal;
 
       return {
         'expenses': filteredExpenses,
         'maintenance': filteredMaint,
         'parts_history': filteredParts,
         'total_amount': total,
-        'parts_total': partsTotal,
-        'labour_total': labourTotal,
-        'spare_parts_cost': partsTotal,
-        'labour_cost': labourTotal,
-        'repair_total': repairTotal,
+        'machinery_cost': machineryCost,
+        'electronics_cost': electronicsCost,
+        'others_cost': othersCost,
         'maintenance_total': maintenanceTotal,
-        'total_maintenance_cost': totalMaintenanceCost,
-        'quantity_used': quantityUsed,
-        'repairs_count': repairsCount,
-        'replacements_count': replacementsCount,
-        'by_type': byType,
+        'records_count': recordsCount,
         'by_machine': byMachine,
-        'by_category': byCategory,
-        'by_part': byPart,
         'monthly_breakdown': monthly,
       };
     } catch (e) {
@@ -3451,7 +4184,7 @@ class ApiService {
           a.asset_code,
           CASE 
             WHEN a.asset_type = 'VEHICLE' THEN (SELECT v.vehicle_number FROM vehicles v WHERE v.asset_id = a.id)
-            ELSE (SELECT m.machine_number FROM machines m WHERE m.asset_id = a.id)
+            ELSE (SELECT m.asset_number FROM factory_assets m WHERE m.asset_id = a.id)
           END as asset_identifier
         FROM asset_documents ad
         LEFT JOIN assets a ON ad.asset_id = a.id
@@ -3477,10 +4210,10 @@ class ApiService {
   Future<List<Map<String, dynamic>>> getMachineAssetsList() async {
     final db = await _db.database;
     return await db.rawQuery('''
-      SELECT a.id, a.name, m.machine_number, m.machine_type, a.status
+      SELECT a.id, a.name, m.asset_number, m.asset_type, a.status
       FROM assets a
       JOIN machines m ON m.asset_id = a.id
-      ORDER BY m.machine_number ASC
+      ORDER BY m.asset_number ASC
     ''');
   }
 
@@ -3506,7 +4239,7 @@ class ApiService {
       args.add(vehicleType);
     }
     if (machineType != null) {
-      conditions.add('(machine_type = ? OR machine_type IS NULL OR machine_type = "")');
+      conditions.add('(asset_type = ? OR asset_type IS NULL OR asset_type = "")');
       args.add(machineType);
     }
     if (activeOnly) {
@@ -3522,10 +4255,10 @@ class ApiService {
     final name = (data['name'] ?? '').toString().trim();
     final assetType = (data['asset_type'] ?? '').toString().toUpperCase();
     final vehicleType = data['vehicle_type']?.toString() ?? '';
-    final machineType = data['machine_type']?.toString() ?? '';
+    final machineType = data['asset_type']?.toString() ?? '';
 
     final existing = await db.rawQuery(
-      "SELECT id FROM spare_part_categories WHERE LOWER(name)=LOWER(?) AND asset_type=? AND LOWER(COALESCE(vehicle_type,''))=LOWER(?) AND LOWER(COALESCE(machine_type,''))=LOWER(?) AND status='Active'",
+      "SELECT id FROM spare_part_categories WHERE LOWER(name)=LOWER(?) AND asset_type=? AND LOWER(COALESCE(vehicle_type,''))=LOWER(?) AND LOWER(COALESCE(asset_type,''))=LOWER(?) AND status='Active'",
       [name, assetType, vehicleType, machineType],
     );
     if (existing.isNotEmpty) {
@@ -3726,6 +4459,116 @@ class ApiService {
     final parts = await getSparePartsByCategoryId(categoryId, activeOnly: true);
     return parts.map((p) => p['name'].toString()).toList();
   }
+  Future<void> updatePaymentAccountBalance(String accountName, double amountChange) async {
+    if (accountName.isEmpty || amountChange == 0) return;
+    try {
+      final configs = await getAppConfigurations(category: 'Payment Account');
+      final acc = configs.firstWhere((c) => c['name'] == accountName, orElse: () => {});
+      if (acc.isNotEmpty) {
+        Map<String, dynamic> extraData = {};
+        if (acc['extra_data'] != null) {
+          extraData = jsonDecode(acc['extra_data']);
+        }
+        double currentBal = double.tryParse(extraData['current_balance']?.toString() ?? '0') ?? 0.0;
+        currentBal += amountChange;
+        extraData['current_balance'] = currentBal;
+        
+        final updatedData = Map<String, dynamic>.from(acc);
+        updatedData['extra_data'] = jsonEncode(extraData);
+        await updateAppConfiguration(acc['id'], updatedData);
+      }
+    } catch (e) {
+      debugPrint('Error updating balance: $e');
+    }
+  }
+
+  // TWO-WAY SYNC: Edit source transaction from Daily Ledger
+  Future<bool> updateTransactionFromLedger(int txnId, double newAmount, String newAccount, String newDesc, String txnDate) async {
+    final db = await _db.database;
+    final txns = await db.query('transactions', where: 'id = ?', whereArgs: [txnId], limit: 1);
+    if (txns.isEmpty) return false;
+    
+    final txn = txns.first;
+    final oldAmount = (txn['amount'] as num).toDouble();
+    final oldAccount = txn['payment_account'] as String;
+    
+    final String? srcModule = txn['source_module'] as String?;
+    final String? srcSection = txn['source_section'] as String?;
+    final int? srcRecordId = txn['source_record_id'] as int?;
+    final String? srcTxnType = txn['source_transaction_type'] as String?;
+    
+    await db.transaction((tx) async {
+      // 1. Update the Daily Ledger transaction
+      await tx.update('transactions', {
+        'amount': newAmount,
+        'payment_account': newAccount,
+        'description': newDesc,
+        'txn_date': txnDate,
+        'updated_at': DateTime.now().toIso8601String(),
+      }, where: 'id = ?', whereArgs: [txnId]);
+      
+      // 2. Update the Source Record
+      if (srcModule != null && srcRecordId != null) {
+        if (srcModule == 'HR_PAYROLL' && srcTxnType == 'EMPLOYEE_ADVANCE') {
+          await tx.update('wage_records', {
+            'amount': newAmount,
+            'date': txnDate,
+          }, where: 'id = ?', whereArgs: [srcRecordId]);
+        } 
+        else if (srcModule == 'HR_PAYROLL' && srcTxnType == 'CREATE_PAYROLL') {
+          await tx.update('wage_records', {
+            'amount': newAmount,
+            'date': txnDate,
+          }, where: 'id = ?', whereArgs: [srcRecordId]);
+        }
+        else if (srcModule == 'PURCHASE') {
+          await tx.update('raw_material_purchases', {
+            'paid_amount': newAmount,
+            'payment_method': newAccount,
+            'date': txnDate,
+          }, where: 'id = ?', whereArgs: [srcRecordId]);
+        }
+        else if (srcModule == 'SALES') {
+          await tx.update('invoices', {
+            'paid_amount': newAmount,
+            'payment_method': newAccount,
+            'date': txnDate,
+          }, where: 'id = ?', whereArgs: [srcRecordId]);
+        }
+        else if (srcModule == 'VEHICLE_MANAGEMENT') {
+          await tx.update('asset_maintenance', {
+            'cost': newAmount,
+            'maintenance_date': txnDate,
+          }, where: 'id = ?', whereArgs: [srcRecordId]);
+        }
+        else if (srcModule == 'FACTORY_MANAGEMENT') {
+          if (srcTxnType == 'ASSET_MAINTENANCE') {
+            await tx.update('asset_maintenance', {
+              'cost': newAmount,
+              'maintenance_date': txnDate,
+            }, where: 'id = ?', whereArgs: [srcRecordId]);
+          } else if (srcTxnType == 'ASSET_EXPENSE') {
+            await tx.update('factory_asset_expenses', {
+              'amount': newAmount,
+              'payment_method': newAccount,
+              'expense_date': txnDate,
+            }, where: 'id = ?', whereArgs: [srcRecordId]);
+          }
+        }
+      }
+    });
+    
+    // Recalculate balances safely outside transaction block
+    try {
+      await _txnService.recalculatePaymentAccountBalance(oldAccount);
+      if (oldAccount != newAccount) {
+        await _txnService.recalculatePaymentAccountBalance(newAccount);
+      }
+    } catch (e) {
+      debugPrint('Error recalculating balances: $e');
+    }
+    
+    return true;
+  }
+
 }
-
-

@@ -106,6 +106,7 @@ class Product(Base):
     gst_rate = Column(Float, default=0.0)
     default_selling_price = Column(Float, default=0.0)
     default_purchase_price = Column(Float, default=0.0)
+    auto_convert = Column(Boolean, default=False)
 
     product_type = relationship("ProductType")
 
@@ -155,6 +156,9 @@ class InvoiceItem(Base):
     unit_type = Column(String, default="Primary")
     price_per_unit = Column(Float)
     amount = Column(Float)
+    secondary_unit = Column(String, nullable=True)
+    secondary_quantity = Column(Float, nullable=True)
+    secondary_price_per_unit = Column(Float, nullable=True)
 
     invoice = relationship("Invoice", back_populates="items")
     product = relationship("Product")
@@ -192,6 +196,7 @@ class AppConfiguration(Base):
     status = Column(String, default="Active") # Active, Inactive
     sort_order = Column(Integer, default=0)
     description = Column(String, nullable=True)
+    extra_data = Column(String, nullable=True)
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.datetime.utcnow)
 

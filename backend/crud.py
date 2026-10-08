@@ -137,7 +137,10 @@ def create_invoice(db: Session, invoice: schemas.InvoiceCreate):
             quantity=item.quantity,
             unit_type=item.unit_type,
             price_per_unit=item.price_per_unit,
-            amount=item.amount
+            amount=item.amount,
+            secondary_unit=item.secondary_unit,
+            secondary_quantity=item.secondary_quantity,
+            secondary_price_per_unit=item.secondary_price_per_unit
         )
         db.add(db_item)
         

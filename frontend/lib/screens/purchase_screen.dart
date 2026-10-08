@@ -2,8 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../services/api_service.dart';
 
-import 'package:shared_preferences/shared_preferences.dart';
 import 'dart:convert';
+import '../services/calculation_service.dart';
 
 class PurchaseTab extends StatelessWidget {
   const PurchaseTab({super.key});
@@ -21,7 +21,7 @@ class PurchaseTab extends StatelessWidget {
               unselectedLabelColor: Colors.white70,
               tabs: [
                 Tab(text: 'Purchases', icon: Icon(Icons.shopping_cart)),
-                Tab(text: 'Invoices', icon: Icon(Icons.receipt)),
+                Tab(text: 'Purchases Invoices', icon: Icon(Icons.receipt)),
                 Tab(text: 'Vendors', icon: Icon(Icons.business)),
               ],
             ),
@@ -171,8 +171,6 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
       final prods = await api.getProducts();
       final emps = await api.getEmployees();
       final vends = await api.getVendors();
-      final prefs = await SharedPreferences.getInstance();
-      final unitPref = prefs.getString('default_inventory_unit') ?? 'Primary';
 
       if (mounted) {
         setState(() {
@@ -186,6 +184,17 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
     } catch (e) {
       if (mounted) setState(() => _isLoading = false);
     }
+  }
+
+  bool _isRawMaterial(dynamic prod) {
+    if (prod == null) return false;
+    final typeName = (prod['type_name'] ?? prod['product_type']?['name'] ?? '').toString().toLowerCase().trim();
+    if (typeName.contains('raw') || typeName.contains('material')) return true;
+    final typeId = prod['type_id'] ?? prod['product_type']?['id'];
+    if (typeId == 1 || typeId == '1') return true;
+    final name = (prod['name'] ?? '').toString().toLowerCase();
+    if (name.contains('husk')) return true;
+    return false;
   }
 
   Color _getStatusColor(String status) {
@@ -216,7 +225,7 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
         builder: (context, setDialogState) {
           double p = double.tryParse(paidCtrl.text) ?? 0;
           double d = double.tryParse(discCtrl.text) ?? 0;
-          double bal = total - p - d;
+          double bal = CalculationService.calculatePendingBalance(totalAmount: total, paidAmount: p, discount: d);
 
           return AlertDialog(
             title: const Text("Manage Payment"),
@@ -362,7 +371,7 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
               _detailRow("Discount", "₹${item['discount'] ?? 0.0}"),
               _detailRow(
                 "Balance",
-                "₹${(item['cost'] ?? 0) - (item['paid_amount'] ?? 0) - (item['discount'] ?? 0)}",
+                "₹${CalculationService.calculatePendingBalance(totalAmount: (item['cost'] ?? 0).toDouble(), paidAmount: (item['paid_amount'] ?? 0).toDouble(), discount: (item['discount'] ?? 0).toDouble())}",
               ),
               _detailRow("Status", item['payment_status'] ?? 'Unpaid'),
               if (item['payment_date'] != null)
@@ -475,8 +484,8 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
 
     await showDialog(
       context: context,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setDialogState) => AlertDialog(
+      builder: (dialogCtx) => StatefulBuilder(
+        builder: (innerCtx, setDialogState) => AlertDialog(
           title: Text(isEdit ? 'Edit Purchase' : 'New Purchase'),
           content: SingleChildScrollView(
             child: Form(
@@ -488,14 +497,7 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
                     value: selectedProductId,
                     decoration: const InputDecoration(labelText: 'Material'),
                     items: _products
-                        .where((p) {
-                          final type =
-                              p['product_type']?['name']?.toLowerCase() ?? '';
-                          return type.contains('raw') ||
-                              type.contains('material') ||
-                              type.isEmpty ||
-                              type == 'uncategorized';
-                        })
+                        .where((p) => _isRawMaterial(p) || p['id'] == selectedProductId)
                         .map(
                           (p) => DropdownMenuItem<int>(
                             value: p['id'],
@@ -507,7 +509,8 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
                       selectedProductId = v;
                       if (v != null) {
                         final p = _products.firstWhere((p) => p['id'] == v);
-                        selectedUnit = p['primary_unit'] ?? 'Primary';
+                        final pu = p['primary_unit'];
+                        selectedUnit = (pu != null && pu.toString().trim().isNotEmpty) ? pu.toString() : 'Primary';
                       }
                     }),
                     validator: (v) => v == null ? 'Required' : null,
@@ -544,12 +547,14 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
                                           orElse: () => null,
                                         );
                                     if (p == null) return <String>['Primary'];
-                                    final list = <String>[
-                                      p['primary_unit'] ?? 'Primary',
-                                    ];
-                                    if (p['secondary_unit'] != null)
-                                      list.add(p['secondary_unit']);
-                                    return list;
+                                    final list = <String>{};
+                                    final pu = p['primary_unit'];
+                                    list.add((pu != null && pu.toString().trim().isNotEmpty) ? pu.toString() : 'Primary');
+                                    final su = p['secondary_unit'];
+                                    if (su != null && su.toString().trim().isNotEmpty) {
+                                      list.add(su.toString());
+                                    }
+                                    return list.toList();
                                   }()
                                   .map(
                                     (u) => DropdownMenuItem(
@@ -649,9 +654,10 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
             ElevatedButton(
               onPressed: () async {
                 if (!formKey.currentState!.validate()) return;
-                Navigator.pop(context);
-                setState(() => _isLoading = true);
-                final api = Provider.of<ApiService>(context, listen: false);
+                setDialogState(() => _isLoading = true);
+                
+                try {
+                  final api = Provider.of<ApiService>(context, listen: false);
                 final p = _products.firstWhere(
                   (p) => p['id'] == selectedProductId,
                 );
@@ -681,7 +687,22 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
                   await api.updateRawMaterial(item['id'], data);
                 else
                   await api.addRawMaterial(data);
-                _loadData();
+                  
+                if (context.mounted) Navigator.pop(dialogCtx);
+                } catch (e) {
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                      content: Text('Error: $e'),
+                      backgroundColor: Colors.red,
+                      duration: const Duration(seconds: 10),
+                    ));
+                  }
+                } finally {
+                  if (mounted) {
+                    setDialogState(() => _isLoading = false);
+                  }
+                  _loadData();
+                }
               },
               child: Text(isEdit ? 'Update' : 'Save'),
             ),
@@ -938,7 +959,7 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
                             ),
                             if ((item['payment_status'] ?? 'Unpaid') != 'Paid')
                               Text(
-                                "Bal: ₹${(item['cost'] ?? 0) - (item['paid_amount'] ?? 0) - (item['discount'] ?? 0)}",
+                                "Bal: ₹${CalculationService.calculatePendingBalance(totalAmount: (item['cost'] ?? 0).toDouble(), paidAmount: (item['paid_amount'] ?? 0).toDouble(), discount: (item['discount'] ?? 0).toDouble())}",
                                 style: const TextStyle(
                                   fontSize: 9,
                                   color: Colors.red,
@@ -988,6 +1009,8 @@ class PurchaseInvoicesTab extends StatefulWidget {
 
 class _PurchaseInvoicesTabState extends State<PurchaseInvoicesTab> {
   List<dynamic> _items = [];
+  List<dynamic> _employees = [];
+  List<dynamic> _vendors = [];
   bool _isLoading = true;
 
   @override
@@ -1000,15 +1023,98 @@ class _PurchaseInvoicesTabState extends State<PurchaseInvoicesTab> {
     try {
       final api = Provider.of<ApiService>(context, listen: false);
       final items = await api.getRawMaterials();
+      final emps = await api.getEmployees();
+      final vends = await api.getVendors();
       if (mounted) {
         setState(() {
           _items = items;
+          _employees = emps;
+          _vendors = vends;
           _isLoading = false;
         });
       }
     } catch (e) {
       if (mounted) setState(() => _isLoading = false);
     }
+  }
+
+  void _showDetails(dynamic item) {
+    final dt = DateTime.parse(item['date']).toLocal();
+    final emp = _employees.firstWhere(
+      (e) => e['id'] == item['handled_by_employee_id'],
+      orElse: () => {'name': 'Unknown'},
+    );
+    final vendor = _vendors.firstWhere(
+      (v) => v['id'] == item['vendor_id'],
+      orElse: () => {'name': 'None'},
+    );
+    final p = item['product'] ?? {};
+
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text("Purchase Invoice Details"),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _detailRow("Material", p['name'] ?? 'Unknown'),
+              _detailRow(
+                "Quantity",
+                "${item['unit_type'] == p['secondary_unit'] ? (item['quantity_secondary'] ?? 0) : item['quantity_primary']} ${item['unit_type'] ?? ''}",
+              ),
+              if (p['secondary_unit'] != null)
+                _detailRow(
+                  "Equivalent",
+                  "${item['unit_type'] == p['secondary_unit'] ? item['quantity_primary'] : (item['quantity_secondary'] ?? 0)} ${item['unit_type'] == p['secondary_unit'] ? p['primary_unit'] : p['secondary_unit']}",
+                ),
+              _detailRow("Price per Unit", "₹${item['price_per_unit'] ?? 0}"),
+              _detailRow("Date", "${dt.day}/${dt.month}/${dt.year}"),
+              _detailRow("Vendor", vendor['name']),
+              _detailRow("Handled By", emp['name']),
+              const Divider(),
+              const Text(
+                "Payment Summary",
+                style: TextStyle(
+                  fontWeight: FontWeight.bold,
+                  color: Colors.blue,
+                ),
+              ),
+              _detailRow("Total Cost", "₹${item['cost']}"),
+              _detailRow("Paid Amount", "₹${item['paid_amount'] ?? 0.0}"),
+              _detailRow("Discount", "₹${item['discount'] ?? 0.0}"),
+              _detailRow(
+                "Balance",
+                "₹${CalculationService.calculatePendingBalance(totalAmount: (item['cost'] ?? 0).toDouble(), paidAmount: (item['paid_amount'] ?? 0).toDouble(), discount: (item['discount'] ?? 0).toDouble())}",
+              ),
+              _detailRow("Status", item['payment_status'] ?? 'Unpaid'),
+              if (item['payment_date'] != null)
+                _detailRow("Payment Date", item['payment_date'].split('T')[0]),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text("Close"),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _detailRow(String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4.0),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text("$label: ", style: const TextStyle(fontWeight: FontWeight.bold)),
+          Expanded(child: Text(value)),
+        ],
+      ),
+    );
   }
 
   @override
@@ -1026,12 +1132,22 @@ class _PurchaseInvoicesTabState extends State<PurchaseInvoicesTab> {
               "Invoice #${item['id']} - ${item['product']?['name'] ?? ''}",
             ),
             subtitle: Text(item['date'].split('T')[0]),
-            trailing: Text(
-              "₹${item['cost']}",
-              style: const TextStyle(
-                fontWeight: FontWeight.bold,
-                color: Colors.green,
-              ),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  "₹${item['cost']}",
+                  style: const TextStyle(
+                    fontWeight: FontWeight.bold,
+                    color: Colors.green,
+                  ),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.visibility, color: Colors.blue),
+                  onPressed: () => _showDetails(item),
+                  tooltip: 'View Details',
+                ),
+              ],
             ),
           ),
         );
@@ -1337,14 +1453,20 @@ class _VendorsTabState extends State<VendorsTab> {
                             ),
                             controller: TextEditingController(text: b['ifsc']),
                           ),
-                          TextField(
-                            onChanged: (v) => b['ac_type'] = v,
+                          DropdownButtonFormField<String>(
+                            value: ['Savings', 'Current'].contains(b['ac_type']) ? b['ac_type'] : 'Savings',
                             decoration: const InputDecoration(
-                              labelText: "A/C Type (Savings/Current)",
+                              labelText: "A/C Type",
                             ),
-                            controller: TextEditingController(
-                              text: b['ac_type'],
-                            ),
+                            items: const [
+                              DropdownMenuItem(value: 'Savings', child: Text('Savings')),
+                              DropdownMenuItem(value: 'Current', child: Text('Current')),
+                            ],
+                            onChanged: (v) {
+                              setDialogState(() {
+                                b['ac_type'] = v ?? 'Savings';
+                              });
+                            },
                           ),
                           TextField(
                             onChanged: (v) => b['bank_address'] = v,

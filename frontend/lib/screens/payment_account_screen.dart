@@ -1,0 +1,290 @@
+import 'dart:convert';
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import '../services/api_service.dart';
+import '../services/transaction_service.dart';
+
+class PaymentAccountScreen extends StatefulWidget {
+  const PaymentAccountScreen({super.key});
+
+  @override
+  State<PaymentAccountScreen> createState() => _PaymentAccountScreenState();
+}
+
+class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
+  List<Map<String, dynamic>> _accounts = [];
+  bool _isLoading = true;
+  String _search = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _loadData();
+  }
+
+  Future<void> _loadData() async {
+    setState(() => _isLoading = true);
+    final api = Provider.of<ApiService>(context, listen: false);
+    final data = await api.getAppConfigurations(category: 'Payment Account');
+    if (mounted) {
+      setState(() {
+        _accounts = data;
+        _isLoading = false;
+      });
+    }
+  }
+
+  Future<bool?> _showAddEditDialog([Map<String, dynamic>? item]) async {
+    final nameCtrl = TextEditingController(text: item?['name']);
+    bool isActive = (item?['status'] ?? 'Active') == 'Active';
+
+    Map<String, dynamic> extraData = {};
+    if (item != null && item['extra_data'] != null) {
+      try {
+        extraData = jsonDecode(item['extra_data']);
+      } catch (e) {
+        // Handle json error
+      }
+    }
+
+    final holderNameCtrl = TextEditingController(text: extraData['holder_name']);
+    final bankNameCtrl = TextEditingController(text: extraData['bank_name']);
+    final accNumberCtrl = TextEditingController(text: extraData['account_number']);
+    final ifscCtrl = TextEditingController(text: extraData['ifsc']);
+    final branchCtrl = TextEditingController(text: extraData['branch']);
+    final openingBalanceCtrl = TextEditingController(text: (extraData['opening_balance'] ?? 0.0).toString());
+    
+    String accType = extraData['account_type'] ?? 'Petty Cash';
+
+    final res = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: Text(item == null ? 'Add Payment Account' : 'Edit Payment Account'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: nameCtrl,
+                  decoration: const InputDecoration(labelText: 'Account Alias (Name)', border: OutlineInputBorder()),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: openingBalanceCtrl,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(labelText: 'Opening Balance (₹)', border: OutlineInputBorder()),
+                ),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<String>(
+                  value: accType,
+                  items: ['Petty Cash', 'Current', 'Savings'].map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(),
+                  onChanged: (val) => setDialogState(() => accType = val!),
+                  decoration: const InputDecoration(labelText: 'Account Type', border: OutlineInputBorder()),
+                ),
+                const SizedBox(height: 12),
+                if (accType != 'Petty Cash') ...[
+                  TextField(
+                    controller: holderNameCtrl,
+                    decoration: const InputDecoration(labelText: 'Account Holder Name', border: OutlineInputBorder()),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: bankNameCtrl,
+                    decoration: const InputDecoration(labelText: 'Bank Name', border: OutlineInputBorder()),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: accNumberCtrl,
+                    decoration: const InputDecoration(labelText: 'Account Number', border: OutlineInputBorder()),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: ifscCtrl,
+                    decoration: const InputDecoration(labelText: 'IFSC Code', border: OutlineInputBorder()),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: branchCtrl,
+                    decoration: const InputDecoration(labelText: 'Branch Name', border: OutlineInputBorder()),
+                  ),
+                  const SizedBox(height: 12),
+                ],
+                const SizedBox(height: 12),
+                SwitchListTile(
+                  title: const Text('Status (Active / Inactive)'),
+                  value: isActive,
+                  onChanged: (val) => setDialogState(() => isActive = val),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              onPressed: () async {
+                if (nameCtrl.text.trim().isEmpty) return;
+                final api = Provider.of<ApiService>(context, listen: false);
+
+                final newExtraData = {
+                  'holder_name': holderNameCtrl.text.trim(),
+                  'bank_name': bankNameCtrl.text.trim(),
+                  'account_number': accNumberCtrl.text.trim(),
+                  'ifsc': ifscCtrl.text.trim(),
+                  'branch': branchCtrl.text.trim(),
+                  'account_type': accType,
+                  'opening_balance': double.tryParse(openingBalanceCtrl.text.trim()) ?? 0.0,
+                };
+
+                final data = {
+                  'category': 'Payment Account',
+                  'name': nameCtrl.text.trim(),
+                  'status': isActive ? 'Active' : 'Inactive',
+                  'extra_data': jsonEncode(newExtraData),
+                };
+
+                try {
+                  if (item == null) {
+                    await api.addAppConfiguration(data);
+                  } else {
+                    await api.updateAppConfiguration(item['id'], data);
+                  }
+                  
+                  final txnService = TransactionService();
+                  await txnService.recalculatePaymentAccountBalance(nameCtrl.text.trim());
+                  
+                  if (context.mounted) Navigator.pop(ctx, true);
+                } catch (e) {
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text('Error saving: $e\n\nPlease try a full app restart!')),
+                    );
+                  }
+                }
+              },
+              child: const Text('Save'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (res == true) _loadData();
+  }
+
+  Future<void> _deleteAccount(Map<String, dynamic> item) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Delete Account'),
+        content: Text('Are you sure you want to delete "${item['name']}"?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Delete', style: TextStyle(color: Colors.red)),
+          ),
+        ],
+      ),
+    );
+
+    if (confirm == true) {
+      setState(() => _isLoading = true);
+      final api = Provider.of<ApiService>(context, listen: false);
+      await api.deleteAppConfiguration(item['id']);
+      _loadData();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final filtered = _accounts
+        .where((c) => (c['name'] ?? '').toString().toLowerCase().contains(_search.toLowerCase()))
+        .toList();
+
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.all(12),
+          child: Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  decoration: const InputDecoration(
+                    prefixIcon: Icon(Icons.search),
+                    hintText: 'Search Payment Accounts...',
+                    isDense: true,
+                    border: OutlineInputBorder(),
+                  ),
+                  onChanged: (v) => setState(() => _search = v),
+                ),
+              ),
+              const SizedBox(width: 12),
+              ElevatedButton.icon(
+                onPressed: () async { final res = await _showAddEditDialog(); if (res == true) _loadData(); },
+                icon: const Icon(Icons.add),
+                label: const Text('Add Account'),
+              ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: _isLoading
+              ? const Center(child: CircularProgressIndicator())
+              : ListView.builder(
+                  itemCount: filtered.length,
+                  itemBuilder: (ctx, i) {
+                    final item = filtered[i];
+                    final isActive = item['status'] == 'Active';
+
+                    Map<String, dynamic> extraData = {};
+                    if (item['extra_data'] != null) {
+                      try {
+                        extraData = jsonDecode(item['extra_data']);
+                      } catch (e) {}
+                    }
+
+                    final bankStr = extraData['bank_name'] ?? 'N/A';
+                    final accNumStr = extraData['account_number'] ?? 'N/A';
+
+                    return Card(
+                      margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                      child: ListTile(
+                        title: Text(item['name'] ?? ''),
+                        subtitle: Text('$bankStr - $accNumStr'),
+                        isThreeLine: false,
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            IconButton(
+                              icon: const Icon(Icons.edit, color: Colors.blue),
+                              onPressed: () async { final res = await _showAddEditDialog(item); if (res == true) _loadData(); },
+                            ),
+                            IconButton(
+                              icon: const Icon(Icons.delete, color: Colors.red),
+                              onPressed: () => _deleteAccount(item),
+                            ),
+                          ],
+                        ),
+                        leading: CircleAvatar(
+                          backgroundColor: isActive ? Colors.green.shade100 : Colors.red.shade100,
+                          child: Icon(
+                            isActive ? Icons.account_balance : Icons.money_off,
+                            color: isActive ? Colors.green : Colors.red,
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+        ),
+      ],
+    );
+  }
+}

@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'database_helper.dart';
+import 'calculation_service.dart';
+import 'transaction_service.dart';
 
 class InvoiceService {
   final DatabaseHelper _db = DatabaseHelper();
@@ -60,10 +62,15 @@ class InvoiceService {
       taxable += loadingCharges + freightCharges;
     }
 
-    final double gstAmount = taxable * gstRate / 100;
-    final double cgst = isInterState ? 0 : gstAmount / 2;
-    final double sgst = isInterState ? 0 : gstAmount / 2;
-    final double igst = isInterState ? gstAmount : 0;
+    final gstResult = CalculationService.calculateGST(
+      taxableAmount: taxable,
+      gstRatePercentage: gstRate,
+      isInterState: isInterState,
+    );
+    final double gstAmount = gstResult['total_tax']!;
+    final double cgst = gstResult['cgst']!;
+    final double sgst = gstResult['sgst']!;
+    final double igst = gstResult['igst']!;
 
     double rawTotal;
     if (freightPaidBy == 'Company') {
@@ -388,8 +395,28 @@ class InvoiceService {
         });
       }
     });
+        // --- Ledger Integration ---
+    if (invoiceData['status'] == 'Paid' && invoiceData['payment_account_id'] != null) {
+      try {
+        final txnSvc = TransactionService();
+        await txnSvc.saveTransaction(
+          txnDate: invoiceData['date'] ?? DateTime.now().toIso8601String().split('T')[0],
+          txnType: 'Credit',
+          module: 'Sales',
+          category: 'Invoice Payment',
+          subcategory: 'Income',
+          paymentAccount: invoiceData['payment_method'] ?? 'Bank',
+          amount: (invoiceData['grand_total'] ?? 0.0).toDouble(),
+          relatedRecordId: invoiceId,
+          description: 'Payment for Invoice ${invoiceData['invoice_no']}',
+        );
+      } catch (e) {
+        debugPrint('Error creating ledger transaction: $e');
+      }
+    }
     gstInvoiceUpdateNotifier.value++;
     return invoiceId;
+
   }
 
   Future<void> updateGstInvoice(
@@ -419,8 +446,34 @@ class InvoiceService {
         });
       }
     });
+        // --- Ledger Integration ---
+    if (invoiceData['status'] == 'Paid' && invoiceData['payment_account_id'] != null) {
+      try {
+        final txnSvc = TransactionService();
+        // Since we don't easily know if it already exists, a robust way is to delete the old txn and insert a new one,
+        // or just insert if it doesn't exist. For now we just insert if not exists.
+        final db = await _db.database;
+        final existingTxn = await db.query('transactions', where: 'module = ? AND related_record_id = ? AND category = ?', whereArgs: ['Sales', id, 'Invoice Payment']);
+        if (existingTxn.isEmpty) {
+          await txnSvc.saveTransaction(
+            txnDate: invoiceData['date'] ?? DateTime.now().toIso8601String().split('T')[0],
+            txnType: 'Credit',
+            module: 'Sales',
+            category: 'Invoice Payment',
+            subcategory: 'Income',
+            paymentAccount: invoiceData['payment_method'] ?? 'Bank',
+            amount: (invoiceData['grand_total'] ?? 0.0).toDouble(),
+            relatedRecordId: id,
+            description: 'Payment for Invoice ${invoiceData['invoice_no']}',
+          );
+        }
+      } catch (e) {
+        debugPrint('Error updating ledger transaction: $e');
+      }
+    }
     gstInvoiceUpdateNotifier.value++;
   }
+
 
   Future<void> deleteGstInvoice(int id) async {
     final db = await _db.database;

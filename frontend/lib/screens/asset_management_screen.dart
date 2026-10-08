@@ -3,7 +3,7 @@ import 'package:provider/provider.dart';
 import '../services/api_service.dart';
 import '../widgets/custom_scaffold.dart';
 import 'vehicle_management_screen.dart';
-import 'machine_management_screen.dart';
+import 'factory_management_screen.dart';
 import 'spare_parts_management_screen.dart';
 
 class AssetManagementScreen extends StatefulWidget {
@@ -142,7 +142,7 @@ class _AssetManagementScreenState extends State<AssetManagementScreen> {
                                     context,
                                     MaterialPageRoute(
                                       builder: (_) =>
-                                          const MachineManagementScreen(),
+                                          const FactoryManagementScreen(),
                                     ),
                                   );
                                   _loadSummary();
@@ -189,7 +189,7 @@ class _AssetManagementScreenState extends State<AssetManagementScreen> {
                                     context,
                                     MaterialPageRoute(
                                       builder: (_) =>
-                                          const MachineManagementScreen(),
+                                          const FactoryManagementScreen(),
                                     ),
                                   );
                                   _loadSummary();

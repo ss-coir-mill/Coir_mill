@@ -5,31 +5,50 @@ import '../widgets/custom_scaffold.dart';
 import '../widgets/asset_dialogs.dart';
 import '../widgets/factory_asset_maintenance_dialog.dart';
 
-class MachineManagementScreen extends StatefulWidget {
+class FactoryManagementScreen extends StatefulWidget {
   final int initialTabIndex;
-  const MachineManagementScreen({super.key, this.initialTabIndex = 0});
+  const FactoryManagementScreen({super.key, this.initialTabIndex = 0});
 
   @override
-  State<MachineManagementScreen> createState() =>
-      _MachineManagementScreenState();
+  State<FactoryManagementScreen> createState() =>
+      _FactoryManagementScreenState();
 }
 
-class _MachineManagementScreenState extends State<MachineManagementScreen>
+class _FactoryManagementScreenState extends State<FactoryManagementScreen>
     with SingleTickerProviderStateMixin {
   late TabController _tabController;
   bool _isLoading = true;
   String _userRole = 'User';
 
-  List<Map<String, dynamic>> _machines = [];
-  List<Map<String, dynamic>> _machineMaintenance = [];
+  List<Map<String, dynamic>> _factoryAssets = [];
+  List<Map<String, dynamic>> _factoryAssetMaintenance = [];
 
-  // Filter states for Factory Assets
-  String _machineSearch = '';
-  String _machineTypeFilter = 'All';
-  String _machineStatusFilter = 'All';
+  // Filter states for FactoryAssets
+  String _factoryAssetSearch = '';
+  String _factoryAssetTypeFilter = 'All';
+  String _factoryAssetStatusFilter = 'All';
 
   // Filter states for Asset Maintenance
-  String _maintenanceMachineFilter = 'All';
+  String _maintenanceFactoryAssetFilter = 'All';
+
+  // Report states
+  bool _isReportLoading = false;
+  Map<String, dynamic> _reportData = {};
+
+  Future<void> _loadReportData() async {
+    setState(() => _isReportLoading = true);
+    final api = Provider.of<ApiService>(context, listen: false);
+    try {
+      final data = await api.getMachineReportData();
+      setState(() {
+        _reportData = data;
+      });
+    } catch (e) {
+      debugPrint("Error loading report: $e");
+    } finally {
+      if (mounted) setState(() => _isReportLoading = false);
+    }
+  }
 
   @override
   void initState() {
@@ -60,13 +79,13 @@ class _MachineManagementScreenState extends State<MachineManagementScreen>
       final user = await api.getCurrentUserRole();
       _userRole = user;
 
-      _machines = await api.getMachines();
+      _factoryAssets = await api.getFactoryAssets();
 
       if (_tabController.index == 1) {
-        // Load all maintenances for all machines
+        // Load all maintenances for all factoryAssets
         List<Map<String, dynamic>> allMaintenance = [];
-        for (var m in _machines) {
-          final mRecords = await api.getMachineMaintenances(m['id']);
+        for (var m in _factoryAssets) {
+          final mRecords = await api.getFactoryAssetMaintenances(m['id']);
           allMaintenance.addAll(mRecords);
         }
         allMaintenance.sort(
@@ -74,7 +93,9 @@ class _MachineManagementScreenState extends State<MachineManagementScreen>
             a['maintenance_date'] ?? '',
           ),
         );
-        _machineMaintenance = allMaintenance;
+        _factoryAssetMaintenance = allMaintenance;
+      } else if (_tabController.index == 2) {
+        await _loadReportData();
       }
     } catch (e) {
       if (mounted)
@@ -86,62 +107,62 @@ class _MachineManagementScreenState extends State<MachineManagementScreen>
     }
   }
 
-  List<Map<String, dynamic>> get _filteredMachines {
-    return _machines.where((m) {
-      final name = (m['machine_name'] ?? '').toLowerCase();
+  List<Map<String, dynamic>> get _filteredFactoryAssets {
+    return _factoryAssets.where((m) {
+      final name = (m['factory_asset_name'] ?? '').toLowerCase();
       final part = (m['particulars'] ?? '').toLowerCase();
-      final mNum = (m['machine_number'] ?? '').toLowerCase();
-      final type = m['machine_type'] ?? '';
+      final mNum = (m['factoryAsset_number'] ?? '').toLowerCase();
+      final type = m['factoryAsset_type'] ?? '';
       final status = m['status'] ?? '';
 
-      final searchTxt = _machineSearch.toLowerCase();
+      final searchTxt = _factoryAssetSearch.toLowerCase();
       final matchesSearch =
           searchTxt.isEmpty ||
           name.contains(searchTxt) ||
           part.contains(searchTxt) ||
           mNum.contains(searchTxt);
       final matchesType =
-          _machineTypeFilter == 'All' || type == _machineTypeFilter;
+          _factoryAssetTypeFilter == 'All' || type == _factoryAssetTypeFilter;
       final matchesStatus =
-          _machineStatusFilter == 'All' || status == _machineStatusFilter;
+          _factoryAssetStatusFilter == 'All' || status == _factoryAssetStatusFilter;
 
       return matchesSearch && matchesType && matchesStatus;
     }).toList();
   }
 
   List<Map<String, dynamic>> get _filteredMaintenance {
-    return _machineMaintenance.where((r) {
-      final mId = r['machine_id'].toString();
-      final matchesMachine =
-          _maintenanceMachineFilter == 'All' ||
-          mId == _maintenanceMachineFilter;
-      return matchesMachine;
+    return _factoryAssetMaintenance.where((r) {
+      final mId = r['factory_asset_id'].toString();
+      final matchesFactoryAsset =
+          _maintenanceFactoryAssetFilter == 'All' ||
+          mId == _maintenanceFactoryAssetFilter;
+      return matchesFactoryAsset;
     }).toList();
   }
 
-  void _showMachineDialog([Map<String, dynamic>? data]) {
+  void _showFactoryAssetDialog([Map<String, dynamic>? data]) {
     showDialog(
       context: context,
-      builder: (ctx) => AddEditMachineDialog(initialData: data),
+      builder: (ctx) => AddEditFactoryAssetDialog(initialData: data),
     ).then((_) => _loadData());
   }
 
-  void _showMaintenanceDialog([Map<String, dynamic>? data, int? machineId]) {
+  void _showMaintenanceDialog([Map<String, dynamic>? data, int? factoryAssetId]) {
     showDialog(
       context: context,
       builder: (ctx) => FactoryAssetMaintenanceDialog(
         initialData: data,
-        preselectedMachineId: machineId,
+        preselectedFactoryAssetId: factoryAssetId,
       ),
     ).then((_) => _loadData());
   }
 
-  Widget _buildMachineListTab() {
+  Widget _buildFactoryAssetListTab() {
     final api = Provider.of<ApiService>(context, listen: false);
     final types = [
       'All',
-      ...api.getConfigList('Factory Asset Type', [
-        'Machinery',
+      ...api.getConfigList('FactoryAsset Type', [
+        'FactoryAssetry',
         'Electronics',
         'Others',
       ]),
@@ -159,44 +180,54 @@ class _MachineManagementScreenState extends State<MachineManagementScreen>
       children: [
         Padding(
           padding: const EdgeInsets.all(16),
-          child: Row(
+          child: Wrap(
+            spacing: 16,
+            runSpacing: 16,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              Expanded(
-                flex: 2,
+              SizedBox(
+                width: 250,
                 child: TextField(
                   decoration: const InputDecoration(
-                    labelText: 'Search Asset / Particulars',
+                    labelText: 'Search Asset',
                     prefixIcon: Icon(Icons.search),
                   ),
-                  onChanged: (val) => setState(() => _machineSearch = val),
+                  onChanged: (val) => setState(() => _factoryAssetSearch = val),
                 ),
               ),
-              const SizedBox(width: 16),
-              Expanded(
+              SizedBox(
+                width: 160,
                 child: DropdownButtonFormField<String>(
                   decoration: const InputDecoration(labelText: 'Asset Type'),
-                  value: _machineTypeFilter,
+                  value: _factoryAssetTypeFilter,
+                  isExpanded: true,
                   items: types
-                      .map((t) => DropdownMenuItem(value: t, child: Text(t)))
+                      .map((t) => DropdownMenuItem(value: t, child: Text(
+                        t, 
+                        overflow: TextOverflow.ellipsis,
+                      )))
                       .toList(),
-                  onChanged: (val) => setState(() => _machineTypeFilter = val!),
+                  onChanged: (val) => setState(() => _factoryAssetTypeFilter = val!),
                 ),
               ),
-              const SizedBox(width: 16),
-              Expanded(
+              SizedBox(
+                width: 160,
                 child: DropdownButtonFormField<String>(
                   decoration: const InputDecoration(labelText: 'Status'),
-                  value: _machineStatusFilter,
+                  value: _factoryAssetStatusFilter,
+                  isExpanded: true,
                   items: statuses
-                      .map((s) => DropdownMenuItem(value: s, child: Text(s)))
+                      .map((s) => DropdownMenuItem(value: s, child: Text(
+                        s,
+                        overflow: TextOverflow.ellipsis,
+                      )))
                       .toList(),
                   onChanged: (val) =>
-                      setState(() => _machineStatusFilter = val!),
+                      setState(() => _factoryAssetStatusFilter = val!),
                 ),
               ),
-              const SizedBox(width: 16),
               ElevatedButton.icon(
-                onPressed: () => _showMachineDialog(),
+                onPressed: () => _showFactoryAssetDialog(),
                 icon: const Icon(Icons.add),
                 label: const Text('Add Asset'),
                 style: ElevatedButton.styleFrom(
@@ -212,13 +243,13 @@ class _MachineManagementScreenState extends State<MachineManagementScreen>
           ),
         ),
         Expanded(
-          child: _filteredMachines.isEmpty
+          child: _filteredFactoryAssets.isEmpty
               ? const Center(child: Text('No factory assets found.'))
               : ListView.builder(
                   padding: const EdgeInsets.all(16),
-                  itemCount: _filteredMachines.length,
+                  itemCount: _filteredFactoryAssets.length,
                   itemBuilder: (ctx, idx) {
-                    final m = _filteredMachines[idx];
+                    final m = _filteredFactoryAssets[idx];
                     return Card(
                       margin: const EdgeInsets.only(bottom: 12),
                       shape: RoundedRectangleBorder(
@@ -228,7 +259,7 @@ class _MachineManagementScreenState extends State<MachineManagementScreen>
                       child: ListTile(
                         contentPadding: const EdgeInsets.all(16),
                         title: Text(
-                          '${m['machine_name']} - ${m['particulars'] ?? 'No Particulars'}',
+                          '${m['factory_asset_name']}',
                           style: const TextStyle(fontWeight: FontWeight.bold),
                         ),
                         subtitle: Column(
@@ -236,7 +267,7 @@ class _MachineManagementScreenState extends State<MachineManagementScreen>
                           children: [
                             const SizedBox(height: 4),
                             Text(
-                              'Type: ${m['machine_type']} | No: ${m['machine_number']}',
+                              'Type: ${m['factoryAsset_type'] ?? "N/A"} | No: ${m['factoryAsset_number'] ?? "N/A"}',
                             ),
                             Text('Status: ${m['status']}'),
                           ],
@@ -256,7 +287,7 @@ class _MachineManagementScreenState extends State<MachineManagementScreen>
                             IconButton(
                               icon: const Icon(Icons.edit, color: Colors.blue),
                               tooltip: 'Edit Asset',
-                              onPressed: () => _showMachineDialog(m),
+                              onPressed: () => _showFactoryAssetDialog(m),
                             ),
                             if (_userRole == 'Admin')
                               IconButton(
@@ -291,7 +322,7 @@ class _MachineManagementScreenState extends State<MachineManagementScreen>
                                     await Provider.of<ApiService>(
                                       context,
                                       listen: false,
-                                    ).deleteMachine(m['id']);
+                                    ).deleteFactoryAsset(m['id']);
                                     _loadData();
                                   }
                                 },
@@ -308,12 +339,12 @@ class _MachineManagementScreenState extends State<MachineManagementScreen>
   }
 
   Widget _buildMaintenanceTab() {
-    final machineOptions = [
+    final factoryAssetOptions = [
       {'id': 'All', 'name': 'All Assets'},
-      ..._machines.map(
+      ..._factoryAssets.map(
         (m) => {
           'id': m['id'].toString(),
-          'name': '${m['machine_name']} - ${m['particulars']}',
+          'name': '${m['factory_asset_name']}',
         },
       ),
     ];
@@ -329,8 +360,8 @@ class _MachineManagementScreenState extends State<MachineManagementScreen>
                   decoration: const InputDecoration(
                     labelText: 'Filter by Asset',
                   ),
-                  value: _maintenanceMachineFilter,
-                  items: machineOptions
+                  value: _maintenanceFactoryAssetFilter,
+                  items: factoryAssetOptions
                       .map(
                         (o) => DropdownMenuItem(
                           value: o['id'].toString(),
@@ -339,7 +370,7 @@ class _MachineManagementScreenState extends State<MachineManagementScreen>
                       )
                       .toList(),
                   onChanged: (val) =>
-                      setState(() => _maintenanceMachineFilter = val!),
+                      setState(() => _maintenanceFactoryAssetFilter = val!),
                 ),
               ),
               const SizedBox(width: 16),
@@ -367,10 +398,10 @@ class _MachineManagementScreenState extends State<MachineManagementScreen>
                   itemCount: _filteredMaintenance.length,
                   itemBuilder: (ctx, idx) {
                     final r = _filteredMaintenance[idx];
-                    final machine = _machines.firstWhere(
-                      (m) => m['id'] == r['machine_id'],
+                    final factoryAsset = _factoryAssets.firstWhere(
+                      (m) => m['id'] == r['factory_asset_id'],
                       orElse: () => {
-                        'machine_name': 'Unknown',
+                        'factory_asset_name': 'Unknown',
                         'particulars': '',
                       },
                     );
@@ -383,7 +414,7 @@ class _MachineManagementScreenState extends State<MachineManagementScreen>
                       elevation: 2,
                       child: ExpansionTile(
                         title: Text(
-                          '${machine['machine_name']} - ${machine['particulars']}',
+                          '${factoryAsset['factory_asset_name']}',
                         ),
                         subtitle: Text(
                           'Date: $dateStr | Total: ₹${r['total_amount']} | Account: ${r['payment_account']}',
@@ -466,7 +497,7 @@ class _MachineManagementScreenState extends State<MachineManagementScreen>
                                       await Provider.of<ApiService>(
                                         context,
                                         listen: false,
-                                      ).deleteMachineMaintenance(r['id']);
+                                      ).deleteFactoryAssetMaintenance(r['id']);
                                       _loadData();
                                     }
                                   },
@@ -483,14 +514,83 @@ class _MachineManagementScreenState extends State<MachineManagementScreen>
     );
   }
 
+  Widget _buildReportKpiCard(String label, String value, Color color) {
+    return Card(
+      elevation: 2,
+      child: Container(
+        width: 150,
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          border: Border(left: BorderSide(color: color, width: 4)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              label,
+              style: const TextStyle(fontSize: 12, color: Colors.grey),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              value,
+              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildReportsTab() {
-    return const Center(child: Text('Reports under construction.'));
+    if (_isReportLoading) {
+      return const Center(child: CircularProgressIndicator());
+    }
+
+    final totalSpent = (_reportData['total_amount'] ?? 0.0) as num;
+    final maintSpent = (_reportData['maintenance_total'] ?? 0.0) as num;
+    final machineryCost = ((_reportData['machinery_cost'] ?? 0.0) as num).toDouble();
+    final electronicsCost = ((_reportData['electronics_cost'] ?? 0.0) as num).toDouble();
+    final othersCost = ((_reportData['others_cost'] ?? 0.0) as num).toDouble();
+    final recordsCount = (_reportData['records_count'] ?? 0) as int;
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              const Text('Factory Asset Reports', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+              ElevatedButton.icon(
+                onPressed: _loadReportData,
+                icon: const Icon(Icons.refresh),
+                label: const Text('Refresh Report'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 20),
+          Wrap(
+            spacing: 16,
+            runSpacing: 16,
+            children: [
+              _buildReportKpiCard("Total Expenditure", "₹${totalSpent.toStringAsFixed(2)}", Colors.teal),
+              _buildReportKpiCard("Maintenance Total", "₹${maintSpent.toStringAsFixed(2)}", Colors.orange),
+              _buildReportKpiCard("Machinery Parts", "₹${machineryCost.toStringAsFixed(2)}", Colors.blue),
+              _buildReportKpiCard("Electronics Parts", "₹${electronicsCost.toStringAsFixed(2)}", Colors.red),
+              _buildReportKpiCard("Other Parts", "₹${othersCost.toStringAsFixed(2)}", Colors.purple),
+              _buildReportKpiCard("Maintenance Records", "$recordsCount", Colors.cyan),
+            ],
+          ),
+        ],
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     return CustomScaffold(
-      title: 'Factory Assets',
+      title: 'FactoryAssets',
       body: _isLoading
           ? const Center(child: CircularProgressIndicator())
           : Column(
@@ -504,7 +604,7 @@ class _MachineManagementScreenState extends State<MachineManagementScreen>
                     indicatorColor: Colors.teal,
                     tabs: const [
                       Tab(
-                        text: 'Factory Assets',
+                        text: 'FactoryAssets',
                         icon: Icon(Icons.precision_manufacturing),
                       ),
                       Tab(text: 'Asset Maintenance', icon: Icon(Icons.build)),
@@ -516,7 +616,7 @@ class _MachineManagementScreenState extends State<MachineManagementScreen>
                   child: TabBarView(
                     controller: _tabController,
                     children: [
-                      _buildMachineListTab(),
+                      _buildFactoryAssetListTab(),
                       _buildMaintenanceTab(),
                       _buildReportsTab(),
                     ],

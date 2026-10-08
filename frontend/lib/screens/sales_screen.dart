@@ -7,6 +7,7 @@ import 'gst_invoice_screen.dart';
 import '../services/invoice_service.dart';
 import '../widgets/invoice_success_dialog.dart';
 import '../services/pdf_invoice_service.dart';
+import '../services/calculation_service.dart';
 
 class SalesTab extends StatelessWidget {
   const SalesTab({super.key});
@@ -23,15 +24,15 @@ class SalesTab extends StatelessWidget {
               labelColor: Colors.white,
               unselectedLabelColor: Colors.white70,
               tabs: [
-                Tab(text: 'Sales', icon: Icon(Icons.point_of_sale)),
-                Tab(text: 'Invoices', icon: Icon(Icons.receipt_long)),
+                Tab(text: 'Sales Order', icon: Icon(Icons.point_of_sale)),
+                Tab(text: 'Sales Invoices', icon: Icon(Icons.receipt)),
                 Tab(text: 'Clients', icon: Icon(Icons.people)),
               ],
             ),
           ),
           const Expanded(
             child: TabBarView(
-              children: [SalesListTab(), SalesInvoicesTab(), ClientsTab()],
+              children: [SalesListTab(), InvoicesTab(), ClientsTab()],
             ),
           ),
         ],
@@ -75,7 +76,7 @@ class _SalesListTabState extends State<SalesListTab> {
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   const Text(
-                    "Filter Sales",
+                    "Filter Sales Orders",
                     style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
                   ),
                   IconButton(
@@ -192,6 +193,17 @@ class _SalesListTabState extends State<SalesListTab> {
     }
   }
 
+  bool _isRawMaterial(dynamic prod) {
+    if (prod == null) return false;
+    final typeName = (prod['type_name'] ?? prod['product_type']?['name'] ?? '').toString().toLowerCase().trim();
+    if (typeName.contains('raw') || typeName.contains('material')) return true;
+    final typeId = prod['type_id'] ?? prod['product_type']?['id'];
+    if (typeId == 1 || typeId == '1') return true;
+    final name = (prod['name'] ?? '').toString().toLowerCase();
+    if (name.contains('husk')) return true;
+    return false;
+  }
+
   bool _hasGstInvoice(dynamic inv) {
     final int? saleId = inv['id'];
     if (saleId != null) {
@@ -252,7 +264,7 @@ class _SalesListTabState extends State<SalesListTab> {
     showDialog(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text("Invoice Details #${invoice['id']}"),
+        title: Text("Sales Order Details #${invoice['id']}"),
         content: SizedBox(
           width: double.maxFinite,
           child: SingleChildScrollView(
@@ -278,7 +290,7 @@ class _SalesListTabState extends State<SalesListTab> {
                 _infoRow("Discount", "₹${invoice['discount'] ?? 0.0}"),
                 _infoRow(
                   "Balance",
-                  "₹${(invoice['total_amount'] ?? 0) - (invoice['paid_amount'] ?? 0) - (invoice['discount'] ?? 0)}",
+                  "₹${CalculationService.calculatePendingBalance(totalAmount: (invoice['total_amount'] ?? 0).toDouble(), paidAmount: (invoice['paid_amount'] ?? 0).toDouble(), discount: (invoice['discount'] ?? 0).toDouble())}",
                 ),
                 _infoRow("Status", invoice['payment_status'] ?? 'Unpaid'),
                 if (invoice['payment_date'] != null)
@@ -295,13 +307,18 @@ class _SalesListTabState extends State<SalesListTab> {
                 if (invoice['items'] != null)
                   ...List<dynamic>.from(invoice['items']).map((item) {
                     final p = item['product'] ?? {'name': 'Unknown'};
+                    final secQty = item['secondary_quantity'];
+                    final secUnit = (item['secondary_unit'] ?? '').toString().trim();
+                    final secStr = (secQty != null && secQty.toString().trim().isNotEmpty)
+                        ? ' ($secQty ${secUnit.isNotEmpty ? secUnit : ''})'.trim()
+                        : '';
                     return Padding(
                       padding: const EdgeInsets.symmetric(vertical: 4.0),
                       child: Row(
                         children: [
                           Expanded(child: Text(p['name'])),
                           Text(
-                            "${item['quantity']} ${item['unit_type'] ?? ''} x ₹${item['price_per_unit']} = ",
+                            "${item['quantity']} ${item['unit_type'] ?? ''}${secStr.isNotEmpty ? ' $secStr' : ''} x ₹${item['price_per_unit']} = ",
                           ),
                           Text(
                             "₹${item['amount']}",
@@ -388,6 +405,13 @@ class _SalesListTabState extends State<SalesListTab> {
     final notesCtrl = TextEditingController(
       text: isEdit ? invoice['additional_notes'] : '',
     );
+    final remarksCtrl = TextEditingController(text: isEdit ? invoice['remarks'] : '');
+    final vehicleNoCtrl = TextEditingController(text: isEdit ? invoice['vehicle_no'] : '');
+    final lrNoCtrl = TextEditingController(text: isEdit ? invoice['lr_no'] : '');
+    final transporterCtrl = TextEditingController(text: isEdit ? invoice['transporter'] : '');
+    final freightChargesCtrl = TextEditingController(text: isEdit ? (invoice['freight_charges']?.toString() ?? '') : '');
+    final freightGstCtrl = TextEditingController(text: isEdit ? (invoice['freight_gst']?.toString() ?? '') : '');
+    final bankDetailsCtrl = TextEditingController(text: isEdit ? invoice['bank_details'] : '');
 
     List<Map<String, dynamic>> items = [];
     if (isEdit && invoice['items'] != null) {
@@ -399,7 +423,12 @@ class _SalesListTabState extends State<SalesListTab> {
                 (it['product'] != null ? it['product']['id'] : null),
             'quantity': it['quantity'].toString(),
             'price_per_unit': it['price_per_unit'].toString(),
-            'unit_type': it['unit_type'] ?? 'Primary',
+            'primary_unit': (it['primary_unit'] ?? it['unit_type'] ?? 'KG').toString(),
+            'unit_type': (it['unit_type'] ?? 'KG').toString(),
+            'secondary_unit': it['secondary_unit']?.toString() ?? '',
+            'secondary_quantity': it['secondary_quantity'] != null ? it['secondary_quantity'].toString() : '',
+            'secondary_price_per_unit': it['secondary_price_per_unit'] != null ? it['secondary_price_per_unit'].toString() : '',
+            'gst_rate': it['gst_rate'] != null ? it['gst_rate'].toString() : '0',
           },
         ),
       );
@@ -408,7 +437,12 @@ class _SalesListTabState extends State<SalesListTab> {
         'product_id': null,
         'quantity': '1',
         'price_per_unit': '0',
-        'unit_type': 'Primary',
+        'primary_unit': 'KG',
+        'unit_type': 'KG',
+        'secondary_unit': '',
+        'secondary_quantity': '',
+        'secondary_price_per_unit': '',
+        'gst_rate': '0',
       });
     }
 
@@ -418,8 +452,8 @@ class _SalesListTabState extends State<SalesListTab> {
 
     showDialog(
       context: context,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setDialogState) {
+      builder: (dialogCtx) => StatefulBuilder(
+        builder: (innerCtx, setDialogState) {
           double total = 0;
           for (var it in items) {
             double q = double.tryParse(it['quantity'] ?? '0') ?? 0;
@@ -428,7 +462,7 @@ class _SalesListTabState extends State<SalesListTab> {
           }
 
           return AlertDialog(
-            title: Text(isEdit ? "Edit Sale" : "New Sale"),
+            title: Text(isEdit ? "Edit Sales Order" : "New Sales Order"),
             content: SizedBox(
               width: double.maxFinite,
               child: SingleChildScrollView(
@@ -485,7 +519,11 @@ class _SalesListTabState extends State<SalesListTab> {
                                 'product_id': null,
                                 'quantity': '1',
                                 'price_per_unit': '0',
-                                'unit_type': 'Primary',
+                                'primary_unit': 'KG',
+                                'unit_type': 'KG',
+                                'secondary_unit': '',
+                                'secondary_quantity': '',
+                                'secondary_price_per_unit': '',
                               }),
                             );
                           },
@@ -495,149 +533,314 @@ class _SalesListTabState extends State<SalesListTab> {
                     ...items.asMap().entries.map((entry) {
                       int i = entry.key;
                       var it = entry.value;
-                      dynamic selectedProd = it['product_id'] != null
-                          ? _products.cast<Map<String, dynamic>?>().firstWhere(
-                              (p) => p?['id'] == it['product_id'],
-                              orElse: () => null,
-                            )
-                          : null;
+                      Map<String, dynamic>? selectedProd;
+                      if (it['product_id'] != null) {
+                        for (final p in _products) {
+                          if (p != null && (p['id'] == it['product_id'] || p['id'].toString() == it['product_id'].toString())) {
+                            selectedProd = Map<String, dynamic>.from(p as Map);
+                            break;
+                          }
+                        }
+                      }
+
+                      // Primary unit from selected product lookup, then item, then 'KG'
+                      final String prodPUnit = selectedProd?['primary_unit']?.toString().trim() ?? '';
+                      final String pUnit = prodPUnit.isNotEmpty
+                          ? prodPUnit
+                          : ((it['primary_unit'] != null && it['primary_unit'].toString().trim().isNotEmpty)
+                              ? it['primary_unit'].toString().trim()
+                              : 'KG');
+
+                      // Secondary unit strictly from selected product lookup, then item
+                      final String prodSUnit = selectedProd?['secondary_unit']?.toString().trim() ?? '';
+                      final String sUnit = (prodSUnit.isNotEmpty && prodSUnit.toLowerCase() != 'none')
+                          ? prodSUnit
+                          : ((it['secondary_unit'] != null && it['secondary_unit'].toString().trim().isNotEmpty && it['secondary_unit'].toString().trim().toLowerCase() != 'none')
+                              ? it['secondary_unit'].toString().trim()
+                              : '');
+
+                      final bool isSameUnit = sUnit.isEmpty ||
+                          sUnit.toLowerCase() == 'none' ||
+                          pUnit.trim().toLowerCase() == sUnit.trim().toLowerCase();
+
+                      final String sUnitDisplay = isSameUnit
+                          ? (sUnit.isNotEmpty ? sUnit : pUnit)
+                          : sUnit;
+
+                      final double conv = selectedProd?['conversion_factor'] != null
+                          ? (double.tryParse(selectedProd!['conversion_factor'].toString()) ?? 1.0)
+                          : 1.0;
+                      final bool autoConvert = selectedProd != null &&
+                          (selectedProd['auto_convert'] == 1 || selectedProd['auto_convert'] == true || selectedProd['auto_convert'] == '1');
+
+                      final double q = double.tryParse(it['quantity'] ?? '0') ?? 0;
+                      final double p = double.tryParse(it['price_per_unit'] ?? '0') ?? 0;
+                      final double itemAmount = q * p;
 
                       return Card(
+                        margin: const EdgeInsets.symmetric(vertical: 6.0),
+                        elevation: 1.5,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
+                          side: BorderSide(color: Colors.grey.shade300),
+                        ),
                         child: Padding(
-                          padding: const EdgeInsets.all(8.0),
+                          padding: const EdgeInsets.all(12.0),
                           child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
+                              // 1. S.No & Delete
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                    decoration: BoxDecoration(
+                                      color: Colors.blue.shade700,
+                                      borderRadius: BorderRadius.circular(6),
+                                    ),
+                                    child: Text(
+                                      "S.No: ${i + 1}",
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 12,
+                                      ),
+                                    ),
+                                  ),
+                                  if (items.length > 1)
+                                    IconButton(
+                                      icon: const Icon(
+                                        Icons.delete_outline,
+                                        color: Colors.red,
+                                        size: 20,
+                                      ),
+                                      tooltip: "Remove Item",
+                                      constraints: const BoxConstraints(),
+                                      padding: EdgeInsets.zero,
+                                      onPressed: () => setDialogState(() => items.removeAt(i)),
+                                    ),
+                                ],
+                              ),
+                              const SizedBox(height: 10),
+
+                              // 2. Product
+                              DropdownButtonFormField<int>(
+                                value: it['product_id'],
+                                isExpanded: true,
+                                decoration: const InputDecoration(
+                                  labelText: "Product",
+                                  isDense: true,
+                                  border: OutlineInputBorder(),
+                                  contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                                ),
+                                hint: const Text("Select Product"),
+                                items: _products
+                                    .where((prod) => !_isRawMaterial(prod) || prod['id'] == it['product_id'])
+                                    .map(
+                                      (prod) => DropdownMenuItem<int>(
+                                        value: prod['id'],
+                                        child: Text(prod['name'], overflow: TextOverflow.ellipsis),
+                                      ),
+                                    )
+                                    .toList(),
+                                onChanged: (v) => setDialogState(() {
+                                  it['product_id'] = v;
+                                  Map<String, dynamic>? prod;
+                                  for (final p in _products) {
+                                    if (p != null && (p['id'] == v || p['id'].toString() == v.toString())) {
+                                      prod = Map<String, dynamic>.from(p as Map);
+                                      break;
+                                    }
+                                  }
+                                  if (prod != null) {
+                                    final pUnitVal = (prod['primary_unit'] ?? 'KG').toString().trim();
+                                    it['primary_unit'] = pUnitVal.isNotEmpty ? pUnitVal : 'KG';
+                                    it['unit_type'] = it['primary_unit'];
+                                    final sUnitVal = prod['secondary_unit']?.toString().trim();
+                                    it['secondary_unit'] = (sUnitVal != null && sUnitVal.isNotEmpty && sUnitVal.toLowerCase() != 'none')
+                                        ? sUnitVal
+                                        : '';
+                                    if (prod['default_selling_price'] != null &&
+                                        (double.tryParse(prod['default_selling_price'].toString()) ?? 0) > 0) {
+                                      it['price_per_unit'] = prod['default_selling_price'].toString();
+                                    }
+                                    final bool prodAutoConvert = prod['auto_convert'] == 1 || prod['auto_convert'] == true || prod['auto_convert'] == '1';
+                                    final convVal = double.tryParse(prod['conversion_factor']?.toString() ?? '') ?? 1.0;
+                                    final curQ = double.tryParse(it['quantity']?.toString() ?? '') ?? 0;
+                                    final curP = double.tryParse(it['price_per_unit']?.toString() ?? '') ?? 0;
+                                    final bool isSame = it['secondary_unit'] == '' ||
+                                        (it['primary_unit'].toString().trim().toLowerCase() == it['secondary_unit'].toString().trim().toLowerCase());
+
+                                    if (isSame) {
+                                      it['secondary_quantity'] = '';
+                                      it['secondary_price_per_unit'] = '';
+                                    } else if (prodAutoConvert && convVal > 0) {
+                                      if (curQ > 0) {
+                                        it['secondary_quantity'] = (curQ / convVal).toStringAsFixed(2).replaceAll(RegExp(r'\.00$'), '');
+                                      }
+                                      if (curP > 0) {
+                                        it['secondary_price_per_unit'] = (curP * convVal).toStringAsFixed(2).replaceAll(RegExp(r'\.00$'), '');
+                                      }
+                                    }
+                                  }
+                                }),
+                              ),
+                              const SizedBox(height: 10),
+
+                              // 3. Always 2 Quantity inputs: Primary Unit & Secondary Unit
                               Row(
                                 children: [
                                   Expanded(
-                                    child: DropdownButtonFormField<int>(
-                                      value: it['product_id'],
-                                      hint: const Text("Select Product"),
-                                      items: _products
-                                          .map(
-                                            (p) => DropdownMenuItem<int>(
-                                              value: p['id'],
-                                              child: Text(p['name']),
-                                            ),
-                                          )
-                                          .toList(),
+                                    child: TextField(
+                                      decoration: InputDecoration(
+                                        labelText: "Quantity ($pUnit)",
+                                        hintText: "0",
+                                        isDense: true,
+                                        border: const OutlineInputBorder(),
+                                        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                                      ),
+                                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                      controller: TextEditingController(text: it['quantity'] ?? '')
+                                        ..selection = TextSelection.collapsed(offset: (it['quantity'] ?? '').length),
                                       onChanged: (v) => setDialogState(() {
-                                        it['product_id'] = v;
-                                        final p = _products.firstWhere(
-                                          (p) => p['id'] == v,
-                                        );
-                                        it['unit_type'] =
-                                            p['primary_unit'] ?? 'Primary';
+                                        it['quantity'] = v;
+                                        if (autoConvert && conv > 0 && !isSameUnit) {
+                                          if (v.trim().isEmpty) {
+                                            it['secondary_quantity'] = '';
+                                          } else {
+                                            final curQ = double.tryParse(v) ?? 0;
+                                            it['secondary_quantity'] = (curQ / conv).toStringAsFixed(2).replaceAll(RegExp(r'\.00$'), '');
+                                          }
+                                        }
                                       }),
                                     ),
                                   ),
-                                  IconButton(
-                                    icon: const Icon(
-                                      Icons.remove_circle,
-                                      color: Colors.red,
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: TextField(
+                                      enabled: !isSameUnit,
+                                      decoration: InputDecoration(
+                                        labelText: isSameUnit ? "Quantity ($pUnit)" : "Quantity ($sUnitDisplay)",
+                                        hintText: isSameUnit ? "N/A" : "0",
+                                        filled: isSameUnit,
+                                        fillColor: isSameUnit ? Colors.grey.shade100 : null,
+                                        isDense: true,
+                                        border: const OutlineInputBorder(),
+                                        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                                      ),
+                                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                      controller: TextEditingController(text: isSameUnit ? '' : (it['secondary_quantity'] ?? ''))
+                                        ..selection = TextSelection.collapsed(offset: (isSameUnit ? '' : (it['secondary_quantity'] ?? '')).length),
+                                      onChanged: isSameUnit ? null : (v) => setDialogState(() {
+                                        it['secondary_quantity'] = v;
+                                        if (autoConvert && conv > 0 && !isSameUnit) {
+                                          if (v.trim().isEmpty) {
+                                            it['quantity'] = '';
+                                          } else {
+                                            final sq = double.tryParse(v) ?? 0;
+                                            it['quantity'] = (sq * conv).toStringAsFixed(2).replaceAll(RegExp(r'\.00$'), '');
+                                          }
+                                        }
+                                      }),
                                     ),
-                                    onPressed: () =>
-                                        setDialogState(() => items.removeAt(i)),
                                   ),
                                 ],
                               ),
+                              const SizedBox(height: 10),
+
+                              // 4. Price inputs: Primary Unit & Secondary Unit
                               Row(
                                 children: [
                                   Expanded(
                                     child: TextField(
-                                      decoration: const InputDecoration(
-                                        labelText: "Qty",
+                                      decoration: InputDecoration(
+                                        labelText: "Price / $pUnit",
+                                        prefixText: "₹ ",
+                                        hintText: "0.00",
+                                        isDense: true,
+                                        border: const OutlineInputBorder(),
+                                        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
                                       ),
-                                      keyboardType: TextInputType.number,
-                                      controller:
-                                          TextEditingController(
-                                              text: it['quantity'],
-                                            )
-                                            ..selection =
-                                                TextSelection.collapsed(
-                                                  offset: it['quantity'].length,
-                                                ),
-                                      onChanged: (v) => setDialogState(
-                                        () => it['quantity'] = v,
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 8),
-                                  Expanded(
-                                    child: () {
-                                      final List<String> unitOptions = [];
-                                      if (selectedProd == null) {
-                                        unitOptions.add(
-                                          it['unit_type'] ?? 'Primary',
-                                        );
-                                      } else {
-                                        unitOptions.add(
-                                          selectedProd['primary_unit'] ??
-                                              'Primary',
-                                        );
-                                        if (selectedProd['secondary_unit'] !=
-                                            null) {
-                                          unitOptions.add(
-                                            selectedProd['secondary_unit'],
-                                          );
+                                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                      controller: TextEditingController(text: it['price_per_unit'] ?? '')
+                                        ..selection = TextSelection.collapsed(offset: (it['price_per_unit'] ?? '').length),
+                                      onChanged: (v) => setDialogState(() {
+                                        it['price_per_unit'] = v;
+                                        if (autoConvert && conv > 0 && !isSameUnit) {
+                                          if (v.trim().isEmpty) {
+                                            it['secondary_price_per_unit'] = '';
+                                          } else {
+                                            final curP = double.tryParse(v) ?? 0;
+                                            it['secondary_price_per_unit'] = (curP * conv).toStringAsFixed(2).replaceAll(RegExp(r'\.00$'), '');
+                                          }
                                         }
-                                      }
-
-                                      // Ensure currentValue is in the options
-                                      String? currentValue = it['unit_type'];
-                                      if (!unitOptions.contains(currentValue)) {
-                                        currentValue = unitOptions.isNotEmpty
-                                            ? unitOptions.first
-                                            : null;
-                                      }
-
-                                      return DropdownButtonFormField<String>(
-                                        value: currentValue,
-                                        decoration: const InputDecoration(
-                                          labelText: "Unit",
-                                        ),
-                                        items: unitOptions
-                                            .toSet()
-                                            .map(
-                                              (u) => DropdownMenuItem(
-                                                value: u,
-                                                child: Text(
-                                                  u,
-                                                  style: const TextStyle(
-                                                    fontSize: 12,
-                                                  ),
-                                                ),
-                                              ),
-                                            )
-                                            .toList(),
-                                        onChanged: (v) => setDialogState(
-                                          () => it['unit_type'] = v!,
-                                        ),
-                                      );
-                                    }(),
+                                      }),
+                                    ),
                                   ),
                                   const SizedBox(width: 8),
                                   Expanded(
                                     child: TextField(
-                                      decoration: const InputDecoration(
-                                        labelText: "Price",
+                                      enabled: !isSameUnit,
+                                      decoration: InputDecoration(
+                                        labelText: isSameUnit ? "Price / $pUnit" : "Price / $sUnitDisplay",
+                                        prefixText: isSameUnit ? "" : "₹ ",
+                                        hintText: isSameUnit ? "N/A" : "0.00",
+                                        filled: isSameUnit,
+                                        fillColor: isSameUnit ? Colors.grey.shade100 : null,
+                                        isDense: true,
+                                        border: const OutlineInputBorder(),
+                                        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
                                       ),
-                                      keyboardType: TextInputType.number,
-                                      controller:
-                                          TextEditingController(
-                                              text: it['price_per_unit'],
-                                            )
-                                            ..selection =
-                                                TextSelection.collapsed(
-                                                  offset: it['price_per_unit']
-                                                      .length,
-                                                ),
-                                      onChanged: (v) => setDialogState(
-                                        () => it['price_per_unit'] = v,
-                                      ),
+                                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                      controller: TextEditingController(text: isSameUnit ? '' : (it['secondary_price_per_unit'] ?? ''))
+                                        ..selection = TextSelection.collapsed(offset: (isSameUnit ? '' : (it['secondary_price_per_unit'] ?? '')).length),
+                                      onChanged: isSameUnit ? null : (v) => setDialogState(() {
+                                        it['secondary_price_per_unit'] = v;
+                                        if (autoConvert && conv > 0 && !isSameUnit) {
+                                          if (v.trim().isEmpty) {
+                                            it['price_per_unit'] = '';
+                                          } else {
+                                            final curSP = double.tryParse(v) ?? 0;
+                                            it['price_per_unit'] = (curSP / conv).toStringAsFixed(2).replaceAll(RegExp(r'\.00$'), '');
+                                          }
+                                        }
+                                      }),
                                     ),
                                   ),
                                 ],
+                              ),
+                              const SizedBox(height: 10),
+
+                              // 4. Amount (Qty × Price per Primary Unit)
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                decoration: BoxDecoration(
+                                  color: Colors.green.withOpacity(0.06),
+                                  borderRadius: BorderRadius.circular(6),
+                                  border: Border.all(color: Colors.green.withOpacity(0.25)),
+                                ),
+                                child: Row(
+                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    Text(
+                                      "Amount (Qty × Price / $pUnit)",
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        color: Colors.green.shade800,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    Text(
+                                      "₹${itemAmount.toStringAsFixed(2)}",
+                                      style: TextStyle(
+                                        fontSize: 15,
+                                        fontWeight: FontWeight.bold,
+                                        color: Colors.green.shade900,
+                                      ),
+                                    ),
+                                  ],
+                                ),
                               ),
                             ],
                           ),
@@ -666,13 +869,12 @@ class _SalesListTabState extends State<SalesListTab> {
             ),
             actions: [
               TextButton(
-                onPressed: () => Navigator.pop(context),
+                onPressed: () => Navigator.pop(innerCtx),
                 child: const Text("Cancel"),
               ),
               ElevatedButton(
                 onPressed: () async {
                   if (selectedClientId == null) return;
-                  Navigator.pop(context);
                   setState(() => _isLoading = true);
 
                   try {
@@ -688,12 +890,19 @@ class _SalesListTabState extends State<SalesListTab> {
                                 it['price_per_unit'].toString(),
                               ) ??
                               0;
+                          final pu = (it['primary_unit'] ?? it['unit_type'] ?? 'Primary').toString().trim();
+                          final su = (it['secondary_unit'] ?? '').toString().trim();
+                          final sq = double.tryParse(it['secondary_quantity']?.toString() ?? '');
+                          final sp = double.tryParse(it['secondary_price_per_unit']?.toString() ?? '');
                           return {
                             'product_id': it['product_id'],
                             'quantity': q,
-                            'unit_type': it['unit_type'],
+                            'unit_type': pu.isNotEmpty ? pu : 'Primary',
                             'price_per_unit': p,
                             'amount': q * p,
+                            'secondary_unit': su.isNotEmpty ? su : null,
+                            'secondary_quantity': sq,
+                            'secondary_price_per_unit': sp,
                           };
                         })
                         .toList();
@@ -702,6 +911,13 @@ class _SalesListTabState extends State<SalesListTab> {
                       'client_id': selectedClientId,
                       'total_amount': total,
                       'additional_notes': notesCtrl.text,
+                            'remarks': remarksCtrl.text,
+                            'vehicle_no': vehicleNoCtrl.text,
+                            'lr_no': lrNoCtrl.text,
+                            'transporter': transporterCtrl.text,
+                            'freight_charges': double.tryParse(freightChargesCtrl.text) ?? 0.0,
+                            'freight_gst': double.tryParse(freightGstCtrl.text) ?? 0.0,
+                            'bank_details': bankDetailsCtrl.text,
                       'items': itemData,
                       'date': selectedDate.toIso8601String(),
                     };
@@ -715,29 +931,20 @@ class _SalesListTabState extends State<SalesListTab> {
                     }
 
                     if (savedInvId != null) {
-                      final fullInvoice = await api.getInvoiceById(savedInvId);
-                      final company = await api.getCompanyProfile() ?? {};
-                      final client = _clients.firstWhere(
-                        (c) => c['id'] == selectedClientId,
-                        orElse: () => {'company_name': 'Unknown'},
-                      );
-
-                      if (mounted && fullInvoice != null) {
-                        await showDialog(
-                          context: context,
-                          barrierDismissible: false,
-                          builder: (ctx) => InvoiceSuccessDialog(
-                            invoice: fullInvoice,
-                            client: client,
-                            company: company,
-                            onClose: () => _loadData(),
+                      if (context.mounted) Navigator.pop(innerCtx);
+                      if (mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(isEdit ? "Sales Order updated successfully!" : "Sales Order created successfully!"),
+                            backgroundColor: Colors.green,
                           ),
                         );
                       }
+                      _loadData();
                     } else if (mounted) {
                       ScaffoldMessenger.of(context).showSnackBar(
                         const SnackBar(
-                          content: Text("Error saving sale. Check quantities."),
+                          content: Text("Error saving sales order. Check quantities."),
                           backgroundColor: Colors.red,
                         ),
                       );
@@ -755,7 +962,7 @@ class _SalesListTabState extends State<SalesListTab> {
                     _loadData();
                   }
                 },
-                child: Text(isEdit ? "Update" : "Create Sale"),
+                child: Text(isEdit ? "Update" : "Create Sales Order"),
               ),
             ],
           );
@@ -792,7 +999,7 @@ class _SalesListTabState extends State<SalesListTab> {
         builder: (context, setDialogState) {
           double p = double.tryParse(paidCtrl.text) ?? 0;
           double d = double.tryParse(discCtrl.text) ?? 0;
-          double bal = total - p - d;
+          double bal = CalculationService.calculatePendingBalance(totalAmount: total, paidAmount: p, discount: d);
 
           return AlertDialog(
             title: const Text("Manage Payment"),
@@ -894,7 +1101,7 @@ class _SalesListTabState extends State<SalesListTab> {
     final confirm = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text("Delete Sale"),
+        title: const Text("Delete Sales Order"),
         content: const Text(
           "Are you sure? This will reverse the stock deduction.",
         ),
@@ -975,7 +1182,7 @@ class _SalesListTabState extends State<SalesListTab> {
               ElevatedButton.icon(
                 onPressed: () => _showAddEditDialog(),
                 icon: const Icon(Icons.add),
-                label: const Text("New Sale"),
+                label: const Text("New Sales Order"),
                 style: ElevatedButton.styleFrom(
                   backgroundColor: Colors.blue,
                   foregroundColor: Colors.white,
@@ -1083,11 +1290,25 @@ class _SalesListTabState extends State<SalesListTab> {
                                   if (prodName.isEmpty) prodName = 'Item';
                                   final hsnVal =
                                       i['product']?['hsn'] ?? i['hsn'] ?? '';
+                                  double gstRate = 0.0;
+                                  if (i['product'] != null && i['product']['gst_rate'] != null) {
+                                    gstRate = double.tryParse(i['product']['gst_rate'].toString()) ?? 0.0;
+                                  } else if (i['product_id'] != null) {
+                                    final found = _products.firstWhere(
+                                      (p) => p != null && p['id'] == i['product_id'],
+                                      orElse: () => {},
+                                    );
+                                    if (found.isNotEmpty && found['gst_rate'] != null) {
+                                      gstRate = double.tryParse(found['gst_rate'].toString()) ?? 0.0;
+                                    }
+                                  }
+
                                   return {
                                     'name': prodName,
                                     'hsn': hsnVal,
                                     'quantity': i['quantity'] ?? 1,
                                     'price_per_unit': i['price_per_unit'] ?? 0,
+                                    'gst_rate': gstRate,
                                   };
                                 }).toList();
                               } else {
@@ -1267,7 +1488,7 @@ class _SalesListTabState extends State<SalesListTab> {
                             ),
                             if ((inv['payment_status'] ?? 'Unpaid') != 'Paid')
                               Text(
-                                "Bal: ₹${(inv['total_amount'] ?? 0) - (inv['paid_amount'] ?? 0) - (inv['discount'] ?? 0)}",
+                                "Bal: ₹${CalculationService.calculatePendingBalance(totalAmount: (inv['total_amount'] ?? 0).toDouble(), paidAmount: (inv['paid_amount'] ?? 0).toDouble(), discount: (inv['discount'] ?? 0).toDouble())}",
                                 style: const TextStyle(
                                   fontSize: 9,
                                   color: Colors.red,
@@ -1323,7 +1544,7 @@ class _SalesListTabState extends State<SalesListTab> {
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Text(
-                "Sales: ${filtered.length}",
+                "Sales Orders: ${filtered.length}",
                 style: const TextStyle(fontWeight: FontWeight.bold),
               ),
               Text(
@@ -1392,120 +1613,442 @@ class _SalesInvoicesTabState extends State<SalesInvoicesTab> {
     return false;
   }
 
+  Map<String, dynamic>? _linkedGst(dynamic inv) {
+    final saleId = inv['id'];
+    if (saleId == null) return null;
+    final matches = _gstInvoices.where((gi) => gi['sale_id'] == saleId);
+    return matches.isNotEmpty ? matches.first : null;
+  }
+
+  /// Per-item GST -> subtotal -> freight (if buyer) -> CGST/SGST/IGST -> round-off.
+  /// Matches exactly the same logic used in Create GST Invoice form.
+  Map<String, double> _computeTotals(dynamic inv, {bool isInter = false}) {
+    final items = (inv['items'] as List?) ?? [];
+    double subtotal = 0.0;
+    double cgst = 0.0;
+    double sgst = 0.0;
+    double igst = 0.0;
+    double gstAmount = 0.0;
+
+    for (final item in items) {
+      final qty = (item['quantity'] as num?)?.toDouble() ?? 0.0;
+      final rate = (item['price_per_unit'] as num?)?.toDouble() ?? 0.0;
+      final discount = (item['discount'] as num?)?.toDouble() ?? 0.0;
+      final itemAmount = (qty * rate) - discount;
+      subtotal += itemAmount;
+      final itemGstRate = (item['gst_rate'] as num?)?.toDouble() ?? 0.0;
+      if (itemGstRate > 0) {
+        final taxRes = CalculationService.calculateGST(
+          taxableAmount: itemAmount,
+          gstRatePercentage: itemGstRate,
+          isInterState: isInter,
+        );
+        cgst += taxRes['cgst']!;
+        sgst += taxRes['sgst']!;
+        igst += taxRes['igst']!;
+        gstAmount += taxRes['total_tax']!;
+      }
+    }
+
+    final freight = (inv['freight_charges'] as num?)?.toDouble() ?? 0.0;
+    final loading = (inv['loading_charges'] as num?)?.toDouble() ?? 0.0;
+    final freightPaidBy = inv['freight_paid_by']?.toString() ?? 'Buyer';
+    double taxableAmount = subtotal;
+    if (freightPaidBy == 'Buyer') taxableAmount += loading + freight;
+
+    final rawTotal = taxableAmount + gstAmount;
+    final rounded = rawTotal.roundToDouble();
+    final roundOff = rounded - rawTotal;
+
+    return {
+      'subtotal': subtotal,
+      'taxable_amount': taxableAmount,
+      'cgst': cgst,
+      'sgst': sgst,
+      'igst': igst,
+      'gst_amount': gstAmount,
+      'loading': loading,
+      'freight': freight,
+      'round_off': roundOff,
+      'grand_total': rounded,
+    };
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_isLoading) return const Center(child: CircularProgressIndicator());
+
+    if (_invoices.isEmpty) {
+      return const Center(
+        child: Text(
+          'No sales invoices yet.\nCreate one from the Sales Order tab.',
+          textAlign: TextAlign.center,
+        ),
+      );
+    }
+
     return ListView.builder(
+      padding: const EdgeInsets.all(8),
       itemCount: _invoices.length,
       itemBuilder: (context, i) {
         final inv = _invoices[i];
         final dtStr = inv['date'] ?? '';
         final datePart = dtStr.isNotEmpty ? dtStr.split('T')[0] : 'Unknown';
         final bool hasInvoice = _hasGstInvoice(inv);
+        final gstInv = _linkedGst(inv);
+        final bool isInter =
+            gstInv != null ? ((gstInv['is_inter_state'] ?? 0) == 1) : false;
+        final totals = _computeTotals(inv, isInter: isInter);
+        final items = (inv['items'] as List?) ?? [];
+
+        final custName = gstInv?['customer_name']?.toString() ??
+            inv['client']?['company_name']?.toString() ??
+            'Unknown';
+        final custGstin = gstInv?['customer']?['gstin']?.toString() ??
+            inv['client']?['gstin']?.toString() ??
+            '';
+        final custState = gstInv?['customer']?['state']?.toString() ??
+            inv['client']?['state']?.toString() ??
+            '';
+        final custAddress = gstInv?['customer']?['address']?.toString() ??
+            inv['client']?['address']?.toString() ??
+            '';
+        final custPhone = gstInv?['customer']?['phone']?.toString() ??
+            inv['client']?['phone']?.toString() ??
+            '';
+
         return Card(
-          margin: const EdgeInsets.all(8),
-          child: ListTile(
-            leading: const Icon(Icons.receipt, color: Colors.teal),
-            title: Text("Sales Invoice #${inv['id']}"),
-            subtitle: Text(datePart),
-            trailing: Row(
-              mainAxisSize: MainAxisSize.min,
+          margin: const EdgeInsets.symmetric(vertical: 6),
+          elevation: 2,
+          shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(10)),
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 3,
-                  ),
-                  margin: const EdgeInsets.only(right: 8),
-                  decoration: BoxDecoration(
-                    color: hasInvoice
-                        ? Colors.green.shade50
-                        : Colors.red.shade50,
-                    borderRadius: BorderRadius.circular(4),
-                    border: Border.all(
-                      color: hasInvoice
-                          ? Colors.green.shade300
-                          : Colors.red.shade200,
+                // â”€â”€â”€ Invoice Header â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+                Row(
+                  children: [
+                    Icon(Icons.receipt_long,
+                        color: Colors.teal.shade700, size: 22),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        gstInv?['invoice_no']?.toString() ??
+                            'Sales Invoice #${inv['id']}',
+                        style: const TextStyle(
+                            fontWeight: FontWeight.bold, fontSize: 15),
+                      ),
                     ),
-                  ),
-                  child: Text(
-                    hasInvoice ? "Invoice: Yes" : "Invoice: No",
-                    style: TextStyle(
-                      fontSize: 10,
-                      fontWeight: FontWeight.bold,
-                      color: hasInvoice
-                          ? Colors.green.shade700
-                          : Colors.red.shade700,
-                    ),
-                  ),
-                ),
-                Text(
-                  "₹${inv['total_amount']}",
-                  style: const TextStyle(
-                    fontWeight: FontWeight.bold,
-                    color: Colors.green,
-                  ),
-                ),
-                const SizedBox(width: 4),
-                IconButton(
-                  icon: const Icon(
-                    Icons.print,
-                    size: 20,
-                    color: Colors.blueGrey,
-                  ),
-                  tooltip: 'Print / Save PDF',
-                  onPressed: () async {
-                    final api = Provider.of<ApiService>(context, listen: false);
-                    final fullInv = await api.getInvoiceById(inv['id']);
-                    final clients = await api.getClients();
-                    final client = clients.firstWhere(
-                      (c) => c['id'] == inv['client_id'],
-                      orElse: () => {'company_name': 'Unknown'},
-                    );
-                    final comp = await api.getCompanyProfile() ?? {};
-                    if (context.mounted && fullInv != null) {
-                      showDialog(
-                        context: context,
-                        builder: (ctx) => InvoiceSuccessDialog(
-                          invoice: fullInv,
-                          client: client,
-                          company: comp,
-                          onClose: () => _loadData(),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: hasInvoice
+                            ? Colors.green.shade50
+                            : Colors.orange.shade50,
+                        borderRadius: BorderRadius.circular(4),
+                        border: Border.all(
+                          color: hasInvoice
+                              ? Colors.green.shade300
+                              : Colors.orange.shade300,
                         ),
-                      );
-                    }
-                  },
+                      ),
+                      child: Text(
+                        hasInvoice ? 'GST Invoice: Yes' : 'GST Invoice: No',
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.bold,
+                          color: hasInvoice
+                              ? Colors.green.shade700
+                              : Colors.orange.shade700,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+
+                // â”€â”€â”€ Invoice Details â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+                const SizedBox(height: 6),
+                _detailRow('Date', datePart),
+                if ((inv['payment_status'] ?? '').toString().isNotEmpty)
+                  _detailRow(
+                      'Payment Status', inv['payment_status'].toString()),
+                if (gstInv?['due_date'] != null &&
+                    gstInv!['due_date'].toString().isNotEmpty)
+                  _detailRow('Due Date', gstInv['due_date'].toString()),
+                if (gstInv?['place_of_supply'] != null &&
+                    gstInv!['place_of_supply'].toString().isNotEmpty)
+                  _detailRow('Place of Supply',
+                      gstInv['place_of_supply'].toString()),
+
+                // â”€â”€â”€ Customer Details â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+                const SizedBox(height: 8),
+                _sectionLabel('Customer Details'),
+                _detailRow('Name', custName),
+                if (custGstin.isNotEmpty) _detailRow('GSTIN', custGstin),
+                if (custState.isNotEmpty) _detailRow('State', custState),
+                if (custAddress.isNotEmpty)
+                  _detailRow('Address', custAddress),
+                if (custPhone.isNotEmpty) _detailRow('Phone', custPhone),
+                _detailRow('GST Type',
+                    isInter ? 'Inter-State (IGST)' : 'Intra-State (CGST+SGST)'),
+
+                // â”€â”€â”€ Item Details â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+                const SizedBox(height: 8),
+                _sectionLabel('Item Details'),
+                ...items.asMap().entries.map((entry) {
+                  final idx = entry.key;
+                  final it = entry.value;
+                  final prodName =
+                      it['product']?['name']?.toString() ??
+                      it['description']?.toString() ??
+                      it['name']?.toString() ??
+                      'Item ${idx + 1}';
+                  final hsn = it['product']?['hsn']?.toString() ??
+                      it['hsn']?.toString() ??
+                      '';
+                  final qty = (it['quantity'] as num?)?.toDouble() ?? 0.0;
+                  final rate =
+                      (it['price_per_unit'] as num?)?.toDouble() ?? 0.0;
+                  final discount =
+                      (it['discount'] as num?)?.toDouble() ?? 0.0;
+                  final gstRate =
+                      (it['gst_rate'] as num?)?.toDouble() ?? 0.0;
+                  final amount = (qty * rate) - discount;
+                  final unit = it['unit_type']?.toString() ??
+                      it['unit']?.toString() ??
+                      '';
+                  final secQty = it['secondary_quantity'];
+                  final secUnit =
+                      it['secondary_unit']?.toString() ?? '';
+
+                  return Container(
+                    margin: const EdgeInsets.only(bottom: 6),
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: Colors.grey.shade50,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: Colors.grey.shade200),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '${idx + 1}. $prodName'
+                          '${hsn.isNotEmpty ? ' [HSN: $hsn]' : ''}',
+                          style: const TextStyle(
+                              fontWeight: FontWeight.bold, fontSize: 13),
+                        ),
+                        const SizedBox(height: 4),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                'Qty: $qty'
+                                '${unit.isNotEmpty ? ' $unit' : ''}'
+                                '${secQty != null && secQty.toString().isNotEmpty ? ' ($secQty $secUnit)' : ''}',
+                                style: const TextStyle(fontSize: 12),
+                              ),
+                            ),
+                            Expanded(
+                              child: Text(
+                                'Rate: â‚¹$rate',
+                                style: const TextStyle(fontSize: 12),
+                              ),
+                            ),
+                            if (gstRate > 0)
+                              Text(
+                                'GST: $gstRate%',
+                                style: TextStyle(
+                                    fontSize: 12,
+                                    color: Colors.orange.shade800),
+                              ),
+                          ],
+                        ),
+                        if (discount > 0)
+                          Text(
+                            'Discount: â‚¹${discount.toStringAsFixed(2)}',
+                            style: const TextStyle(
+                                fontSize: 11, color: Colors.grey),
+                          ),
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: Text(
+                            'Amount: â‚¹${amount.toStringAsFixed(2)}',
+                            style: const TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 13),
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                }),
+
+                // â”€â”€â”€ Grand Total Summary â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+                const SizedBox(height: 8),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Colors.teal.shade50,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: Colors.teal.shade200),
+                  ),
+                  child: Column(
+                    children: [
+                      _summaryRow('Sub Total', totals['subtotal']!),
+                      if ((totals['loading'] ?? 0) > 0 ||
+                          (totals['freight'] ?? 0) > 0) ...[
+                        if ((totals['loading'] ?? 0) > 0)
+                          _summaryRow(
+                              'Loading Charges', totals['loading']!),
+                        if ((totals['freight'] ?? 0) > 0)
+                          _summaryRow(
+                              'Freight Charges', totals['freight']!),
+                        _summaryRow(
+                            'Taxable Amount', totals['taxable_amount']!),
+                      ],
+                      if (isInter && totals['igst']! > 0)
+                        _summaryRow('IGST', totals['igst']!)
+                      else ...[
+                        if (totals['cgst']! > 0)
+                          _summaryRow('CGST', totals['cgst']!),
+                        if (totals['sgst']! > 0)
+                          _summaryRow('SGST', totals['sgst']!),
+                      ],
+                      if ((totals['round_off'] ?? 0).abs() > 0.001)
+                        _summaryRow('Round Off', totals['round_off']!),
+                      const Divider(height: 12),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const Text(
+                            'GRAND TOTAL',
+                            style: TextStyle(
+                                fontWeight: FontWeight.bold, fontSize: 15),
+                          ),
+                          Text(
+                            'â‚¹${totals['grand_total']!.toStringAsFixed(0)}',
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 17,
+                              color: Colors.teal.shade800,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(
+                            'Paid: â‚¹${((inv['paid_amount'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2)}',
+                            style: const TextStyle(
+                                fontSize: 12, color: Colors.blueGrey),
+                          ),
+                          Text(
+                            'Balance: â‚¹${CalculationService.calculatePendingBalance(totalAmount: totals['grand_total']!, paidAmount: (inv['paid_amount'] as num?)?.toDouble() ?? 0.0, discount: (inv['discount'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2)}',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                              color: Colors.red.shade700,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+
+                // â”€â”€â”€ Print / PDF â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+                const SizedBox(height: 8),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    OutlinedButton.icon(
+                      onPressed: () async {
+                        final api = Provider.of<ApiService>(context,
+                            listen: false);
+                        final fullInv =
+                            await api.getInvoiceById(inv['id']);
+                        final clients = await api.getClients();
+                        final client = clients.firstWhere(
+                          (c) => c['id'] == inv['client_id'],
+                          orElse: () => {'company_name': custName},
+                        );
+                        final comp =
+                            await api.getCompanyProfile() ?? {};
+                        if (context.mounted && fullInv != null) {
+                          await showDialog(
+                            context: context,
+                            builder: (ctx) => InvoiceSuccessDialog(
+                              invoice: fullInv,
+                              client: client,
+                              company: comp,
+                            ),
+                          );
+                        }
+                        _loadData();
+                      },
+                      icon: const Icon(Icons.print, size: 16),
+                      label: const Text('Print / PDF'),
+                    ),
+                  ],
                 ),
               ],
             ),
-            onTap: () async {
-              final api = Provider.of<ApiService>(context, listen: false);
-              final fullInv = await api.getInvoiceById(inv['id']);
-              final clients = await api.getClients();
-              final client = clients.firstWhere(
-                (c) => c['id'] == inv['client_id'],
-                orElse: () => {'company_name': 'Unknown'},
-              );
-              final comp = await api.getCompanyProfile() ?? {};
-              if (context.mounted && fullInv != null) {
-                showDialog(
-                  context: context,
-                  builder: (ctx) => InvoiceSuccessDialog(
-                    invoice: fullInv,
-                    client: client,
-                    company: comp,
-                    onClose: () => _loadData(),
-                  ),
-                );
-              }
-            },
           ),
         );
       },
     );
   }
-}
 
+  Widget _sectionLabel(String title) => Padding(
+        padding: const EdgeInsets.only(bottom: 4),
+        child: Row(
+          children: [
+            Container(width: 4, height: 16, color: Colors.teal.shade700),
+            const SizedBox(width: 6),
+            Text(title,
+                style: const TextStyle(
+                    fontWeight: FontWeight.bold, fontSize: 13)),
+          ],
+        ),
+      );
+
+  Widget _detailRow(String label, String value) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 1.5),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SizedBox(
+              width: 120,
+              child: Text('$label:',
+                  style: const TextStyle(
+                      fontWeight: FontWeight.w600, fontSize: 12)),
+            ),
+            Expanded(
+                child:
+                    Text(value, style: const TextStyle(fontSize: 12))),
+          ],
+        ),
+      );
+
+  Widget _summaryRow(String label, double value) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 2),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text(label, style: const TextStyle(fontSize: 12)),
+            Text('â‚¹${value.toStringAsFixed(2)}',
+                style: const TextStyle(
+                    fontWeight: FontWeight.bold, fontSize: 12)),
+          ],
+        ),
+      );
+}
 // --- TAB 3: CLIENTS ---
 class ClientsTab extends StatefulWidget {
   const ClientsTab({super.key});
@@ -1821,14 +2364,20 @@ class _ClientsTabState extends State<ClientsTab> {
                                 text: b['ifsc'],
                               ),
                             ),
-                            TextField(
-                              onChanged: (v) => b['ac_type'] = v,
+                            DropdownButtonFormField<String>(
+                              value: ['Savings', 'Current'].contains(b['ac_type']) ? b['ac_type'] : 'Savings',
                               decoration: const InputDecoration(
-                                labelText: "A/C Type (Savings/Current)",
+                                labelText: "A/C Type",
                               ),
-                              controller: TextEditingController(
-                                text: b['ac_type'],
-                              ),
+                              items: const [
+                                DropdownMenuItem(value: 'Savings', child: Text('Savings')),
+                                DropdownMenuItem(value: 'Current', child: Text('Current')),
+                              ],
+                              onChanged: (v) {
+                                setDialogState(() {
+                                  b['ac_type'] = v ?? 'Savings';
+                                });
+                              },
                             ),
                             TextField(
                               onChanged: (v) => b['bank_address'] = v,

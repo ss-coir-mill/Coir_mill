@@ -6,13 +6,13 @@ import '../services/api_service.dart';
 class FactoryAssetMaintenanceDialog extends StatefulWidget {
   final Map<String, dynamic>? initialData;
   final VoidCallback? onSaved;
-  final int? preselectedMachineId;
+  final int? preselectedFactoryAssetId;
 
   const FactoryAssetMaintenanceDialog({
     super.key,
     this.initialData,
     this.onSaved,
-    this.preselectedMachineId,
+    this.preselectedFactoryAssetId,
   });
 
   @override
@@ -24,12 +24,13 @@ class _FactoryAssetMaintenanceDialogState
     extends State<FactoryAssetMaintenanceDialog> {
   final _formKey = GlobalKey<FormState>();
 
-  int? _machineId;
+  int? _factoryAssetId;
   DateTime _date = DateTime.now();
   String _paymentAccount = '';
   String _paymentAccountType = 'Cash';
+  String _status = 'Completed';
 
-  List<Map<String, dynamic>> _machines = [];
+  List<Map<String, dynamic>> _assets = [];
   List<String> _paymentAccounts = [];
   List<String> _paymentAccountTypes = [
     'UPI',
@@ -39,6 +40,7 @@ class _FactoryAssetMaintenanceDialogState
     'Cheque',
     'Other',
   ];
+  List<String> _statusOptions = [];
 
   List<Map<String, dynamic>> _particulars = [];
   double _paid = 0.0;
@@ -57,26 +59,32 @@ class _FactoryAssetMaintenanceDialogState
 
   Future<void> _loadData() async {
     final api = Provider.of<ApiService>(context, listen: false);
-    _machines = await api.getMachines();
-    _paymentAccounts = api.getConfigList('Payment Account', [
-      'Default Bank',
-      'Cash Desk',
-    ]);
-    _paymentAccountTypes = api.getConfigList('Payment Account Type', [
-      'UPI',
-      'Cash',
-      'Bank Transfer',
-      'Card',
-      'Cheque',
-      'Other',
-    ]);
+    _assets = await api.getFactoryAssets();
+    final pAccounts = await api.getAppConfigurations(category: 'Payment Account');
+    _paymentAccounts = pAccounts.map((e) => e['name'].toString()).toList();
+    if (_paymentAccounts.isEmpty) _paymentAccounts = ['Default Bank', 'Cash Desk'];
+
+    final pAccountTypes = await api.getAppConfigurations(category: 'Payment Account Type');
+    _paymentAccountTypes = pAccountTypes.map((e) => e['name'].toString()).toList();
+    if (_paymentAccountTypes.isEmpty) _paymentAccountTypes = ['UPI', 'Cash', 'Bank Transfer', 'Card', 'Cheque', 'Other'];
 
     if (_paymentAccounts.isNotEmpty) {
       _paymentAccount = _paymentAccounts.first;
     }
 
+    _statusOptions = api.getConfigList('Maintenance Status', [
+      'Scheduled',
+      'Due Soon',
+      'Overdue',
+      'Completed',
+      'Cancelled'
+    ]);
+    if (!_statusOptions.contains(_status)) {
+      _status = _statusOptions.first;
+    }
+
     if (widget.initialData != null) {
-      _machineId = widget.initialData!['machine_id'];
+      _factoryAssetId = widget.initialData!['factory_asset_id'];
       _date =
           DateTime.tryParse(
             widget.initialData!['maintenance_date'].toString(),
@@ -91,6 +99,9 @@ class _FactoryAssetMaintenanceDialogState
       )) {
         _paymentAccountType = widget.initialData!['payment_account_type'];
       }
+      if (widget.initialData!['status'] != null && _statusOptions.contains(widget.initialData!['status'])) {
+        _status = widget.initialData!['status'];
+      }
       _otherDescCtrl.text = widget.initialData!['other_description'] ?? '';
       _otherAmountCtrl.text = (widget.initialData!['other_amount'] ?? 0.0)
           .toString();
@@ -100,8 +111,8 @@ class _FactoryAssetMaintenanceDialogState
           widget.initialData!['particulars'],
         );
       }
-    } else if (widget.preselectedMachineId != null) {
-      _machineId = widget.preselectedMachineId;
+    } else if (widget.preselectedFactoryAssetId != null) {
+      _factoryAssetId = widget.preselectedFactoryAssetId;
     }
 
     setState(() => _isLoading = false);
@@ -157,7 +168,7 @@ class _FactoryAssetMaintenanceDialogState
 
   Future<void> _save() async {
     if (!_formKey.currentState!.validate()) return;
-    if (_machineId == null) {
+    if (_factoryAssetId == null) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Please select a factory asset')),
       );
@@ -169,16 +180,17 @@ class _FactoryAssetMaintenanceDialogState
     try {
       final api = Provider.of<ApiService>(context, listen: false);
       final payload = {
-        'machine_id': _machineId,
+        'factory_asset_id': _factoryAssetId,
         'maintenance_date': _date.toIso8601String(),
         'payment_account': _paymentAccount,
         'payment_account_type': _paymentAccountType,
         'other_description': _otherDescCtrl.text.trim(),
         'other_amount': double.tryParse(_otherAmountCtrl.text) ?? 0.0,
         'total_amount': _totalAmount,
+        'status': _status,
       };
 
-      await api.addMachineMaintenance(payload, _particulars);
+      await api.addFactoryAssetMaintenance(payload, _particulars);
 
       if (mounted) {
         Navigator.pop(context);
@@ -217,11 +229,14 @@ class _FactoryAssetMaintenanceDialogState
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Text(
-                    widget.initialData != null
-                        ? 'Edit Asset Maintenance'
-                        : 'Add Asset Maintenance',
-                    style: Theme.of(context).textTheme.headlineSmall,
+                  Expanded(
+                    child: Text(
+                      widget.initialData != null
+                          ? 'Edit Asset Maintenance'
+                          : 'Add Asset Maintenance',
+                      style: Theme.of(context).textTheme.headlineSmall,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
                   IconButton(
                     icon: const Icon(Icons.close),
@@ -239,16 +254,18 @@ class _FactoryAssetMaintenanceDialogState
                         children: [
                           Expanded(
                             child: DropdownButtonFormField<int>(
+                                isExpanded: true,
                               decoration: const InputDecoration(
                                 labelText: 'Factory Asset',
                               ),
-                              value: _machineId,
-                              items: _machines
+                              value: _factoryAssetId,
+                              items: _assets
                                   .map(
                                     (m) => DropdownMenuItem<int>(
                                       value: m['id'],
                                       child: Text(
-                                        '${m['machine_name']} - ${m['particulars'] ?? 'No Particular'}',
+                                        '${m['factory_asset_name']} - ${m['particulars'] ?? 'No Particular'}',
+                                        overflow: TextOverflow.ellipsis,
                                       ),
                                     ),
                                   )
@@ -257,7 +274,7 @@ class _FactoryAssetMaintenanceDialogState
                                   ? null
                                   : (val) {
                                       if (val != null)
-                                        setState(() => _machineId = val);
+                                        setState(() => _factoryAssetId = val);
                                     },
                               validator: (val) =>
                                   val == null ? 'Required' : null,
@@ -277,6 +294,7 @@ class _FactoryAssetMaintenanceDialogState
                               ),
                             ),
                           ),
+
                         ],
                       ),
                       const SizedBox(height: 16),
@@ -284,6 +302,7 @@ class _FactoryAssetMaintenanceDialogState
                         children: [
                           Expanded(
                             child: DropdownButtonFormField<String>(
+                                isExpanded: true,
                               decoration: const InputDecoration(
                                 labelText: 'Payment Account',
                               ),
@@ -294,7 +313,7 @@ class _FactoryAssetMaintenanceDialogState
                                   .map(
                                     (a) => DropdownMenuItem(
                                       value: a,
-                                      child: Text(a),
+                                      child: Text(a, overflow: TextOverflow.ellipsis),
                                     ),
                                   )
                                   .toList(),
@@ -307,6 +326,7 @@ class _FactoryAssetMaintenanceDialogState
                           const SizedBox(width: 16),
                           Expanded(
                             child: DropdownButtonFormField<String>(
+                                isExpanded: true,
                               decoration: const InputDecoration(
                                 labelText: 'Payment Type',
                               ),
@@ -315,7 +335,7 @@ class _FactoryAssetMaintenanceDialogState
                                   .map(
                                     (t) => DropdownMenuItem(
                                       value: t,
-                                      child: Text(t),
+                                      child: Text(t, overflow: TextOverflow.ellipsis),
                                     ),
                                   )
                                   .toList(),
@@ -331,11 +351,14 @@ class _FactoryAssetMaintenanceDialogState
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          const Text(
-                            'Particulars (Items)',
-                            style: TextStyle(
-                              fontWeight: FontWeight.bold,
-                              fontSize: 16,
+                          const Expanded(
+                            child: Text(
+                              'Particulars (Items)',
+                              style: TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 16,
+                              ),
+                              overflow: TextOverflow.ellipsis,
                             ),
                           ),
                           ElevatedButton.icon(
@@ -377,8 +400,8 @@ class _FactoryAssetMaintenanceDialogState
                                     subtitle: Text(
                                       '${p['count']} ${p['unit']} @ ₹${(p['amount'] / (p['count'] > 0 ? p['count'] : 1)).toStringAsFixed(2)}',
                                     ),
-                                    trailing: Row(
-                                      mainAxisSize: MainAxisSize.min,
+                                    trailing: Wrap(
+                                      crossAxisAlignment: WrapCrossAlignment.center,
                                       children: [
                                         Text(
                                           '₹${p['amount']}',
@@ -438,15 +461,37 @@ class _FactoryAssetMaintenanceDialogState
                         ],
                       ),
                       const SizedBox(height: 24),
-                      Align(
-                        alignment: Alignment.centerRight,
-                        child: Text(
-                          'Total Amount: ₹${_totalAmount.toStringAsFixed(2)}',
-                          style: const TextStyle(
-                            fontSize: 20,
-                            fontWeight: FontWeight.bold,
-                            color: Colors.teal,
+                      Container(
+                        padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
+                        decoration: BoxDecoration(
+                          color: _totalAmount > 0 ? Colors.red.shade50 : Colors.grey.shade100,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                            color: _totalAmount > 0 ? Colors.red.shade200 : Colors.grey.shade300,
                           ),
+                        ),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            const Text(
+                              'Balance Due',
+                              style: TextStyle(
+                                fontSize: 18,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                '₹ ${_totalAmount.toStringAsFixed(2)}',
+                                style: TextStyle(
+                                  fontSize: 20,
+                                  fontWeight: FontWeight.bold,
+                                  color: _totalAmount > 0 ? Colors.red.shade800 : Colors.grey.shade700,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                     ],
@@ -454,14 +499,14 @@ class _FactoryAssetMaintenanceDialogState
                 ),
               ),
               const SizedBox(height: 16),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
+              Wrap(
+                alignment: WrapAlignment.end,
+                spacing: 12,
                 children: [
                   TextButton(
                     onPressed: () => Navigator.pop(context),
                     child: const Text('Cancel'),
                   ),
-                  const SizedBox(width: 12),
                   ElevatedButton(
                     onPressed: _isSaving ? null : _save,
                     style: ElevatedButton.styleFrom(
@@ -492,7 +537,7 @@ class FactoryParticularDialog extends StatefulWidget {
 
 class _FactoryParticularDialogState extends State<FactoryParticularDialog> {
   final _formKey = GlobalKey<FormState>();
-  String _type = 'Service';
+  String _type = 'Machinery';
   String? _particular;
   final _unitCtrl = TextEditingController(text: 'Nos');
   final _countCtrl = TextEditingController(text: '1.0');
@@ -505,32 +550,16 @@ class _FactoryParticularDialogState extends State<FactoryParticularDialog> {
   void initState() {
     super.initState();
     final api = Provider.of<ApiService>(context, listen: false);
-    _types = api.getConfigList('Maintenance Type', [
-      'Service',
-      'Repair',
-      'Spare',
-      'Tax',
-      'Other',
+    _types = api.getConfigList('Factory Asset Type', [
+      'Machinery',
+      'Electronics',
+      'Others',
     ]);
 
     _particularsMap = {
-      'Spare': api.getConfigList('Maintenance Particular Spare', [
-        'Air Filter',
-        'Bearing',
-        'Belt',
-        'Other Spare',
-      ]),
-      'Service': api.getConfigList('Maintenance Particular Service', [
-        'General Service',
-        'Oil Service',
-        'Other Service',
-      ]),
-      'Repair': api.getConfigList('Maintenance Particular Repair', [
-        'Electrical Repair',
-        'Mechanical Repair',
-        'Other Repair',
-      ]),
-      'Tax': api.getConfigList('Maintenance Particular Tax', ['Other Tax']),
+      'Machinery': api.getConfigList('Factory Asset Particular Machinery', []),
+      'Electronics': api.getConfigList('Factory Asset Particular Electronics', []),
+      'Others': api.getConfigList('Factory Asset Particular Others', []),
     };
 
     if (widget.initialData != null) {
@@ -559,6 +588,7 @@ class _FactoryParticularDialogState extends State<FactoryParticularDialog> {
             mainAxisSize: MainAxisSize.min,
             children: [
               DropdownButtonFormField<String>(
+                                isExpanded: true,
                 decoration: const InputDecoration(labelText: 'Type'),
                 value: _type,
                 items: _types
@@ -576,10 +606,11 @@ class _FactoryParticularDialogState extends State<FactoryParticularDialog> {
               const SizedBox(height: 16),
               if (particularsForType.isNotEmpty)
                 DropdownButtonFormField<String>(
+                                isExpanded: true,
                   decoration: const InputDecoration(labelText: 'Particular'),
                   value: _particular,
                   items: particularsForType
-                      .map((p) => DropdownMenuItem(value: p, child: Text(p)))
+                      .map((p) => DropdownMenuItem(value: p, child: Text(p, overflow: TextOverflow.ellipsis)))
                       .toList(),
                   onChanged: (val) => setState(() => _particular = val),
                   validator: (val) => val == null ? 'Required' : null,
@@ -621,7 +652,7 @@ class _FactoryParticularDialogState extends State<FactoryParticularDialog> {
               TextFormField(
                 controller: _amountCtrl,
                 decoration: const InputDecoration(
-                  labelText: 'Total Amount (₹)',
+                  labelText: 'Balance Due (₹)',
                 ),
                 keyboardType: TextInputType.number,
                 validator: (val) =>

@@ -8,6 +8,7 @@ import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'invoice_service.dart';
+import 'calculation_service.dart';
 
 class PdfInvoiceService {
   static final PdfInvoiceService _instance = PdfInvoiceService._internal();
@@ -46,10 +47,11 @@ class PdfInvoiceService {
     final double discount = (invoice['discount'] as num?)?.toDouble() ?? 0.0;
     final double paidAmount =
         (invoice['paid_amount'] as num?)?.toDouble() ?? 0.0;
-    final double balance = (totalAmount - paidAmount - discount).clamp(
-      0.0,
-      double.infinity,
-    );
+    final double balance = CalculationService.calculatePendingBalance(
+      totalAmount: totalAmount, 
+      paidAmount: paidAmount, 
+      discount: discount
+    ).clamp(0.0, double.infinity);
     final String paymentStatus = (invoice['payment_status'] ?? 'Unpaid')
         .toString();
     final String notes = (invoice['additional_notes'] ?? '').toString();
@@ -63,7 +65,7 @@ class PdfInvoiceService {
       calculatedSubtotal += a;
     }
     if (calculatedSubtotal <= 0) {
-      calculatedSubtotal = totalAmount + discount;
+      calculatedSubtotal = totalAmount; // totalAmount is already gross subtotal
     }
 
     final amountInWordsText = _invSvc.amountInWords(totalAmount);
@@ -356,12 +358,18 @@ class PdfInvoiceService {
                     final double a =
                         (it['amount'] as num?)?.toDouble() ?? (q * p);
 
+                    final secQty = it['secondary_quantity'];
+                    final secUnit = (it['secondary_unit'] ?? '').toString().trim();
+                    final secStr = (secQty != null && secQty.toString().trim().isNotEmpty)
+                        ? '($secQty ${secUnit.isNotEmpty ? secUnit : ''})'.trim()
+                        : '';
+
                     return pw.TableRow(
                       children: [
                         _td('$idx', align: pw.TextAlign.center),
                         _td(prodName),
                         _td(
-                          '${_fmtQty(q)} ${unitType.isNotEmpty ? unitType : ''}',
+                          '${_fmtQty(q)} ${unitType.isNotEmpty ? unitType : ''}${secStr.isNotEmpty ? ' $secStr' : ''}'.trim(),
                           align: pw.TextAlign.right,
                         ),
                         _td('Rs. ${_fmt(p)}', align: pw.TextAlign.right),
@@ -1000,12 +1008,22 @@ class PdfInvoiceService {
                     final double a =
                         (it['amount'] as num?)?.toDouble() ?? (q * r);
 
+                    final unitType = (it['unit_type'] ?? '').toString();
+                    final secQty = it['secondary_quantity'];
+                    final secUnit = (it['secondary_unit'] ?? '').toString().trim();
+                    final secStr = (secQty != null && secQty.toString().trim().isNotEmpty)
+                        ? '($secQty ${secUnit.isNotEmpty ? secUnit : ''})'.trim()
+                        : '';
+
                     return pw.TableRow(
                       children: [
                         _td('${it['s_no'] ?? idx}', align: pw.TextAlign.center),
                         _td(desc.toString()),
                         _td(hsn, align: pw.TextAlign.center),
-                        _td(_fmtQty(q), align: pw.TextAlign.right),
+                        _td(
+                          '${_fmtQty(q)} ${unitType.isNotEmpty ? unitType : ''}${secStr.isNotEmpty ? ' $secStr' : ''}'.trim(),
+                          align: pw.TextAlign.right,
+                        ),
                         _td('Rs. ${_fmt(r)}', align: pw.TextAlign.right),
                         _td(
                           'Rs. ${_fmt(a)}',
@@ -1441,6 +1459,8 @@ class PdfInvoiceService {
       ),
     );
   }
+
+
 
   static pw.Widget _td(
     String text, {

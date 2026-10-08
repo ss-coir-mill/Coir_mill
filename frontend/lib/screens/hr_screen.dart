@@ -5,6 +5,7 @@ import '../widgets/custom_scaffold.dart';
 import 'attendance_view_screen.dart';
 import 'employees_screen.dart';
 import 'config_screen.dart';
+import '../services/calculation_service.dart';
 
 class HrEmployeesScreen extends StatelessWidget {
   const HrEmployeesScreen({super.key});
@@ -913,12 +914,14 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                       const SizedBox(height: 12),
                       TextField(controller: hoursCtrl, decoration: const InputDecoration(labelText: 'Hours Worked'), keyboardType: const TextInputType.numberWithOptions(decimal: true)),
                     ],
-                    const SizedBox(height: 12),
-                    const Text('Permission', style: TextStyle(fontSize: 13, color: Colors.grey, fontWeight: FontWeight.w600)),
-                    const SizedBox(height: 4),
-                    TextField(controller: permHoursCtrl, decoration: const InputDecoration(labelText: 'Permission Hours'), keyboardType: const TextInputType.numberWithOptions(decimal: true)),
-                    const SizedBox(height: 12),
-                    TextField(controller: permReasonCtrl, decoration: const InputDecoration(labelText: 'Permission Reason')),
+                    if (wageType != 'Hourly' && wageType != 'Hour') ...[
+                      const SizedBox(height: 12),
+                      const Text('Permission', style: TextStyle(fontSize: 13, color: Colors.grey, fontWeight: FontWeight.w600)),
+                      const SizedBox(height: 4),
+                      TextField(controller: permHoursCtrl, decoration: const InputDecoration(labelText: 'Permission Hours'), keyboardType: const TextInputType.numberWithOptions(decimal: true)),
+                      const SizedBox(height: 12),
+                      TextField(controller: permReasonCtrl, decoration: const InputDecoration(labelText: 'Permission Reason')),
+                    ],
                     const SizedBox(height: 12),
                     TextField(controller: notesCtrl, decoration: const InputDecoration(labelText: 'Notes (Optional)')),
                   ],
@@ -1627,11 +1630,23 @@ class _PayslipScreenState extends State<PayslipScreen> {
     final api = Provider.of<ApiService>(context, listen: false);
     final date = DateTime.now().toIso8601String().split('T').first;
     
-    await api.updatePayrollPayment(widget.payroll['id'], deduction, paid, date);
-    widget.onUpdated();
-    
-    if (mounted) {
-      Navigator.pop(context);
+    try {
+      await api.updatePayrollPayment(widget.payroll['id'], deduction, paid, date);
+      widget.onUpdated();
+      
+      if (mounted) {
+        Navigator.pop(context);
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error updating payroll: \$e')),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isLoading = false);
+      }
     }
   }
 
@@ -1648,8 +1663,15 @@ class _PayslipScreenState extends State<PayslipScreen> {
 
     final currentDeduction = double.tryParse(_deductionCtrl.text) ?? 0;
     final currentPaid = double.tryParse(_paidCtrl.text) ?? 0;
-    final netSalary = grossSalary - currentDeduction - permDeduction;
-    final currentBalance = netSalary - currentPaid;
+    final netSalary = CalculationService.calculateNetSalary(
+      grossSalary: grossSalary,
+      advanceDeduction: currentDeduction,
+      permissionDeduction: permDeduction,
+    );
+    final currentBalance = CalculationService.calculatePayrollBalance(
+      netSalary: netSalary,
+      paidAmount: currentPaid,
+    );
 
     return Scaffold(
       appBar: AppBar(

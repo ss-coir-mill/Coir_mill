@@ -27,6 +27,7 @@ class _VehicleMaintenanceDialogState extends State<VehicleMaintenanceDialog> {
   DateTime _date = DateTime.now();
   String _paymentAccount = '';
   String _paymentAccountType = 'Cash';
+  String _status = 'Completed';
 
   List<Map<String, dynamic>> _vehicles = [];
   List<String> _paymentAccounts = [];
@@ -38,6 +39,7 @@ class _VehicleMaintenanceDialogState extends State<VehicleMaintenanceDialog> {
     'Cheque',
     'Other',
   ];
+  List<String> _statusOptions = [];
 
   List<Map<String, dynamic>> _particulars = [];
   List<Map<String, dynamic>> _documents = [];
@@ -55,21 +57,27 @@ class _VehicleMaintenanceDialogState extends State<VehicleMaintenanceDialog> {
   Future<void> _loadData() async {
     final api = Provider.of<ApiService>(context, listen: false);
     _vehicles = await api.getVehicles();
-    _paymentAccounts = api.getConfigList('Payment Account', [
-      'Default Bank',
-      'Cash Desk',
-    ]);
-    _paymentAccountTypes = api.getConfigList('Payment Account Type', [
-      'UPI',
-      'Cash',
-      'Bank Transfer',
-      'Card',
-      'Cheque',
-      'Other',
-    ]);
+    final pAccounts = await api.getAppConfigurations(category: 'Payment Account');
+    _paymentAccounts = pAccounts.map((e) => e['name'].toString()).toList();
+    if (_paymentAccounts.isEmpty) _paymentAccounts = ['Default Bank', 'Cash Desk'];
+
+    final pAccountTypes = await api.getAppConfigurations(category: 'Payment Account Type');
+    _paymentAccountTypes = pAccountTypes.map((e) => e['name'].toString()).toList();
+    if (_paymentAccountTypes.isEmpty) _paymentAccountTypes = ['UPI', 'Cash', 'Bank Transfer', 'Card', 'Cheque', 'Other'];
 
     if (_paymentAccounts.isNotEmpty) {
       _paymentAccount = _paymentAccounts.first;
+    }
+    
+    _statusOptions = api.getConfigList('Maintenance Status', [
+      'Scheduled',
+      'Due Soon',
+      'Overdue',
+      'Completed',
+      'Cancelled'
+    ]);
+    if (!_statusOptions.contains(_status)) {
+      _status = _statusOptions.first;
     }
 
     if (widget.initialData != null) {
@@ -87,6 +95,9 @@ class _VehicleMaintenanceDialogState extends State<VehicleMaintenanceDialog> {
         widget.initialData!['payment_account_type'],
       )) {
         _paymentAccountType = widget.initialData!['payment_account_type'];
+      }
+      if (widget.initialData!['status'] != null && _statusOptions.contains(widget.initialData!['status'])) {
+        _status = widget.initialData!['status'];
       }
 
       final mId = widget.initialData!['id'];
@@ -211,6 +222,7 @@ class _VehicleMaintenanceDialogState extends State<VehicleMaintenanceDialog> {
         'unpaid_amount': _unpaidAmount,
         'payment_account': _paymentAccount,
         'payment_account_type': _paymentAccountType,
+        'status': _status,
       };
       if (widget.initialData != null && widget.initialData!['id'] != null) {
         data['id'] = widget.initialData!['id'];
@@ -322,6 +334,7 @@ class _VehicleMaintenanceDialogState extends State<VehicleMaintenanceDialog> {
                                 ),
                               ),
                             ),
+
                           ],
                         ),
                         const SizedBox(height: 20),
@@ -416,6 +429,7 @@ class _VehicleMaintenanceDialogState extends State<VehicleMaintenanceDialog> {
                                   fontSize: 16,
                                   fontWeight: FontWeight.bold,
                                 ),
+                                overflow: TextOverflow.ellipsis,
                               ),
                             ),
                             Expanded(
@@ -446,6 +460,7 @@ class _VehicleMaintenanceDialogState extends State<VehicleMaintenanceDialog> {
                                       ? Colors.red
                                       : Colors.green,
                                 ),
+                                overflow: TextOverflow.ellipsis,
                               ),
                             ),
                           ],
@@ -469,7 +484,7 @@ class _VehicleMaintenanceDialogState extends State<VehicleMaintenanceDialog> {
                                     .map(
                                       (a) => DropdownMenuItem(
                                         value: a,
-                                        child: Text(a),
+                                        child: Text(a, overflow: TextOverflow.ellipsis),
                                       ),
                                     )
                                     .toList(),
@@ -496,7 +511,7 @@ class _VehicleMaintenanceDialogState extends State<VehicleMaintenanceDialog> {
                                     .map(
                                       (a) => DropdownMenuItem(
                                         value: a,
-                                        child: Text(a),
+                                        child: Text(a, overflow: TextOverflow.ellipsis),
                                       ),
                                     )
                                     .toList(),

@@ -11,7 +11,7 @@ import '../screens/billing_screen.dart';
 import '../screens/login_screen.dart';
 import '../screens/product_screen.dart';
 import '../screens/vehicle_management_screen.dart';
-import '../screens/machine_management_screen.dart';
+import '../screens/factory_management_screen.dart';
 
 class CustomScaffold extends StatefulWidget {
   final Widget body;
@@ -65,6 +65,7 @@ class _CustomScaffoldState extends State<CustomScaffold> {
 
     return Scaffold(
       appBar: AppBar(
+        leading: Navigator.canPop(context) ? const BackButton() : null,
         centerTitle: true,
         title: Row(
           mainAxisSize: MainAxisSize.min,
@@ -156,11 +157,7 @@ class _CustomScaffoldState extends State<CustomScaffold> {
               onTap: () => _navigate(context, const HrEmployeesScreen()),
             ),
 
-            _buildDrawerItem(
-              icon: Icons.category,
-              label: "Product Master",
-              onTap: () => _navigate(context, const ProductScreen()),
-            ),
+
             _buildDrawerItem(
               icon: Icons.car_repair,
               label: "Vehicle Maintenance",
@@ -171,10 +168,10 @@ class _CustomScaffoldState extends State<CustomScaffold> {
             ),
             _buildDrawerItem(
               icon: Icons.build_circle,
-              label: "Machine Maintenance",
+              label: "Asset Maintenance",
               onTap: () => _navigate(
                 context,
-                const MachineManagementScreen(initialTabIndex: 2),
+                const FactoryManagementScreen(initialTabIndex: 2),
               ),
             ),
             _buildDrawerItem(
@@ -269,9 +266,7 @@ class _CustomScaffoldState extends State<CustomScaffold> {
                   case 'Billing & Operations':
                     targetScreen = const BillingScreen();
                     break;
-                  case 'Product Master':
-                    targetScreen = const ProductScreen();
-                    break;
+
                   case 'Settings & Config':
                     targetScreen = const ConfigScreen();
                     break;

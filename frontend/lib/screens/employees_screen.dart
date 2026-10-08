@@ -150,11 +150,26 @@ class _EmployeesTabState extends State<EmployeesTab> {
                     const SizedBox(height: 12),
                     TextField(
                       controller: joiningDateCtrl,
+                      readOnly: true,
                       decoration: const InputDecoration(
-                        labelText: 'Joining Date (YYYY-MM-DD)',
+                        labelText: 'Joining Date',
                         border: OutlineInputBorder(),
                         isDense: true,
+                        suffixIcon: Icon(Icons.calendar_today),
                       ),
+                      onTap: () async {
+                        DateTime? pickedDate = await showDatePicker(
+                          context: context,
+                          initialDate: DateTime.tryParse(joiningDateCtrl.text) ?? DateTime.now(),
+                          firstDate: DateTime(2000),
+                          lastDate: DateTime(2101),
+                        );
+                        if (pickedDate != null) {
+                          setDialogState(() {
+                            joiningDateCtrl.text = pickedDate.toIso8601String().split('T').first;
+                          });
+                        }
+                      },
                     ),
                     const SizedBox(height: 12),
                     TextField(
@@ -457,6 +472,9 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
   double _payrollBalanceDue = 0.0;
   final TextEditingController _advanceAmountCtrl = TextEditingController();
   DateTime _selectedAdvanceDate = DateTime.now();
+  String _selectedPaymentAccountType = 'Cash';
+  List<Map<String, dynamic>> _paymentAccounts = [];
+  String? _selectedRealPaymentAccount;
 
   @override
   void initState() {
@@ -506,15 +524,22 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
       final balance = await api.getEmployeeAdvanceBalance(
         widget.employee['id'],
       );
+      final accounts = await api.getAppConfigurations(category: 'Payment Account', status: 'Active');
       double balanceDue = 0.0;
       for (var p in payrolls) {
-        balanceDue += (p['balance'] as num?)?.toDouble() ?? 0.0;
+        if (p['status'] == 'Unpaid' || p['status'] == 'Partial' || p['status'] == 'Overpaid') {
+          balanceDue += (p['balance'] as num?)?.toDouble() ?? 0.0;
+        }
       }
       setState(() {
         _accountHistory = history;
         _payrollHistory = payrolls;
         _advanceBalance = balance;
-        _payrollBalanceDue = balanceDue;
+        _payrollBalanceDue = balanceDue.roundToDouble();
+        _paymentAccounts = accounts;
+        if (_paymentAccounts.isNotEmpty && _selectedRealPaymentAccount == null) {
+          _selectedRealPaymentAccount = _paymentAccounts.first['name'].toString();
+        }
       });
     } finally {
       setState(() => _isLoading = false);
@@ -559,7 +584,13 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
     setState(() => _isLoading = true);
     final api = Provider.of<ApiService>(context, listen: false);
     final date = _selectedAdvanceDate.toIso8601String().split('T').first;
-    await api.addEmployeeAdvance(widget.employee['id'], amount, date);
+    await api.addEmployeeAdvance(
+      widget.employee['id'], 
+      amount, 
+      date, 
+      paymentAccount: _selectedRealPaymentAccount ?? 'Cash',
+      paymentAccountType: _selectedPaymentAccountType,
+    );
     _advanceAmountCtrl.clear();
     setState(() {
       _selectedAdvanceDate = DateTime.now();
@@ -635,10 +666,25 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
               const SizedBox(height: 12),
               TextField(
                 controller: _joiningDateCtrl,
+                readOnly: true,
                 decoration: const InputDecoration(
                   labelText: 'Joining Date',
                   border: OutlineInputBorder(),
+                  suffixIcon: Icon(Icons.calendar_today),
                 ),
+                onTap: () async {
+                  DateTime? pickedDate = await showDatePicker(
+                    context: context,
+                    initialDate: DateTime.tryParse(_joiningDateCtrl.text) ?? DateTime.now(),
+                    firstDate: DateTime(2000),
+                    lastDate: DateTime(2101),
+                  );
+                  if (pickedDate != null) {
+                    setTabState(() {
+                      _joiningDateCtrl.text = pickedDate.toIso8601String().split('T').first;
+                    });
+                  }
+                },
               ),
               const SizedBox(height: 12),
               TextField(
@@ -719,31 +765,58 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
   }
 
   Widget _buildAdvanceTab() {
-    List<Map<String, dynamic>> reversedHistory = _accountHistory.reversed
-        .toList();
-
-    // Advance History
+    // Account Ledger
     List<Map<String, dynamic>> advanceHistory = [];
-    double currentBalance = 0.0;
-    for (var record in reversedHistory) {
-      final type = record['description'] ?? 'Unknown';
-      if (type == 'Advance' || type == 'Advance Deduction') {
-        final amount = (record['amount'] as num?)?.toDouble() ?? 0.0;
-        final date = record['date'] ?? '';
-        double debit = type == 'Advance' ? amount : 0;
-        double credit = type == 'Advance Deduction' ? amount : 0;
-        currentBalance += debit;
-        currentBalance -= credit;
-        final displayDesc = type == 'Advance' ? 'Borrowed' : 'Paid';
-        advanceHistory.add({
-          'date': date,
-          'description': displayDesc,
-          'debit': debit,
-          'credit': credit,
-          'balance': currentBalance,
-        });
-      }
+    
+    for (var p in _payrollHistory) {
+      final netSalary = (p['net_salary'] as num?)?.toDouble() ?? 0.0;
+      final paidAmount = (p['paid_amount'] as num?)?.toDouble() ?? 0.0;
+      final fromDate = p['from_date'] ?? '';
+      final toDate = p['to_date'] ?? '';
+      
+      advanceHistory.add({
+        'date': p['create_date'] ?? '',
+        'description': 'Salary ($fromDate to $toDate)',
+        'debit': netSalary, // Co. owes
+        'credit': paidAmount, // Co. paid
+        'balance': 0.0,
+      });
     }
+
+    for (var acc in _accountHistory) {
+      final amount = (acc['amount'] as num?)?.toDouble() ?? 0.0;
+      final desc = acc['description']?.toString() ?? '';
+      final date = acc['date']?.toString() ?? '';
+      
+      double debit = 0.0;
+      double credit = 0.0;
+      if (desc == 'Advance' || desc == 'Payment') {
+        credit = amount;
+      } else if (desc == 'Advance Deduction') {
+        debit = amount;
+      }
+      
+      advanceHistory.add({
+        'date': date,
+        'description': desc,
+        'debit': debit,
+        'credit': credit,
+        'balance': 0.0,
+        'payment_account': acc['payment_account'],
+        'payment_account_type': acc['payment_account_type'],
+        'balance_after': acc['balance_after'],
+      });
+    }
+
+    // Sort by date ascending to calculate running balance
+    advanceHistory.sort((a, b) => (a['date'] as String).compareTo(b['date'] as String));
+
+    double runningBalance = 0.0;
+    for (var i = 0; i < advanceHistory.length; i++) {
+        runningBalance += (advanceHistory[i]['debit'] as double) - (advanceHistory[i]['credit'] as double);
+        advanceHistory[i]['balance'] = runningBalance;
+    }
+
     advanceHistory = advanceHistory.reversed.toList();
 
     return SingleChildScrollView(
@@ -837,6 +910,54 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                   ],
                 ),
                 const SizedBox(height: 12),
+                StatefulBuilder(
+                  builder: (context, setState) {
+                    final api = Provider.of<ApiService>(context, listen: false);
+                    final paymentAccountTypes = api.getConfigList('Payment Account Type', [
+                      'Cash', 'Bank Transfer', 'UPI', 'Cheque',
+                    ]);
+                    if (!paymentAccountTypes.contains(_selectedPaymentAccountType)) {
+                      _selectedPaymentAccountType = paymentAccountTypes.isNotEmpty ? paymentAccountTypes.first : 'Cash';
+                    }
+                    return Row(
+                      children: [
+                        Expanded(
+                          child: DropdownButtonFormField<String>(
+                            value: _selectedPaymentAccountType,
+                            decoration: const InputDecoration(
+                              labelText: 'Payment Method Type',
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                            items: paymentAccountTypes.map((a) => DropdownMenuItem(value: a, child: Text(a))).toList(),
+                            onChanged: (v) {
+                              if (v != null) this.setState(() => _selectedPaymentAccountType = v);
+                            },
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: DropdownButtonFormField<String?>(
+                            value: _selectedRealPaymentAccount,
+                            decoration: const InputDecoration(
+                              labelText: 'Payment Account',
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                            items: _paymentAccounts.map((a) {
+                              final name = a['name'].toString();
+                              return DropdownMenuItem<String?>(value: name, child: Text(name));
+                            }).toList(),
+                            onChanged: (v) {
+                              if (v != null) this.setState(() => _selectedRealPaymentAccount = v);
+                            },
+                          ),
+                        ),
+                      ],
+                    );
+                  }
+                ),
+                const SizedBox(height: 12),
                 SizedBox(
                   width: double.infinity,
                   child: ElevatedButton(
@@ -857,7 +978,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
             child: Align(
               alignment: Alignment.centerLeft,
               child: Text(
-                'Advance History',
+                'Account Ledger',
                 style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
               ),
             ),
@@ -866,90 +987,61 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
           advanceHistory.isEmpty
               ? const Padding(
                   padding: EdgeInsets.all(16),
-                  child: Text('No advance history.'),
+                  child: Text('No ledger history.'),
                 )
-              : SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: DataTable(
-                    columnSpacing: 20,
-                    headingRowColor: WidgetStateProperty.resolveWith(
-                      (states) => Colors.grey.shade100,
-                    ),
-                    columns: const [
-                      DataColumn(
-                        label: Text(
-                          'Date',
-                          style: TextStyle(fontWeight: FontWeight.bold),
-                        ),
-                      ),
-                      DataColumn(
-                        label: Text(
-                          'Particulars',
-                          style: TextStyle(fontWeight: FontWeight.bold),
-                        ),
-                      ),
-                      DataColumn(
-                        label: Text(
-                          'Debit',
-                          style: TextStyle(fontWeight: FontWeight.bold),
-                        ),
-                        numeric: true,
-                      ),
-                      DataColumn(
-                        label: Text(
-                          'Credit',
-                          style: TextStyle(fontWeight: FontWeight.bold),
-                        ),
-                        numeric: true,
-                      ),
-                      DataColumn(
-                        label: Text(
-                          'Balance',
-                          style: TextStyle(fontWeight: FontWeight.bold),
-                        ),
-                        numeric: true,
-                      ),
-                    ],
-                    rows: advanceHistory.map((item) {
+              : ListView.builder(
+                    shrinkWrap: true,
+                    physics: const NeverScrollableScrollPhysics(),
+                    itemCount: advanceHistory.length,
+                    itemBuilder: (context, index) {
+                      final item = advanceHistory[index];
                       final debit = item['debit'] as double;
                       final credit = item['credit'] as double;
-                      final balance = item['balance'] as double;
-                      return DataRow(
-                        cells: [
-                          DataCell(Text(item['date'])),
-                          DataCell(
-                            Text(
-                              item['description'],
-                              style: const TextStyle(
-                                fontWeight: FontWeight.w500,
+                      final date = item['date'];
+                      final purpose = item['description'];
+                      final account = item['payment_account'] ?? 'Company';
+                      final accountType = item['payment_account_type'] ?? '';
+                      final isDebit = debit > 0;
+                      
+                      final counterparty = widget.employee['name'] ?? 'Employee';
+                      final bal = item['balance'] ?? 0.0;
+                      final amount = isDebit ? debit : credit;
+                      
+                      return Card(
+                        margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                        elevation: 2,
+                        child: Padding(
+                          padding: const EdgeInsets.all(12),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Expanded(child: Text('Date: $date | Purpose: $purpose', style: const TextStyle(fontWeight: FontWeight.bold))),
+                                  const SizedBox(width: 8),
+                                  Text('Bal: ₹${bal.toStringAsFixed(0)}', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.blue)),
+                                ],
                               ),
-                            ),
-                          ),
-                          DataCell(
-                            Text(
-                              debit > 0 ? debit.toStringAsFixed(0) : '-',
-                              style: TextStyle(color: Colors.orange.shade700),
-                            ),
-                          ),
-                          DataCell(
-                            Text(
-                              credit > 0 ? credit.toStringAsFixed(0) : '-',
-                              style: TextStyle(color: Colors.green.shade700),
-                            ),
-                          ),
-                          DataCell(
-                            Text(
-                              balance.toStringAsFixed(0),
-                              style: const TextStyle(
-                                fontWeight: FontWeight.bold,
+                              const Divider(),
+                              Row(
+                                children: [
+                                  Expanded(child: Text(account, style: const TextStyle(fontWeight: FontWeight.w500))),
+                                  const Text(' | ', style: TextStyle(color: Colors.grey)),
+                                  Expanded(child: Text(counterparty, style: const TextStyle(color: Colors.black87))),
+                                  const Text(' | ', style: TextStyle(color: Colors.grey)),
+                                  Text(
+                                    isDebit ? '- ${amount.toStringAsFixed(2)}' : '+ ${amount.toStringAsFixed(2)}', 
+                                    style: TextStyle(color: isDebit ? Colors.red : Colors.green, fontWeight: FontWeight.bold),
+                                  ),
+                                ],
                               ),
-                            ),
+                            ],
                           ),
-                        ],
+                        ),
                       );
-                    }).toList(),
+                    },
                   ),
-                ),
         ],
       ),
     );
@@ -1047,7 +1139,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
           title: Text(widget.employee['name'] ?? 'Employee'),
           bottom: const TabBar(
             tabs: [
-              Tab(text: 'Advance History'),
+              Tab(text: 'Account Ledger'),
               Tab(text: 'Payroll History'),
               Tab(text: 'Employee Info'),
             ],
@@ -1344,7 +1436,7 @@ class _EmployeePayrollDetailScreenState
     final balance = (widget.payroll['balance'] as num?)?.toDouble() ?? 0.0;
     
     final unroundedNet = grossSalary - advanceDeduction - permDeduction;
-    final roundedNet = (unroundedNet / 10).round() * 10.0;
+    final roundedNet = (widget.payroll['net_salary'] as num?)?.toDouble() ?? unroundedNet;
 
     return Scaffold(
       appBar: AppBar(

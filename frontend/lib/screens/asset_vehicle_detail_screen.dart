@@ -708,105 +708,61 @@ class _AssetVehicleDetailScreenState extends State<AssetVehicleDetailScreen>
         final title = item['title'];
         final desc = item['desc'];
         final amount = item['amount'];
+        
+        final String purpose = '$title${desc.isNotEmpty ? ' - $desc' : ''}';
+        final String fromDetails = 'Company / Cash';
+        final String toDetails = isMaint && item['vendor'].toString().isNotEmpty ? item['vendor'] : 'Vendor / Maintenance';
+        
+        final String debitText = amount.toStringAsFixed(2);
+        final String creditText = '-'; // Expenses are outward flow
 
-        return Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // Timeline line & indicator
-            Column(
+        return Card(
+          margin: const EdgeInsets.only(bottom: 12),
+          elevation: 2,
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                CircleAvatar(
-                  radius: 14,
-                  backgroundColor: isMaint
-                      ? Colors.orange.shade100
-                      : Colors.teal.shade100,
-                  child: Icon(
-                    isMaint ? Icons.build : Icons.receipt,
-                    size: 14,
-                    color: isMaint
-                        ? Colors.orange.shade800
-                        : Colors.teal.shade800,
-                  ),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text('Date: $date', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.grey)),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: Colors.red.shade50,
+                        borderRadius: BorderRadius.circular(4)
+                      ),
+                      child: const Text('EXPENSE', 
+                        style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.red)
+                      ),
+                    ),
+                  ],
                 ),
-                if (index < combined.length - 1)
-                  Container(width: 2, height: 48, color: Colors.grey.shade300),
+                const SizedBox(height: 8),
+                Text('Purpose: $purpose', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+                const Divider(height: 20),
+                Row(
+                  children: [
+                    const Icon(Icons.arrow_circle_right_outlined, color: Colors.orange, size: 18),
+                    const SizedBox(width: 8),
+                    Expanded(child: Text('from --- $fromDetails', style: const TextStyle(fontSize: 14, color: Colors.black87))),
+                    Text('₹ $debitText', style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Colors.red)),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    const Icon(Icons.arrow_circle_down, color: Colors.blue, size: 18),
+                    const SizedBox(width: 8),
+                    Expanded(child: Text('to --- $toDetails', style: const TextStyle(fontSize: 14, color: Colors.black87))),
+                    Text('₹ $creditText', style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Colors.green)),
+                  ],
+                ),
               ],
             ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.only(bottom: 12),
-                child: Card(
-                  elevation: 1,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsets.all(12),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  Text(
-                                    title,
-                                    style: const TextStyle(
-                                      fontWeight: FontWeight.bold,
-                                      fontSize: 13,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 8),
-                                  Text(
-                                    date,
-                                    style: TextStyle(
-                                      fontSize: 11,
-                                      color: Colors.grey.shade600,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                              if (desc.isNotEmpty) ...[
-                                const SizedBox(height: 2),
-                                Text(
-                                  desc,
-                                  style: const TextStyle(fontSize: 12),
-                                ),
-                              ],
-                              if (isMaint &&
-                                  item['vendor'].toString().isNotEmpty)
-                                Text(
-                                  'Status: ${item['vendor']}',
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    color: Colors.orange.shade900,
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ),
-                        if (amount > 0)
-                          Text(
-                            '₹${_fmt(amount)}',
-                            style: TextStyle(
-                              fontWeight: FontWeight.bold,
-                              fontSize: 13,
-                              color: isMaint
-                                  ? Colors.orange.shade900
-                                  : Colors.teal.shade900,
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ],
+          ),
         );
       },
     );

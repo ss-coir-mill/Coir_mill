@@ -1,4 +1,4 @@
-/// Catalog and master data for Vehicle & Machine Spare Parts.
+/// Catalog and master data for Vehicle & FactoryAsset Spare Parts.
 /// Implements type-dependent spare part categories and items.
 class SparePartsCatalog {
   // ===========================================================================
@@ -385,68 +385,68 @@ class SparePartsCatalog {
   // 2. MACHINE CATALOG
   // ===========================================================================
 
-  static const String machineTypeDefibering =
-      'Coir Fiber Extraction / Defibering Machine';
-  static const String machineTypeCleaning = 'Coir Fiber Cleaning Machine';
-  static const String machineTypeSpinning = 'Coir Fiber Spinning Machine';
-  static const String machineTypeRope = 'Coir Rope Making Machine';
-  static const String machineTypeBristle =
-      'Coir Bristle / Fiber Processing Machine';
-  static const String machineTypeConveyor =
+  static const String factoryAssetTypeDefibering =
+      'Coir Fiber Extraction / Defibering FactoryAsset';
+  static const String factoryAssetTypeCleaning = 'Coir Fiber Cleaning FactoryAsset';
+  static const String factoryAssetTypeSpinning = 'Coir Fiber Spinning FactoryAsset';
+  static const String factoryAssetTypeRope = 'Coir Rope Making FactoryAsset';
+  static const String factoryAssetTypeBristle =
+      'Coir Bristle / Fiber Processing FactoryAsset';
+  static const String factoryAssetTypeConveyor =
       'Conveyor / Material Handling System';
-  static const String machineTypeHydraulic = 'Hydraulic / Pneumatic Machine';
-  static const String machineTypeOthers = 'Others';
+  static const String factoryAssetTypeHydraulic = 'Hydraulic / Pneumatic FactoryAsset';
+  static const String factoryAssetTypeOthers = 'Others';
 
-  static const List<String> machineTypes = [
-    machineTypeDefibering,
-    machineTypeCleaning,
-    machineTypeSpinning,
-    machineTypeRope,
-    machineTypeBristle,
-    machineTypeConveyor,
-    machineTypeHydraulic,
-    machineTypeOthers,
+  static const List<String> factoryAssetTypes = [
+    factoryAssetTypeDefibering,
+    factoryAssetTypeCleaning,
+    factoryAssetTypeSpinning,
+    factoryAssetTypeRope,
+    factoryAssetTypeBristle,
+    factoryAssetTypeConveyor,
+    factoryAssetTypeHydraulic,
+    factoryAssetTypeOthers,
   ];
 
-  /// Normalizes machine type string to standard catalog type
+  /// Normalizes factoryAsset type string to standard catalog type
   static String normalizeMachineType(String? raw) {
-    if (raw == null || raw.trim().isEmpty) return machineTypeDefibering;
+    if (raw == null || raw.trim().isEmpty) return factoryAssetTypeDefibering;
     final l = raw.trim().toLowerCase();
     if (l.contains('defiber') ||
         l.contains('extraction') ||
         l.contains('decorticator')) {
-      return machineTypeDefibering;
+      return factoryAssetTypeDefibering;
     }
     if (l.contains('clean') || l.contains('screener') || l.contains('sieve')) {
-      return machineTypeCleaning;
+      return factoryAssetTypeCleaning;
     }
     if (l.contains('spin') || l.contains('yarn')) {
-      return machineTypeSpinning;
+      return factoryAssetTypeSpinning;
     }
     if (l.contains('rope') || l.contains('twisting')) {
-      return machineTypeRope;
+      return factoryAssetTypeRope;
     }
     if (l.contains('bristle') ||
         l.contains('processing') ||
         l.contains('cutter') ||
         l.contains('drying')) {
-      return machineTypeBristle;
+      return factoryAssetTypeBristle;
     }
     if (l.contains('conveyor') ||
         l.contains('material') ||
         l.contains('handling')) {
-      return machineTypeConveyor;
+      return factoryAssetTypeConveyor;
     }
     if (l.contains('hydraulic') ||
         l.contains('pneumatic') ||
         l.contains('bale') ||
         l.contains('press')) {
-      return machineTypeHydraulic;
+      return factoryAssetTypeHydraulic;
     }
-    return machineTypeOthers;
+    return factoryAssetTypeOthers;
   }
 
-  // --- Common Machine Parts (Available to ALL Machines) ---
+  // --- Common FactoryAsset Parts (Available to ALL FactoryAssets) ---
   static const List<String> commonMachineParts = [
     'Bearing',
     'Bearing Housing',
@@ -484,7 +484,7 @@ class SparePartsCatalog {
     'Others',
   ];
 
-  // --- Defibering Machine Parts ---
+  // --- Defibering FactoryAsset Parts ---
   static const Map<String, List<String>> defiberingSpareParts = {
     'Rotating & Processing Parts': [
       'Defibering Drum',
@@ -536,7 +536,7 @@ class SparePartsCatalog {
     ],
   };
 
-  // --- Cleaning Machine Parts ---
+  // --- Cleaning FactoryAsset Parts ---
   static const Map<String, List<String>> cleaningSpareParts = {
     'Cleaning & Roller Parts': [
       'Cleaning Roller',
@@ -567,7 +567,7 @@ class SparePartsCatalog {
     ],
   };
 
-  // --- Spinning Machine Parts ---
+  // --- Spinning FactoryAsset Parts ---
   static const Map<String, List<String>> spinningSpareParts = {
     'Spinning & Spindle Parts': [
       'Spinning Rotor',
@@ -600,7 +600,7 @@ class SparePartsCatalog {
     ],
   };
 
-  // --- Rope Making Machine Parts ---
+  // --- Rope Making FactoryAsset Parts ---
   static const Map<String, List<String>> ropeSpareParts = {
     'Rope & Twisting Parts': [
       'Rope Roller',
@@ -627,7 +627,7 @@ class SparePartsCatalog {
     'Motor & Drive': ['Electric Motor', 'Motor Bearing', 'Others'],
   };
 
-  // --- Bristle / Fiber Processing Machine Parts ---
+  // --- Bristle / Fiber Processing FactoryAsset Parts ---
   static const Map<String, List<String>> bristleSpareParts = {
     'Cutting & Processing Parts': [
       'Cutter Blade',
@@ -686,7 +686,7 @@ class SparePartsCatalog {
     ],
   };
 
-  // --- Hydraulic / Pneumatic Machine Parts ---
+  // --- Hydraulic / Pneumatic FactoryAsset Parts ---
   static const Map<String, List<String>> hydraulicSpareParts = {
     'Hydraulic & Pneumatic Components': [
       'Hydraulic Oil',
@@ -717,9 +717,9 @@ class SparePartsCatalog {
     ],
   };
 
-  // --- Other Machine Parts ---
+  // --- Other FactoryAsset Parts ---
   static const Map<String, List<String>> otherMachineSpareParts = {
-    'Machine Specific Parts': [
+    'FactoryAsset Specific Parts': [
       'Shaft',
       'Rollers',
       'Blades',
@@ -730,71 +730,71 @@ class SparePartsCatalog {
     ],
   };
 
-  /// Returns categories for a machine type, always including Common Machine Parts
-  static List<String> getMachineCategories(String? machineType) {
-    final norm = normalizeMachineType(machineType);
+  /// Returns categories for a factoryAsset type, always including Common FactoryAsset Parts
+  static List<String> getMachineCategories(String? factoryAssetType) {
+    final norm = normalizeMachineType(factoryAssetType);
     List<String> specificCats;
     switch (norm) {
-      case machineTypeDefibering:
+      case factoryAssetTypeDefibering:
         specificCats = defiberingSpareParts.keys.toList();
         break;
-      case machineTypeCleaning:
+      case factoryAssetTypeCleaning:
         specificCats = cleaningSpareParts.keys.toList();
         break;
-      case machineTypeSpinning:
+      case factoryAssetTypeSpinning:
         specificCats = spinningSpareParts.keys.toList();
         break;
-      case machineTypeRope:
+      case factoryAssetTypeRope:
         specificCats = ropeSpareParts.keys.toList();
         break;
-      case machineTypeBristle:
+      case factoryAssetTypeBristle:
         specificCats = bristleSpareParts.keys.toList();
         break;
-      case machineTypeConveyor:
+      case factoryAssetTypeConveyor:
         specificCats = conveyorSpareParts.keys.toList();
         break;
-      case machineTypeHydraulic:
+      case factoryAssetTypeHydraulic:
         specificCats = hydraulicSpareParts.keys.toList();
         break;
       default:
         specificCats = otherMachineSpareParts.keys.toList();
     }
 
-    return [...specificCats, 'Common Machine Parts', 'Other Categories'];
+    return [...specificCats, 'Common FactoryAsset Parts', 'Other Categories'];
   }
 
-  /// Returns spare parts for a machine type and category
-  static List<String> getMachineParts(String? machineType, String? category) {
+  /// Returns spare parts for a factoryAsset type and category
+  static List<String> getMachineParts(String? factoryAssetType, String? category) {
     if (category == null || category.isEmpty) return ['Others'];
-    if (category == 'Common Machine Parts') {
+    if (category == 'Common FactoryAsset Parts') {
       return commonMachineParts;
     }
     if (category == 'Other Categories') {
       return ['Others'];
     }
 
-    final norm = normalizeMachineType(machineType);
+    final norm = normalizeMachineType(factoryAssetType);
     Map<String, List<String>> map;
     switch (norm) {
-      case machineTypeDefibering:
+      case factoryAssetTypeDefibering:
         map = defiberingSpareParts;
         break;
-      case machineTypeCleaning:
+      case factoryAssetTypeCleaning:
         map = cleaningSpareParts;
         break;
-      case machineTypeSpinning:
+      case factoryAssetTypeSpinning:
         map = spinningSpareParts;
         break;
-      case machineTypeRope:
+      case factoryAssetTypeRope:
         map = ropeSpareParts;
         break;
-      case machineTypeBristle:
+      case factoryAssetTypeBristle:
         map = bristleSpareParts;
         break;
-      case machineTypeConveyor:
+      case factoryAssetTypeConveyor:
         map = conveyorSpareParts;
         break;
-      case machineTypeHydraulic:
+      case factoryAssetTypeHydraulic:
         map = hydraulicSpareParts;
         break;
       default:
@@ -818,10 +818,10 @@ class SparePartsCatalog {
     String? vehicleType,
     String? category,
   ) => getVehicleParts(vehicleType, category);
-  static List<String> getMachineSparePartCategories(String? machineType) =>
-      getMachineCategories(machineType);
+  static List<String> getMachineSparePartCategories(String? factoryAssetType) =>
+      getMachineCategories(factoryAssetType);
   static List<String> getMachineSpareParts(
-    String? machineType,
+    String? factoryAssetType,
     String? category,
-  ) => getMachineParts(machineType, category);
+  ) => getMachineParts(factoryAssetType, category);
 }

@@ -41,7 +41,10 @@ String generateInvoiceHtml(
         <td>${item['description'] ?? ''}</td>
         <td class="center">${item['hsn'] ?? ''}</td>
         <td class="center">${_fmt(item['qty'])}</td>
+        <td class="center">${item['unit'] ?? ''}</td>
         <td class="right">₹${_fmt(item['rate'])}</td>
+        <td class="right">₹${_fmt(item['discount'])}</td>
+        <td class="center">${_fmt(item['gst_rate'])}%</td>
         <td class="right">₹${_fmt(item['amount'])}</td>
       </tr>''';
       })
@@ -51,12 +54,12 @@ String generateInvoiceHtml(
   String gstRows = '';
   if (isInterState) {
     gstRows =
-        '<tr><td>IGST @ ${gstRate.toInt()}%</td><td class="right">₹${_fmt(igst)}</td></tr>';
+        '<tr><td>Total IGST</td><td class="right">₹${_fmt(igst)}</td></tr>';
   } else {
     gstRows =
         '''
-      <tr><td>CGST @ ${(gstRate / 2).toStringAsFixed(1)}%</td><td class="right">₹${_fmt(cgst)}</td></tr>
-      <tr><td>SGST @ ${(gstRate / 2).toStringAsFixed(1)}%</td><td class="right">₹${_fmt(sgst)}</td></tr>''';
+      <tr><td>Total CGST</td><td class="right">₹${_fmt(cgst)}</td></tr>
+      <tr><td>Total SGST</td><td class="right">₹${_fmt(sgst)}</td></tr>''';
   }
 
   // Freight section (show only if freight != 0)
@@ -207,7 +210,12 @@ String generateInvoiceHtml(
       <br/>
       <table>
         <tr><td>Invoice No:</td><td><strong>${inv['invoice_no'] ?? ''}</strong></td></tr>
-        <tr><td>Date:</td><td>${inv['date'] ?? ''}</td></tr>
+                <tr><td>Date:</td><td>${inv['date'] ?? ''}</td></tr>
+        ${inv['due_date']?.toString().isNotEmpty == true ? '<tr><td>Due Date:</td><td>${inv['due_date']}</td></tr>' : ''}
+        ${inv['e_way_bill_no']?.toString().isNotEmpty == true ? '<tr><td>E-Way Bill:</td><td>${inv['e_way_bill_no']}</td></tr>' : ''}
+        ${inv['irn']?.toString().isNotEmpty == true ? '<tr><td>IRN:</td><td>${inv['irn']}</td></tr>' : ''}
+        ${inv['payment_terms']?.toString().isNotEmpty == true ? '<tr><td>Terms:</td><td>${inv['payment_terms']}</td></tr>' : ''}
+
       </table>
     </div>
   </div>
@@ -222,6 +230,16 @@ String generateInvoiceHtml(
       <p>State: ${customer['state'] ?? ''}</p>
       <p>Contact: ${customer['contact_person'] ?? ''} &nbsp; 📞 ${customer['phone'] ?? ''}</p>
     </div>
+    ${inv['ship_name']?.toString().isNotEmpty == true ? """
+    <div class="billing-box">
+      <h3>Ship To</h3>
+      <p class="name">${inv['ship_name'] ?? ''}</p>
+      <p>GSTIN: ${inv['ship_gstin'] ?? 'Unregistered'}</p>
+      <p>${inv['ship_address'] ?? ''}</p>
+      <p>State: ${inv['ship_state'] ?? ''}</p>
+      <p>Contact: ${inv['ship_contact'] ?? ''} &nbsp; 📞 ${inv['ship_phone'] ?? ''}</p>
+    </div>
+    """ : ''}
     <div class="billing-box">
       <h3>Transport Details</h3>
       <p><strong>Vehicle No:</strong> ${inv['vehicle_no'] ?? '-'}</p>
@@ -244,7 +262,10 @@ String generateInvoiceHtml(
         <th>Description of Goods</th>
         <th style="width:70px">HSN/SAC</th>
         <th style="width:50px">Qty</th>
-        <th style="width:80px">Rate</th>
+        <th style="width:40px">Unit</th>
+        <th style="width:60px">Rate</th>
+        <th style="width:60px">Disc.</th>
+        <th style="width:60px">GST%</th>
         <th style="width:90px">Amount</th>
       </tr>
     </thead>
@@ -253,7 +274,7 @@ $itemRows
     </tbody>
     <tfoot>
       <tr>
-        <td colspan="5" class="right bold">Sub Total</td>
+        <td colspan="8" class="right bold">Sub Total</td>
         <td class="right bold">₹${_fmt(subtotal)}</td>
       </tr>
     </tfoot>

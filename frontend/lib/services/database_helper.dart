@@ -22,13 +22,37 @@ class DatabaseHelper {
     final path = join(documentsDirectory.path, 'ssms_account_manager.db');
     return await openDatabase(
       path,
-      version: 24,
+      version: 30,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
       onOpen: (db) async {
+        try { await db.execute('ALTER TABLE transactions ADD COLUMN source_module TEXT'); } catch (_) {}
+        try { await db.execute('ALTER TABLE transactions ADD COLUMN source_section TEXT'); } catch (_) {}
+        try { await db.execute('ALTER TABLE transactions ADD COLUMN source_record_id INTEGER'); } catch (_) {}
+        try { await db.execute('ALTER TABLE transactions ADD COLUMN source_transaction_type TEXT'); } catch (_) {}
         await _ensureAllAssetManagementTablesAndColumns(db);
         await _ensureWageAndPayrollColumns(db);
+        await _ensureInvoiceItemsSecondaryUnitColumns(db);
+        await _ensureProductAutoConvertColumn(db);
+        await _ensureGstInvoiceItemColumns(db);
+        await _upgradeInvoiceModule(db);
+        await _createAccountsTableAndMigrate(db); // Guarantee it exists
+        try { await db.execute('ALTER TABLE accounts ADD COLUMN extra_data TEXT'); } catch (_) {}
+        await _createInventoryLedgerTable(db); // Guarantee inventory_ledger exists
         await populateInitialConfigDefaults(db);
+        
+        // Ensure Petty Cash exists in accounts table
+        final pettyCashCount = Sqflite.firstIntValue(await db.rawQuery('SELECT COUNT(*) FROM accounts WHERE name = "Petty Cash"'));
+        if (pettyCashCount != null && pettyCashCount == 0) {
+          await db.insert('accounts', {
+            'name': 'Petty Cash',
+            'type': 'Cash',
+            'opening_balance': 0.0,
+            'current_balance': 0.0,
+            'active': 1,
+            'created_at': DateTime.now().toIso8601String()
+          });
+        }
       },
     );
 
@@ -148,6 +172,33 @@ class DatabaseHelper {
       try { await db.execute('ALTER TABLE clients ADD COLUMN customer_group TEXT'); } catch (_) {}
       try { await db.execute('ALTER TABLE vendors ADD COLUMN vendor_group TEXT'); } catch (_) {}
     }
+    if (oldVersion < 25) {
+      try { await db.execute('ALTER TABLE machines RENAME TO factory_assets'); } catch (_) {}
+      try { await db.execute('ALTER TABLE factory_assets RENAME COLUMN machine_number TO asset_number'); } catch (_) {}
+      try { await db.execute('ALTER TABLE factory_assets RENAME COLUMN machine_type TO asset_type'); } catch (_) {}
+
+      try { await db.execute('ALTER TABLE machine_maintenance_records RENAME TO factory_maintenance_records'); } catch (_) {}
+      try { await db.execute('ALTER TABLE factory_maintenance_records RENAME COLUMN machine_id TO factory_asset_id'); } catch (_) {}
+
+      try { await db.execute('ALTER TABLE machine_maintenance_particulars RENAME TO factory_maintenance_particulars'); } catch (_) {}
+    }
+    if (oldVersion < 26) {
+      try { await db.execute('ALTER TABLE app_configurations ADD COLUMN extra_data TEXT'); } catch (_) {}
+    }
+    if (oldVersion < 27) {
+      try { await _createTransactionsTable(db); } catch (_) {}
+    }
+    if (oldVersion < 28) {
+      try { await _createAccountsTableAndMigrate(db); } catch (e) { print('Error migrating accounts: \$e'); }
+      try { await _createInventoryLedgerTable(db); } catch (e) { print('Error creating inventory: \$e'); }
+    }
+    if (oldVersion < 29) {
+      try { await _migrateMaintenanceToAssetMaintenance(db); } catch (e) { print('Error migrating maintenance: \$e'); }
+    }
+    if (oldVersion < 30) {
+      try { await db.execute('ALTER TABLE vehicle_maintenance_records ADD COLUMN status TEXT DEFAULT "Completed"'); } catch (e) {}
+      try { await db.execute('ALTER TABLE factory_maintenance_records ADD COLUMN status TEXT DEFAULT "Completed"'); } catch (e) {}
+    }
   }
 
   Future<void> _ensureWageAndPayrollColumns(Database db) async {
@@ -181,6 +232,124 @@ class DatabaseHelper {
     try {
       await db.execute('ALTER TABLE employees ADD COLUMN wage_rate REAL DEFAULT 0.0');
     } catch (_) {}
+  }
+
+  Future<void> _ensureProductAutoConvertColumn(Database db) async {
+    try {
+      await db.execute('ALTER TABLE products ADD COLUMN auto_convert INTEGER DEFAULT 0');
+    } catch (_) {}
+  }
+
+  Future<void> _ensureInvoiceItemsSecondaryUnitColumns(Database db) async {
+    try {
+      await db.execute('ALTER TABLE invoice_items ADD COLUMN secondary_unit TEXT');
+    } catch (_) {}
+    try {
+      await db.execute('ALTER TABLE invoice_items ADD COLUMN secondary_quantity REAL');
+    } catch (_) {}
+    try {
+      await db.execute('ALTER TABLE invoice_items ADD COLUMN secondary_price_per_unit REAL');
+    } catch (_) {}
+  }
+
+    Future<void> _upgradeInvoiceModule(Database db) async {
+    try { await db.execute('ALTER TABLE accounts ADD COLUMN extra_data TEXT'); } catch (_) {}
+    // Upgrade Sales Orders (invoices) with GST invoice fields
+    try { await db.execute('ALTER TABLE invoices ADD COLUMN remarks TEXT'); } catch (_) {}
+    try { await db.execute('ALTER TABLE invoices ADD COLUMN vehicle_no TEXT'); } catch (_) {}
+    try { await db.execute('ALTER TABLE invoices ADD COLUMN lr_no TEXT'); } catch (_) {}
+    try { await db.execute('ALTER TABLE invoices ADD COLUMN transporter TEXT'); } catch (_) {}
+    try { await db.execute('ALTER TABLE invoices ADD COLUMN freight_charges REAL DEFAULT 0.0'); } catch (_) {}
+    try { await db.execute('ALTER TABLE invoices ADD COLUMN freight_gst REAL DEFAULT 0.0'); } catch (_) {}
+    try { await db.execute('ALTER TABLE invoices ADD COLUMN bank_details TEXT'); } catch (_) {}
+    
+    // Upgrade invoice_items
+    try { await db.execute('ALTER TABLE invoice_items ADD COLUMN gst_rate REAL DEFAULT 0.0'); } catch (_) {}
+
+    // gst_customers
+    try { await db.execute('ALTER TABLE gst_customers ADD COLUMN email TEXT'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_customers ADD COLUMN state_code TEXT'); } catch (_) {}
+
+    // gst_invoices
+    try { await db.execute('ALTER TABLE gst_invoices ADD COLUMN due_date TEXT'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoices ADD COLUMN place_of_supply TEXT'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoices ADD COLUMN reverse_charge INTEGER DEFAULT 0'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoices ADD COLUMN irn TEXT'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoices ADD COLUMN ack_no TEXT'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoices ADD COLUMN ack_date TEXT'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoices ADD COLUMN qr_code TEXT'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoices ADD COLUMN e_way_bill_no TEXT'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoices ADD COLUMN ship_name TEXT'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoices ADD COLUMN ship_address TEXT'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoices ADD COLUMN ship_gstin TEXT'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoices ADD COLUMN ship_state TEXT'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoices ADD COLUMN ship_state_code TEXT'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoices ADD COLUMN ship_contact TEXT'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoices ADD COLUMN ship_phone TEXT'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoices ADD COLUMN transport_mode TEXT'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoices ADD COLUMN delivery_date TEXT'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoices ADD COLUMN payment_terms TEXT'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoices ADD COLUMN payment_due_date TEXT'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoices ADD COLUMN payment_method TEXT'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoices ADD COLUMN payment_account_id INTEGER'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoices ADD COLUMN terms_conditions TEXT'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoices ADD COLUMN declaration TEXT'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoices ADD COLUMN status TEXT DEFAULT "Draft"'); } catch (_) {}
+        try { await db.execute('ALTER TABLE gst_invoices ADD COLUMN weight REAL DEFAULT 0.0'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoices ADD COLUMN weight_adj REAL DEFAULT 0.0'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoices ADD COLUMN total_weight REAL DEFAULT 0.0'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoices ADD COLUMN loading_charges REAL DEFAULT 0.0'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoices ADD COLUMN freight_charges REAL DEFAULT 0.0'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoices ADD COLUMN freight_paid_by TEXT DEFAULT "Buyer"'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoices ADD COLUMN vehicle_no TEXT'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoices ADD COLUMN lr_no TEXT'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoices ADD COLUMN transporter TEXT'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoices ADD COLUMN gst_rate REAL DEFAULT 18.0'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoices ADD COLUMN is_inter_state INTEGER DEFAULT 0'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoices ADD COLUMN subtotal REAL DEFAULT 0.0'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoices ADD COLUMN taxable_amount REAL DEFAULT 0.0'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoices ADD COLUMN cgst_amount REAL DEFAULT 0.0'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoices ADD COLUMN sgst_amount REAL DEFAULT 0.0'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoices ADD COLUMN igst_amount REAL DEFAULT 0.0'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoices ADD COLUMN round_off REAL DEFAULT 0.0'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoices ADD COLUMN grand_total REAL DEFAULT 0.0'); } catch (_) {}
+try { await db.execute('ALTER TABLE gst_invoices ADD COLUMN remarks TEXT'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoices ADD COLUMN bank_details TEXT'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoices ADD COLUMN paid_amount REAL DEFAULT 0.0'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoices ADD COLUMN balance_amount REAL DEFAULT 0.0'); } catch (_) {}
+    
+    // gst_invoice_items
+    try { await db.execute('ALTER TABLE gst_invoice_items ADD COLUMN unit TEXT'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoice_items ADD COLUMN discount REAL DEFAULT 0.0'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoice_items ADD COLUMN taxable_amount REAL DEFAULT 0.0'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoice_items ADD COLUMN cgst_rate REAL DEFAULT 0.0'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoice_items ADD COLUMN cgst_amount REAL DEFAULT 0.0'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoice_items ADD COLUMN sgst_rate REAL DEFAULT 0.0'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoice_items ADD COLUMN sgst_amount REAL DEFAULT 0.0'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoice_items ADD COLUMN igst_rate REAL DEFAULT 0.0'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoice_items ADD COLUMN igst_amount REAL DEFAULT 0.0'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoice_items ADD COLUMN item_total REAL DEFAULT 0.0'); } catch (_) {}
+  }
+
+  Future<void> _ensureGstInvoiceItemColumns(Database db) async {
+    try { await db.execute('ALTER TABLE gst_invoice_items ADD COLUMN description TEXT'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoice_items ADD COLUMN hsn TEXT'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoice_items ADD COLUMN qty REAL DEFAULT 0.0'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoice_items ADD COLUMN rate REAL DEFAULT 0.0'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoice_items ADD COLUMN amount REAL DEFAULT 0.0'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoice_items ADD COLUMN gst_rate REAL DEFAULT 0.0'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoice_items ADD COLUMN unit_type TEXT'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoice_items ADD COLUMN secondary_quantity TEXT'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoice_items ADD COLUMN secondary_unit TEXT'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoice_items ADD COLUMN discount REAL DEFAULT 0.0'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoice_items ADD COLUMN taxable_amount REAL DEFAULT 0.0'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoice_items ADD COLUMN cgst_rate REAL DEFAULT 0.0'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoice_items ADD COLUMN cgst_amount REAL DEFAULT 0.0'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoice_items ADD COLUMN sgst_rate REAL DEFAULT 0.0'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoice_items ADD COLUMN sgst_amount REAL DEFAULT 0.0'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoice_items ADD COLUMN igst_rate REAL DEFAULT 0.0'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoice_items ADD COLUMN igst_amount REAL DEFAULT 0.0'); } catch (_) {}
+    try { await db.execute('ALTER TABLE gst_invoice_items ADD COLUMN item_total REAL DEFAULT 0.0'); } catch (_) {}
   }
 
   Future<void> _upgradeToVersion12(Database db) async {
@@ -260,14 +429,14 @@ class DatabaseHelper {
       } catch (_) {}
     }
 
-    // 5. Ensure columns in machines
+    // 5. Ensure columns in factory_assets
     final machineCols = [
-      'ALTER TABLE machines ADD COLUMN machine_type TEXT',
-      'ALTER TABLE machines ADD COLUMN serial_number TEXT',
-      'ALTER TABLE machines ADD COLUMN installation_date TEXT',
-      'ALTER TABLE machines ADD COLUMN current_hours REAL DEFAULT 0.0',
-      'ALTER TABLE machines ADD COLUMN notes TEXT',
-      'ALTER TABLE machines ADD COLUMN particulars TEXT',
+      'ALTER TABLE factory_assets ADD COLUMN machine_type TEXT',
+      'ALTER TABLE factory_assets ADD COLUMN serial_number TEXT',
+      'ALTER TABLE factory_assets ADD COLUMN installation_date TEXT',
+      'ALTER TABLE factory_assets ADD COLUMN current_hours REAL DEFAULT 0.0',
+      'ALTER TABLE factory_assets ADD COLUMN notes TEXT',
+      'ALTER TABLE factory_assets ADD COLUMN particulars TEXT',
     ];
     for (final colSql in machineCols) {
       try {
@@ -430,6 +599,7 @@ class DatabaseHelper {
         gst_rate REAL DEFAULT 0.0,
         default_selling_price REAL DEFAULT 0.0,
         default_purchase_price REAL DEFAULT 0.0,
+        auto_convert INTEGER DEFAULT 0,
         FOREIGN KEY (type_id) REFERENCES product_types (id)
       )
     ''');
@@ -540,6 +710,9 @@ class DatabaseHelper {
         unit_type TEXT DEFAULT 'Primary',
         price_per_unit REAL,
         amount REAL,
+        secondary_unit TEXT,
+        secondary_quantity REAL,
+        secondary_price_per_unit REAL,
         FOREIGN KEY (invoice_id) REFERENCES invoices (id),
         FOREIGN KEY (product_id) REFERENCES products (id)
       )
@@ -570,6 +743,175 @@ class DatabaseHelper {
     await _createPayrollTables(db);
     await _createAssetManagementTables(db);
     await _createAppConfigTable(db);
+    await _createTransactionsTable(db);
+  }
+
+  Future<void> _createTransactionsTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS transactions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        txn_date TEXT,
+        txn_type TEXT,
+        module TEXT,
+        category TEXT,
+        subcategory TEXT,
+        detail TEXT,
+        amount REAL,
+        payment_account TEXT,
+        related_record_id INTEGER,
+        reference TEXT,
+        description TEXT,
+        attachment_path TEXT,
+        source_module TEXT,
+        source_section TEXT,
+        source_record_id INTEGER,
+        source_transaction_type TEXT,
+        created_at TEXT,
+        updated_at TEXT
+      )
+    ''');
+    try {
+      await db.execute('CREATE INDEX IF NOT EXISTS idx_txn_module ON transactions (module)');
+      await db.execute('CREATE INDEX IF NOT EXISTS idx_txn_date ON transactions (txn_date)');
+    } catch (_) {}
+  }
+  Future<void> _createAccountsTableAndMigrate(Database db) async {
+    // 1. Create accounts master table
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS accounts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT UNIQUE NOT NULL,
+        type TEXT DEFAULT 'Cash',
+        opening_balance REAL DEFAULT 0.0,
+        current_balance REAL DEFAULT 0.0,
+        active INTEGER DEFAULT 1,
+        created_at TEXT,
+        updated_at TEXT
+      )
+    ''');
+
+    // 2. Add account_id to transactions
+    try {
+      await db.execute('ALTER TABLE transactions ADD COLUMN account_id INTEGER');
+    } catch (_) {} // Column might already exist if ran previously
+
+    // 3. Migrate distinct payment_account strings to accounts table
+    List<Map<String, dynamic>> distinctAccounts = await db.rawQuery('''
+      SELECT DISTINCT payment_account FROM transactions 
+      WHERE payment_account IS NOT NULL AND payment_account != ''
+    ''');
+
+    for (var row in distinctAccounts) {
+      String accName = row['payment_account'];
+      // Try to insert, ignore if already exists (UNIQUE constraint on name)
+      try {
+        await db.insert('accounts', {
+          'name': accName,
+          'type': accName.toLowerCase().contains('bank') ? 'Bank' : 'Cash',
+          'created_at': DateTime.now().toIso8601String()
+        });
+      } catch (_) {}
+    }
+
+    // 4. Update transactions with the new account_id
+    await db.execute('''
+      UPDATE transactions 
+      SET account_id = (SELECT id FROM accounts WHERE accounts.name = transactions.payment_account)
+      WHERE payment_account IS NOT NULL AND payment_account != ''
+    ''');
+  }
+
+  Future<void> _createInventoryLedgerTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS inventory_ledger (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        date TEXT,
+        item_id INTEGER,
+        item_type TEXT, -- e.g., 'RawMaterial', 'Product', 'SparePart'
+        transaction_type TEXT, -- e.g., 'StockIn', 'StockOut', 'Adjustment'
+        quantity REAL,
+        source_module TEXT,
+        source_record_id INTEGER,
+        notes TEXT,
+        created_at TEXT
+      )
+    ''');
+  }
+
+  Future<void> _migrateMaintenanceToAssetMaintenance(Database db) async {
+    // 1. Migrate vehicle_maintenance_records
+    final vRecords = await db.query('vehicle_maintenance_records');
+    for (var rec in vRecords) {
+      final oldId = rec['id'] as int;
+      final vehicleId = rec['vehicle_id'] as int;
+      
+      // Look up asset_id from vehicles
+      final vQuery = await db.query('vehicles', where: 'id = ?', whereArgs: [vehicleId], limit: 1);
+      if (vQuery.isEmpty) continue;
+      final assetId = vQuery.first['asset_id'] as int;
+      
+      final newId = await db.insert('asset_maintenance', {
+        'asset_id': assetId,
+        'maintenance_date': rec['maintenance_date'],
+        'maintenance_type': 'Service',
+        'cost': rec['total_amount'],
+        'status': 'Completed',
+        'created_at': rec['created_at'],
+        'updated_at': rec['created_at']
+      });
+
+      // Migrate particulars
+      final vParts = await db.query('vehicle_maintenance_particulars', where: 'maintenance_id = ?', whereArgs: [oldId]);
+      for (var p in vParts) {
+        await db.insert('asset_maintenance_parts', {
+          'maintenance_id': newId,
+          'category': 'Other',
+          'spare_part': p['type'],
+          'custom_part_name': p['particular'],
+          'quantity': 1.0,
+          'unit_price': p['amount'],
+          'total_cost': p['amount'],
+        });
+      }
+    }
+
+    // 2. Migrate factory_maintenance_records
+    final fRecords = await db.query('factory_maintenance_records');
+    for (var rec in fRecords) {
+      final oldId = rec['id'] as int;
+      final factoryAssetId = rec['factory_asset_id'] as int;
+      
+      // Look up asset_id from factory_assets
+      final fQuery = await db.query('factory_assets', where: 'id = ?', whereArgs: [factoryAssetId], limit: 1);
+      if (fQuery.isEmpty) continue;
+      final assetId = fQuery.first['asset_id'] as int;
+      
+      final newId = await db.insert('asset_maintenance', {
+        'asset_id': assetId,
+        'maintenance_date': rec['maintenance_date'],
+        'maintenance_type': 'Service',
+        'cost': rec['total_amount'],
+        'description': rec['other_description'],
+        'status': 'Completed',
+        'created_at': rec['created_at'],
+        'updated_at': rec['created_at']
+      });
+
+      // Migrate particulars
+      final fParts = await db.query('factory_maintenance_particulars', where: 'record_id = ?', whereArgs: [oldId]);
+      for (var p in fParts) {
+        await db.insert('asset_maintenance_parts', {
+          'maintenance_id': newId,
+          'category': 'Other',
+          'spare_part': p['type'],
+          'custom_part_name': p['particular'],
+          'unit': p['unit'],
+          'quantity': p['count'],
+          'unit_price': p['amount'],
+          'total_cost': ((p['count'] as num?)?.toDouble() ?? 1.0) * ((p['amount'] as num?)?.toDouble() ?? 0.0),
+        });
+      }
+    }
   }
 
   Future<void> _createAppConfigTable(Database db) async {
@@ -583,6 +925,7 @@ class DatabaseHelper {
         status TEXT DEFAULT 'Active',
         sort_order INTEGER DEFAULT 0,
         description TEXT,
+        extra_data TEXT,
         created_at TEXT,
         updated_at TEXT
       )
@@ -619,7 +962,7 @@ class DatabaseHelper {
     await seedCategory('Vehicle Expense Type', ['Fuel', 'Engine Oil', 'Service', 'Repair', 'Tyre', 'Battery', 'Insurance', 'Tax', 'Permit', 'Driver Expense', 'Spare Parts', 'Other Expense']);
     await seedCategory('Machine Type', ['Defibering Machine', 'Cleaning Machine', 'Spinning Machine', 'Rope Making Machine', 'Bristle / Fiber Processing', 'Conveyor', 'Hydraulic / Pneumatic', 'Other']);
     await seedCategory('Machine Expense Type', ['Service', 'Repair', 'Spare Parts', 'Electricity', 'Maintenance', 'Other Expense']);
-    await seedCategory('Payment Method', ['Cash', 'Bank Transfer', 'UPI', 'Cheque', 'Credit Card', 'Other']);
+
     await seedCategory('Unit of Measurement', ['None', 'KG', 'Gram', 'Litre', 'Metric Tonne', 'Numbers', 'Pieces', 'Bundle', 'Load', 'Packet', 'Sack', 'Box', 'Bucket', 'Cubic Foot', 'Sacks']);
     await seedCategory('Customer Group', ['Retailer', 'Wholesaler', 'Distributor', 'Corporate', 'Other']);
     await seedCategory('Vendor Group', ['Raw Material Supplier', 'Service Provider', 'Logistics', 'General', 'Other']);
@@ -646,7 +989,7 @@ class DatabaseHelper {
     await seedCategory('Maintenance Particular Service', ['General Service', 'Oil Service', 'AC Service', 'Brake Service', 'Other Service']);
     await seedCategory('Maintenance Particular Repair', ['Engine Repair', 'Brake Repair', 'Electrical Repair', 'Body Repair', 'Other Repair']);
     await seedCategory('Maintenance Particular Tax', ['Road Tax', 'Permit', 'Registration Tax', 'Other Tax']);
-    await seedCategory('Payment Account', ['Default Bank', 'Cash Desk']);
+    await seedCategory('Payment Account', ['Petty Cash', 'Default Bank', 'Cash Desk']);
     await seedCategory('Payment Account Type', ['UPI', 'Cash', 'Bank Transfer', 'Card', 'Cheque', 'Other']);
     
     // Wage-Based Pay configuration lookup
@@ -821,6 +1164,7 @@ class DatabaseHelper {
         unpaid_amount REAL DEFAULT 0.0,
         payment_account TEXT,
         payment_account_type TEXT,
+        status TEXT DEFAULT 'Completed',
         created_at TEXT,
         FOREIGN KEY (vehicle_id) REFERENCES vehicles (id) ON DELETE CASCADE
       )
@@ -885,23 +1229,23 @@ class DatabaseHelper {
     ''');
 
     await db.execute('''
-      
-      CREATE TABLE IF NOT EXISTS machine_maintenance_records (
+      CREATE TABLE IF NOT EXISTS factory_maintenance_records (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
-        machine_id INTEGER NOT NULL,
+        factory_asset_id INTEGER NOT NULL,
         maintenance_date TEXT NOT NULL,
         payment_account TEXT,
         payment_account_type TEXT,
         other_description TEXT,
         other_amount REAL DEFAULT 0.0,
         total_amount REAL DEFAULT 0.0,
+        status TEXT DEFAULT 'Completed',
         created_at TEXT,
-        FOREIGN KEY (machine_id) REFERENCES machines (id) ON DELETE CASCADE
+        FOREIGN KEY (factory_asset_id) REFERENCES factory_assets (id) ON DELETE CASCADE
       )
     ''');
     
     await db.execute('''
-      CREATE TABLE IF NOT EXISTS machine_maintenance_particulars (
+      CREATE TABLE IF NOT EXISTS factory_maintenance_particulars (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         record_id INTEGER NOT NULL,
         type TEXT NOT NULL,
@@ -909,17 +1253,18 @@ class DatabaseHelper {
         unit TEXT,
         count REAL DEFAULT 1.0,
         amount REAL DEFAULT 0.0,
-        FOREIGN KEY (record_id) REFERENCES machine_maintenance_records (id) ON DELETE CASCADE
+        FOREIGN KEY (record_id) REFERENCES factory_maintenance_records (id) ON DELETE CASCADE
       )
     
     ''');
 
     await db.execute('''
-      CREATE TABLE IF NOT EXISTS machines (
+      CREATE TABLE IF NOT EXISTS factory_assets (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         asset_id INTEGER UNIQUE,
-        machine_number TEXT UNIQUE NOT NULL,
-        machine_type TEXT,
+        asset_number TEXT UNIQUE NOT NULL,
+        asset_type TEXT,
+        particulars TEXT,
         serial_number TEXT,
         installation_date TEXT,
         current_hours REAL DEFAULT 0.0,

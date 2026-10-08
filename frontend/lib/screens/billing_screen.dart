@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import '../widgets/custom_scaffold.dart';
 import 'purchase_screen.dart';
 import 'sales_screen.dart';
-import 'gst_invoice_screen.dart';
 import 'production_tab.dart';
 
 class BillingScreen extends StatefulWidget {
@@ -32,7 +31,7 @@ class BillingScreenState extends State<BillingScreen>
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 4, vsync: this);
+    _tabController = TabController(length: 3, vsync: this);
     BillingScreen.mainTabController = _tabController;
   }
 
@@ -46,7 +45,7 @@ class BillingScreenState extends State<BillingScreen>
   }
 
   void switchTab(int index) {
-    if (index >= 0 && index < 4) {
+    if (index >= 0 && index < 3) {
       _tabController.animateTo(index);
     }
   }
@@ -62,7 +61,6 @@ class BillingScreenState extends State<BillingScreen>
           Tab(text: 'Purchases', icon: Icon(Icons.shopping_cart)),
           Tab(text: 'Production', icon: Icon(Icons.factory)),
           Tab(text: 'Sales', icon: Icon(Icons.point_of_sale)),
-          Tab(text: 'GST Invoices', icon: Icon(Icons.receipt)),
         ],
       ),
       body: TabBarView(
@@ -71,7 +69,6 @@ class BillingScreenState extends State<BillingScreen>
           PurchaseTab(),
           ProductionTab(),
           SalesTab(),
-          InvoicesTab(),
         ],
       ),
     );

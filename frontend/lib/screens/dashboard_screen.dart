@@ -8,8 +8,10 @@ import 'hr_screen.dart';
 import 'inventory_screen.dart';
 import 'billing_screen.dart';
 import 'vehicle_management_screen.dart';
-import 'machine_management_screen.dart';
+import 'factory_management_screen.dart';
 import 'asset_management_screen.dart';
+import 'product_screen.dart';
+import 'daily_ledger_screen.dart';
 
 class DashboardScreen extends StatelessWidget {
   const DashboardScreen({super.key});
@@ -66,6 +68,7 @@ class DashboardScreen extends StatelessWidget {
                       const BillingScreen(),
                       subtitle: "Sales, GST invoices & purchases",
                     ),
+
                     _buildCard(
                       context,
                       "Vehicle Management",
@@ -75,10 +78,17 @@ class DashboardScreen extends StatelessWidget {
                     ),
                     _buildCard(
                       context,
-                      "Machine Management",
+                      "Factory Management",
                       Icons.precision_manufacturing,
-                      const MachineManagementScreen(),
-                      subtitle: "Coir mill machines & maintenance",
+                      const FactoryManagementScreen(),
+                      subtitle: "Factory assets & maintenance",
+                    ),
+                    _buildCard(
+                      context,
+                      "Daily Ledger",
+                      Icons.account_balance_wallet,
+                      const DailyLedgerScreen(),
+                      subtitle: "Central transactions",
                     ),
                     _buildCard(
                       context,

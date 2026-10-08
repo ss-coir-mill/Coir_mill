@@ -6,6 +6,7 @@ import 'package:open_file/open_file.dart';
 import '../services/api_service.dart';
 import '../services/spare_parts_catalog.dart';
 import 'vehicle_document_dialog.dart';
+import '../services/calculation_service.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 1. ADD / EDIT VEHICLE DIALOG
@@ -704,17 +705,17 @@ class _AddEditVehicleDialogState extends State<AddEditVehicleDialog> {
 // ─────────────────────────────────────────────────────────────────────────────
 // 2. ADD / EDIT MACHINE DIALOG
 // ─────────────────────────────────────────────────────────────────────────────
-class AddEditMachineDialog extends StatefulWidget {
+class AddEditFactoryAssetDialog extends StatefulWidget {
   final Map<String, dynamic>? initialData;
   final VoidCallback? onSaved;
 
-  const AddEditMachineDialog({super.key, this.initialData, this.onSaved});
+  const AddEditFactoryAssetDialog({super.key, this.initialData, this.onSaved});
 
   @override
-  State<AddEditMachineDialog> createState() => _AddEditMachineDialogState();
+  State<AddEditFactoryAssetDialog> createState() => _AddEditFactoryAssetDialogState();
 }
 
-class _AddEditMachineDialogState extends State<AddEditMachineDialog> {
+class _AddEditFactoryAssetDialogState extends State<AddEditFactoryAssetDialog> {
   final _formKey = GlobalKey<FormState>();
 
   late TextEditingController _nameCtrl;
@@ -727,20 +728,20 @@ class _AddEditMachineDialogState extends State<AddEditMachineDialog> {
   late TextEditingController _locationCtrl;
   late TextEditingController _notesCtrl;
 
-  String _machineType = 'Defibering Machine';
+  String _assetType = 'Defibering Machine';
   String _status = 'Active';
   DateTime? _purchaseDate;
   DateTime? _installationDate;
   bool _isSaving = false;
 
-  List<String> _machineTypes = [];
+  List<String> _assetTypes = [];
   List<String> _statusOptions = [];
 
   @override
   void initState() {
     super.initState();
     final api = Provider.of<ApiService>(context, listen: false);
-    _machineTypes = api.getConfigList('Factory Asset Type', [
+    _assetTypes = api.getConfigList('Factory Asset Type', [
       'Machinery',
       'Electronics',
       'Others',
@@ -750,16 +751,16 @@ class _AddEditMachineDialogState extends State<AddEditMachineDialog> {
       'In Maintenance',
       'Inactive',
     ]);
-    if (!_machineTypes.contains(_machineType))
-      _machineType = _machineTypes.first;
+    if (!_assetTypes.contains(_assetType))
+      _assetType = _assetTypes.first;
 
     _loadParticulars();
     if (!_statusOptions.contains(_status)) _status = _statusOptions.first;
     final d = widget.initialData ?? {};
     _nameCtrl = TextEditingController(
-      text: d['name'] ?? d['machine_name'] ?? '',
+      text: d['name'] ?? d['factory_asset_name'] ?? '',
     );
-    _mNumCtrl = TextEditingController(text: d['machine_number'] ?? '');
+    _mNumCtrl = TextEditingController(text: d['asset_number'] ?? '');
     _companyCtrl = TextEditingController(text: d['company'] ?? '');
     _modelCtrl = TextEditingController(text: d['model'] ?? '');
     _serialCtrl = TextEditingController(text: d['serial_number'] ?? '');
@@ -775,9 +776,9 @@ class _AddEditMachineDialogState extends State<AddEditMachineDialog> {
     );
     _selectedParticular = d['particulars'];
 
-    if (d['machine_type'] != null &&
-        _machineTypes.contains(d['machine_type'])) {
-      _machineType = d['machine_type'];
+    if (d['asset_type'] != null &&
+        _assetTypes.contains(d['asset_type'])) {
+      _assetType = d['asset_type'];
     }
     if (d['status'] != null && _statusOptions.contains(d['status'])) {
       _status = d['status'];
@@ -792,10 +793,10 @@ class _AddEditMachineDialogState extends State<AddEditMachineDialog> {
 
   void _loadParticulars() {
     final api = Provider.of<ApiService>(context, listen: false);
-    String lookupKey = 'Factory Asset Particular ${_machineType}';
+    String lookupKey = 'Factory Asset Particular ${_assetType}';
     _particularsList = api.getConfigList(lookupKey, []);
     if (_particularsList.isEmpty) {
-      if (_machineType == 'Machinery')
+      if (_assetType == 'Machinery')
         _particularsList = [
           'Spinning Machine 1',
           'Spinning Machine 2',
@@ -803,9 +804,9 @@ class _AddEditMachineDialogState extends State<AddEditMachineDialog> {
           '16 ft Screener',
           'Pith Screener',
         ];
-      if (_machineType == 'Electronics')
+      if (_assetType == 'Electronics')
         _particularsList = ['TV', 'Internet', 'Camera'];
-      if (_machineType == 'Others')
+      if (_assetType == 'Others')
         _particularsList = ['Pipeline', 'wiring', 'construction', 'compound'];
     }
     if (_selectedParticular != null &&
@@ -869,9 +870,9 @@ class _AddEditMachineDialogState extends State<AddEditMachineDialog> {
     try {
       final api = Provider.of<ApiService>(context, listen: false);
       final payload = {
-        'machine_name': _nameCtrl.text.trim(),
-        'machine_number': _mNumCtrl.text.trim(),
-        'machine_type': _machineType,
+        'factory_asset_name': _nameCtrl.text.trim(),
+        'asset_number': _mNumCtrl.text.trim(),
+        'asset_type': _assetType,
         'particulars': _selectedParticular,
         'company': _companyCtrl.text.trim(),
         'model': _modelCtrl.text.trim(),
@@ -891,13 +892,13 @@ class _AddEditMachineDialogState extends State<AddEditMachineDialog> {
       };
 
       if (widget.initialData != null &&
-          widget.initialData!['machine_id'] != null) {
-        await api.updateMachine(widget.initialData!['machine_id'], payload);
+          widget.initialData!['factory_asset_id'] != null) {
+        await api.updateFactoryAsset(widget.initialData!['factory_asset_id'], payload);
       } else if (widget.initialData != null &&
           widget.initialData!['id'] != null) {
-        await api.updateMachine(widget.initialData!['id'], payload);
+        await api.updateFactoryAsset(widget.initialData!['id'], payload);
       } else {
-        await api.addMachine(payload);
+        await api.addFactoryAsset(payload);
       }
 
       if (mounted) {
@@ -907,8 +908,8 @@ class _AddEditMachineDialogState extends State<AddEditMachineDialog> {
           SnackBar(
             content: Text(
               widget.initialData != null
-                  ? 'Machine updated successfully!'
-                  : 'Machine added successfully!',
+                  ? 'Asset updated successfully!'
+                  : 'Asset added successfully!',
             ),
             backgroundColor: Colors.teal.shade700,
           ),
@@ -953,7 +954,7 @@ class _AddEditMachineDialogState extends State<AddEditMachineDialog> {
                   const SizedBox(width: 12),
                   Expanded(
                     child: Text(
-                      isEdit ? 'Edit Factory Asset' : 'Add New Machine',
+                      isEdit ? 'Edit Factory Asset' : 'Add Factory Asset',
                       style: const TextStyle(
                         fontSize: 18,
                         fontWeight: FontWeight.bold,
@@ -975,7 +976,7 @@ class _AddEditMachineDialogState extends State<AddEditMachineDialog> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         const Text(
-                          'Machine Details',
+                          'Factory Asset Details',
                           style: TextStyle(
                             fontWeight: FontWeight.bold,
                             fontSize: 13,
@@ -990,7 +991,7 @@ class _AddEditMachineDialogState extends State<AddEditMachineDialog> {
                               child: TextFormField(
                                 controller: _nameCtrl,
                                 decoration: const InputDecoration(
-                                  labelText: 'Machine Name *',
+                                  labelText: 'Asset Name *',
                                   hintText: 'e.g. Defibering Unit 1',
                                   border: OutlineInputBorder(),
                                   isDense: true,
@@ -1007,7 +1008,7 @@ class _AddEditMachineDialogState extends State<AddEditMachineDialog> {
                               child: TextFormField(
                                 controller: _mNumCtrl,
                                 decoration: const InputDecoration(
-                                  labelText: 'Machine Number *',
+                                  labelText: 'Asset Number *',
                                   hintText: 'e.g. MC-001',
                                   border: OutlineInputBorder(),
                                   isDense: true,
@@ -1026,13 +1027,13 @@ class _AddEditMachineDialogState extends State<AddEditMachineDialog> {
                             Expanded(
                               child: DropdownButtonFormField<String>(
                                 isExpanded: true,
-                                initialValue: _machineType,
+                                initialValue: _assetType,
                                 decoration: const InputDecoration(
-                                  labelText: 'Machine Type',
+                                  labelText: 'Asset Type',
                                   border: OutlineInputBorder(),
                                   isDense: true,
                                 ),
-                                items: _machineTypes
+                                items: _assetTypes
                                     .map(
                                       (t) => DropdownMenuItem(
                                         value: t,
@@ -1040,79 +1041,12 @@ class _AddEditMachineDialogState extends State<AddEditMachineDialog> {
                                       ),
                                     )
                                     .toList(),
-                                onChanged: (val) => setState(
-                                  () => _machineType =
-                                      val ?? 'Defibering Machine',
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: TextFormField(
-                                controller: _serialCtrl,
-                                decoration: const InputDecoration(
-                                  labelText: 'Serial Number',
-                                  hintText: 'e.g. SN-84920',
-                                  border: OutlineInputBorder(),
-                                  isDense: true,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 12),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: TextFormField(
-                                controller: _companyCtrl,
-                                decoration: const InputDecoration(
-                                  labelText: 'Manufacturer / Make',
-                                  hintText: 'e.g. ABC Eng.',
-                                  border: OutlineInputBorder(),
-                                  isDense: true,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: TextFormField(
-                                controller: _modelCtrl,
-                                decoration: const InputDecoration(
-                                  labelText: 'Model',
-                                  hintText: 'e.g. DF-500',
-                                  border: OutlineInputBorder(),
-                                  isDense: true,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 12),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: TextFormField(
-                                controller: _operatingHoursCtrl,
-                                keyboardType: TextInputType.number,
-                                decoration: const InputDecoration(
-                                  labelText: 'Operating Hours',
-                                  prefixIcon: Icon(Icons.timer, size: 20),
-                                  border: OutlineInputBorder(),
-                                  isDense: true,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: TextFormField(
-                                controller: _locationCtrl,
-                                decoration: const InputDecoration(
-                                  labelText: 'Location / Shed',
-                                  hintText: 'e.g. Mill 1 - Shed A',
-                                  border: OutlineInputBorder(),
-                                  isDense: true,
-                                ),
+                                onChanged: (val) {
+                                  setState(() {
+                                    _assetType = val ?? 'Defibering Machine';
+                                    _loadParticulars(); // Reload particulars when asset type changes
+                                  });
+                                },
                               ),
                             ),
                           ],
@@ -1260,7 +1194,7 @@ class _AddEditMachineDialogState extends State<AddEditMachineDialog> {
                           )
                         : const Icon(Icons.check, size: 18),
                     label: Text(
-                      isEdit ? 'Update Machine' : 'Add Factory Asset',
+                      isEdit ? 'Update Factory Asset' : 'Add Factory Asset',
                     ),
                     style: ElevatedButton.styleFrom(
                       backgroundColor: Colors.teal.shade700,
@@ -1369,17 +1303,17 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
       'Repair',
       'Other',
     ]);
-    _machineExpenseTypes = api.getConfigList('Machine Expense Type', [
+    _machineExpenseTypes = api.getConfigList('Factory Asset Expense Type', [
       'Service',
       'Repair',
       'Other',
     ]);
-    _paymentMethods = api.getConfigList('Payment Method', [
+    _paymentMethods = api.getConfigList('Payment Account Type', [
       'Cash',
       'Bank Transfer',
       'UPI',
       'Cheque',
-      'Credit',
+      'Other',
     ]);
     if (!_paymentMethods.contains(_paymentMethod))
       _paymentMethod = _paymentMethods.first;
@@ -1509,7 +1443,7 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
             SparePartsCatalog.getVehicleCategories(_currentAssetTypeDetail),
           )
         : api.getConfigList(
-            'Machine Spare Part Category',
+            'Factory Spare Part Category',
             SparePartsCatalog.getMachineCategories(_currentAssetTypeDetail),
           );
   }
@@ -1526,7 +1460,7 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
             ),
           )
         : api.getConfigList(
-            'Machine Spare Part Name',
+            'Factory Spare Part Name',
             SparePartsCatalog.getMachineParts(
               _currentAssetTypeDetail,
               category,
@@ -1544,8 +1478,18 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
     final discount = double.tryParse(_discountCtrl.text.trim()) ?? 0.0;
     final tax = double.tryParse(_taxCtrl.text.trim()) ?? 0.0;
 
-    final subtotal = baseCost + labour + service + transport + other;
-    final total = (subtotal - discount) + tax;
+    final subtotal = CalculationService.calculateMaintenanceSubtotal(
+      baseCost: baseCost,
+      labourCost: labour,
+      serviceCharges: service,
+      transportCharges: transport,
+      otherCharges: other,
+    );
+    final total = CalculationService.calculateMaintenanceTotal(
+      subtotal: subtotal,
+      discount: discount,
+      tax: tax,
+    );
 
     if (total > 0 || subtotal > 0) {
       _totalCostCtrl.text = total.toStringAsFixed(2);
@@ -1554,7 +1498,10 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
     }
 
     final paid = double.tryParse(_paidAmountCtrl.text.trim()) ?? 0.0;
-    final pending = total - paid;
+    final pending = CalculationService.calculatePendingBalance(
+      totalAmount: total, 
+      paidAmount: paid,
+    );
 
     if (total > 0 && paid >= 0) {
       _pendingAmountCtrl.text = pending > 0
@@ -1626,7 +1573,7 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
     final isVehicle = asset['asset_type'] == 'VEHICLE';
     final rawDetail =
         asset['detail_type'] ??
-        (isVehicle ? asset['vehicle_type'] : asset['machine_type']);
+        (isVehicle ? asset['vehicle_type'] : asset['asset_type']);
     if (isVehicle) {
       _currentAssetTypeDetail = SparePartsCatalog.normalizeVehicleType(
         rawDetail,
@@ -2662,7 +2609,7 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
                         ),
                         const SizedBox(height: 12),
 
-                        // Payment Method & Photo Upload
+                        // Payment Account Type & Photo Upload
                         Row(
                           children: [
                             Expanded(
@@ -2670,7 +2617,7 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
                                 isExpanded: true,
                                 value: _paymentMethod,
                                 decoration: const InputDecoration(
-                                  labelText: 'Payment Method',
+                                  labelText: 'Payment Account Type',
                                   border: OutlineInputBorder(),
                                   isDense: true,
                                 ),
@@ -3020,7 +2967,7 @@ class _AddEditAssetMaintenanceDialogState
             SparePartsCatalog.getVehicleCategories(_currentAssetTypeDetail),
           )
         : api.getConfigList(
-            'Machine Spare Part Category',
+            'Factory Spare Part Category',
             SparePartsCatalog.getMachineCategories(_currentAssetTypeDetail),
           );
   }
@@ -3037,7 +2984,7 @@ class _AddEditAssetMaintenanceDialogState
             ),
           )
         : api.getConfigList(
-            'Machine Spare Part Name',
+            'Factory Spare Part Name',
             SparePartsCatalog.getMachineParts(
               _currentAssetTypeDetail,
               category,
@@ -3164,7 +3111,7 @@ class _AddEditAssetMaintenanceDialogState
     final isVehicle = asset['asset_type'] == 'VEHICLE';
     final rawDetail =
         asset['detail_type'] ??
-        (isVehicle ? asset['vehicle_type'] : asset['machine_type']);
+        (isVehicle ? asset['vehicle_type'] : asset['asset_type']);
     if (isVehicle) {
       _currentAssetTypeDetail = SparePartsCatalog.normalizeVehicleType(
         rawDetail,

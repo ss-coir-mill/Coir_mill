@@ -1,0 +1,958 @@
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import 'package:intl/intl.dart';
+import '../services/transaction_service.dart';
+import '../services/api_service.dart';
+
+class DailyLedgerScreen extends StatefulWidget {
+  const DailyLedgerScreen({super.key});
+
+  @override
+  State<DailyLedgerScreen> createState() => _DailyLedgerScreenState();
+}
+
+class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
+  final TransactionService _txnService = TransactionService();
+  List<Map<String, dynamic>> _transactions = [];
+  Map<String, dynamic> _reportData = {};
+  List<Map<String, dynamic>> _paymentAccounts = [];
+  Map<String, String> _employeeNames = {};
+  bool _isLoading = true;
+
+  // Filters
+  DateTime? _fromDate;
+  DateTime? _toDate;
+  String? _selectedAccount;
+  String? _selectedTxnType;
+  String? _selectedModule;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadData();
+  }
+
+  Future<void> _loadData() async {
+    setState(() => _isLoading = true);
+    try {
+      final api = Provider.of<ApiService>(context, listen: false);
+      _paymentAccounts = await api.getAppConfigurations(category: 'Payment Account');
+      
+      final emps = await api.getEmployees();
+      final newEmpNames = <String, String>{};
+      for (var emp in emps) {
+        newEmpNames[emp['id'].toString()] = emp['name'].toString();
+      }
+      
+      final fromStr = _fromDate != null ? DateFormat('yyyy-MM-dd').format(_fromDate!) : null;
+      final toStr = _toDate != null ? DateFormat('yyyy-MM-dd').format(_toDate!) : null;
+      
+      final txns = await _txnService.getTransactions(
+        fromDate: fromStr,
+        toDate: toStr,
+        paymentAccount: _selectedAccount,
+        txnType: _selectedTxnType,
+        module: _selectedModule,
+      );
+      
+      final rData = await _txnService.getFinancialReportData(
+        fromDate: fromStr,
+        toDate: toStr,
+      );
+      
+      if (mounted) {
+        setState(() {
+          _transactions = txns;
+          _reportData = rData;
+          _employeeNames = newEmpNames;
+          _isLoading = false;
+        });
+      }
+    } catch (e) {
+      debugPrint('Error loading ledger: $e');
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  void _showAddTransactionDialog() {
+    showDialog(
+      context: context,
+      builder: (context) => TransactionDialog(
+        paymentAccounts: _paymentAccounts.map((e) => e['name'].toString()).toList(),
+      ),
+    ).then((value) {
+      if (value == true) _loadData();
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    double totalDebit = 0;
+    double totalCredit = 0;
+    
+    for (var txn in _transactions) {
+      final amount = (txn['amount'] ?? 0.0) as double;
+      if (txn['txn_type'] == 'Debit') totalDebit += amount;
+      if (txn['txn_type'] == 'Credit') totalCredit += amount;
+    }
+    double balance = totalCredit - totalDebit;
+
+    double pettyCashBal = 0.0;
+    try {
+      final pc = _paymentAccounts.firstWhere((e) => e['name'] == 'Petty Cash', orElse: () => {});
+      if (pc.isNotEmpty) pettyCashBal = (pc['current_balance'] as num?)?.toDouble() ?? 0.0;
+    } catch (_) {}
+
+    return DefaultTabController(
+      length: 2,
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text('Daily Ledger & Reports'),
+          actions: [
+            Center(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16.0),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: pettyCashBal >= 0 ? Colors.green.shade100 : Colors.red.shade100,
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(color: pettyCashBal >= 0 ? Colors.green : Colors.red, width: 1.5),
+                  ),
+                  child: Text(
+                    'Petty Cash: ₹${pettyCashBal.toStringAsFixed(2)}',
+                    style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 14,
+                      color: pettyCashBal >= 0 ? Colors.green.shade800 : Colors.red.shade800,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            IconButton(icon: const Icon(Icons.refresh), onPressed: _loadData),
+          ],
+          bottom: const TabBar(
+            tabs: [
+              Tab(icon: Icon(Icons.account_balance_wallet), text: 'Ledger Transactions'),
+              Tab(icon: Icon(Icons.analytics), text: 'Financial Reports'),
+            ],
+          ),
+        ),
+        body: Column(
+          children: [
+            // TabBarView
+            Expanded(
+              child: TabBarView(
+                children: [
+                  // Tab 1: Ledger
+                  Column(
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 8.0),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Row(
+                              children: [
+                                ElevatedButton.icon(
+                                  icon: const Icon(Icons.search),
+                                  label: const Text('Search'),
+                                  onPressed: _showSearchDialog,
+                                ),
+                                if (_fromDate != null || _toDate != null || _selectedAccount != null || _selectedTxnType != null || _selectedModule != null)
+                                  Padding(
+                                    padding: const EdgeInsets.only(left: 8.0),
+                                    child: TextButton.icon(
+                                      icon: const Icon(Icons.clear, color: Colors.red),
+                                      label: const Text('Clear', style: TextStyle(color: Colors.red)),
+                                      onPressed: () {
+                                        setState(() {
+                                          _fromDate = null; _toDate = null; _selectedAccount = null; _selectedTxnType = null; _selectedModule = null;
+                                        });
+                                        _loadData();
+                                      },
+                                    ),
+                                  ),
+                              ],
+                            ),
+                            ElevatedButton.icon(
+                              icon: const Icon(Icons.add),
+                              label: const Text('Add Transaction'),
+                              onPressed: _showAddTransactionDialog,
+                            ),
+                          ],
+                        ),
+                      ),
+                      // Table Body
+                      Expanded(
+                        child: _isLoading 
+                          ? const Center(child: CircularProgressIndicator())
+                          : ListView.builder(
+                              itemCount: _transactions.length,
+                              itemBuilder: (context, index) {
+                                final txn = _transactions.reversed.toList()[index]; 
+                                return _buildTransactionRow(txn, index);
+                              },
+                            ),
+                      ),
+                      // Footer Totals
+                      Container(
+                        padding: const EdgeInsets.all(16),
+                        color: Colors.white,
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceAround,
+                          children: [
+                            _buildTotalBox('Total Debit', totalDebit, Colors.red),
+                            _buildTotalBox('Total Credit', totalCredit, Colors.green),
+                          ],
+                        ),
+                      )
+                    ],
+                  ),
+                  
+                  // Tab 2: Financial Reports
+                  _buildFinancialReportsTab(),
+                ],
+              ),
+            ),
+          ],
+        ),
+
+      ),
+    );
+  }
+
+
+  void _showEditTransactionDialog(Map<String, dynamic> txn) {
+    showDialog(
+      context: context,
+      builder: (context) => TransactionDialog(
+        paymentAccounts: _paymentAccounts.map((e) => e['name'].toString()).toList(),
+        editTxn: txn,
+      ),
+    ).then((value) {
+      if (value == true) {
+        _loadData();
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Transaction and Source Record updated successfully')));
+      }
+    });
+  }
+
+  void _showSearchDialog() {
+    showDialog(
+      context: context,
+      builder: (context) {
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            return AlertDialog(
+              title: const Text('Search Transactions'),
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _buildDatePicker('From', _fromDate, (d) => setDialogState(() => _fromDate = d)),
+                    const SizedBox(height: 12),
+                    _buildDatePicker('To', _toDate, (d) => setDialogState(() => _toDate = d)),
+                    const SizedBox(height: 12),
+                    _buildDropdown('Account', _selectedAccount, _paymentAccounts.map((e) => e['name'].toString()).toList(), (v) => setDialogState(() => _selectedAccount = v)),
+                    const SizedBox(height: 12),
+                    _buildDropdown('Type', _selectedTxnType, ['Debit', 'Credit'], (v) => setDialogState(() => _selectedTxnType = v)),
+                    const SizedBox(height: 12),
+                    _buildDropdown('Module', _selectedModule, ['General', 'HR & Payroll', 'Vehicle', 'Machine', 'Factory', 'Purchase', 'Sales', 'Expense'], (v) => setDialogState(() => _selectedModule = v)),
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () {
+                    setState(() {
+                      _fromDate = null; _toDate = null; _selectedAccount = null; _selectedTxnType = null; _selectedModule = null;
+                    });
+                    Navigator.pop(context);
+                    _loadData();
+                  },
+                  child: const Text('Clear', style: TextStyle(color: Colors.red)),
+                ),
+                ElevatedButton(
+                  onPressed: () {
+                    Navigator.pop(context);
+                    _loadData();
+                  },
+                  child: const Text('Search'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _buildTransactionRow(Map<String, dynamic> txn, int index) {
+    final date = txn['txn_date'] ?? '';
+    String purpose = txn['description'] ?? '${txn['module']} - ${txn['category']}';
+    
+    // Attempt to extract cleaner counterparty from description
+    String counterparty = txn['module'] != null ? '${txn['module']} Account' : 'Other Entity';
+    if (purpose.contains('Supplier:')) {
+      counterparty = purpose.split('Supplier:').last.trim();
+    } else if (purpose.contains('Client ID:')) {
+      counterparty = 'Client ${purpose.split('Client ID:').last.trim()}';
+    } else if (purpose.contains('Vehicle Maintenance -')) {
+      counterparty = 'Vehicle ${purpose.split('Vehicle Maintenance -').last.trim()}';
+    } else if (purpose.contains('Asset Expense -')) {
+      counterparty = 'Asset ${purpose.split('Asset Expense -').last.trim()}';
+    } else {
+      final empMatch = RegExp(r'Emp ID:\s*(\d+)').firstMatch(purpose);
+      if (empMatch != null) {
+        final empId = empMatch.group(1);
+        if (_employeeNames.containsKey(empId)) {
+          counterparty = _employeeNames[empId]!;
+          purpose = purpose.replaceAll('Emp ID: $empId', counterparty);
+        }
+      }
+    }
+    
+    final amount = (txn['amount'] ?? 0.0) as double;
+    final isDebit = txn['txn_type'] == 'Debit';
+    final account = txn['payment_account'] ?? 'Cash';
+    
+    // Find account type from _paymentAccounts
+    String accType = 'Cash';
+    for (var acc in _paymentAccounts) {
+      if (acc['name'].toString() == account) {
+        accType = acc['type']?.toString() ?? 'Cash';
+        break;
+      }
+    }
+    
+    return Card(
+      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      elevation: 2,
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(child: Text('Date: $date | Purpose: $purpose', style: const TextStyle(fontWeight: FontWeight.bold))),
+                const SizedBox(width: 8),
+                Text(
+                  isDebit ? "DEBIT" : "CREDIT",
+                  style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    color: isDebit ? Colors.red : Colors.green,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                IconButton(
+                  icon: const Icon(Icons.edit, size: 20, color: Colors.grey),
+                  onPressed: () => _showEditTransactionDialog(txn),
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(),
+                ),
+              ],
+            ),
+            const Divider(),
+            if (account == 'Petty Cash')
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      isDebit 
+                        ? 'From Petty Cash to $counterparty'
+                        : 'From $counterparty to Petty Cash',
+                      style: const TextStyle(color: Colors.black87, fontWeight: FontWeight.w500),
+                    ),
+                  ),
+                  const Text(' | ', style: TextStyle(color: Colors.grey)),
+                  Text(
+                    isDebit ? '- ${amount.toStringAsFixed(2)}' : '+ ${amount.toStringAsFixed(2)}', 
+                    style: TextStyle(color: isDebit ? Colors.red : Colors.green, fontWeight: FontWeight.bold),
+                  ),
+                ],
+              )
+            else ...[
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      isDebit 
+                        ? 'From $account to Petty Cash'
+                        : 'From $counterparty to Petty Cash',
+                      style: const TextStyle(color: Colors.black87, fontWeight: FontWeight.w500),
+                    ),
+                  ),
+                  const Text(' --- ', style: TextStyle(color: Colors.grey)),
+                  Text(
+                    isDebit ? '- ${amount.toStringAsFixed(2)}' : '+ ${amount.toStringAsFixed(2)}', 
+                    style: TextStyle(color: isDebit ? Colors.red : Colors.green, fontWeight: FontWeight.bold),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      isDebit 
+                        ? 'From Petty Cash to $counterparty'
+                        : 'From Petty Cash to $account',
+                      style: const TextStyle(color: Colors.black87, fontWeight: FontWeight.w500),
+                    ),
+                  ),
+                  const Text(' --- ', style: TextStyle(color: Colors.grey)),
+                  Text(
+                    isDebit ? '- ${amount.toStringAsFixed(2)}' : '+ ${amount.toStringAsFixed(2)}', 
+                    style: TextStyle(color: isDebit ? Colors.red : Colors.green, fontWeight: FontWeight.bold),
+                  ),
+                ],
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+
+  Widget _buildDatePicker(String label, DateTime? selectedDate, Function(DateTime) onSelect) {
+    return InkWell(
+      onTap: () async {
+        final d = await showDatePicker(
+          context: context,
+          initialDate: selectedDate ?? DateTime.now(),
+          firstDate: DateTime(2000),
+          lastDate: DateTime(2100),
+        );
+        if (d != null) onSelect(d);
+      },
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        margin: const EdgeInsets.only(right: 8),
+        decoration: BoxDecoration(
+          border: Border.all(color: Colors.grey.shade300),
+          borderRadius: BorderRadius.circular(4),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(selectedDate == null ? label : selectedDate.toIso8601String().split('T')[0]),
+            const SizedBox(width: 8),
+            const Icon(Icons.calendar_today, size: 16, color: Colors.grey),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDropdown(String label, String? value, List<String> items, Function(String?) onChanged) {
+    return Container(
+      margin: const EdgeInsets.only(right: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      decoration: BoxDecoration(
+        border: Border.all(color: Colors.grey.shade300),
+        borderRadius: BorderRadius.circular(4),
+      ),
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<String>(
+          hint: Text(label),
+          value: value,
+          items: items.map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(),
+          onChanged: onChanged,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTotalBox(String label, double amount, Color color) {
+    return Column(
+      children: [
+        Text(label, style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.grey)),
+        const SizedBox(height: 4),
+        Text('₹${amount.toStringAsFixed(2)}', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: color)),
+      ],
+    );
+  }
+
+  Widget _buildFinancialReportsTab() {
+    if (_isLoading) return const Center(child: CircularProgressIndicator());
+    
+    final totalIncome = _reportData['total_income'] ?? 0.0;
+    final totalExpense = _reportData['total_expense'] ?? 0.0;
+    final netBalance = _reportData['net_balance'] ?? 0.0;
+    
+    final incomeByModule = (_reportData['income_by_module'] as Map<String, double>?) ?? {};
+    final expenseByModule = (_reportData['expense_by_module'] as Map<String, double>?) ?? {};
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // KPI Summary
+          Row(
+            children: [
+              Expanded(child: _buildReportCard('Total Income', totalIncome, Colors.green)),
+              const SizedBox(width: 16),
+              Expanded(child: _buildReportCard('Total Expense', totalExpense, Colors.red)),
+            ],
+          ),
+          const SizedBox(height: 24),
+          
+          // Details Row
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: _buildModuleBreakdownCard('Income by Module', incomeByModule, Colors.green.shade50),
+              ),
+              const SizedBox(width: 16),
+              Expanded(
+                child: _buildModuleBreakdownCard('Expense by Module', expenseByModule, Colors.red.shade50),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildReportCard(String title, double amount, Color color) {
+    return Card(
+      elevation: 2,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          children: [
+            Text(title, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: Colors.grey)),
+            const SizedBox(height: 12),
+            Text('₹${amount.toStringAsFixed(2)}', style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: color)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildModuleBreakdownCard(String title, Map<String, double> data, Color bgColor) {
+    if (data.isEmpty) {
+      return Card(
+        color: bgColor,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(title, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+              const SizedBox(height: 16),
+              const Text('No data for selected period.', style: TextStyle(color: Colors.grey)),
+            ],
+          ),
+        ),
+      );
+    }
+    
+    return Card(
+      color: bgColor,
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(title, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 16),
+            ...data.entries.map((e) => Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(e.key, style: const TextStyle(fontSize: 16)),
+                  Text('₹${e.value.toStringAsFixed(2)}', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                ],
+              ),
+            )),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// Minimal Transaction Dialog for direct Ledger entries
+class TransactionDialog extends StatefulWidget {
+  final List<String> paymentAccounts;
+  final Map<String, dynamic>? editTxn;
+  const TransactionDialog({super.key, required this.paymentAccounts, this.editTxn});
+
+  @override
+  State<TransactionDialog> createState() => _TransactionDialogState();
+}
+
+class _TransactionDialogState extends State<TransactionDialog> {
+  final _formKey = GlobalKey<FormState>();
+  DateTime _date = DateTime.now();
+  String _type = 'Debit';
+  String _module = 'General';
+  String? _account;
+  String? _category;
+  
+  final _amountCtrl = TextEditingController();
+  final _descCtrl = TextEditingController();
+  
+  // Dynamic relation lists
+  List<dynamic> _employees = [];
+  List<dynamic> _vendors = [];
+  List<dynamic> _clients = [];
+  List<dynamic> _vehicles = [];
+  List<dynamic> _assets = [];
+  List<dynamic> _products = [];
+  
+  // Selected relational IDs
+  int? _selectedEmployeeId;
+  int? _selectedVendorId;
+  int? _selectedClientId;
+  int? _selectedVehicleId;
+  int? _selectedAssetId;
+  int? _selectedProductId;
+  
+  final _qtyCtrl = TextEditingController();
+
+  final _apiService = ApiService();
+
+  @override
+  void initState() {
+    super.initState();
+    _loadRelations();
+    if (widget.editTxn != null) {
+      final txn = widget.editTxn!;
+      if (txn['txn_date'] != null) {
+        try {
+          _date = DateTime.parse(txn['txn_date']);
+        } catch (_) {}
+      }
+      _type = txn['txn_type'] ?? 'Debit';
+      if (_type != 'Debit' && _type != 'Credit') _type = 'Debit';
+      _module = txn['module'] ?? 'General';
+      if (!_moduleCategories.containsKey(_module)) _module = 'General';
+      _category = txn['category'] ?? _moduleCategories[_module]?.first ?? 'Other';
+      _account = txn['payment_account'];
+      if (_account != null && !widget.paymentAccounts.contains(_account)) {
+        _account = widget.paymentAccounts.isNotEmpty ? widget.paymentAccounts.first : null;
+      }
+      _amountCtrl.text = txn['amount']?.toString() ?? '';
+      _descCtrl.text = txn['description'] ?? '';
+    } else {
+      _account = widget.paymentAccounts.isNotEmpty ? widget.paymentAccounts.first : null;
+    }
+  }
+
+  Future<void> _loadRelations() async {
+    try {
+      final emps = await _apiService.getEmployees();
+      final vends = await _apiService.getVendors();
+      final clnts = await _apiService.getClients();
+      final vehs = await _apiService.getVehicles();
+      final asts = await _apiService.getFactoryAssets();
+      final prods = await _apiService.getProducts();
+      if (mounted) {
+        setState(() {
+          _employees = emps;
+          _vendors = vends;
+          _clients = clnts;
+          _vehicles = vehs;
+          _assets = asts;
+          _products = prods;
+        });
+      }
+    } catch (e) {
+      debugPrint('Error loading relations: $e');
+    }
+  }
+
+  final Map<String, List<String>> _moduleCategories = {
+    'General': ['Office Expense', 'Travel', 'Miscellaneous', 'Other'],
+    'Purchase': ['Raw Material', 'Product', 'Spare', 'Other'],
+    'Sales': ['Product Sales', 'Service Income', 'Other'],
+    'HR & Payroll': ['Salary', 'Advance', 'Other'],
+    'Vehicle': ['Maintenance', 'Fuel', 'Insurance', 'Tax', 'Other'],
+    'Asset': ['Maintenance', 'Repair', 'Other']
+  };
+
+  void _save() async {
+    if (!_formKey.currentState!.validate()) return;
+    if (_account == null) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please select a payment account')));
+      return;
+    }
+    
+    try {
+      final txnService = TransactionService();
+      final amount = double.tryParse(_amountCtrl.text) ?? 0.0;
+      final dateStr = DateFormat('yyyy-MM-dd').format(_date);
+    
+    if (widget.editTxn != null) {
+      await _apiService.updateTransactionFromLedger(
+        widget.editTxn!['id'] as int,
+        amount,
+        _account!,
+        _descCtrl.text,
+        dateStr,
+      );
+      if (mounted) Navigator.pop(context, true);
+      return;
+    }
+    
+    if (_module == 'HR & Payroll' && _category == 'Advance' && _selectedEmployeeId != null) {
+      await _apiService.addEmployeeAdvance(_selectedEmployeeId!, amount, "${dateStr}T00:00:00.000", paymentAccount: _account!, paymentAccountType: _type);
+      if (mounted) Navigator.pop(context, true);
+      return;
+    }
+    
+    if (_module == 'Purchase' && _selectedVendorId != null && _selectedProductId != null) {
+      final qty = double.tryParse(_qtyCtrl.text) ?? 1.0;
+      await _apiService.addRawMaterial({
+        'vendor_id': _selectedVendorId,
+        'product_id': _selectedProductId,
+        'quantity_primary': qty,
+        'price_per_unit': amount / qty,
+        'amount': amount,
+        'paid_amount': amount,
+        'payment_account': _account,
+        'date': dateStr,
+      });
+      if (mounted) Navigator.pop(context, true);
+      return;
+    }
+    
+    if (_module == 'Sales' && _selectedClientId != null && _selectedProductId != null) {
+      final qty = double.tryParse(_qtyCtrl.text) ?? 1.0;
+      await _apiService.addInvoice({
+        'client_id': _selectedClientId,
+        'total_amount': amount,
+        'paid_amount': amount,
+        'payment_account': _account,
+        'date': dateStr,
+        'items': [
+          {
+            'product_id': _selectedProductId,
+            'quantity': qty,
+            'price_per_unit': amount / qty,
+            'amount': amount
+          }
+        ]
+      });
+      if (mounted) Navigator.pop(context, true);
+      return;
+    }
+    
+    // TWO-WAY SYNC: Vehicle and Asset Maintenance Creation
+    if (_module == 'Vehicle' && _selectedVehicleId != null) {
+      await _apiService.saveVehicleMaintenance(
+        {
+          'vehicle_id': _selectedVehicleId,
+          'maintenance_date': dateStr,
+          'maintenance_type': _category,
+          'total_amount': amount,
+          'payment_account': _account,
+        },
+        [{'type': 'Other', 'particular': _descCtrl.text.isEmpty ? 'Daily Ledger Entry' : _descCtrl.text, 'amount': amount}],
+        []
+      );
+      if (mounted) Navigator.pop(context, true);
+      return;
+    }
+    if (_module == 'Asset' && _selectedAssetId != null) {
+      await _apiService.addFactoryAssetMaintenance(
+        {
+          'factory_asset_id': _selectedAssetId,
+          'maintenance_date': dateStr,
+          'maintenance_type': _category,
+          'total_amount': amount,
+          'other_description': _descCtrl.text,
+          'payment_account': _account,
+        },
+        [{'particular': _descCtrl.text.isEmpty ? 'Daily Ledger Entry' : _descCtrl.text, 'amount': amount}]
+      );
+      if (mounted) Navigator.pop(context, true);
+      return;
+    }
+
+    // Default generic save
+    await txnService.saveTransaction(
+      txnDate: dateStr,
+      txnType: _type,
+      module: _module,
+      category: _category ?? 'General',
+      amount: amount,
+      paymentAccount: _account!,
+      description: _descCtrl.text,
+    );
+    
+    if (mounted) Navigator.pop(context, true);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error saving: $e')));
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final categories = _moduleCategories[_module] ?? ['Other'];
+    if (!categories.contains(_category)) _category = categories.first;
+
+    return AlertDialog(
+      title: Text(widget.editTxn != null ? 'Edit Transaction' : 'Add Transaction'),
+      content: Form(
+        key: _formKey,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                title: Text('Date: ${DateFormat('dd/MM/yyyy').format(_date)}'),
+                trailing: const Icon(Icons.calendar_today),
+                onTap: () async {
+                  final d = await showDatePicker(context: context, initialDate: _date, firstDate: DateTime(2000), lastDate: DateTime(2100));
+                  if (d != null) setState(() => _date = d);
+                },
+              ),
+              const SizedBox(height: 12),
+              DropdownButtonFormField<String>(
+                value: _type,
+                decoration: const InputDecoration(labelText: 'Transaction Type', border: OutlineInputBorder()),
+                items: ['Debit', 'Credit'].map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(),
+                onChanged: widget.editTxn != null ? null : (v) => setState(() => _type = v!),
+              ),
+              const SizedBox(height: 12),
+              DropdownButtonFormField<String>(
+                value: _module,
+                decoration: const InputDecoration(labelText: 'Module', border: OutlineInputBorder()),
+                items: _moduleCategories.keys.map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(),
+                onChanged: widget.editTxn != null ? null : (v) => setState(() {
+                  _module = v!;
+                  _category = _moduleCategories[_module]?.first;
+                }),
+              ),
+              const SizedBox(height: 12),
+              DropdownButtonFormField<String>(
+                value: _category,
+                decoration: const InputDecoration(labelText: 'Category', border: OutlineInputBorder()),
+                items: categories.map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(),
+                onChanged: widget.editTxn != null ? null : (v) => setState(() => _category = v),
+              ),
+              const SizedBox(height: 12),
+              
+              if (widget.editTxn == null && _module == 'HR & Payroll')
+                DropdownButtonFormField<int>(
+                  value: _selectedEmployeeId,
+                  decoration: const InputDecoration(labelText: 'Employee', border: OutlineInputBorder()),
+                  items: _employees.map((e) => DropdownMenuItem<int>(value: e['id'] as int, child: Text(e['name'].toString()))).toList(),
+                  onChanged: (v) => setState(() => _selectedEmployeeId = v),
+                ),
+                
+              if (widget.editTxn == null && _module == 'Purchase')
+                Column(
+                  children: [
+                    DropdownButtonFormField<int>(
+                      value: _selectedVendorId,
+                      decoration: const InputDecoration(labelText: 'Vendor', border: OutlineInputBorder()),
+                      items: _vendors.map((e) => DropdownMenuItem<int>(value: e['id'] as int, child: Text(e['name'].toString()))).toList(),
+                      onChanged: (v) => setState(() => _selectedVendorId = v),
+                    ),
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<int>(
+                      value: _selectedProductId,
+                      decoration: const InputDecoration(labelText: 'Product/Material', border: OutlineInputBorder()),
+                      items: _products.map((e) => DropdownMenuItem<int>(value: e['id'] as int, child: Text(e['name'].toString()))).toList(),
+                      onChanged: (v) => setState(() => _selectedProductId = v),
+                    ),
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      controller: _qtyCtrl,
+                      decoration: const InputDecoration(labelText: 'Quantity', border: OutlineInputBorder()),
+                      keyboardType: TextInputType.number,
+                    ),
+                    const SizedBox(height: 12),
+                  ],
+                ),
+                
+              if (widget.editTxn == null && _module == 'Sales')
+                Column(
+                  children: [
+                    DropdownButtonFormField<int>(
+                      value: _selectedClientId,
+                      decoration: const InputDecoration(labelText: 'Client', border: OutlineInputBorder()),
+                      items: _clients.map((e) => DropdownMenuItem<int>(value: e['id'] as int, child: Text(e['company_name']?.toString() ?? e['name']?.toString() ?? 'Unknown'))).toList(),
+                      onChanged: (v) => setState(() => _selectedClientId = v),
+                    ),
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<int>(
+                      value: _selectedProductId,
+                      decoration: const InputDecoration(labelText: 'Product', border: OutlineInputBorder()),
+                      items: _products.map((e) => DropdownMenuItem<int>(value: e['id'] as int, child: Text(e['name'].toString()))).toList(),
+                      onChanged: (v) => setState(() => _selectedProductId = v),
+                    ),
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      controller: _qtyCtrl,
+                      decoration: const InputDecoration(labelText: 'Quantity', border: OutlineInputBorder()),
+                      keyboardType: TextInputType.number,
+                    ),
+                    const SizedBox(height: 12),
+                  ],
+                ),
+              
+              if (widget.editTxn == null && _module == 'Vehicle')
+                DropdownButtonFormField<int>(
+                  value: _selectedVehicleId,
+                  decoration: const InputDecoration(labelText: 'Vehicle', border: OutlineInputBorder()),
+                  items: _vehicles.map((e) => DropdownMenuItem<int>(value: e['id'] as int, child: Text(e['name']?.toString() ?? e['reg_no']?.toString() ?? ''))).toList(),
+                  onChanged: (v) => setState(() => _selectedVehicleId = v),
+                ),
+              
+              if (widget.editTxn == null && _module == 'Asset')
+                DropdownButtonFormField<int>(
+                  value: _selectedAssetId,
+                  decoration: const InputDecoration(labelText: 'Asset', border: OutlineInputBorder()),
+                  items: _assets.map((e) => DropdownMenuItem<int>(value: e['id'] as int, child: Text(e['name']?.toString() ?? e['asset_name']?.toString() ?? ''))).toList(),
+                  onChanged: (v) => setState(() => _selectedAssetId = v),
+                ),
+
+              const SizedBox(height: 12),
+              DropdownButtonFormField<String>(
+                value: _account,
+                decoration: const InputDecoration(labelText: 'Payment Account', border: OutlineInputBorder()),
+                items: widget.paymentAccounts.map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(),
+                onChanged: (v) => setState(() => _account = v),
+                validator: (v) => v == null ? 'Required' : null,
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _amountCtrl,
+                decoration: const InputDecoration(labelText: 'Amount (₹)', border: OutlineInputBorder()),
+                keyboardType: TextInputType.number,
+                validator: (v) => v!.isEmpty ? 'Required' : null,
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _descCtrl,
+                decoration: const InputDecoration(labelText: 'Description / Particulars', border: OutlineInputBorder()),
+                maxLines: 2,
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+        ElevatedButton(onPressed: _save, child: const Text('Save')),
+      ],
+    );
+  }
+}
+

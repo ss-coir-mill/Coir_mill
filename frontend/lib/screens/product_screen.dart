@@ -74,6 +74,9 @@ class _ProductScreenState extends State<ProductScreen> {
             _unitTypes.contains(product['secondary_unit']))
         ? product['secondary_unit']
         : 'None';
+    bool autoConvert = isEdit
+        ? (product['auto_convert'] == 1 || product['auto_convert'] == true || product['auto_convert'] == '1')
+        : false;
 
     showDialog(
       context: context,
@@ -128,7 +131,18 @@ class _ProductScreenState extends State<ProductScreen> {
                     setDialogState(() => selectedSecondary = v!);
                   },
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 8),
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text("Auto Convert"),
+                  subtitle: const Text("Automatically convert between primary and secondary unit"),
+                  value: autoConvert,
+                  controlAffinity: ListTileControlAffinity.leading,
+                  onChanged: (val) {
+                    setDialogState(() => autoConvert = val ?? false);
+                  },
+                ),
+                const SizedBox(height: 8),
                 TextField(
                   controller: convCtrl,
                   decoration: const InputDecoration(
@@ -201,6 +215,7 @@ class _ProductScreenState extends State<ProductScreen> {
                   'conversion_factor': selectedSecondary == 'None'
                       ? 1.0
                       : (double.tryParse(convCtrl.text) ?? 1.0),
+                  'auto_convert': autoConvert ? 1 : 0,
                   'hsn_code': hsnCtrl.text.isEmpty ? null : hsnCtrl.text,
                   'gst_rate': double.tryParse(gstCtrl.text) ?? 0.0,
                   'default_selling_price': double.tryParse(sellingPriceCtrl.text) ?? 0.0,
@@ -243,7 +258,7 @@ class _ProductScreenState extends State<ProductScreen> {
     final confirm = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text("Delete Product Type"),
+        title: const Text("Delete Product"),
         content: const Text(
           "Are you sure? This will remove the configuration. Existing production records will remain but may cause issues if the product is missing.",
         ),
@@ -281,7 +296,7 @@ class _ProductScreenState extends State<ProductScreen> {
                   child: ElevatedButton.icon(
                     onPressed: () => _showAddEditDialog(),
                     icon: const Icon(Icons.add),
-                    label: const Text("Add New Product Type"),
+                    label: const Text("Add Product"),
                   ),
                 ),
                 Expanded(
@@ -318,7 +333,7 @@ class _ProductScreenState extends State<ProductScreen> {
                               ),
                               if (p['secondary_unit'] != null)
                                 Text(
-                                  "Conversion: 1 ${p['secondary_unit']} = ${p['conversion_factor']} ${p['primary_unit']}",
+                                  "Conversion: 1 ${p['secondary_unit']} = ${p['conversion_factor']} ${p['primary_unit']} | Auto Convert: ${(p['auto_convert'] == 1 || p['auto_convert'] == true || p['auto_convert'] == '1') ? 'Yes' : 'No'}",
                                   style: const TextStyle(
                                     fontSize: 12,
                                     color: Colors.blueGrey,

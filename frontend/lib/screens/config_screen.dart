@@ -6,6 +6,8 @@ import '../widgets/custom_scaffold.dart';
 import 'package:image_picker/image_picker.dart';
 import '../providers/company_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'payment_account_screen.dart';
+import 'product_screen.dart';
 
 class ConfigScreen extends StatelessWidget {
   const ConfigScreen({super.key});
@@ -105,15 +107,6 @@ class ConfigScreen extends StatelessWidget {
                 Icons.settings_display,
                 () => _push(context, 'Display Prefs', const DisplayPrefsTab()),
               ),
-              _buildConfigItem(
-                'Payment Methods',
-                Icons.payment,
-                () => _pushAppConfig(
-                  context,
-                  'Payment Methods',
-                  'Payment Method',
-                ),
-              ),
             ],
           ),
           _buildCategoryCard(
@@ -126,6 +119,14 @@ class ConfigScreen extends StatelessWidget {
                 'Product Types',
                 Icons.category,
                 () => _push(context, 'Product Types', const ProductTypesTab()),
+              ),
+              _buildConfigItem(
+                'Products',
+                Icons.inventory_2,
+                () => Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const ProductScreen()),
+                ),
               ),
               _buildConfigItem(
                 'Job Types',
@@ -254,10 +255,10 @@ class ConfigScreen extends StatelessWidget {
               _buildConfigItem(
                 'Payment Accounts',
                 Icons.account_balance_wallet,
-                () => _pushAppConfig(
+                () => _push(
                   context,
                   'Payment Accounts',
-                  'Payment Account',
+                  const PaymentAccountScreen(),
                 ),
               ),
               _buildConfigItem(
@@ -273,59 +274,34 @@ class ConfigScreen extends StatelessWidget {
           ),
           _buildCategoryCard(
             context,
-            'Machine',
-            'Machine-related configuration',
+                        'Factory',
+            'Factory-related configuration',
             Icons.precision_manufacturing,
             [
               _buildConfigItem(
-                'Machine Types',
-                Icons.precision_manufacturing_outlined,
-                () => _pushAppConfig(context, 'Machine Types', 'Machine Type'),
-              ),
-              _buildConfigItem(
-                'Expense Types',
-                Icons.receipt_long,
-                () => _pushAppConfig(
-                  context,
-                  'Machine Expense Types',
-                  'Machine Expense Type',
-                ),
-              ),
-              _buildConfigItem(
-                'Maintenance Types',
-                Icons.build,
-                () => _pushAppConfig(
-                  context,
-                  'Machine Maintenance Types',
-                  'Machine Maintenance Type',
-                ),
-              ),
-              _buildConfigItem(
-                'Spare Part Categories',
-                Icons.account_tree,
-                () => _pushAppConfig(
-                  context,
-                  'Machine Spare Part Categories',
-                  'Machine Spare Part Category',
-                ),
-              ),
-              _buildConfigItem(
-                'Spare Part Names',
+                'Factory Asset Types',
                 Icons.settings,
-                () => _pushAppConfig(
-                  context,
-                  'Machine Spare Part Names',
-                  'Machine Spare Part Name',
-                ),
+                () => _pushAppConfig(context, 'Factory Asset Types', 'Factory Asset Type'),
               ),
               _buildConfigItem(
-                'Document Types',
-                Icons.description,
-                () => _pushAppConfig(
-                  context,
-                  'Machine Document Types',
-                  'Machine Document Type',
-                ),
+                'Machinery Particulars',
+                Icons.settings,
+                () => _pushAppConfig(context, 'Machinery Particulars', 'Factory Asset Particular Machinery'),
+              ),
+              _buildConfigItem(
+                'Electronics Particulars',
+                Icons.settings,
+                () => _pushAppConfig(context, 'Electronics Particulars', 'Factory Asset Particular Electronics'),
+              ),
+              _buildConfigItem(
+                'Others Particulars',
+                Icons.settings,
+                () => _pushAppConfig(context, 'Others Particulars', 'Factory Asset Particular Others'),
+              ),
+              _buildConfigItem(
+                'Factory Document Types',
+                Icons.settings,
+                () => _pushAppConfig(context, 'Factory Document Types', 'Factory Document Type'),
               ),
             ],
           ),
@@ -775,7 +751,7 @@ class _SystemUsersTabState extends State<SystemUsersTab> {
                 final api = Provider.of<ApiService>(context, listen: false);
                 await api.addUser({
                   'username': nameCtrl.text,
-                  'password': passCtrl.text,
+                  'hashed_password': passCtrl.text,
                   'phone': phoneCtrl.text,
                   'designation': desigCtrl.text,
                   'role': roleValue,
@@ -788,6 +764,102 @@ class _SystemUsersTabState extends State<SystemUsersTab> {
         );
       },
     );
+  }
+
+  void _showEditDialog(Map<String, dynamic> user) {
+    final nameCtrl = TextEditingController(text: user['username']);
+    final passCtrl = TextEditingController(text: user['hashed_password'] ?? '');
+    final phoneCtrl = TextEditingController(text: user['phone'] ?? '');
+    final desigCtrl = TextEditingController(text: user['designation'] ?? '');
+    String roleValue = user['role'] ?? 'User';
+    if (!['Admin', 'Manager', 'User'].contains(roleValue)) roleValue = 'User';
+
+    showDialog(
+      context: context,
+      builder: (context) {
+        return AlertDialog(
+          title: const Text('Edit User'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: nameCtrl,
+                  decoration: const InputDecoration(labelText: 'Username'),
+                ),
+                TextField(
+                  controller: passCtrl,
+                  decoration: const InputDecoration(labelText: 'Password'),
+                  obscureText: true,
+                ),
+                TextField(
+                  controller: phoneCtrl,
+                  decoration: const InputDecoration(labelText: 'Phone'),
+                ),
+                TextField(
+                  controller: desigCtrl,
+                  decoration: const InputDecoration(labelText: 'Designation'),
+                ),
+                DropdownButtonFormField<String>(
+                  value: roleValue,
+                  items: ['Admin', 'Manager', 'User']
+                      .map((r) => DropdownMenuItem(value: r, child: Text(r)))
+                      .toList(),
+                  onChanged: (v) => roleValue = v!,
+                  decoration: const InputDecoration(labelText: 'Role'),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              onPressed: () async {
+                Navigator.pop(context);
+                setState(() => _isLoading = true);
+                final api = Provider.of<ApiService>(context, listen: false);
+                await api.updateUser(user['id'], {
+                  'username': nameCtrl.text,
+                  'hashed_password': passCtrl.text,
+                  'phone': phoneCtrl.text,
+                  'designation': desigCtrl.text,
+                  'role': roleValue,
+                });
+                _loadUsers();
+              },
+              child: const Text('Save'),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Future<void> _deleteUser(int id) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete User'),
+        content: const Text('Are you sure you want to delete this user?'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirm == true) {
+      setState(() => _isLoading = true);
+      final api = Provider.of<ApiService>(context, listen: false);
+      await api.deleteUser(id);
+      _loadUsers();
+    }
   }
 
   @override
@@ -816,7 +888,20 @@ class _SystemUsersTabState extends State<SystemUsersTab> {
                 subtitle: Text(
                   '${user['designation'] ?? ''} - ${user['role']}',
                 ),
-                trailing: Text(user['phone'] ?? ''),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(user['phone'] ?? ''),
+                    IconButton(
+                      icon: const Icon(Icons.edit, color: Colors.blue),
+                      onPressed: () => _showEditDialog(user),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.delete, color: Colors.red),
+                      onPressed: () => _deleteUser(user['id']),
+                    ),
+                  ],
+                ),
               );
             },
           ),

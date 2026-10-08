@@ -170,6 +170,7 @@ class ProductBase(BaseModel):
     gst_rate: float = 0.0
     default_selling_price: float = 0.0
     default_purchase_price: float = 0.0
+    auto_convert: bool = False
 
 class Product(ProductBase):
     id: int
@@ -234,6 +235,9 @@ class InvoiceItemBase(BaseModel):
     unit_type: Optional[str] = "Primary"
     price_per_unit: float
     amount: float
+    secondary_unit: Optional[str] = None
+    secondary_quantity: Optional[float] = None
+    secondary_price_per_unit: Optional[float] = None
 
 class InvoiceItemCreate(InvoiceItemBase):
     pass
@@ -303,6 +307,7 @@ class AppConfigurationBase(BaseModel):
     status: Optional[str] = "Active"
     sort_order: Optional[int] = 0
     description: Optional[str] = None
+    extra_data: Optional[str] = None
 
 class AppConfigurationCreate(AppConfigurationBase):
     pass
