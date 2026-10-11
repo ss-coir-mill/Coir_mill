@@ -1886,6 +1886,29 @@ class ApiService {
       }
       query += ' ORDER BY CASE WHEN name = "Petty Cash" THEN 0 ELSE 1 END, name ASC';
       final accs = await db.rawQuery(query);
+      
+      // If accounts is empty, fallback to app_configurations or defaults
+      if (accs.isEmpty) {
+        final cfgQuery = 'SELECT * FROM app_configurations WHERE category = "Payment Account"';
+        final cfgs = await db.rawQuery(cfgQuery);
+        if (cfgs.isNotEmpty) {
+          return cfgs.map((c) => {
+            'id': c['id'],
+            'name': c['name'],
+            'category': 'Payment Account',
+            'status': c['status'] ?? 'Active',
+            'extra_data': c['extra_data'],
+            'current_balance': 0.0,
+          }).toList();
+        }
+        // Fallback default
+        return [
+          {'id': 1, 'name': 'Petty Cash', 'category': 'Payment Account', 'status': 'Active', 'current_balance': 0.0},
+          {'id': 2, 'name': 'Default Bank', 'category': 'Payment Account', 'status': 'Active', 'current_balance': 0.0},
+          {'id': 3, 'name': 'Cash Desk', 'category': 'Payment Account', 'status': 'Active', 'current_balance': 0.0},
+        ];
+      }
+      
       return accs.map((a) => {
         'id': a['id'],
         'name': a['name'],

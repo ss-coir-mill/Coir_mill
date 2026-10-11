@@ -688,11 +688,13 @@ class _TransactionDialogState extends State<TransactionDialog> {
   };
 
   void _save() async {
-    if (!_formKey.currentState!.validate()) return;
-    if (_account == null) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please select a payment account')));
-      return;
+    if (_account == null || _account!.isEmpty) {
+      final availableAccounts = (widget.paymentAccounts.isNotEmpty 
+          ? widget.paymentAccounts 
+          : ['Petty Cash', 'Default Bank', 'Cash Desk']).toSet().toList();
+      _account = availableAccounts.first;
     }
+    if (!_formKey.currentState!.validate()) return;
     
     try {
       final txnService = TransactionService();
@@ -929,12 +931,22 @@ class _TransactionDialogState extends State<TransactionDialog> {
                 ),
 
               const SizedBox(height: 12),
-              DropdownButtonFormField<String>(
-                value: _account,
-                decoration: const InputDecoration(labelText: 'Payment Account', border: OutlineInputBorder()),
-                items: widget.paymentAccounts.map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(),
-                onChanged: (v) => setState(() => _account = v),
-                validator: (v) => v == null ? 'Required' : null,
+              Builder(
+                builder: (context) {
+                  final availableAccounts = (widget.paymentAccounts.isNotEmpty 
+                      ? widget.paymentAccounts 
+                      : ['Petty Cash', 'Default Bank', 'Cash Desk']).toSet().toList();
+                  final selectedVal = availableAccounts.contains(_account) 
+                      ? _account 
+                      : availableAccounts.first;
+                  return DropdownButtonFormField<String>(
+                    value: selectedVal,
+                    decoration: const InputDecoration(labelText: 'Payment Account', border: OutlineInputBorder()),
+                    items: availableAccounts.map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(),
+                    onChanged: (v) => setState(() => _account = v),
+                    validator: (v) => (v == null || v.isEmpty) ? 'Required' : null,
+                  );
+                },
               ),
               const SizedBox(height: 12),
               TextFormField(
