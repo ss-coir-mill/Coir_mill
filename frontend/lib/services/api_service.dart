@@ -7,7 +7,7 @@ import 'calculation_service.dart';
 import 'transaction_service.dart';
 
 class ApiService {
-  static const String defaultBaseUrl = 'https://am.veininfotech.com';
+  static const String defaultBaseUrl = 'https://coir-mill.onrender.com';
   String _baseUrl = defaultBaseUrl;
 
   String get baseUrl => _baseUrl;
@@ -76,7 +76,7 @@ class ApiService {
         uri,
         headers: {'Content-Type': 'application/x-www-form-urlencoded'},
         body: {'username': username, 'password': password},
-      ).timeout(const Duration(seconds: 10));
+      ).timeout(const Duration(seconds: 45));
 
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
@@ -85,13 +85,13 @@ class ApiService {
       } else if (response.statusCode == 401) {
         return 'Incorrect username or password.';
       } else if (response.statusCode == 404) {
-        return 'Server endpoint not found (404). Check server URL.';
+        return 'Server endpoint not found (404) at $_baseUrl.';
       } else {
         return 'Server error (${response.statusCode}): ${response.reasonPhrase ?? ""}';
       }
     } catch (e) {
       print("Login error: $e");
-      return 'Cannot reach server ($_baseUrl). Please verify your network and server URL in settings.';
+      return 'Cannot reach server ($_baseUrl). Error: $e';
     }
   }
 

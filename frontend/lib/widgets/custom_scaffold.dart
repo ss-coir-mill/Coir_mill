@@ -324,12 +324,12 @@ class _CustomScaffoldState extends State<CustomScaffold> {
                   const SnackBar(content: Text('Starting Cloud Sync...'), duration: Duration(seconds: 1)),
                 );
                 final syncService = SyncService();
-                bool success = await syncService.syncDailyLedger();
+                bool success = await syncService.syncAll();
                 if (context.mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(
-                      content: Text(success ? 'Cloud Sync Complete!' : 'Cloud Sync Failed'),
-                      backgroundColor: success ? Colors.green : Colors.red,
+                      content: Text(success ? 'All Data Synced to Cloud!' : 'Sync completed with warnings'),
+                      backgroundColor: success ? Colors.green : Colors.orange,
                     ),
                   );
                 }

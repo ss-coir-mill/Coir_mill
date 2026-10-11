@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 import 'package:intl/intl.dart';
 import '../services/transaction_service.dart';
 import '../services/api_service.dart';
+import '../services/sync_service.dart';
 
 class DailyLedgerScreen extends StatefulWidget {
   const DailyLedgerScreen({super.key});
@@ -13,6 +14,7 @@ class DailyLedgerScreen extends StatefulWidget {
 
 class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
   final TransactionService _txnService = TransactionService();
+  final SyncService _syncService = SyncService();
   List<Map<String, dynamic>> _transactions = [];
   Map<String, dynamic> _reportData = {};
   List<Map<String, dynamic>> _paymentAccounts = [];
@@ -35,6 +37,9 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
   Future<void> _loadData() async {
     setState(() => _isLoading = true);
     try {
+      // Background two-way sync so ledger matches cloud
+      await _syncService.syncDailyLedger();
+
       final api = Provider.of<ApiService>(context, listen: false);
       _paymentAccounts = await api.getAppConfigurations(category: 'Payment Account');
       
