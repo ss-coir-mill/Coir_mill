@@ -2,32 +2,32 @@ import shutil
 import os
 from fastapi import APIRouter, Depends, UploadFile, File
 from sqlalchemy.orm import Session
-import models, schemas, database
+import models, schemas, database, auth
 
 router = APIRouter(prefix="/config", tags=["config"])
 
 # --- Company Profile ---
 @router.post("/company/logo")
-def upload_logo(file: UploadFile = File(...), db: Session = Depends(database.get_db)):
+def upload_logo(file: UploadFile = File(...), company_id: int = Depends(auth.get_current_company_id), db: Session = Depends(database.get_db)):
     # Save the file locally
     file_location = f"uploads/{file.filename}"
     with open(file_location, "wb+") as file_object:
         shutil.copyfileobj(file.file, file_object)
     
     # Update DB
-    comp = db.query(models.CompanyProfile).first()
+    comp = db.query(models.CompanyProfile).filter(models.CompanyProfile.company_id == company_id).first()
     if comp:
         comp.logo_filename = file.filename
     else:
         # Default profile if it doesn't exist
-        comp = models.CompanyProfile(company_name="SS CoirMills", address="", phone="", gst="", email="", owner="", logo_filename=file.filename)
+        comp = models.CompanyProfile(company_id=company_id, company_name="SS CoirMills", address="", phone="", gst="", email="", owner="", logo_filename=file.filename)
         db.add(comp)
     db.commit()
     return {"info": f"file '{file.filename}' saved at '{file_location}'"}
 
 @router.post("/company", response_model=schemas.CompanyProfile)
-def create_or_update_company(profile: schemas.CompanyProfileBase, db: Session = Depends(database.get_db)):
-    comp = db.query(models.CompanyProfile).first()
+def create_or_update_company(profile: schemas.CompanyProfileBase, company_id: int = Depends(auth.get_current_company_id), db: Session = Depends(database.get_db)):
+    comp = db.query(models.CompanyProfile).filter(models.CompanyProfile.company_id == company_id).first()
     if comp:
         update_data = profile.dict(exclude_unset=True)
         for key, value in update_data.items():
@@ -37,33 +37,33 @@ def create_or_update_company(profile: schemas.CompanyProfileBase, db: Session = 
                 continue
             setattr(comp, key, value)
     else:
-        comp = models.CompanyProfile(**profile.dict())
+        comp = models.CompanyProfile(company_id=company_id, **profile.dict())
         db.add(comp)
     db.commit()
     db.refresh(comp)
     return comp
 
 @router.get("/company", response_model=schemas.CompanyProfile | None)
-def get_company(db: Session = Depends(database.get_db)):
-    return db.query(models.CompanyProfile).first()
+def get_company( company_id: int = Depends(auth.get_current_company_id),db: Session = Depends(database.get_db)):
+    return db.query(models.CompanyProfile).filter(models.CompanyProfile.company_id == company_id).first()
 
 # --- Unit Settings ---
 @router.post("/units", response_model=schemas.UnitConfig)
-def create_unit(unit: schemas.UnitConfigBase, db: Session = Depends(database.get_db)):
-    db_unit = models.UnitConfig(**unit.dict())
+def create_unit(unit: schemas.UnitConfigBase, company_id: int = Depends(auth.get_current_company_id), db: Session = Depends(database.get_db)):
+    db_unit = models.UnitConfig(company_id=company_id, **unit.dict())
     db.add(db_unit)
     db.commit()
     db.refresh(db_unit)
     return db_unit
 
 @router.get("/units", response_model=list[schemas.UnitConfig])
-def get_units(db: Session = Depends(database.get_db)):
-    return db.query(models.UnitConfig).all()
+def get_units( company_id: int = Depends(auth.get_current_company_id),db: Session = Depends(database.get_db)):
+    return db.query(models.UnitConfig).filter(models.UnitConfig.company_id == company_id).all()
 
 # --- Ratio Settings ---
 def _apply_ratio_calc(db: Session, ratio_obj):
-    fg = db.query(models.Product).filter(models.Product.id == ratio_obj.product_id).first()
-    rm = db.query(models.Product).filter(models.Product.id == ratio_obj.raw_material_product_id).first()
+    fg = db.query(models.Product).filter(models.Product.company_id == company_id, models.Product.id == ratio_obj.product_id).first()
+    rm = db.query(models.Product).filter(models.Product.company_id == company_id, models.Product.id == ratio_obj.raw_material_product_id).first()
     
     fg_primary_qty = ratio_obj.fg_qty
     if fg and ratio_obj.fg_unit_type == fg.secondary_unit:
@@ -79,8 +79,8 @@ def _apply_ratio_calc(db: Session, ratio_obj):
         ratio_obj.raw_material_qty_required = 0
 
 @router.post("/ratios", response_model=schemas.RatioConfig)
-def create_ratio(ratio: schemas.RatioConfigBase, db: Session = Depends(database.get_db)):
-    db_ratio = models.RatioConfig(**ratio.dict())
+def create_ratio(ratio: schemas.RatioConfigBase, company_id: int = Depends(auth.get_current_company_id), db: Session = Depends(database.get_db)):
+    db_ratio = models.RatioConfig(company_id=company_id, **ratio.dict())
     _apply_ratio_calc(db, db_ratio)
     db.add(db_ratio)
     db.commit()
@@ -88,12 +88,12 @@ def create_ratio(ratio: schemas.RatioConfigBase, db: Session = Depends(database.
     return db_ratio
 
 @router.get("/ratios", response_model=list[schemas.RatioConfig])
-def get_ratios(db: Session = Depends(database.get_db)):
-    return db.query(models.RatioConfig).all()
+def get_ratios( company_id: int = Depends(auth.get_current_company_id),db: Session = Depends(database.get_db)):
+    return db.query(models.RatioConfig).filter(models.RatioConfig.company_id == company_id).all()
 
 @router.put("/ratios/{ratio_id}", response_model=schemas.RatioConfig)
-def update_ratio(ratio_id: int, ratio_update: schemas.RatioConfigBase, db: Session = Depends(database.get_db)):
-    db_ratio = db.query(models.RatioConfig).filter(models.RatioConfig.id == ratio_id).first()
+def update_ratio(ratio_id: int, ratio_update: schemas.RatioConfigBase, company_id: int = Depends(auth.get_current_company_id), db: Session = Depends(database.get_db)):
+    db_ratio = db.query(models.RatioConfig).filter(models.RatioConfig.company_id == company_id, models.RatioConfig.id == ratio_id).first()
     if not db_ratio:
         return {"error": "Not found"}
     
@@ -107,8 +107,8 @@ def update_ratio(ratio_id: int, ratio_update: schemas.RatioConfigBase, db: Sessi
     return db_ratio
 
 @router.delete("/ratios/{ratio_id}")
-def delete_ratio(ratio_id: int, db: Session = Depends(database.get_db)):
-    db_ratio = db.query(models.RatioConfig).filter(models.RatioConfig.id == ratio_id).first()
+def delete_ratio(ratio_id: int, company_id: int = Depends(auth.get_current_company_id), db: Session = Depends(database.get_db)):
+    db_ratio = db.query(models.RatioConfig).filter(models.RatioConfig.company_id == company_id, models.RatioConfig.id == ratio_id).first()
     if not db_ratio:
         return {"error": "Not found"}
     db.delete(db_ratio)

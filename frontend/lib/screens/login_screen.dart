@@ -18,50 +18,185 @@ class _LoginScreenState extends State<LoginScreen> {
   Future<void> _login() async {
     setState(() => _isLoading = true);
     final apiService = Provider.of<ApiService>(context, listen: false);
-    bool success = await apiService.login(
-      _usernameController.text,
+    final error = await apiService.login(
+      _usernameController.text.trim(),
       _passwordController.text,
     );
     setState(() => _isLoading = false);
 
-    if (success && mounted) {
+    if (error == null && mounted) {
       Navigator.pushReplacement(
         context,
         MaterialPageRoute(builder: (context) => DashboardScreen()),
       );
-    } else {
+    } else if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Login failed. Check credentials.')),
+        SnackBar(
+          content: Text(error ?? 'Login failed. Please check credentials.'),
+          backgroundColor: Colors.red.shade700,
+          duration: const Duration(seconds: 4),
+        ),
       );
     }
   }
 
+  void _showServerSettingsDialog() {
+    final apiService = Provider.of<ApiService>(context, listen: false);
+    final urlController = TextEditingController(text: apiService.baseUrl);
+
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Row(
+          children: [
+            Icon(Icons.dns, color: Colors.teal),
+            SizedBox(width: 8),
+            Text("Server Settings"),
+          ],
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              "Set the backend server address:",
+              style: TextStyle(fontSize: 13, color: Colors.grey),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: urlController,
+              decoration: const InputDecoration(
+                labelText: "Server URL",
+                hintText: "https://am.veininfotech.com",
+                border: OutlineInputBorder(),
+                prefixIcon: Icon(Icons.link),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              children: [
+                ActionChip(
+                  label: const Text("Cloud (Hostinger)"),
+                  onPressed: () {
+                    urlController.text = "https://am.veininfotech.com";
+                  },
+                ),
+                ActionChip(
+                  label: const Text("Local Wi-Fi PC"),
+                  onPressed: () {
+                    urlController.text = "http://10.150.89.251:8000";
+                  },
+                ),
+              ],
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text("Cancel"),
+          ),
+          ElevatedButton(
+            onPressed: () async {
+              final newUrl = urlController.text.trim();
+              if (newUrl.isNotEmpty) {
+                await apiService.setBaseUrl(newUrl);
+                if (mounted) {
+                  setState(() {});
+                  Navigator.pop(ctx);
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text("Server URL updated: $newUrl")),
+                  );
+                }
+              }
+            },
+            child: const Text("Save"),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final apiService = Provider.of<ApiService>(context);
+
     return Scaffold(
-      appBar: AppBar(title: const Text("Account Manager - Login")),
+      appBar: AppBar(
+        title: const Text("Account Manager - Login"),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.settings),
+            tooltip: "Server Settings",
+            onPressed: _showServerSettingsDialog,
+          ),
+        ],
+      ),
       body: Center(
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.all(32.0),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
+              const Icon(Icons.account_balance, size: 64, color: Colors.teal),
+              const SizedBox(height: 16),
               TextField(
                 controller: _usernameController,
-                decoration: const InputDecoration(labelText: "Username"),
+                decoration: const InputDecoration(
+                  labelText: "Username",
+                  border: OutlineInputBorder(),
+                  prefixIcon: Icon(Icons.person),
+                ),
               ),
               const SizedBox(height: 16),
               TextField(
                 controller: _passwordController,
-                decoration: const InputDecoration(labelText: "Password"),
+                decoration: const InputDecoration(
+                  labelText: "Password",
+                  border: OutlineInputBorder(),
+                  prefixIcon: Icon(Icons.lock),
+                ),
                 obscureText: true,
               ),
-              const SizedBox(height: 32),
+              const SizedBox(height: 12),
+              InkWell(
+                onTap: _showServerSettingsDialog,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4.0),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      const Icon(Icons.cloud_outlined, size: 16, color: Colors.grey),
+                      const SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          "Server: ${apiService.baseUrl}",
+                          style: const TextStyle(fontSize: 12, color: Colors.grey),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      const Icon(Icons.edit, size: 12, color: Colors.grey),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 24),
               _isLoading
                   ? const CircularProgressIndicator()
-                  : ElevatedButton(
-                      onPressed: _login,
-                      child: const Text("Login"),
+                  : SizedBox(
+                      width: double.infinity,
+                      height: 48,
+                      child: ElevatedButton(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.teal,
+                          foregroundColor: Colors.white,
+                        ),
+                        onPressed: _login,
+                        child: const Text("Login", style: TextStyle(fontSize: 16)),
+                      ),
                     ),
             ],
           ),

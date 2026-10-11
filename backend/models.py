@@ -3,58 +3,83 @@ from sqlalchemy.orm import relationship
 from database import Base
 import datetime
 
+
+class Company(Base):
+    __tablename__ = "companies"
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(255), unique=True, index=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+
+class CompanyUser(Base):
+    __tablename__ = "company_users"
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"))
+    user_id = Column(Integer, ForeignKey("users.id"))
+    role = Column(String(255), default="User") # Admin, Manager, User
 class User(Base):
     __tablename__ = "users"
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
+    offline_id = Column(String(255), nullable=True, index=True)
     id = Column(Integer, primary_key=True, index=True)
-    username = Column(String, unique=True, index=True)
-    hashed_password = Column(String)
-    designation = Column(String, nullable=True)
-    phone = Column(String, nullable=True)
-    role = Column(String, default="User") # Admin, Manager, User
+    username = Column(String(255), unique=True, index=True)
+    hashed_password = Column(String(255))
+    designation = Column(String(255), nullable=True)
+    phone = Column(String(255), nullable=True)
+    role = Column(String(255), default="User") # Admin, Manager, User
 
 class CompanyProfile(Base):
     __tablename__ = "company_profile"
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
+    offline_id = Column(String(255), nullable=True, index=True)
     id = Column(Integer, primary_key=True, index=True)
-    company_name = Column(String)
-    address = Column(String)
-    phone = Column(String)
-    gst = Column(String)
-    email = Column(String)
-    owner = Column(String)
-    logo_filename = Column(String, nullable=True)
+    company_name = Column(String(255))
+    address = Column(String(255))
+    phone = Column(String(255))
+    gst = Column(String(255))
+    email = Column(String(255))
+    owner = Column(String(255))
+    logo_filename = Column(String(255), nullable=True)
 
 class Employee(Base):
     __tablename__ = "employees"
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
+    offline_id = Column(String(255), nullable=True, index=True)
     id = Column(Integer, primary_key=True, index=True)
-    name = Column(String, index=True)
-    designation = Column(String)
-    phone = Column(String)
-    wage_type = Column(String) # Monthly, Daily, Per Unit, Hourly
+    name = Column(String(255), index=True)
+    designation = Column(String(255))
+    phone = Column(String(255))
+    wage_type = Column(String(255)) # Monthly, Daily, Per Unit, Hourly
     wage_rate = Column(Float, default=0.0) # Base amount
 
 class UnitConfig(Base):
     __tablename__ = "unit_configs"
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
+    offline_id = Column(String(255), nullable=True, index=True)
     id = Column(Integer, primary_key=True, index=True)
-    entity_name = Column(String, unique=True) # e.g. "Coconut Husk", "Brown Fiber"
-    primary_unit = Column(String)
-    secondary_unit = Column(String, nullable=True)
+    entity_name = Column(String(255), unique=True) # e.g. "Coconut Husk", "Brown Fiber"
+    primary_unit = Column(String(255))
+    secondary_unit = Column(String(255), nullable=True)
     conversion_factor = Column(Float) # 1 primary = X secondary
 
 class ProductType(Base):
     __tablename__ = "product_types"
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
+    offline_id = Column(String(255), nullable=True, index=True)
     id = Column(Integer, primary_key=True, index=True)
-    name = Column(String, unique=True, index=True)
+    name = Column(String(255), unique=True, index=True)
 
 class RatioConfig(Base):
     __tablename__ = "ratio_configs"
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
+    offline_id = Column(String(255), nullable=True, index=True)
     id = Column(Integer, primary_key=True, index=True)
     product_id = Column(Integer, ForeignKey("products.id"))
     raw_material_product_id = Column(Integer, ForeignKey("products.id"))
     
     fg_qty = Column(Float, default=1.0)
-    fg_unit_type = Column(String, default="Primary")
+    fg_unit_type = Column(String(255), default="Primary")
     rm_qty = Column(Float, default=1.0)
-    rm_unit_type = Column(String, default="Primary")
+    rm_unit_type = Column(String(255), default="Primary")
     
     # We still keep this for easy calculation in CRUD
     raw_material_qty_required = Column(Float, default=1.0) 
@@ -64,29 +89,33 @@ class RatioConfig(Base):
 
 class Vendor(Base):
     __tablename__ = "vendors"
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
+    offline_id = Column(String(255), nullable=True, index=True)
     id = Column(Integer, primary_key=True, index=True)
-    name = Column(String, index=True)
-    contact_person = Column(String, nullable=True)
-    phone = Column(String, nullable=True)
-    address = Column(String, nullable=True)
-    bank_accounts = Column(String, nullable=True) # JSON list
-    upi_ids = Column(String, nullable=True) # JSON list
-    gstin = Column(String, nullable=True)
-    state = Column(String, nullable=True)
-    vendor_group = Column(String, nullable=True)
+    name = Column(String(255), index=True)
+    contact_person = Column(String(255), nullable=True)
+    phone = Column(String(255), nullable=True)
+    address = Column(String(255), nullable=True)
+    bank_accounts = Column(String(255), nullable=True) # JSON list
+    upi_ids = Column(String(255), nullable=True) # JSON list
+    gstin = Column(String(255), nullable=True)
+    state = Column(String(255), nullable=True)
+    vendor_group = Column(String(255), nullable=True)
 
 class RawMaterialPurchase(Base):
     __tablename__ = "raw_material_purchases"
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
+    offline_id = Column(String(255), nullable=True, index=True)
     id = Column(Integer, primary_key=True, index=True)
     product_id = Column(Integer, ForeignKey("products.id"), nullable=True) # Linked to product master
     quantity_primary = Column(Float) # numbers
     quantity_secondary = Column(Float, nullable=True) # load
-    unit_type = Column(String, nullable=True) # Numbers, Load, KG, Bundle, etc.
+    unit_type = Column(String(255), nullable=True) # Numbers, Load, KG, Bundle, etc.
     price_per_unit = Column(Float, default=0.0)
     handled_by_employee_id = Column(Integer, ForeignKey("employees.id"), nullable=True)
     vendor_id = Column(Integer, ForeignKey("vendors.id"), nullable=True)
     date = Column(DateTime, default=datetime.datetime.utcnow)
-    supplier = Column(String, nullable=True) # legacy/text
+    supplier = Column(String(255), nullable=True) # legacy/text
     cost = Column(Float, default=0.0) # total amount
 
     employee = relationship("Employee")
@@ -95,14 +124,16 @@ class RawMaterialPurchase(Base):
 
 class Product(Base):
     __tablename__ = "products"
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
+    offline_id = Column(String(255), nullable=True, index=True)
     id = Column(Integer, primary_key=True, index=True)
-    name = Column(String, unique=True)
+    name = Column(String(255), unique=True)
     type_id = Column(Integer, ForeignKey("product_types.id"), nullable=True)
-    primary_unit = Column(String)
-    secondary_unit = Column(String, nullable=True)
+    primary_unit = Column(String(255))
+    secondary_unit = Column(String(255), nullable=True)
     conversion_factor = Column(Float, default=1.0) # 1 Secondary = X Primary
     stock_primary = Column(Float, default=0.0)
-    hsn_code = Column(String, nullable=True)
+    hsn_code = Column(String(255), nullable=True)
     gst_rate = Column(Float, default=0.0)
     default_selling_price = Column(Float, default=0.0)
     default_purchase_price = Column(Float, default=0.0)
@@ -112,10 +143,12 @@ class Product(Base):
 
 class ProductEntry(Base):
     __tablename__ = "product_entries"
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
+    offline_id = Column(String(255), nullable=True, index=True)
     id = Column(Integer, primary_key=True, index=True)
     product_id = Column(Integer, ForeignKey("products.id"))
     quantity_entered = Column(Float)
-    unit_type = Column(String, default="Primary") # Primary or Secondary
+    unit_type = Column(String(255), default="Primary") # Primary or Secondary
     quantity_primary_produced = Column(Float) # Calculated value for stock
     date = Column(DateTime, default=datetime.datetime.utcnow)
     handled_by_employee_id = Column(Integer, ForeignKey("employees.id"))
@@ -125,38 +158,44 @@ class ProductEntry(Base):
 
 class Client(Base):
     __tablename__ = "clients"
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
+    offline_id = Column(String(255), nullable=True, index=True)
     id = Column(Integer, primary_key=True, index=True)
-    company_name = Column(String, index=True)
-    contact_person = Column(String)
-    phone = Column(String)
-    address = Column(String)
-    bank_accounts = Column(String, nullable=True) # JSON list
-    upi_ids = Column(String, nullable=True) # JSON list
-    gstin = Column(String, nullable=True)
-    state = Column(String, nullable=True)
-    customer_group = Column(String, nullable=True)
+    company_name = Column(String(255), index=True)
+    contact_person = Column(String(255))
+    phone = Column(String(255))
+    address = Column(String(255))
+    bank_accounts = Column(String(255), nullable=True) # JSON list
+    upi_ids = Column(String(255), nullable=True) # JSON list
+    gstin = Column(String(255), nullable=True)
+    state = Column(String(255), nullable=True)
+    customer_group = Column(String(255), nullable=True)
 
 class Invoice(Base):
     __tablename__ = "invoices"
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
+    offline_id = Column(String(255), nullable=True, index=True)
     id = Column(Integer, primary_key=True, index=True)
     client_id = Column(Integer, ForeignKey("clients.id"))
     date = Column(DateTime, default=datetime.datetime.utcnow)
     total_amount = Column(Float, default=0.0)
-    additional_notes = Column(String, nullable=True)
+    additional_notes = Column(String(255), nullable=True)
 
     client = relationship("Client")
     items = relationship("InvoiceItem", back_populates="invoice")
 
 class InvoiceItem(Base):
     __tablename__ = "invoice_items"
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
+    offline_id = Column(String(255), nullable=True, index=True)
     id = Column(Integer, primary_key=True, index=True)
     invoice_id = Column(Integer, ForeignKey("invoices.id"))
     product_id = Column(Integer, ForeignKey("products.id"))
     quantity = Column(Float)
-    unit_type = Column(String, default="Primary")
+    unit_type = Column(String(255), default="Primary")
     price_per_unit = Column(Float)
     amount = Column(Float)
-    secondary_unit = Column(String, nullable=True)
+    secondary_unit = Column(String(255), nullable=True)
     secondary_quantity = Column(Float, nullable=True)
     secondary_price_per_unit = Column(Float, nullable=True)
 
@@ -165,10 +204,12 @@ class InvoiceItem(Base):
 
 class WageRecord(Base):
     __tablename__ = "wage_records"
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
+    offline_id = Column(String(255), nullable=True, index=True)
     id = Column(Integer, primary_key=True, index=True)
     employee_id = Column(Integer, ForeignKey("employees.id"))
     date = Column(DateTime, default=datetime.datetime.utcnow)
-    description = Column(String)
+    description = Column(String(255))
     amount = Column(Float)
     is_paid = Column(Boolean, default=False)
     payroll_id = Column(Integer, default=0, nullable=True)
@@ -177,37 +218,43 @@ class WageRecord(Base):
 
 class Attendance(Base):
     __tablename__ = "attendances"
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
+    offline_id = Column(String(255), nullable=True, index=True)
     id = Column(Integer, primary_key=True, index=True)
     employee_id = Column(Integer, ForeignKey("employees.id"))
     date = Column(DateTime, default=datetime.datetime.utcnow)
-    status = Column(String, default="Present") # Present, Absent, Half Day
+    status = Column(String(255), default="Present") # Present, Absent, Half Day
     hours_worked = Column(Float, default=0.0) # For hourly workers
-    notes = Column(String, nullable=True)
+    notes = Column(String(255), nullable=True)
     permission_hours = Column(Float, default=0.0)
-    permission_reason = Column(String, nullable=True)
+    permission_reason = Column(String(255), nullable=True)
 
     employee = relationship("Employee")
 
 class AppConfiguration(Base):
     __tablename__ = "app_configurations"
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
+    offline_id = Column(String(255), nullable=True, index=True)
     id = Column(Integer, primary_key=True, index=True)
-    category = Column(String, index=True) # e.g. "Wage Type", "Vehicle Type"
-    name = Column(String)
-    status = Column(String, default="Active") # Active, Inactive
+    category = Column(String(255), index=True) # e.g. "Wage Type", "Vehicle Type"
+    name = Column(String(255))
+    status = Column(String(255), default="Active") # Active, Inactive
     sort_order = Column(Integer, default=0)
-    description = Column(String, nullable=True)
-    extra_data = Column(String, nullable=True)
+    description = Column(String(255), nullable=True)
+    extra_data = Column(String(255), nullable=True)
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.datetime.utcnow)
 
 class Payroll(Base):
     __tablename__ = "payrolls"
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
+    offline_id = Column(String(255), nullable=True, index=True)
     id = Column(Integer, primary_key=True, index=True)
     employee_id = Column(Integer, ForeignKey("employees.id"))
-    from_date = Column(String)
-    to_date = Column(String)
-    create_date = Column(String)
-    wage_type = Column(String) # Hourly, Daily, Monthly
+    from_date = Column(String(255))
+    to_date = Column(String(255))
+    create_date = Column(String(255))
+    wage_type = Column(String(255)) # Hourly, Daily, Monthly
     wage_rate = Column(Float, default=0.0)
     payable_hours = Column(Float, default=0.0)
     payable_days = Column(Float, default=0.0)
@@ -222,11 +269,66 @@ class Payroll(Base):
     net_salary = Column(Float, default=0.0)
     paid_amount = Column(Float, default=0.0)
     balance = Column(Float, default=0.0)
-    status = Column(String, default="Unpaid")
+    status = Column(String(255), default="Unpaid")
     permission_hours = Column(Float, default=0.0)
     hourly_based_salary = Column(Float, default=0.0)
     permission_deduction = Column(Float, default=0.0)
 
     employee = relationship("Employee")
+
+
+
+
+class Account(Base):
+    __tablename__ = "accounts"
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
+    offline_id = Column(String(255), nullable=True, index=True)
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(255), unique=True, nullable=False)
+    type = Column(String(255), default='Cash')
+    opening_balance = Column(Float, default=0.0)
+    current_balance = Column(Float, default=0.0)
+    active = Column(Integer, default=1)
+    created_at = Column(String(255), nullable=True)
+    updated_at = Column(String(255), nullable=True)
+
+class Transaction(Base):
+    __tablename__ = "transactions"
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
+    offline_id = Column(String(255), nullable=True, index=True)
+    id = Column(Integer, primary_key=True, index=True)
+    txn_date = Column(String(255), nullable=True)
+    txn_type = Column(String(255), nullable=True)
+    module = Column(String(255), nullable=True)
+    category = Column(String(255), nullable=True)
+    subcategory = Column(String(255), nullable=True)
+    detail = Column(String(255), nullable=True)
+    amount = Column(Float, default=0.0)
+    payment_account = Column(String(255), nullable=True)
+    related_record_id = Column(Integer, nullable=True)
+    reference = Column(String(255), nullable=True)
+    description = Column(String(255), nullable=True)
+    attachment_path = Column(String(255), nullable=True)
+    source_module = Column(String(255), nullable=True)
+    source_section = Column(String(255), nullable=True)
+    source_record_id = Column(Integer, nullable=True)
+    source_transaction_type = Column(String(255), nullable=True)
+    created_at = Column(String(255), nullable=True)
+    updated_at = Column(String(255), nullable=True)
+
+class InventoryLedger(Base):
+    __tablename__ = "inventory_ledger"
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
+    offline_id = Column(String(255), nullable=True, index=True)
+    id = Column(Integer, primary_key=True, index=True)
+    date = Column(String(255), nullable=True)
+    item_id = Column(Integer, nullable=True)
+    item_type = Column(String(255), nullable=True)
+    transaction_type = Column(String(255), nullable=True)
+    quantity = Column(Float, default=0.0)
+    source_module = Column(String(255), nullable=True)
+    source_record_id = Column(Integer, nullable=True)
+    notes = Column(String(255), nullable=True)
+    created_at = Column(String(255), nullable=True)
 
 

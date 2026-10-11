@@ -8,6 +8,7 @@ import 'screens/dashboard_screen.dart';
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final apiService = ApiService();
+  await apiService.initBaseUrl();
   await apiService.loadToken();
 
   runApp(

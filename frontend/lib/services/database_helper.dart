@@ -208,7 +208,8 @@ class DatabaseHelper {
     // 2. Ensure columns in payrolls
     final payrollCols = [
       'ALTER TABLE payrolls ADD COLUMN wage_type TEXT',
-      'ALTER TABLE payrolls ADD COLUMN wage_rate REAL DEFAULT 0.0',
+      'ALTER TABLE payrolls ADD COLUMN wage_rate REAL',
+      'ALTER TABLE payrolls ADD COLUMN permission_rate REAL DEFAULT 0.0',
       'ALTER TABLE payrolls ADD COLUMN payable_hours REAL DEFAULT 0.0',
       'ALTER TABLE payrolls ADD COLUMN payable_days REAL DEFAULT 0.0',
       'ALTER TABLE payrolls ADD COLUMN base_wage REAL DEFAULT 0.0',
@@ -230,7 +231,7 @@ class DatabaseHelper {
       await db.execute('ALTER TABLE employees ADD COLUMN wage_type TEXT DEFAULT "Daily"');
     } catch (_) {}
     try {
-      await db.execute('ALTER TABLE employees ADD COLUMN wage_rate REAL DEFAULT 0.0');
+      await db.execute('ALTER TABLE employees ADD COLUMN wage_rate REAL'); } catch (_) {} try { await db.execute('ALTER TABLE employees ADD COLUMN permission_rate REAL DEFAULT 0.0');
     } catch (_) {}
   }
 
@@ -570,7 +571,8 @@ try { await db.execute('ALTER TABLE gst_invoices ADD COLUMN remarks TEXT'); } ca
         designation TEXT,
         phone TEXT,
         wage_type TEXT,
-        wage_rate REAL DEFAULT 0.0,
+        wage_rate REAL,
+          permission_rate REAL DEFAULT 0.0,
         address TEXT,
         joining_date TEXT,
         blood_group TEXT,
@@ -1006,7 +1008,8 @@ try { await db.execute('ALTER TABLE gst_invoices ADD COLUMN remarks TEXT'); } ca
         to_date TEXT,
         create_date TEXT,
         wage_type TEXT,
-        wage_rate REAL DEFAULT 0.0,
+        wage_rate REAL,
+          permission_rate REAL DEFAULT 0.0,
         payable_hours REAL DEFAULT 0.0,
         payable_days REAL DEFAULT 0.0,
         base_wage REAL DEFAULT 0.0,
@@ -1508,3 +1511,5 @@ try { await db.execute('ALTER TABLE gst_invoices ADD COLUMN remarks TEXT'); } ca
     return results.isNotEmpty ? results.first : null;
   }
 }
+
+

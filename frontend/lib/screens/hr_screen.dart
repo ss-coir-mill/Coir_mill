@@ -254,7 +254,6 @@ class _AttendanceTabState extends State<AttendanceTab> {
                                         ]
                                       : const [
                                           ButtonSegment(value: 'Present', label: Text('Present')),
-                                          ButtonSegment(value: 'Half Day', label: Text('Half Day')),
                                           ButtonSegment(value: 'Absent', label: Text('Absent')),
                                         ],
                                   selected: {data['status']?? 'Present'},
@@ -827,7 +826,7 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
     final dateStr = date.toIso8601String().split('T').first;
     final existingRecord = _attendanceMap[emp['id']]?[dateStr];
     final String wageType = emp['wage_type']?.toString()?? '';
-    final List<String> statusOptions = wageType == 'Hourly'? ['Present', 'Absent'] : ['Present', 'Half Day', 'Absent'];
+    final List<String> statusOptions = wageType == 'Hourly'? ['Present', 'Absent'] : ['Present', 'Absent'];
     String status = existingRecord?['status']?.toString()?? 'Present';
     if (!statusOptions.contains(status)) status = 'Present';
     final hoursCtrl = TextEditingController(text: existingRecord?['hours_worked']?.toString()?? '0');
@@ -859,10 +858,7 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                           tileColor = Colors.green.shade50;
                           icon = Icons.check_circle_outline;
                           break;
-                        case 'Half Day':
-                          tileColor = Colors.orange.shade50;
-                          icon = Icons.timelapse;
-                          break;
+                        
                         default:
                           tileColor = Colors.red.shade50;
                           icon = Icons.cancel_outlined;
@@ -881,7 +877,7 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                           decoration: BoxDecoration(
                             color: status == s? tileColor : Colors.grey.shade50,
                             border: Border.all(
-                              color: status == s? (s == 'Present'? Colors.green.shade400 : s == 'Half Day'? Colors.orange.shade400 : Colors.red.shade400) : Colors.grey.shade300,
+                              color: status == s? (s == 'Present'? Colors.green.shade400 : Colors.red.shade400) : Colors.grey.shade300,
                               width: status == s? 2 : 1,
                             ),
                             borderRadius: BorderRadius.circular(10),
@@ -897,12 +893,12 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                                     if (wageType == 'Hourly') hoursCtrl.text = '0';
                                   });
                                 },
-                                activeColor: s == 'Present'? Colors.green : s == 'Half Day'? Colors.orange : Colors.red,
+                                activeColor: s == 'Present'? Colors.green : Colors.red,
                                 materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                                 visualDensity: VisualDensity.compact,
                               ),
                               const SizedBox(width: 6),
-                              Icon(icon, size: 18, color: s == 'Present'? Colors.green.shade700 : s == 'Half Day'? Colors.orange.shade700 : Colors.red.shade700),
+                              Icon(icon, size: 18, color: s == 'Present'? Colors.green.shade700 : Colors.red.shade700),
                               const SizedBox(width: 6),
                               Text(s, style: TextStyle(fontWeight: status == s? FontWeight.bold : FontWeight.normal)),
                             ],
@@ -976,9 +972,6 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
           text = '✓';
           color = isClosed ? Colors.grey.shade200 : Colors.green.shade300;
         }
-      } else if (status == 'Half Day') {
-        text = '½';
-        color = isClosed ? Colors.grey.shade200 : Colors.orange.shade200;
       } else if (status == 'Absent') {
         text = '✗';
         color = isClosed ? Colors.grey.shade200 : Colors.red.shade200;

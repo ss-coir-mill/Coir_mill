@@ -69,6 +69,7 @@ class _EmployeesTabState extends State<EmployeesTab> {
     final desigCtrl = TextEditingController();
     final phoneCtrl = TextEditingController();
     final wageRateCtrl = TextEditingController();
+    final permissionRateCtrl = TextEditingController();
     final addressCtrl = TextEditingController();
     final joiningDateCtrl = TextEditingController(
       text: DateTime.now().toIso8601String().split('T').first,
@@ -241,6 +242,90 @@ class _EmployeesTabState extends State<EmployeesTab> {
                         isDense: true,
                       ),
                     ),
+                    const SizedBox(height: 12),
+                    TextField(
+
+                      controller: permissionRateCtrl,
+
+                      readOnly: true,
+
+                      decoration: const InputDecoration(
+
+                        labelText: 'Permission Rate',
+
+                        border: OutlineInputBorder(),
+
+                        isDense: true,
+
+                        prefixText: '₹ ',
+
+                        suffixIcon: Icon(Icons.calculate),
+
+                        helperText: 'Tap to calculate from wage rate',
+
+                      ),
+
+                      onTap: () async {
+
+                        final wrText = wageRateCtrl.text.trim();
+
+                        if (wrText.isEmpty) return;
+
+                        final wr = double.tryParse(wrText);
+
+                        if (wr == null || wr <= 0) return;
+
+                        final convertCtrl = TextEditingController();
+
+                        final result = await showDialog<String>(
+
+                          context: context,
+
+                          builder: (ctx) => AlertDialog(
+
+                            title: const Text('Calculate Permission Rate'),
+
+                            content: TextField(
+
+                              controller: convertCtrl,
+
+                              keyboardType: TextInputType.number,
+
+                              decoration: const InputDecoration(labelText: 'Conversion Rate (e.g. 8)'),
+
+                            ),
+
+                            actions: [
+
+                              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+
+                              FilledButton(onPressed: () => Navigator.pop(ctx, convertCtrl.text), child: const Text('Calculate')),
+
+                            ],
+
+                          ),
+
+                        );
+
+                        if (result != null && result.isNotEmpty) {
+
+                          final cr = double.tryParse(result);
+
+                          if (cr != null && cr > 0) {
+
+                            setDialogState(() {
+
+                              permissionRateCtrl.text = (wr / cr).toStringAsFixed(2);
+
+                            });
+
+                          }
+
+                        }
+
+                      },
+
+                    ),
                   ],
                 ),
               ),
@@ -280,6 +365,7 @@ class _EmployeesTabState extends State<EmployeesTab> {
                       'phone': phoneCtrl.text.trim(),
                       'wage_type': selectedWageType,
                       'wage_rate': rate,
+                      'permission_rate': double.tryParse(permissionRateCtrl.text.trim()),
                       'address': addressCtrl.text.trim(),
                       'joining_date': joiningDateCtrl.text.trim(),
                       'blood_group': bloodGroupCtrl.text.trim(),
@@ -458,6 +544,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
   late TextEditingController _desigCtrl;
   late TextEditingController _phoneCtrl;
   late TextEditingController _wageRateCtrl;
+  late TextEditingController _permissionRateCtrl;
   late String _selectedWageType;
   late TextEditingController _addressCtrl;
   late TextEditingController _joiningDateCtrl;
@@ -495,6 +582,10 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
     final wr = (emp['wage_rate'] as num?)?.toDouble() ?? 0.0;
     _wageRateCtrl = TextEditingController(
       text: wr > 0 ? wr.toStringAsFixed(wr == wr.roundToDouble() ? 0 : 2) : '',
+    );
+    final pr = (emp['permission_rate'] as num?)?.toDouble() ?? 0.0;
+    _permissionRateCtrl = TextEditingController(
+      text: pr > 0 ? pr.toStringAsFixed(pr == pr.roundToDouble() ? 0 : 2) : '',
     );
     _addressCtrl = TextEditingController(
       text: emp['address']?.toString() ?? '',
@@ -564,6 +655,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
       'phone': _phoneCtrl.text,
       'wage_type': _selectedWageType,
       'wage_rate': rate,
+      'permission_rate': double.tryParse(_permissionRateCtrl.text.trim()),
       'address': _addressCtrl.text,
       'joining_date': _joiningDateCtrl.text,
       'blood_group': _bloodGroupCtrl.text,
@@ -749,13 +841,110 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                   isDense: true,
                 ),
               ),
-              const SizedBox(height: 20),
-              ElevatedButton(
-                onPressed: _isLoading ? null : _saveEmployeeInfo,
-                style: ElevatedButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(vertical: 16),
+              const SizedBox(height: 12),
+              TextField(
+
+                controller: _permissionRateCtrl,
+
+                readOnly: true,
+
+                decoration: const InputDecoration(
+
+                  labelText: 'Permission Rate',
+
+                  border: OutlineInputBorder(),
+
+                  isDense: true,
+
+                  prefixText: '₹ ',
+
+                  suffixIcon: Icon(Icons.calculate),
+
+                  helperText: 'Tap to calculate from wage rate',
+
                 ),
-                child: const Text('Save Information'),
+
+                onTap: () async {
+
+                  final wrText = _wageRateCtrl.text.trim();
+
+                  if (wrText.isEmpty) return;
+
+                  final wr = double.tryParse(wrText);
+
+                  if (wr == null || wr <= 0) return;
+
+                  final convertCtrl = TextEditingController();
+
+                  final result = await showDialog<String>(
+
+                    context: context,
+
+                    builder: (ctx) => AlertDialog(
+
+                      title: const Text('Calculate Permission Rate'),
+
+                      content: TextField(
+
+                        controller: convertCtrl,
+
+                        keyboardType: TextInputType.number,
+
+                        decoration: const InputDecoration(labelText: 'Conversion Rate (e.g. 8)'),
+
+                      ),
+
+                      actions: [
+
+                        TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+
+                        FilledButton(onPressed: () => Navigator.pop(ctx, convertCtrl.text), child: const Text('Calculate')),
+
+                      ],
+
+                    ),
+
+                  );
+
+                  if (result != null && result.isNotEmpty) {
+
+                    final cr = double.tryParse(result);
+
+                    if (cr != null && cr > 0) {
+
+                      setTabState(() {
+
+                        _permissionRateCtrl.text = (wr / cr).toStringAsFixed(2);
+
+                      });
+
+                    }
+
+                  }
+
+                },
+
+              ),
+              const SizedBox(height: 20),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(context),
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+                    ),
+                    child: const Text('Cancel'),
+                  ),
+                  const SizedBox(width: 12),
+                  ElevatedButton(
+                    onPressed: _isLoading ? null : _saveEmployeeInfo,
+                    style: ElevatedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+                    ),
+                    child: const Text('Save Information'),
+                  ),
+                ],
               ),
             ],
           ),

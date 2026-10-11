@@ -61,6 +61,7 @@ class EmployeeUpdate(BaseModel):
     phone: Optional[str] = None
     wage_type: Optional[str] = None
     wage_rate: Optional[float] = None
+    permission_rate: Optional[float] = None
 
 
 class UnitConfigBase(BaseModel):
@@ -352,6 +353,52 @@ class Payroll(PayrollBase):
     id: int
     create_date: Optional[str] = None
     employee: Optional[Employee] = None
+
+    class Config:
+        from_attributes = True
+
+
+
+class AccountBase(BaseModel):
+    name: str
+    type: str
+    opening_balance: float = 0.0
+    current_balance: float = 0.0
+    active: int = 1
+
+class Account(AccountBase):
+    id: int
+    company_id: int
+    created_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None
+
+    class Config:
+        from_attributes = True
+
+class TransactionBase(BaseModel):
+    offline_id: Optional[str] = None
+    txn_date: Optional[str] = None
+    txn_type: Optional[str] = None
+    module: Optional[str] = None
+    category: Optional[str] = None
+    subcategory: Optional[str] = None
+    detail: Optional[str] = None
+    amount: Optional[float] = 0.0
+    payment_account: Optional[str] = None
+    related_record_id: Optional[int] = None
+    reference: Optional[str] = None
+    description: Optional[str] = None
+    attachment_path: Optional[str] = None
+    source_module: Optional[str] = None
+    source_section: Optional[str] = None
+    source_record_id: Optional[int] = None
+    source_transaction_type: Optional[str] = None
+
+class Transaction(TransactionBase):
+    id: int
+    company_id: int
+    created_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None
 
     class Config:
         from_attributes = True

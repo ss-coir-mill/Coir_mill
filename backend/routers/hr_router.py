@@ -1,20 +1,20 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from datetime import datetime
-import models, schemas, database
+import models, schemas, database, auth
 
 router = APIRouter(prefix="/hr", tags=["hr"])
 
 def _ensure_default_wage_types(db: Session):
-    existing = db.query(models.AppConfiguration).filter(models.AppConfiguration.category == "Wage Type").all()
+    existing = db.query(models.AppConfiguration).filter(models.AppConfiguration.company_id == company_id, models.AppConfiguration.category == "Wage Type").all()
     if not existing:
         defaults = ["Hourly", "Daily", "Monthly"]
         for d in defaults:
-            db.add(models.AppConfiguration(category="Wage Type", name=d, status="Active"))
+            db.add(models.AppConfiguration(company_id=company_id, category="Wage Type", name=d, status="Active"))
         db.commit()
 
 def _ensure_default_working_hours(db: Session):
-    existing_hours = db.query(models.AppConfiguration).filter(
+    existing_hours = db.query(models.AppConfiguration).filter(models.AppConfiguration.company_id == company_id, 
         models.AppConfiguration.category == "System Settings",
         models.AppConfiguration.name == "Standard Working Hours/Day"
     ).first()
@@ -23,7 +23,7 @@ def _ensure_default_working_hours(db: Session):
             category="System Settings", name="Standard Working Hours/Day", description="8", status="Active"
         ))
     
-    existing_days = db.query(models.AppConfiguration).filter(
+    existing_days = db.query(models.AppConfiguration).filter(models.AppConfiguration.company_id == company_id, 
         models.AppConfiguration.category == "System Settings",
         models.AppConfiguration.name == "Working Days/Month"
     ).first()
@@ -37,26 +37,26 @@ def _ensure_default_working_hours(db: Session):
 
 # --- Wage-Based Pay Configuration ---
 @router.get("/wage-types", response_model=list[schemas.AppConfiguration])
-def get_wage_types(status: str = None, db: Session = Depends(database.get_db)):
+def get_wage_types(status: str = None, company_id: int = Depends(auth.get_current_company_id), db: Session = Depends(database.get_db)):
     _ensure_default_wage_types(db)
-    query = db.query(models.AppConfiguration).filter(models.AppConfiguration.category == "Wage Type")
+    query = db.query(models.AppConfiguration).filter(models.AppConfiguration.company_id == company_id, models.AppConfiguration.category == "Wage Type")
     if status:
         query = query.filter(models.AppConfiguration.status == status)
     return query.order_by(models.AppConfiguration.sort_order.asc(), models.AppConfiguration.name.asc()).all()
 
 @router.post("/wage-types", response_model=schemas.AppConfiguration)
-def create_wage_type(config: schemas.AppConfigurationCreate, db: Session = Depends(database.get_db)):
+def create_wage_type(config: schemas.AppConfigurationCreate, company_id: int = Depends(auth.get_current_company_id), db: Session = Depends(database.get_db)):
     data = config.dict()
     data["category"] = "Wage Type"
-    db_config = models.AppConfiguration(**data)
+    db_config = models.AppConfiguration(company_id=company_id, **data)
     db.add(db_config)
     db.commit()
     db.refresh(db_config)
     return db_config
 
 @router.put("/wage-types/{wage_type_id}", response_model=schemas.AppConfiguration)
-def update_wage_type(wage_type_id: int, config_update: schemas.AppConfigurationCreate, db: Session = Depends(database.get_db)):
-    db_config = db.query(models.AppConfiguration).filter(
+def update_wage_type(wage_type_id: int, config_update: schemas.AppConfigurationCreate, company_id: int = Depends(auth.get_current_company_id), db: Session = Depends(database.get_db)):
+    db_config = db.query(models.AppConfiguration).filter(models.AppConfiguration.company_id == company_id, 
         models.AppConfiguration.id == wage_type_id,
         models.AppConfiguration.category == "Wage Type"
     ).first()
@@ -73,8 +73,8 @@ def update_wage_type(wage_type_id: int, config_update: schemas.AppConfigurationC
     return db_config
 
 @router.delete("/wage-types/{wage_type_id}")
-def delete_wage_type(wage_type_id: int, db: Session = Depends(database.get_db)):
-    db_config = db.query(models.AppConfiguration).filter(
+def delete_wage_type(wage_type_id: int, company_id: int = Depends(auth.get_current_company_id), db: Session = Depends(database.get_db)):
+    db_config = db.query(models.AppConfiguration).filter(models.AppConfiguration.company_id == company_id, 
         models.AppConfiguration.id == wage_type_id,
         models.AppConfiguration.category == "Wage Type"
     ).first()
@@ -86,32 +86,32 @@ def delete_wage_type(wage_type_id: int, db: Session = Depends(database.get_db)):
 
 # --- Employees ---
 @router.post("/employees", response_model=schemas.Employee)
-def create_employee(emp: schemas.EmployeeCreate, db: Session = Depends(database.get_db)):
+def create_employee(emp: schemas.EmployeeCreate, company_id: int = Depends(auth.get_current_company_id), db: Session = Depends(database.get_db)):
     if not emp.wage_type or emp.wage_type.strip() == "":
         raise HTTPException(status_code=400, detail="Wage Type is required")
     if emp.wage_rate is None or emp.wage_rate <= 0:
         raise HTTPException(status_code=400, detail="Wage Rate must be greater than 0")
     
-    db_emp = models.Employee(**emp.dict())
+    db_emp = models.Employee(company_id=company_id, **emp.dict())
     db.add(db_emp)
     db.commit()
     db.refresh(db_emp)
     return db_emp
 
 @router.get("/employees", response_model=list[schemas.Employee])
-def get_employees(db: Session = Depends(database.get_db)):
-    return db.query(models.Employee).all()
+def get_employees( company_id: int = Depends(auth.get_current_company_id),db: Session = Depends(database.get_db)):
+    return db.query(models.Employee).filter(models.Employee.company_id == company_id).all()
 
 @router.get("/employees/{employee_id}", response_model=schemas.Employee)
-def get_employee(employee_id: int, db: Session = Depends(database.get_db)):
-    emp = db.query(models.Employee).filter(models.Employee.id == employee_id).first()
+def get_employee(employee_id: int, company_id: int = Depends(auth.get_current_company_id), db: Session = Depends(database.get_db)):
+    emp = db.query(models.Employee).filter(models.Employee.company_id == company_id, models.Employee.id == employee_id).first()
     if not emp:
         raise HTTPException(status_code=404, detail="Employee not found")
     return emp
 
 @router.put("/employees/{employee_id}", response_model=schemas.Employee)
-def update_employee(employee_id: int, emp_update: schemas.EmployeeUpdate, db: Session = Depends(database.get_db)):
-    emp = db.query(models.Employee).filter(models.Employee.id == employee_id).first()
+def update_employee(employee_id: int, emp_update: schemas.EmployeeUpdate, company_id: int = Depends(auth.get_current_company_id), db: Session = Depends(database.get_db)):
+    emp = db.query(models.Employee).filter(models.Employee.company_id == company_id, models.Employee.id == employee_id).first()
     if not emp:
         raise HTTPException(status_code=404, detail="Employee not found")
     
@@ -130,8 +130,8 @@ def update_employee(employee_id: int, emp_update: schemas.EmployeeUpdate, db: Se
     return emp
 
 @router.delete("/employees/{employee_id}")
-def delete_employee(employee_id: int, db: Session = Depends(database.get_db)):
-    emp = db.query(models.Employee).filter(models.Employee.id == employee_id).first()
+def delete_employee(employee_id: int, company_id: int = Depends(auth.get_current_company_id), db: Session = Depends(database.get_db)):
+    emp = db.query(models.Employee).filter(models.Employee.company_id == company_id, models.Employee.id == employee_id).first()
     if not emp:
         raise HTTPException(status_code=404, detail="Employee not found")
     db.delete(emp)
@@ -140,12 +140,12 @@ def delete_employee(employee_id: int, db: Session = Depends(database.get_db)):
 
 # --- Wages ---
 @router.get("/wages", response_model=list[schemas.WageRecord])
-def get_wages(db: Session = Depends(database.get_db)):
-    return db.query(models.WageRecord).all()
+def get_wages( company_id: int = Depends(auth.get_current_company_id),db: Session = Depends(database.get_db)):
+    return db.query(models.WageRecord).filter(models.WageRecord.company_id == company_id).all()
 
 @router.post("/wages/pay/{wage_id}")
-def pay_wage(wage_id: int, db: Session = Depends(database.get_db)):
-    wage = db.query(models.WageRecord).filter(models.WageRecord.id == wage_id).first()
+def pay_wage(wage_id: int, company_id: int = Depends(auth.get_current_company_id), db: Session = Depends(database.get_db)):
+    wage = db.query(models.WageRecord).filter(models.WageRecord.company_id == company_id, models.WageRecord.id == wage_id).first()
     if wage:
         wage.is_paid = True
         db.commit()
@@ -154,7 +154,7 @@ def pay_wage(wage_id: int, db: Session = Depends(database.get_db)):
 
 # --- Attendance ---
 @router.get("/attendance", response_model=list[schemas.Attendance])
-def get_attendance(date_str: str = None, db: Session = Depends(database.get_db)):
+def get_attendance(date_str: str = None, company_id: int = Depends(auth.get_current_company_id), db: Session = Depends(database.get_db)):
     query = db.query(models.Attendance)
     if date_str:
         try:
@@ -165,13 +165,13 @@ def get_attendance(date_str: str = None, db: Session = Depends(database.get_db))
     return query.all()
 
 @router.post("/attendance", response_model=schemas.Attendance)
-def create_attendance(att: schemas.AttendanceCreate, db: Session = Depends(database.get_db)):
+def create_attendance(att: schemas.AttendanceCreate, company_id: int = Depends(auth.get_current_company_id), db: Session = Depends(database.get_db)):
     att_data = att.dict()
-    db_att = models.Attendance(**att_data)
+    db_att = models.Attendance(company_id=company_id, **att_data)
     db.add(db_att)
     
     # Auto-calculate wage for Hourly or Daily worker if marked Present
-    emp = db.query(models.Employee).filter(models.Employee.id == att.employee_id).first()
+    emp = db.query(models.Employee).filter(models.Employee.company_id == company_id, models.Employee.id == att.employee_id).first()
     if emp:
         wage_rate = emp.wage_rate or 0.0
         if emp.wage_type == "Hourly" and att.status == "Present" and att.hours_worked > 0:
@@ -204,24 +204,24 @@ def create_attendance(att: schemas.AttendanceCreate, db: Session = Depends(datab
 
 # --- Payroll Processing Logic ---
 @router.post("/payroll/calculate", response_model=list[schemas.Payroll])
-def calculate_payroll(req: schemas.PayrollCreate, db: Session = Depends(database.get_db)):
+def calculate_payroll(req: schemas.PayrollCreate, company_id: int = Depends(auth.get_current_company_id), db: Session = Depends(database.get_db)):
     from_date = req.from_date
     to_date = req.to_date
     create_date = datetime.utcnow().strftime("%Y-%m-%d")
 
-    employees = db.query(models.Employee).all()
+    employees = db.query(models.Employee).filter(models.Employee.company_id == company_id).all()
     created_payrolls = []
 
     _ensure_default_working_hours(db)
     
     # Fetch settings
-    std_hours_cfg = db.query(models.AppConfiguration).filter(
+    std_hours_cfg = db.query(models.AppConfiguration).filter(models.AppConfiguration.company_id == company_id, 
         models.AppConfiguration.category == "System Settings",
         models.AppConfiguration.name == "Standard Working Hours/Day"
     ).first()
     std_hours = float(std_hours_cfg.description) if std_hours_cfg and std_hours_cfg.description else 8.0
 
-    std_days_cfg = db.query(models.AppConfiguration).filter(
+    std_days_cfg = db.query(models.AppConfiguration).filter(models.AppConfiguration.company_id == company_id, 
         models.AppConfiguration.category == "System Settings",
         models.AppConfiguration.name == "Working Days/Month"
     ).first()
@@ -235,7 +235,7 @@ def calculate_payroll(req: schemas.PayrollCreate, db: Session = Depends(database
         try:
             d_from = datetime.strptime(from_date, "%Y-%m-%d")
             d_to = datetime.strptime(f"{to_date} 23:59:59", "%Y-%m-%d %H:%M:%S")
-            attendances = db.query(models.Attendance).filter(
+            attendances = db.query(models.Attendance).filter(models.Attendance.company_id == company_id, 
                 models.Attendance.employee_id == emp.id,
                 models.Attendance.date >= d_from,
                 models.Attendance.date <= d_to
@@ -350,12 +350,12 @@ def calculate_payroll(req: schemas.PayrollCreate, db: Session = Depends(database
     return created_payrolls
 
 @router.get("/payroll", response_model=list[schemas.Payroll])
-def get_payrolls(db: Session = Depends(database.get_db)):
-    return db.query(models.Payroll).order_by(models.Payroll.create_date.desc(), models.Payroll.id.desc()).all()
+def get_payrolls( company_id: int = Depends(auth.get_current_company_id),db: Session = Depends(database.get_db)):
+    return db.query(models.Payroll).filter(models.Payroll.company_id == company_id).order_by(models.Payroll.create_date.desc(), models.Payroll.id.desc()).all()
 
 @router.get("/payroll/{payroll_id}", response_model=schemas.Payroll)
-def get_payroll(payroll_id: int, db: Session = Depends(database.get_db)):
-    p = db.query(models.Payroll).filter(models.Payroll.id == payroll_id).first()
+def get_payroll(payroll_id: int, company_id: int = Depends(auth.get_current_company_id), db: Session = Depends(database.get_db)):
+    p = db.query(models.Payroll).filter(models.Payroll.company_id == company_id, models.Payroll.id == payroll_id).first()
     if not p:
         raise HTTPException(status_code=404, detail="Payroll not found")
     return p

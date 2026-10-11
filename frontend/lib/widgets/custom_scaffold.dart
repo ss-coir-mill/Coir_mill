@@ -2,6 +2,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../services/api_service.dart';
+import '../services/sync_service.dart';
 import '../providers/company_provider.dart';
 import '../screens/dashboard_screen.dart';
 import '../screens/config_screen.dart';
@@ -311,6 +312,37 @@ class _CustomScaffoldState extends State<CustomScaffold> {
                         fontSize: 11,
                         fontWeight: FontWeight.bold,
                       ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+
+            InkWell(
+              onTap: () async {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Starting Cloud Sync...'), duration: Duration(seconds: 1)),
+                );
+                final syncService = SyncService();
+                bool success = await syncService.syncDailyLedger();
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(success ? 'Cloud Sync Complete!' : 'Cloud Sync Failed'),
+                      backgroundColor: success ? Colors.green : Colors.red,
+                    ),
+                  );
+                }
+              },
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: const [
+                    Icon(Icons.cloud_sync, color: Colors.white, size: 22),
+                    Text(
+                      'Sync',
+                      style: TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
                     ),
                   ],
                 ),
