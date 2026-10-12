@@ -104,7 +104,29 @@ class _CustomScaffoldState extends State<CustomScaffold> {
             ),
           ],
         ),
-        actions: widget.actions,
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.cloud_sync, size: 26),
+            tooltip: 'Sync Data with Cloud',
+            onPressed: () async {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('Starting Cloud Sync...'), duration: Duration(seconds: 1)),
+              );
+              final syncService = SyncService();
+              final result = await syncService.syncAllDetailed();
+              if (context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text(result.message),
+                    backgroundColor: result.success ? Colors.green : Colors.red,
+                    duration: const Duration(seconds: 4),
+                  ),
+                );
+              }
+            },
+          ),
+          ...?widget.actions,
+        ],
         bottom: widget.bottom,
       ),
       drawer: Drawer(
