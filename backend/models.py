@@ -50,6 +50,12 @@ class Employee(Base):
     phone = Column(String(255))
     wage_type = Column(String(255)) # Monthly, Daily, Per Unit, Hourly
     wage_rate = Column(Float, default=0.0) # Base amount
+    permission_rate = Column(Float, default=0.0)
+    address = Column(String(255), nullable=True)
+    joining_date = Column(String(255), nullable=True)
+    blood_group = Column(String(50), nullable=True)
+    emergency_contact = Column(String(255), nullable=True)
+    aadhaar_number = Column(String(255), nullable=True)
 
 class UnitConfig(Base):
     __tablename__ = "unit_configs"

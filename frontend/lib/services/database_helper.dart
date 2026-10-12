@@ -46,6 +46,9 @@ class DatabaseHelper {
           try {
             await db.execute('ALTER TABLE $table ADD COLUMN offline_id TEXT');
           } catch (_) {}
+          try {
+            await db.execute('ALTER TABLE $table ADD COLUMN is_dirty INTEGER DEFAULT 0');
+          } catch (_) {}
         }
 
         // Ensure Petty Cash exists in accounts table
@@ -1501,8 +1504,20 @@ try { await db.execute('ALTER TABLE gst_invoices ADD COLUMN remarks TEXT'); } ca
         row['offline_id'] = '${devId}_${table}_${DateTime.now().microsecondsSinceEpoch}';
       } catch (_) {}
     }
+    try {
+      final tableInfo = await db.rawQuery("PRAGMA table_info($table)");
+      final cols = tableInfo.map((c) => c['name'].toString()).toSet();
+      if (cols.contains('is_dirty')) {
+        row['is_dirty'] = 1;
+      }
+    } catch (_) {}
     final id = await db.insert(table, row);
-    SyncService.triggerAutoSync(debounceSeconds: 1);
+    // Immediately sync the affected table directly in the background
+    SyncService().syncTable(table).then((_) {
+      SyncService.triggerAutoSync(debounceSeconds: 2);
+    }).catchError((_) {
+      SyncService.triggerAutoSync(debounceSeconds: 2);
+    });
     return id;
   }
 
@@ -1513,15 +1528,32 @@ try { await db.execute('ALTER TABLE gst_invoices ADD COLUMN remarks TEXT'); } ca
 
   Future<int> update(String table, Map<String, dynamic> data, int id) async {
     final db = await database;
-    final count = await db.update(table, data, where: 'id = ?', whereArgs: [id]);
-    SyncService.triggerAutoSync(debounceSeconds: 1);
+    final updateData = Map<String, dynamic>.from(data);
+    try {
+      final tableInfo = await db.rawQuery("PRAGMA table_info($table)");
+      final cols = tableInfo.map((c) => c['name'].toString()).toSet();
+      if (cols.contains('is_dirty')) {
+        updateData['is_dirty'] = 1;
+      }
+    } catch (_) {}
+    final count = await db.update(table, updateData, where: 'id = ?', whereArgs: [id]);
+    // Immediately sync the updated table directly in the background
+    SyncService().syncTable(table).then((_) {
+      SyncService.triggerAutoSync(debounceSeconds: 2);
+    }).catchError((_) {
+      SyncService.triggerAutoSync(debounceSeconds: 2);
+    });
     return count;
   }
 
   Future<int> delete(String table, int id) async {
     final db = await database;
     final count = await db.delete(table, where: 'id = ?', whereArgs: [id]);
-    SyncService.triggerAutoSync(debounceSeconds: 1);
+    SyncService().syncTable(table).then((_) {
+      SyncService.triggerAutoSync(debounceSeconds: 2);
+    }).catchError((_) {
+      SyncService.triggerAutoSync(debounceSeconds: 2);
+    });
     return count;
   }
 

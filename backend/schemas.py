@@ -45,6 +45,12 @@ class EmployeeBase(BaseModel):
     phone: Optional[str] = ""
     wage_type: str = "Daily"
     wage_rate: float = 0.0
+    permission_rate: Optional[float] = 0.0
+    address: Optional[str] = None
+    joining_date: Optional[str] = None
+    blood_group: Optional[str] = None
+    emergency_contact: Optional[str] = None
+    aadhaar_number: Optional[str] = None
 
 class Employee(EmployeeBase):
     id: int
@@ -62,6 +68,11 @@ class EmployeeUpdate(BaseModel):
     wage_type: Optional[str] = None
     wage_rate: Optional[float] = None
     permission_rate: Optional[float] = None
+    address: Optional[str] = None
+    joining_date: Optional[str] = None
+    blood_group: Optional[str] = None
+    emergency_contact: Optional[str] = None
+    aadhaar_number: Optional[str] = None
 
 
 class UnitConfigBase(BaseModel):

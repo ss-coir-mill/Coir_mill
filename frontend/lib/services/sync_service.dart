@@ -249,9 +249,67 @@ class SyncService {
     final headers = await _getHeaders();
     final devId = deviceId ?? await _getDeviceId();
 
-    // 1. PULL cloud records first
+    // 1. PUSH local records first (only dirty or un-identified records)
+    final List<Map<String, dynamic>> localRecords;
+    if (localCols.contains('is_dirty')) {
+      localRecords = await db.query(
+        tableName,
+        where: 'is_dirty = 1 OR offline_id IS NULL OR offline_id = ""',
+      );
+    } else {
+      localRecords = await db.query(tableName);
+    }
+
+    if (localRecords.isNotEmpty) {
+      final recordsToPush = <Map<String, dynamic>>[];
+      for (final r in localRecords) {
+        final map = Map<String, dynamic>.from(r);
+        // Exclude local-only SQLite column 'is_dirty' before pushing to backend
+        map.remove('is_dirty');
+
+        if (!map.containsKey('offline_id') || map['offline_id'] == null || map['offline_id'].toString().isEmpty) {
+          final genId = '${devId}_${tableName}_${map['id']}';
+          map['offline_id'] = genId;
+          if (localCols.contains('offline_id')) {
+            try {
+              await db.update(tableName, {'offline_id': genId}, where: 'id = ?', whereArgs: [map['id']]);
+            } catch (_) {}
+          }
+        }
+        recordsToPush.add(map);
+      }
+
+      if (recordsToPush.isNotEmpty) {
+        final pushUrl = Uri.parse('$baseUrl/sync/push/$tableName');
+        final pushRes = await http.post(
+          pushUrl,
+          headers: headers,
+          body: jsonEncode(recordsToPush),
+        ).timeout(const Duration(seconds: 15));
+
+        if (pushRes.statusCode == 200) {
+          final resData = jsonDecode(pushRes.body);
+          pushed = (resData is Map ? (resData['processed'] ?? recordsToPush.length) : recordsToPush.length) as int;
+
+          // Reset is_dirty for pushed records in local SQLite
+          if (localCols.contains('is_dirty')) {
+            try {
+              final pushedIds = localRecords.map((r) => r['id']).whereType<int>().toList();
+              if (pushedIds.isNotEmpty) {
+                final placeholders = List.filled(pushedIds.length, '?').join(',');
+                await db.rawUpdate('UPDATE $tableName SET is_dirty = 0 WHERE id IN ($placeholders)', pushedIds);
+              }
+            } catch (_) {}
+          }
+        } else {
+          throw Exception("Server rejected push for $tableName: ${pushRes.statusCode} - ${pushRes.body}");
+        }
+      }
+    }
+
+    // 2. PULL cloud records
     final pullUrl = Uri.parse('$baseUrl/sync/pull/$tableName');
-    final pullRes = await http.get(pullUrl, headers: headers).timeout(const Duration(seconds: 30));
+    final pullRes = await http.get(pullUrl, headers: headers).timeout(const Duration(seconds: 15));
 
     if (pullRes.statusCode == 200) {
       final dynamic decoded = jsonDecode(pullRes.body);
@@ -320,21 +378,34 @@ class SyncService {
               }
 
               if (localTargetId != null) {
-                // Update existing local record to prevent duplicates
-                final updateData = Map<String, dynamic>.from(rowData);
-                updateData['id'] = localTargetId;
-                await txn.update(
-                  tableName,
-                  updateData,
-                  where: 'id = ?',
-                  whereArgs: [localTargetId],
-                );
-                pulled++;
+                // If local record has is_dirty == 1, it has pending unpushed local changes.
+                // DO NOT overwrite it with stale cloud data!
+                final existingLocal = await txn.query(tableName, where: 'id = ?', whereArgs: [localTargetId], limit: 1);
+                final bool isDirty = existingLocal.isNotEmpty && (existingLocal.first['is_dirty'] == 1);
+
+                if (!isDirty) {
+                  final updateData = Map<String, dynamic>.from(rowData);
+                  updateData['id'] = localTargetId;
+                  if (localCols.contains('is_dirty')) {
+                    updateData['is_dirty'] = 0;
+                  }
+                  await txn.update(
+                    tableName,
+                    updateData,
+                    where: 'id = ?',
+                    whereArgs: [localTargetId],
+                  );
+                  pulled++;
+                }
               } else {
-                // Insert fresh row
+                // Insert fresh row from cloud
+                final insertData = Map<String, dynamic>.from(rowData);
+                if (localCols.contains('is_dirty')) {
+                  insertData['is_dirty'] = 0;
+                }
                 await txn.insert(
                   tableName,
-                  rowData,
+                  insertData,
                   conflictAlgorithm: ConflictAlgorithm.replace,
                 );
                 pulled++;
@@ -349,6 +420,11 @@ class SyncService {
           for (final localRow in allLocal) {
             final locOffId = localRow['offline_id']?.toString();
             final locId = localRow['id'];
+            final bool isDirty = (localRow['is_dirty'] == 1);
+
+            // Never delete a locally dirty record (newly created or modified and awaiting push)
+            if (isDirty) continue;
+
             bool existsInCloud = false;
             if (locOffId != null && locOffId.isNotEmpty && cloudOfflineIds.contains(locOffId)) {
               existsInCloud = true;
@@ -356,7 +432,7 @@ class SyncService {
               existsInCloud = true;
             }
 
-            // If this record has an offline_id or id but is not in cloud, it was deleted in Hostinger
+            // If this clean record was previously synced to cloud but is no longer in cloud, it was deleted in Hostinger
             if (!existsInCloud && (locOffId != null && locOffId.isNotEmpty)) {
               await txn.delete(tableName, where: 'id = ?', whereArgs: [locId]);
             }
@@ -365,39 +441,6 @@ class SyncService {
       });
     } else {
       throw Exception("Server rejected pull for $tableName: ${pullRes.statusCode}");
-    }
-
-    // 2. PUSH local records (only new or un-pushed records)
-    final localRecords = await db.query(tableName);
-    if (localRecords.isNotEmpty) {
-      final recordsToPush = <Map<String, dynamic>>[];
-      for (final r in localRecords) {
-        final map = Map<String, dynamic>.from(r);
-        if (!map.containsKey('offline_id') || map['offline_id'] == null || map['offline_id'].toString().isEmpty) {
-          final genId = '${devId}_${tableName}_${map['id']}';
-          map['offline_id'] = genId;
-          if (localCols.contains('offline_id')) {
-            try {
-              await db.update(tableName, {'offline_id': genId}, where: 'id = ?', whereArgs: [map['id']]);
-            } catch (_) {}
-          }
-        }
-        recordsToPush.add(map);
-      }
-
-      final pushUrl = Uri.parse('$baseUrl/sync/push/$tableName');
-      final pushRes = await http.post(
-        pushUrl,
-        headers: headers,
-        body: jsonEncode(recordsToPush),
-      ).timeout(const Duration(seconds: 30));
-
-      if (pushRes.statusCode == 200) {
-        final resData = jsonDecode(pushRes.body);
-        pushed = (resData is Map ? (resData['processed'] ?? recordsToPush.length) : recordsToPush.length) as int;
-      } else {
-        throw Exception("Server rejected push for $tableName: ${pushRes.statusCode} - ${pushRes.body}");
-      }
     }
 
     return {'pushed': pushed, 'pulled': pulled};

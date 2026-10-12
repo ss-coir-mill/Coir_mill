@@ -663,24 +663,29 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
     }
     setState(() => _isLoading = true);
     final api = Provider.of<ApiService>(context, listen: false);
-    await api.updateEmployee(widget.employee['id'], {
-      'name': _nameCtrl.text,
-      'designation': _desigCtrl.text,
-      'phone': _phoneCtrl.text,
+    final empId = int.tryParse(widget.employee['id'].toString()) ?? widget.employee['id'] as int;
+    final updatedData = {
+      'name': _nameCtrl.text.trim(),
+      'designation': _desigCtrl.text.trim(),
+      'phone': _phoneCtrl.text.trim(),
       'wage_type': _selectedWageType,
       'wage_rate': rate,
-      'permission_rate': double.tryParse(_permissionRateCtrl.text.trim()),
-      'address': _addressCtrl.text,
-      'joining_date': _joiningDateCtrl.text,
-      'blood_group': _bloodGroupCtrl.text,
-      'emergency_contact': _emergencyContactCtrl.text,
-      'aadhaar_number': _aadhaarCtrl.text,
-    });
+      'permission_rate': double.tryParse(_permissionRateCtrl.text.trim()) ?? 0.0,
+      'address': _addressCtrl.text.trim(),
+      'joining_date': _joiningDateCtrl.text.trim(),
+      'blood_group': _bloodGroupCtrl.text.trim(),
+      'emergency_contact': _emergencyContactCtrl.text.trim(),
+      'aadhaar_number': _aadhaarCtrl.text.trim(),
+    };
+    await api.updateEmployee(empId, updatedData);
+    widget.employee.addAll(updatedData);
     widget.onEmployeeUpdated();
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Employee updated successfully')),
-    );
-    setState(() => _isLoading = false);
+    if (mounted) {
+      setState(() => _isLoading = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Employee updated successfully')),
+      );
+    }
   }
 
   Future<void> _payAdvance() async {
@@ -1339,7 +1344,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
       length: 3,
       child: Scaffold(
         appBar: AppBar(
-          title: Text(widget.employee['name'] ?? 'Employee'),
+          title: Text(widget.employee['name']?.toString().isNotEmpty == true ? widget.employee['name'].toString() : 'Employee'),
           bottom: const TabBar(
             tabs: [
               Tab(text: 'Account Ledger'),
