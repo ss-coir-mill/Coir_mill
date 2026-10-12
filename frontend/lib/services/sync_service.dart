@@ -1,10 +1,15 @@
+import 'dart:async';
 import 'dart:convert';
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:sqflite/sqflite.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'database_helper.dart';
 import 'api_service.dart';
+
+enum SyncStatus { idle, syncing, success, error, offline }
 
 class SyncResult {
   final bool success;
@@ -21,7 +26,82 @@ class SyncResult {
 }
 
 class SyncService {
+  static final SyncService _instance = SyncService._internal();
+  factory SyncService() => _instance;
+  SyncService._internal();
+
   static const String defaultBaseUrl = ApiService.defaultBaseUrl;
+
+  static final ValueNotifier<SyncStatus> syncStatus = ValueNotifier<SyncStatus>(SyncStatus.idle);
+  static final ValueNotifier<DateTime?> lastSyncTime = ValueNotifier<DateTime?>(null);
+  static final ValueNotifier<String> syncStatusMessage = ValueNotifier<String>('Idle');
+
+  static bool _isSyncing = false;
+  static bool get isSyncing => _isSyncing;
+
+  static Timer? _periodicTimer;
+  static StreamSubscription<List<ConnectivityResult>>? _connectivitySubscription;
+  static Timer? _debounceTimer;
+
+  /// Initializes automatic background sync:
+  /// 1. Immediately whenever internet connection transitions to online
+  /// 2. Periodically every [interval] (defaults to 2 minutes)
+  static void initAutoSync({Duration interval = const Duration(minutes: 2)}) {
+    _periodicTimer?.cancel();
+    _connectivitySubscription?.cancel();
+
+    try {
+      _connectivitySubscription = Connectivity().onConnectivityChanged.listen((List<ConnectivityResult> results) {
+        final hasNetwork = results.any((r) => r != ConnectivityResult.none);
+        if (hasNetwork) {
+          debugPrint("[AutoSync] Connectivity changed to online -> triggering sync");
+          triggerAutoSync(debounceSeconds: 3);
+        } else {
+          syncStatus.value = SyncStatus.offline;
+          syncStatusMessage.value = 'Offline - No Internet';
+        }
+      });
+    } catch (e) {
+      debugPrint("[AutoSync] Failed to setup connectivity listener: $e");
+    }
+
+    _periodicTimer = Timer.periodic(interval, (_) {
+      triggerAutoSync(debounceSeconds: 1);
+    });
+
+    // Also trigger on startup
+    triggerAutoSync(debounceSeconds: 2);
+  }
+
+  static void stopAutoSync() {
+    _periodicTimer?.cancel();
+    _connectivitySubscription?.cancel();
+    _debounceTimer?.cancel();
+  }
+
+  /// Triggers a debounced background sync when device has network
+  static void triggerAutoSync({int debounceSeconds = 1}) {
+    _debounceTimer?.cancel();
+    _debounceTimer = Timer(Duration(seconds: debounceSeconds), () async {
+      if (_isSyncing) return;
+      try {
+        final results = await Connectivity().checkConnectivity();
+        if (!results.any((r) => r != ConnectivityResult.none)) {
+          syncStatus.value = SyncStatus.offline;
+          syncStatusMessage.value = 'Offline - No Internet';
+          return;
+        }
+
+        final service = SyncService();
+        final token = await service._getToken();
+        if (token == null || token.isEmpty) return; // not logged in
+
+        await service.syncAllDetailed();
+      } catch (e) {
+        debugPrint("[AutoSync] Error triggering sync: $e");
+      }
+    });
+  }
 
   Future<String> _getBaseUrl() async {
     final prefs = await SharedPreferences.getInstance();
@@ -230,24 +310,39 @@ class SyncService {
 
   /// Full synchronization across all application modules
   Future<SyncResult> syncAllDetailed() async {
-    final healthError = await checkServerHealth();
-    if (healthError != null) {
-      return SyncResult(success: false, message: healthError);
-    }
-
-    final token = await _getToken();
-    if (token == null || token.isEmpty) {
+    if (_isSyncing) {
       return SyncResult(
         success: false,
-        message: 'You are not logged in. Please log in first to sync data with the cloud.',
+        message: 'Sync is already in progress.',
       );
     }
 
-    int totalPushed = 0;
-    int totalPulled = 0;
-    final deviceId = await _getDeviceId();
+    _isSyncing = true;
+    syncStatus.value = SyncStatus.syncing;
+    syncStatusMessage.value = 'Syncing data with cloud...';
 
     try {
+      final healthError = await checkServerHealth();
+      if (healthError != null) {
+        syncStatus.value = SyncStatus.error;
+        syncStatusMessage.value = healthError;
+        return SyncResult(success: false, message: healthError);
+      }
+
+      final token = await _getToken();
+      if (token == null || token.isEmpty) {
+        syncStatus.value = SyncStatus.error;
+        syncStatusMessage.value = 'Not logged in';
+        return SyncResult(
+          success: false,
+          message: 'You are not logged in. Please log in first to sync data with the cloud.',
+        );
+      }
+
+      int totalPushed = 0;
+      int totalPulled = 0;
+      final deviceId = await _getDeviceId();
+
       for (final table in syncTables) {
         try {
           final stats = await syncTable(table, deviceId: deviceId);
@@ -266,6 +361,10 @@ class SyncService {
         message = 'Cloud Sync Complete! All data is already up-to-date.';
       }
 
+      syncStatus.value = SyncStatus.success;
+      lastSyncTime.value = DateTime.now();
+      syncStatusMessage.value = message;
+
       return SyncResult(
         success: true,
         message: message,
@@ -273,10 +372,14 @@ class SyncService {
         recordsPulled: totalPulled,
       );
     } catch (e) {
+      syncStatus.value = SyncStatus.error;
+      syncStatusMessage.value = 'Cloud Sync error: $e';
       return SyncResult(
         success: false,
         message: 'Cloud Sync encountered an error: $e',
       );
+    } finally {
+      _isSyncing = false;
     }
   }
 

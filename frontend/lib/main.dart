@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'services/api_service.dart';
+import 'services/sync_service.dart';
 import 'providers/company_provider.dart';
 import 'screens/login_screen.dart';
 import 'screens/dashboard_screen.dart';
@@ -10,6 +11,9 @@ void main() async {
   final apiService = ApiService();
   await apiService.initBaseUrl();
   await apiService.loadToken();
+
+  // Initialize auto background sync whenever internet is available
+  SyncService.initAutoSync();
 
   runApp(
     MultiProvider(
