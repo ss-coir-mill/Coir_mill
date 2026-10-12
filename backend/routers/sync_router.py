@@ -195,4 +195,80 @@ def pull_table_records(
                 d[k] = v.isoformat()
         result.append(d)
         
-    return result
+@router.post("/wipe-user-data")
+def wipe_user_data(
+    company_id: int = Depends(auth.get_current_company_id),
+    db: Session = Depends(database.get_db)
+):
+    """Safely wipes all transactional and user-entered records while preserving app configurations, company profiles, and system metadata."""
+    USER_DATA_TABLES = [
+        'attendances',
+        'wage_records',
+        'payrolls',
+        'transactions',
+        'expenses',
+        'expense_cost_items',
+        'expense_attachments',
+        'invoices',
+        'invoice_items',
+        'gst_invoices',
+        'gst_invoice_items',
+        'product_entries',
+        'raw_material_purchases',
+        'inventory_ledger',
+        'job_work_entries',
+        'asset_maintenance',
+        'asset_maintenance_parts',
+        'asset_expenses',
+        'asset_expense_parts',
+        'asset_documents',
+        'factory_maintenance_records',
+        'factory_maintenance_particulars',
+        'vehicle_maintenance_records',
+        'vehicle_maintenance_particulars',
+        'vehicle_maintenance_documents',
+        'vehicle_documents',
+        'spare_parts',
+        'spare_part_categories',
+        'vehicles',
+        'factory_assets',
+        'assets',
+        'employees',
+        'clients',
+        'vendors',
+        'gst_customers',
+        'products',
+        'product_types',
+        'accounts',
+    ]
+
+    deleted_counts = {}
+    inspector = inspect(db.bind)
+    existing_tables = set(inspector.get_table_names())
+
+    try:
+        try:
+            db.execute(text("SET FOREIGN_KEY_CHECKS = 0;"))
+        except Exception:
+            pass
+
+        for table in USER_DATA_TABLES:
+            if table in existing_tables:
+                valid_cols = {col["name"] for col in inspector.get_columns(table)}
+                if "company_id" in valid_cols:
+                    res = db.execute(text(f"DELETE FROM `{table}` WHERE company_id = :comp"), {"comp": company_id})
+                else:
+                    res = db.execute(text(f"DELETE FROM `{table}`"))
+                deleted_counts[table] = res.rowcount
+        db.commit()
+    except Exception as e:
+        db.rollback()
+        raise HTTPException(status_code=500, detail=f"Failed to wipe user data: {str(e)}")
+    finally:
+        try:
+            db.execute(text("SET FOREIGN_KEY_CHECKS = 1;"))
+            db.commit()
+        except Exception:
+            pass
+
+    return {"status": "ok", "message": "All user entered data successfully wiped.", "deleted": deleted_counts}
