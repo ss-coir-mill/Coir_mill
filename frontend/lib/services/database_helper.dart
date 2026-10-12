@@ -42,6 +42,12 @@ class DatabaseHelper {
         await _createInventoryLedgerTable(db); // Guarantee inventory_ledger exists
         await populateInitialConfigDefaults(db);
         
+        for (final table in SyncService.syncTables) {
+          try {
+            await db.execute('ALTER TABLE $table ADD COLUMN offline_id TEXT');
+          } catch (_) {}
+        }
+
         // Ensure Petty Cash exists in accounts table
         final pettyCashCount = Sqflite.firstIntValue(await db.rawQuery('SELECT COUNT(*) FROM accounts WHERE name = "Petty Cash"'));
         if (pettyCashCount != null && pettyCashCount == 0) {
@@ -1488,7 +1494,14 @@ try { await db.execute('ALTER TABLE gst_invoices ADD COLUMN remarks TEXT'); } ca
   // Helper methods for CRUD operations
   Future<int> insert(String table, Map<String, dynamic> data) async {
     final db = await database;
-    final id = await db.insert(table, data);
+    final row = Map<String, dynamic>.from(data);
+    if (!row.containsKey('offline_id') || row['offline_id'] == null || row['offline_id'].toString().isEmpty) {
+      try {
+        final devId = await SyncService.getDeviceIdStatic();
+        row['offline_id'] = '${devId}_${table}_${DateTime.now().microsecondsSinceEpoch}';
+      } catch (_) {}
+    }
+    final id = await db.insert(table, row);
     SyncService.triggerAutoSync(debounceSeconds: 1);
     return id;
   }

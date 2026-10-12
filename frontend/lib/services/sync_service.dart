@@ -135,7 +135,7 @@ class SyncService {
     return prefs.getInt('company_id') ?? 1;
   }
 
-  Future<String> _getDeviceId() async {
+  static Future<String> getDeviceIdStatic() async {
     final prefs = await SharedPreferences.getInstance();
     String? deviceId = prefs.getString('sync_device_id');
     if (deviceId == null) {
@@ -144,6 +144,8 @@ class SyncService {
     }
     return deviceId;
   }
+
+  Future<String> _getDeviceId() async => await getDeviceIdStatic();
 
   Future<Map<String, String>> _getHeaders() async {
     final token = await _getToken();
@@ -250,13 +252,20 @@ class SyncService {
     // 1. PUSH local records
     final localRecords = await db.query(tableName);
     if (localRecords.isNotEmpty) {
-      final recordsToPush = localRecords.map((r) {
+      final recordsToPush = <Map<String, dynamic>>[];
+      for (final r in localRecords) {
         final map = Map<String, dynamic>.from(r);
         if (!map.containsKey('offline_id') || map['offline_id'] == null || map['offline_id'].toString().isEmpty) {
-          map['offline_id'] = '${devId}_${tableName}_${map['id']}';
+          final genId = '${devId}_${tableName}_${map['id']}';
+          map['offline_id'] = genId;
+          if (localCols.contains('offline_id')) {
+            try {
+              await db.update(tableName, {'offline_id': genId}, where: 'id = ?', whereArgs: [map['id']]);
+            } catch (_) {}
+          }
         }
-        return map;
-      }).toList();
+        recordsToPush.add(map);
+      }
 
       final pushUrl = Uri.parse('$baseUrl/sync/push/$tableName');
       final pushRes = await http.post(
@@ -267,7 +276,7 @@ class SyncService {
 
       if (pushRes.statusCode == 200) {
         final resData = jsonDecode(pushRes.body);
-        pushed = (resData['processed'] ?? recordsToPush.length) as int;
+        pushed = (resData is Map ? (resData['processed'] ?? recordsToPush.length) : recordsToPush.length) as int;
       } else {
         throw Exception("Server rejected push for $tableName: ${pushRes.statusCode} - ${pushRes.body}");
       }
@@ -278,7 +287,8 @@ class SyncService {
     final pullRes = await http.get(pullUrl, headers: headers).timeout(const Duration(seconds: 30));
 
     if (pullRes.statusCode == 200) {
-      final List<dynamic> cloudRecords = jsonDecode(pullRes.body);
+      final dynamic decoded = jsonDecode(pullRes.body);
+      final List<dynamic> cloudRecords = decoded is List ? decoded : [];
       if (cloudRecords.isNotEmpty) {
         await db.transaction((txn) async {
           for (final item in cloudRecords) {
@@ -292,24 +302,68 @@ class SyncService {
               }
 
               if (rowData.isNotEmpty) {
-                try {
+                int? localTargetId;
+
+                // Match 1: By offline_id
+                if (localCols.contains('offline_id') && rowData['offline_id'] != null && rowData['offline_id'].toString().isNotEmpty) {
+                  final match = await txn.query(tableName, columns: ['id'], where: 'offline_id = ?', whereArgs: [rowData['offline_id']], limit: 1);
+                  if (match.isNotEmpty) {
+                    localTargetId = match.first['id'] as int?;
+                  }
+                }
+
+                // Match 2: Attendance by employee_id and date
+                if (localTargetId == null && tableName == 'attendances' && rowData['employee_id'] != null && rowData['date'] != null) {
+                  final datePrefix = rowData['date'].toString().split('T').first.split(' ').first;
+                  final match = await txn.query(tableName, columns: ['id'], where: 'employee_id = ? AND date LIKE ?', whereArgs: [rowData['employee_id'], '$datePrefix%'], limit: 1);
+                  if (match.isNotEmpty) {
+                    localTargetId = match.first['id'] as int?;
+                  }
+                }
+
+                // Match 3: App configuration by category and name
+                if (localTargetId == null && tableName == 'app_configurations' && rowData['category'] != null && rowData['name'] != null) {
+                  final match = await txn.query(tableName, columns: ['id'], where: 'category = ? AND name = ?', whereArgs: [rowData['category'], rowData['name']], limit: 1);
+                  if (match.isNotEmpty) {
+                    localTargetId = match.first['id'] as int?;
+                  }
+                }
+
+                // Match 4: Named entity by name (job_types, product_types, products)
+                if (localTargetId == null && (tableName == 'job_types' || tableName == 'product_types' || tableName == 'products') && rowData['name'] != null) {
+                  final match = await txn.query(tableName, columns: ['id'], where: 'name = ?', whereArgs: [rowData['name']], limit: 1);
+                  if (match.isNotEmpty) {
+                    localTargetId = match.first['id'] as int?;
+                  }
+                }
+
+                // Match 5: By local ID if identical
+                if (localTargetId == null && rowData['id'] != null) {
+                  final match = await txn.query(tableName, columns: ['id'], where: 'id = ?', whereArgs: [rowData['id']], limit: 1);
+                  if (match.isNotEmpty) {
+                    localTargetId = match.first['id'] as int?;
+                  }
+                }
+
+                if (localTargetId != null) {
+                  // Update existing local record to prevent duplicates
+                  final updateData = Map<String, dynamic>.from(rowData);
+                  updateData['id'] = localTargetId;
+                  await txn.update(
+                    tableName,
+                    updateData,
+                    where: 'id = ?',
+                    whereArgs: [localTargetId],
+                  );
+                  pulled++;
+                } else {
+                  // Insert fresh row
                   await txn.insert(
                     tableName,
                     rowData,
                     conflictAlgorithm: ConflictAlgorithm.replace,
                   );
                   pulled++;
-                } catch (e) {
-                  final idVal = rowData['id'];
-                  if (idVal != null) {
-                    await txn.update(
-                      tableName,
-                      rowData,
-                      where: 'id = ?',
-                      whereArgs: [idVal],
-                    );
-                    pulled++;
-                  }
                 }
               }
             }

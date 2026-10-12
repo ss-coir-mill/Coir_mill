@@ -129,6 +129,42 @@ def push_table_records(
                 if row:
                     existing = row[0]
 
+            # Natural key deduplication to strictly prevent duplicate entries
+            if not existing:
+                if table_name == "attendances" and data.get("employee_id") and data.get("date"):
+                    att_date = str(data["date"])[:10]
+                    att_q = f"SELECT id FROM `attendances` WHERE " + (f"company_id = :comp AND " if has_company_id else "") + "employee_id = :empid AND DATE(date) = :attdate LIMIT 1"
+                    att_p = {"empid": data["employee_id"], "attdate": att_date}
+                    if has_company_id:
+                        att_p["comp"] = company_id
+                    att_row = db.execute(text(att_q), att_p).fetchone()
+                    if att_row:
+                        existing = att_row[0]
+                elif table_name == "employees" and data.get("name") and data.get("phone"):
+                    emp_q = f"SELECT id FROM `employees` WHERE " + (f"company_id = :comp AND " if has_company_id else "") + "name = :name AND phone = :phone LIMIT 1"
+                    emp_p = {"name": data["name"], "phone": data["phone"]}
+                    if has_company_id:
+                        emp_p["comp"] = company_id
+                    emp_row = db.execute(text(emp_q), emp_p).fetchone()
+                    if emp_row:
+                        existing = emp_row[0]
+                elif table_name == "app_configurations" and data.get("category") and data.get("name"):
+                    cfg_q = f"SELECT id FROM `app_configurations` WHERE " + (f"company_id = :comp AND " if has_company_id else "") + "category = :cat AND name = :name LIMIT 1"
+                    cfg_p = {"cat": data["category"], "name": data["name"]}
+                    if has_company_id:
+                        cfg_p["comp"] = company_id
+                    cfg_row = db.execute(text(cfg_q), cfg_p).fetchone()
+                    if cfg_row:
+                        existing = cfg_row[0]
+                elif table_name in ("products", "job_types", "product_types") and data.get("name"):
+                    nat_q = f"SELECT id FROM `{table_name}` WHERE " + (f"company_id = :comp AND " if has_company_id else "") + "name = :name LIMIT 1"
+                    nat_p = {"name": data["name"]}
+                    if has_company_id:
+                        nat_p["comp"] = company_id
+                    nat_row = db.execute(text(nat_q), nat_p).fetchone()
+                    if nat_row:
+                        existing = nat_row[0]
+
             if existing:
                 # Update existing record
                 update_data = {k: v for k, v in data.items() if k != "id"}
@@ -194,7 +230,8 @@ def pull_table_records(
             if hasattr(v, "isoformat"):
                 d[k] = v.isoformat()
         result.append(d)
-        
+    return result
+
 @router.post("/wipe-user-data")
 def wipe_user_data(
     company_id: int = Depends(auth.get_current_company_id),

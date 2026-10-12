@@ -10,7 +10,6 @@ import '../screens/hr_screen.dart';
 import '../screens/inventory_screen.dart';
 import '../screens/billing_screen.dart';
 import '../screens/login_screen.dart';
-import '../screens/product_screen.dart';
 import '../screens/vehicle_management_screen.dart';
 import '../screens/factory_management_screen.dart';
 
@@ -87,7 +86,9 @@ class _CustomScaffoldState extends State<CustomScaffold> {
 
     return Scaffold(
       appBar: AppBar(
-        leading: Navigator.canPop(context) ? const BackButton() : null,
+        leading: (widget.title == 'Dashboard' || !Navigator.canPop(context))
+            ? null
+            : const BackButton(),
         centerTitle: true,
         title: Row(
           mainAxisSize: MainAxisSize.min,

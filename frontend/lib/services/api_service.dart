@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'database_helper.dart';
 import 'calculation_service.dart';
 import 'transaction_service.dart';
+import 'sync_service.dart';
 
 class ApiService {
   static const String defaultBaseUrl = 'https://coir-mill.onrender.com';
@@ -139,44 +140,20 @@ class ApiService {
   }
 
   // --- HR (Employees & Wages) ---
-  Future<List<dynamic>> getEmployees() async {
-    final token = await _getToken();
-    final companyId = await _getCompanyId();
-    try {
-      final response = await http.get(
-        Uri.parse('$baseUrl/hr/employees'),
-        headers: {'Authorization': 'Bearer $token', 'X-Company-ID': companyId.toString()},
-      );
-      if (response.statusCode == 200) return jsonDecode(response.body);
-    } catch (e) {
-      print("getEmployees API error: $e");
-    }
-    return await _db.queryAll('employees'); // Fallback
-  }
+  Future<List<dynamic>> getEmployees() async => await _db.queryAll('employees');
 
   Future<bool> addEmployee(Map<String, dynamic> data) async {
-    try {
-      final r = await http.post(Uri.parse('$baseUrl/hr/employees'), headers: await _getHeaders(), body: jsonEncode(data));
-      if (r.statusCode == 200 || r.statusCode == 201) {
-        final resData = jsonDecode(r.body);
-        if (resData is Map<String, dynamic>) {
-          await _db.insert('employees', resData);
-          return true;
-        }
-      }
-    } catch (e) { print("addEmployee API error: $e"); }
-    await _db.insert('employees', data); return true; // Offline fallback
+    await _db.insert('employees', data);
+    return true;
   }
 
   Future<bool> updateEmployee(int id, Map<String, dynamic> data) async {
-    final r = await http.put(Uri.parse('$baseUrl/hr/employees/$id'), headers: await _getHeaders(), body: jsonEncode(data));
-    if (r.statusCode == 200) return true;
-    await _db.update('employees', data, id); return true; // Offline fallback
+    await _db.update('employees', data, id);
+    return true;
   }
 
   Future<bool> deleteEmployee(int id) async {
-    final db = await _db.database;
-    await db.delete('employees', where: 'id = ?', whereArgs: [id]);
+    await _db.delete('employees', id);
     return true;
   }
 
@@ -208,15 +185,24 @@ class ApiService {
 
   Future<bool> saveAttendanceRecord(Map<String, dynamic> data) async {
     final db = await _db.database;
+    final datePrefix = data['date'].toString().split('T').first.split(' ').first;
     await db.transaction((txn) async {
       // Upsert: Remove existing open attendance record for this date & employee first
       await txn.delete(
         'attendances',
-        where: 'employee_id = ? AND date = ? AND is_closed = 0',
-        whereArgs: [data['employee_id'], data['date']],
+        where: 'employee_id = ? AND date LIKE ? AND is_closed = 0',
+        whereArgs: [data['employee_id'], '$datePrefix%'],
       );
-      await txn.insert('attendances', data);
+      final row = Map<String, dynamic>.from(data);
+      if (!row.containsKey('offline_id') || row['offline_id'] == null || row['offline_id'].toString().isEmpty) {
+        try {
+          final devId = await SyncService.getDeviceIdStatic();
+          row['offline_id'] = '${devId}_attendances_${row['employee_id']}_$datePrefix';
+        } catch (_) {}
+      }
+      await txn.insert('attendances', row);
     });
+    SyncService.triggerAutoSync(debounceSeconds: 1);
     return true;
   }
 
@@ -282,6 +268,7 @@ class ApiService {
         WHERE date >= ? AND date <= ? AND is_closed = 0
       ''', [fromDate, toDate]);
     });
+    SyncService.triggerAutoSync(debounceSeconds: 1);
     return true;
   }
 
@@ -392,30 +379,17 @@ class ApiService {
   Future<List<dynamic>> getJobTypes() async => await _db.queryAll('job_types');
 
   Future<bool> addJobType(Map<String, dynamic> data) async {
-    try {
-      final r = await http.post(Uri.parse('$baseUrl/config/job-types'), headers: await _getHeaders(), body: jsonEncode(data));
-      if (r.statusCode == 200 || r.statusCode == 201) {
-        final resData = jsonDecode(r.body);
-        if (resData is Map<String, dynamic>) {
-          await _db.insert('job_types', resData);
-          return true;
-        }
-      }
-    } catch (e) { print('Cloud API error: $e'); }
-    await _db.insert('job_types', data); return true; // Offline fallback
+    await _db.insert('job_types', data);
+    return true;
   }
 
   Future<bool> updateJobType(int id, Map<String, dynamic> data) async {
-    try {
-      final r = await http.put(Uri.parse('$baseUrl/config/job-types/$id'), headers: await _getHeaders(), body: jsonEncode(data));
-      if (r.statusCode == 200) return true;
-    } catch (e) { print('Cloud API error: $e'); }
-    await _db.update('job_types', data, id); return true; // Offline fallback
+    await _db.update('job_types', data, id);
+    return true;
   }
 
   Future<bool> deleteJobType(int id) async {
-    final db = await _db.database;
-    await db.delete('job_types', where: 'id = ?', whereArgs: [id]);
+    await _db.delete('job_types', id);
     return true;
   }
 
@@ -1280,27 +1254,17 @@ class ApiService {
   }
 
   Future<bool> addProduct(Map<String, dynamic> data) async {
-    try {
-      final r = await http.post(Uri.parse('$baseUrl/inventory/products'), headers: await _getHeaders(), body: jsonEncode(data));
-      if (r.statusCode == 200 || r.statusCode == 201) {
-        final resData = jsonDecode(r.body);
-        if (resData is Map<String, dynamic>) {
-          final insertMap = Map<String, dynamic>.from(resData);
-          insertMap.remove('product_type'); // strip nested object for sqlite flat table
-          await _db.insert('products', insertMap);
-          return true;
-        }
-      }
-    } catch (e) { print('Cloud API error: $e'); }
-    await _db.insert('products', data); return true; // Offline fallback
+    final insertMap = Map<String, dynamic>.from(data);
+    insertMap.remove('product_type'); // strip nested object for sqlite flat table
+    await _db.insert('products', insertMap);
+    return true;
   }
 
   Future<bool> updateProduct(int id, Map<String, dynamic> data) async {
-    try {
-      final r = await http.put(Uri.parse('$baseUrl/inventory/products/$id'), headers: await _getHeaders(), body: jsonEncode(data));
-      if (r.statusCode == 200) return true;
-    } catch (e) { print('Cloud API error: $e'); }
-    await _db.update('products', data, id); return true; // Offline fallback
+    final updateMap = Map<String, dynamic>.from(data);
+    updateMap.remove('product_type');
+    await _db.update('products', updateMap, id);
+    return true;
   }
 
   /// Directly adjusts the stock of a product to a new value and logs an adjustment entry.
@@ -1454,25 +1418,13 @@ class ApiService {
   Future<List<dynamic>> getClients() async => await _db.queryAll('clients');
 
   Future<bool> addClient(Map<String, dynamic> data) async {
-    try {
-      final r = await http.post(Uri.parse('$baseUrl/sales/clients'), headers: await _getHeaders(), body: jsonEncode(data));
-      if (r.statusCode == 200 || r.statusCode == 201) {
-        final resData = jsonDecode(r.body);
-        if (resData is Map<String, dynamic>) {
-          await _db.insert('clients', resData);
-          return true;
-        }
-      }
-    } catch (e) { print('Cloud API error: $e'); }
-    await _db.insert('clients', data); return true; // Offline fallback
+    await _db.insert('clients', data);
+    return true;
   }
 
   Future<bool> updateClient(int id, Map<String, dynamic> data) async {
-    try {
-      final r = await http.put(Uri.parse('$baseUrl/sales/clients/$id'), headers: await _getHeaders(), body: jsonEncode(data));
-      if (r.statusCode == 200) return true;
-    } catch (e) { print('Cloud API error: $e'); }
-    await _db.update('clients', data, id); return true; // Offline fallback
+    await _db.update('clients', data, id);
+    return true;
   }
 
   Future<bool> deleteClient(int id) async {
@@ -1683,25 +1635,13 @@ class ApiService {
   Future<List<dynamic>> getVendors() async => await _db.queryAll('vendors');
 
   Future<bool> addVendor(Map<String, dynamic> data) async {
-    try {
-      final r = await http.post(Uri.parse('$baseUrl/vendors'), headers: await _getHeaders(), body: jsonEncode(data));
-      if (r.statusCode == 200 || r.statusCode == 201) {
-        final resData = jsonDecode(r.body);
-        if (resData is Map<String, dynamic>) {
-          await _db.insert('vendors', resData);
-          return true;
-        }
-      }
-    } catch (e) { print('Cloud API error: $e'); }
-    await _db.insert('vendors', data); return true; // Offline fallback
+    await _db.insert('vendors', data);
+    return true;
   }
 
   Future<bool> updateVendor(int id, Map<String, dynamic> data) async {
-    try {
-      final r = await http.put(Uri.parse('$baseUrl/vendors/$id'), headers: await _getHeaders(), body: jsonEncode(data));
-      if (r.statusCode == 200) return true;
-    } catch (e) { print('Cloud API error: $e'); }
-    await _db.update('vendors', data, id); return true; // Offline fallback
+    await _db.update('vendors', data, id);
+    return true;
   }
 
   Future<bool> deleteVendor(int id) async {
@@ -1991,25 +1931,13 @@ class ApiService {
   Future<List<dynamic>> getProductTypes() async => await _db.queryAll('product_types');
 
   Future<bool> addProductType(Map<String, dynamic> data) async {
-    try {
-      final r = await http.post(Uri.parse('$baseUrl/inventory/product-types'), headers: await _getHeaders(), body: jsonEncode(data));
-      if (r.statusCode == 200 || r.statusCode == 201) {
-        final resData = jsonDecode(r.body);
-        if (resData is Map<String, dynamic>) {
-          await _db.insert('product_types', resData);
-          return true;
-        }
-      }
-    } catch (e) { print('Cloud API error: $e'); }
-    await _db.insert('product_types', data); return true; // Offline fallback
+    await _db.insert('product_types', data);
+    return true;
   }
 
   Future<bool> updateProductType(int id, Map<String, dynamic> data) async {
-    try {
-      final r = await http.put(Uri.parse('$baseUrl/inventory/product-types/$id'), headers: await _getHeaders(), body: jsonEncode(data));
-      if (r.statusCode == 200) return true;
-    } catch (e) { print('Cloud API error: $e'); }
-    await _db.update('product_types', data, id); return true; // Offline fallback
+    await _db.update('product_types', data, id);
+    return true;
   }
 
   Future<bool> deleteProductType(int id) async {

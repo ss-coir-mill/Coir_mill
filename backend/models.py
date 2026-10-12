@@ -228,6 +228,7 @@ class Attendance(Base):
     notes = Column(String(255), nullable=True)
     permission_hours = Column(Float, default=0.0)
     permission_reason = Column(String(255), nullable=True)
+    is_closed = Column(Integer, default=0, nullable=True)
 
     employee = relationship("Employee")
 
