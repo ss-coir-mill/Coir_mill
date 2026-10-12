@@ -35,19 +35,23 @@ class SyncService {
   static final ValueNotifier<SyncStatus> syncStatus = ValueNotifier<SyncStatus>(SyncStatus.idle);
   static final ValueNotifier<DateTime?> lastSyncTime = ValueNotifier<DateTime?>(null);
   static final ValueNotifier<String> syncStatusMessage = ValueNotifier<String>('Idle');
+  
+  /// Global notifier that increments whenever new cloud data is pulled
+  static final ValueNotifier<int> dataChangeNotifier = ValueNotifier<int>(0);
 
   static bool _isSyncing = false;
   static bool get isSyncing => _isSyncing;
 
-  static Timer? _periodicTimer;
+  static Timer? _pollTimer;
   static StreamSubscription<List<ConnectivityResult>>? _connectivitySubscription;
   static Timer? _debounceTimer;
 
   /// Initializes automatic background sync:
   /// 1. Immediately whenever internet connection transitions to online
-  /// 2. When the app is launched or resumed
+  /// 2. Fast background polling (every 7 seconds) so updates made on any device appear immediately on other devices
+  /// 3. When the app is launched or resumed
   static void initAutoSync() {
-    _periodicTimer?.cancel();
+    _pollTimer?.cancel();
     _connectivitySubscription?.cancel();
 
     try {
@@ -55,7 +59,7 @@ class SyncService {
         final hasNetwork = results.any((r) => r != ConnectivityResult.none);
         if (hasNetwork) {
           debugPrint("[AutoSync] Connectivity changed to online -> triggering sync");
-          triggerAutoSync(debounceSeconds: 2);
+          triggerAutoSync(debounceSeconds: 1);
         } else {
           syncStatus.value = SyncStatus.offline;
           syncStatusMessage.value = 'Offline - No Internet';
@@ -65,12 +69,17 @@ class SyncService {
       debugPrint("[AutoSync] Failed to setup connectivity listener: $e");
     }
 
+    // Active polling: check for cloud updates every 7 seconds
+    _pollTimer = Timer.periodic(const Duration(seconds: 7), (_) {
+      triggerAutoSync(debounceSeconds: 0);
+    });
+
     // Trigger initial sync on startup
-    triggerAutoSync(debounceSeconds: 2);
+    triggerAutoSync(debounceSeconds: 1);
   }
 
   static void stopAutoSync() {
-    _periodicTimer?.cancel();
+    _pollTimer?.cancel();
     _connectivitySubscription?.cancel();
     _debounceTimer?.cancel();
   }
@@ -78,25 +87,35 @@ class SyncService {
   /// Triggers a debounced background sync when device has network
   static void triggerAutoSync({int debounceSeconds = 1}) {
     _debounceTimer?.cancel();
-    _debounceTimer = Timer(Duration(seconds: debounceSeconds), () async {
-      if (_isSyncing) return;
-      try {
-        final results = await Connectivity().checkConnectivity();
-        if (!results.any((r) => r != ConnectivityResult.none)) {
-          syncStatus.value = SyncStatus.offline;
-          syncStatusMessage.value = 'Offline - No Internet';
-          return;
-        }
+    if (debounceSeconds <= 0) {
+      _executeAutoSync();
+    } else {
+      _debounceTimer = Timer(Duration(seconds: debounceSeconds), _executeAutoSync);
+    }
+  }
 
-        final service = SyncService();
-        final token = await service._getToken();
-        if (token == null || token.isEmpty) return; // not logged in
-
-        await service.syncAllDetailed();
-      } catch (e) {
-        debugPrint("[AutoSync] Error triggering sync: $e");
+  static Future<void> _executeAutoSync() async {
+    if (_isSyncing) return;
+    try {
+      final results = await Connectivity().checkConnectivity();
+      if (!results.any((r) => r != ConnectivityResult.none)) {
+        syncStatus.value = SyncStatus.offline;
+        syncStatusMessage.value = 'Offline - No Internet';
+        return;
       }
-    });
+
+      final service = SyncService();
+      final token = await service._getToken();
+      if (token == null || token.isEmpty) return; // not logged in
+
+      final result = await service.syncAllDetailed();
+      // If any new rows were pulled from the cloud, notify UI screens to refresh immediately
+      if (result.recordsPulled > 0) {
+        dataChangeNotifier.value++;
+      }
+    } catch (e) {
+      debugPrint("[AutoSync] Error triggering sync: $e");
+    }
   }
 
   Future<String> _getBaseUrl() async {

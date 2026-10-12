@@ -35,6 +35,8 @@ class CustomScaffold extends StatefulWidget {
 }
 
 class _CustomScaffoldState extends State<CustomScaffold> {
+  VoidCallback? _dataChangeListener;
+
   @override
   void initState() {
     super.initState();
@@ -46,6 +48,25 @@ class _CustomScaffoldState extends State<CustomScaffold> {
       ).fetchCompanyInfo(api);
       api.loadAppConfigurationsCache();
     });
+
+    // Auto-refresh screen when new cloud data is downloaded
+    _dataChangeListener = () {
+      if (mounted) {
+        if (widget.onRefresh != null) {
+          widget.onRefresh!();
+        }
+        setState(() {});
+      }
+    };
+    SyncService.dataChangeNotifier.addListener(_dataChangeListener!);
+  }
+
+  @override
+  void dispose() {
+    if (_dataChangeListener != null) {
+      SyncService.dataChangeNotifier.removeListener(_dataChangeListener!);
+    }
+    super.dispose();
   }
 
   void _logout(BuildContext context) async {

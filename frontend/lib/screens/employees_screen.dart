@@ -4,7 +4,7 @@ import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
 import '../services/api_service.dart';
-import '../widgets/custom_scaffold.dart';
+import '../services/sync_service.dart';
 
 String getWageRateUnit(String wageType) {
   switch (wageType) {
@@ -41,11 +41,25 @@ class EmployeesTab extends StatefulWidget {
 class _EmployeesTabState extends State<EmployeesTab> {
   List<dynamic> _employees = [];
   bool _isLoading = true;
+  VoidCallback? _syncListener;
 
   @override
   void initState() {
     super.initState();
     _loadEmployees();
+
+    _syncListener = () {
+      if (mounted) _loadEmployees();
+    };
+    SyncService.dataChangeNotifier.addListener(_syncListener!);
+  }
+
+  @override
+  void dispose() {
+    if (_syncListener != null) {
+      SyncService.dataChangeNotifier.removeListener(_syncListener!);
+    }
+    super.dispose();
   }
 
   Future<void> _loadEmployees() async {
