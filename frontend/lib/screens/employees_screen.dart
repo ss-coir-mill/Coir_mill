@@ -46,10 +46,10 @@ class _EmployeesTabState extends State<EmployeesTab> {
   @override
   void initState() {
     super.initState();
-    _loadEmployees();
+    _loadEmployees(initial: true);
 
     _syncListener = () {
-      if (mounted) _loadEmployees();
+      if (mounted) _loadEmployees(initial: false);
     };
     SyncService.dataChangeNotifier.addListener(_syncListener!);
   }
@@ -62,13 +62,24 @@ class _EmployeesTabState extends State<EmployeesTab> {
     super.dispose();
   }
 
-  Future<void> _loadEmployees() async {
-    final api = Provider.of<ApiService>(context, listen: false);
-    final emps = await api.getEmployees();
-    setState(() {
-      _employees = emps;
-      _isLoading = false;
-    });
+  Future<void> _loadEmployees({bool initial = false}) async {
+    if (initial && _employees.isEmpty && mounted) {
+      setState(() => _isLoading = true);
+    }
+    try {
+      final api = Provider.of<ApiService>(context, listen: false);
+      final emps = await api.getEmployees();
+      if (mounted) {
+        setState(() {
+          _employees = emps;
+        });
+      }
+    } catch (_) {
+    } finally {
+      if (mounted) {
+        setState(() => _isLoading = false);
+      }
+    }
   }
 
   void _showAddDialog() async {
@@ -372,20 +383,27 @@ class _EmployeesTabState extends State<EmployeesTab> {
                     }
 
                     Navigator.pop(context);
-                    setState(() => _isLoading = true);
-                    await api.addEmployee({
-                      'name': name,
-                      'designation': desigCtrl.text.trim(),
-                      'phone': phoneCtrl.text.trim(),
-                      'wage_type': selectedWageType,
-                      'wage_rate': rate,
-                      'permission_rate': double.tryParse(permissionRateCtrl.text.trim()),
-                      'address': addressCtrl.text.trim(),
-                      'joining_date': joiningDateCtrl.text.trim(),
-                      'blood_group': bloodGroupCtrl.text.trim(),
-                      'emergency_contact': emergencyContactCtrl.text.trim(),
-                      'aadhaar_number': aadhaarCtrl.text.trim(),
-                    });
+                    try {
+                      await api.addEmployee({
+                        'name': name,
+                        'designation': desigCtrl.text.trim(),
+                        'phone': phoneCtrl.text.trim(),
+                        'wage_type': selectedWageType,
+                        'wage_rate': rate,
+                        'permission_rate': double.tryParse(permissionRateCtrl.text.trim()),
+                        'address': addressCtrl.text.trim(),
+                        'joining_date': joiningDateCtrl.text.trim(),
+                        'blood_group': bloodGroupCtrl.text.trim(),
+                        'emergency_contact': emergencyContactCtrl.text.trim(),
+                        'aadhaar_number': aadhaarCtrl.text.trim(),
+                      });
+                    } catch (e) {
+                      if (mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(content: Text('Failed to add employee: $e')),
+                        );
+                      }
+                    }
                     _loadEmployees();
                   },
                   child: const Text('Add'),
@@ -552,6 +570,8 @@ class EmployeeDetailScreen extends StatefulWidget {
 
 class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
   bool _isLoading = false;
+  bool _isSaving = false;
+  late Map<String, dynamic> _empData;
 
   // Edit Info Controllers
   late TextEditingController _nameCtrl;
@@ -580,12 +600,13 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
   @override
   void initState() {
     super.initState();
+    _empData = Map<String, dynamic>.from(widget.employee);
     _initEditForm();
     _loadAccountData();
   }
 
   void _initEditForm() {
-    final emp = widget.employee;
+    final emp = _empData;
     _nameCtrl = TextEditingController(text: emp['name']?.toString() ?? '');
     _desigCtrl = TextEditingController(
       text: emp['designation']?.toString() ?? '',
@@ -623,11 +644,11 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
     try {
       final api = Provider.of<ApiService>(context, listen: false);
       final history = await api.getEmployeeAccountHistory(
-        widget.employee['id'],
+        _empData['id'],
       );
-      final payrolls = await api.getEmployeePayrolls(widget.employee['id']);
+      final payrolls = await api.getEmployeePayrolls(_empData['id']);
       final balance = await api.getEmployeeAdvanceBalance(
-        widget.employee['id'],
+        _empData['id'],
       );
       final accounts = await api.getAppConfigurations(category: 'Payment Account', status: 'Active');
       double balanceDue = 0.0;
@@ -636,18 +657,22 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
           balanceDue += (p['balance'] as num?)?.toDouble() ?? 0.0;
         }
       }
-      setState(() {
-        _accountHistory = history;
-        _payrollHistory = payrolls;
-        _advanceBalance = balance;
-        _payrollBalanceDue = balanceDue.roundToDouble();
-        _paymentAccounts = accounts;
-        if (_paymentAccounts.isNotEmpty && _selectedRealPaymentAccount == null) {
-          _selectedRealPaymentAccount = _paymentAccounts.first['name'].toString();
-        }
-      });
+      if (mounted) {
+        setState(() {
+          _accountHistory = history;
+          _payrollHistory = payrolls;
+          _advanceBalance = balance;
+          _payrollBalanceDue = balanceDue.roundToDouble();
+          _paymentAccounts = accounts;
+          if (_paymentAccounts.isNotEmpty && _selectedRealPaymentAccount == null) {
+            _selectedRealPaymentAccount = _paymentAccounts.first['name'].toString();
+          }
+        });
+      }
     } finally {
-      setState(() => _isLoading = false);
+      if (mounted) {
+        setState(() => _isLoading = false);
+      }
     }
   }
 
@@ -661,30 +686,41 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
       );
       return;
     }
-    setState(() => _isLoading = true);
-    final api = Provider.of<ApiService>(context, listen: false);
-    final empId = int.tryParse(widget.employee['id'].toString()) ?? widget.employee['id'] as int;
-    final updatedData = {
-      'name': _nameCtrl.text.trim(),
-      'designation': _desigCtrl.text.trim(),
-      'phone': _phoneCtrl.text.trim(),
-      'wage_type': _selectedWageType,
-      'wage_rate': rate,
-      'permission_rate': double.tryParse(_permissionRateCtrl.text.trim()) ?? 0.0,
-      'address': _addressCtrl.text.trim(),
-      'joining_date': _joiningDateCtrl.text.trim(),
-      'blood_group': _bloodGroupCtrl.text.trim(),
-      'emergency_contact': _emergencyContactCtrl.text.trim(),
-      'aadhaar_number': _aadhaarCtrl.text.trim(),
-    };
-    await api.updateEmployee(empId, updatedData);
-    widget.employee.addAll(updatedData);
-    widget.onEmployeeUpdated();
-    if (mounted) {
-      setState(() => _isLoading = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Employee updated successfully')),
-      );
+    setState(() => _isSaving = true);
+    try {
+      final api = Provider.of<ApiService>(context, listen: false);
+      final empId = int.tryParse(_empData['id'].toString()) ?? _empData['id'] as int;
+      final updatedData = {
+        'name': _nameCtrl.text.trim(),
+        'designation': _desigCtrl.text.trim(),
+        'phone': _phoneCtrl.text.trim(),
+        'wage_type': _selectedWageType,
+        'wage_rate': rate,
+        'permission_rate': double.tryParse(_permissionRateCtrl.text.trim()) ?? 0.0,
+        'address': _addressCtrl.text.trim(),
+        'joining_date': _joiningDateCtrl.text.trim(),
+        'blood_group': _bloodGroupCtrl.text.trim(),
+        'emergency_contact': _emergencyContactCtrl.text.trim(),
+        'aadhaar_number': _aadhaarCtrl.text.trim(),
+      };
+      await api.updateEmployee(empId, updatedData);
+      _empData.addAll(updatedData);
+      widget.onEmployeeUpdated();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Employee updated successfully')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to update employee: $e')),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isSaving = false);
+      }
     }
   }
 
@@ -693,20 +729,27 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
     if (amount == null || amount <= 0) return;
 
     setState(() => _isLoading = true);
-    final api = Provider.of<ApiService>(context, listen: false);
-    final date = _selectedAdvanceDate.toIso8601String().split('T').first;
-    await api.addEmployeeAdvance(
-      widget.employee['id'], 
-      amount, 
-      date, 
-      paymentAccount: _selectedRealPaymentAccount ?? 'Cash',
-      paymentAccountType: _selectedPaymentAccountType,
-    );
-    _advanceAmountCtrl.clear();
-    setState(() {
-      _selectedAdvanceDate = DateTime.now();
-    });
-    await _loadAccountData();
+    try {
+      final api = Provider.of<ApiService>(context, listen: false);
+      final date = _selectedAdvanceDate.toIso8601String().split('T').first;
+      final empId = int.tryParse(_empData['id'].toString()) ?? _empData['id'] as int;
+      await api.addEmployeeAdvance(
+        empId, 
+        amount, 
+        date, 
+        paymentAccount: _selectedRealPaymentAccount ?? 'Cash',
+        paymentAccountType: _selectedPaymentAccountType,
+      );
+      _advanceAmountCtrl.clear();
+      setState(() {
+        _selectedAdvanceDate = DateTime.now();
+      });
+      await _loadAccountData();
+    } finally {
+      if (mounted) {
+        setState(() => _isLoading = false);
+      }
+    }
   }
 
   Future<void> _selectAdvanceDate() async {
@@ -957,11 +1000,17 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                   ),
                   const SizedBox(width: 12),
                   ElevatedButton(
-                    onPressed: _isLoading ? null : _saveEmployeeInfo,
+                    onPressed: _isSaving ? null : _saveEmployeeInfo,
                     style: ElevatedButton.styleFrom(
                       padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
                     ),
-                    child: const Text('Save Information'),
+                    child: _isSaving
+                        ? const SizedBox(
+                            width: 20,
+                            height: 20,
+                            child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                          )
+                        : const Text('Save Information'),
                   ),
                 ],
               ),
@@ -1211,7 +1260,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                       final accountType = item['payment_account_type'] ?? '';
                       final isDebit = debit > 0;
                       
-                      final counterparty = widget.employee['name'] ?? 'Employee';
+                      final counterparty = _empData['name'] ?? 'Employee';
                       final bal = item['balance'] ?? 0.0;
                       final amount = isDebit ? debit : credit;
                       
@@ -1278,7 +1327,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
               MaterialPageRoute(
                 builder: (context) => EmployeePayrollDetailScreen(
                   payroll: payroll,
-                  employeeName: widget.employee['name'],
+                  employeeName: _empData['name']?.toString() ?? 'Employee',
                 ),
               ),
             );
@@ -1331,10 +1380,17 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
     );
     if (confirm == true) {
       setState(() => _isLoading = true);
-      final api = Provider.of<ApiService>(context, listen: false);
-      await api.deleteEmployee(widget.employee['id']);
-      widget.onEmployeeUpdated();
-      if (mounted) Navigator.pop(context);
+      try {
+        final api = Provider.of<ApiService>(context, listen: false);
+        final empId = int.tryParse(_empData['id'].toString()) ?? _empData['id'] as int;
+        await api.deleteEmployee(empId);
+        widget.onEmployeeUpdated();
+        if (mounted) Navigator.pop(context);
+      } finally {
+        if (mounted) {
+          setState(() => _isLoading = false);
+        }
+      }
     }
   }
 
@@ -1344,7 +1400,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
       length: 3,
       child: Scaffold(
         appBar: AppBar(
-          title: Text(widget.employee['name']?.toString().isNotEmpty == true ? widget.employee['name'].toString() : 'Employee'),
+          title: Text(_empData['name']?.toString().isNotEmpty == true ? _empData['name'].toString() : 'Employee'),
           bottom: const TabBar(
             tabs: [
               Tab(text: 'Account Ledger'),

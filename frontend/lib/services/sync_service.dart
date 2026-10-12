@@ -254,7 +254,7 @@ class SyncService {
     if (localCols.contains('is_dirty')) {
       localRecords = await db.query(
         tableName,
-        where: 'is_dirty = 1 OR offline_id IS NULL OR offline_id = ""',
+        where: "is_dirty = 1 OR offline_id IS NULL OR offline_id = ''",
       );
     } else {
       localRecords = await db.query(tableName);
@@ -384,18 +384,35 @@ class SyncService {
                 final bool isDirty = existingLocal.isNotEmpty && (existingLocal.first['is_dirty'] == 1);
 
                 if (!isDirty) {
-                  final updateData = Map<String, dynamic>.from(rowData);
-                  updateData['id'] = localTargetId;
-                  if (localCols.contains('is_dirty')) {
-                    updateData['is_dirty'] = 0;
+                  bool hasChanges = false;
+                  if (existingLocal.isEmpty) {
+                    hasChanges = true;
+                  } else {
+                    final curr = existingLocal.first;
+                    for (final entry in rowData.entries) {
+                      final currVal = curr[entry.key]?.toString() ?? '';
+                      final newVal = entry.value?.toString() ?? '';
+                      if (currVal != newVal) {
+                        hasChanges = true;
+                        break;
+                      }
+                    }
                   }
-                  await txn.update(
-                    tableName,
-                    updateData,
-                    where: 'id = ?',
-                    whereArgs: [localTargetId],
-                  );
-                  pulled++;
+
+                  if (hasChanges) {
+                    final updateData = Map<String, dynamic>.from(rowData);
+                    updateData['id'] = localTargetId;
+                    if (localCols.contains('is_dirty')) {
+                      updateData['is_dirty'] = 0;
+                    }
+                    await txn.update(
+                      tableName,
+                      updateData,
+                      where: 'id = ?',
+                      whereArgs: [localTargetId],
+                    );
+                    pulled++;
+                  }
                 }
               } else {
                 // Insert fresh row from cloud
@@ -435,6 +452,7 @@ class SyncService {
             // If this clean record was previously synced to cloud but is no longer in cloud, it was deleted in Hostinger
             if (!existsInCloud && (locOffId != null && locOffId.isNotEmpty)) {
               await txn.delete(tableName, where: 'id = ?', whereArgs: [locId]);
+              pulled++;
             }
           }
         }
