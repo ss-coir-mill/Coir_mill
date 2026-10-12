@@ -78,15 +78,27 @@ class _LoginScreenState extends State<LoginScreen> {
               runSpacing: 4,
               children: [
                 ActionChip(
-                  label: const Text("Render Cloud"),
+                  label: const Text("Cloud (Hostinger)"),
                   onPressed: () {
-                    urlController.text = "https://coir-mill.onrender.com";
+                    urlController.text = "https://am.veininfotech.com";
                   },
                 ),
                 ActionChip(
-                  label: const Text("Hostinger VPS"),
+                  label: const Text("Android Emulator"),
                   onPressed: () {
-                    urlController.text = "https://am.veininfotech.com";
+                    urlController.text = "http://10.0.2.2:8000";
+                  },
+                ),
+                ActionChip(
+                  label: const Text("Localhost"),
+                  onPressed: () {
+                    urlController.text = "http://127.0.0.1:8000";
+                  },
+                ),
+                ActionChip(
+                  label: const Text("Local Wi-Fi PC"),
+                  onPressed: () {
+                    urlController.text = "http://10.150.89.251:8000";
                   },
                 ),
               ],

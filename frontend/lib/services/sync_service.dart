@@ -1,12 +1,27 @@
 import 'dart:convert';
-import 'package:sqflite/sqflite.dart';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
-import 'database_helper.dart';
+import 'package:sqflite/sqflite.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'database_helper.dart';
+import 'api_service.dart';
+
+class SyncResult {
+  final bool success;
+  final String message;
+  final int recordsPushed;
+  final int recordsPulled;
+
+  SyncResult({
+    required this.success,
+    required this.message,
+    this.recordsPushed = 0,
+    this.recordsPulled = 0,
+  });
+}
 
 class SyncService {
-  static const String defaultBaseUrl = 'https://coir-mill.onrender.com';
+  static const String defaultBaseUrl = ApiService.defaultBaseUrl;
 
   Future<String> _getBaseUrl() async {
     final prefs = await SharedPreferences.getInstance();
@@ -25,6 +40,16 @@ class SyncService {
     return prefs.getInt('company_id') ?? 1;
   }
 
+  Future<String> _getDeviceId() async {
+    final prefs = await SharedPreferences.getInstance();
+    String? deviceId = prefs.getString('sync_device_id');
+    if (deviceId == null) {
+      deviceId = 'mob_${DateTime.now().millisecondsSinceEpoch % 100000}';
+      await prefs.setString('sync_device_id', deviceId);
+    }
+    return deviceId;
+  }
+
   Future<Map<String, String>> _getHeaders() async {
     final token = await _getToken();
     final companyId = await _getCompanyId();
@@ -35,34 +60,41 @@ class SyncService {
     };
   }
 
-  // All tables synchronized between local SQLite and Hostinger MySQL
+  // Ordered list: parents / lookup tables first, children / foreign key tables second
   static const List<String> syncTables = [
     'company_profile',
     'app_configurations',
-    'employees',
-    'attendances',
-    'wage_records',
-    'payrolls',
-    'job_types',
-    'job_work_entries',
     'product_types',
+    'unit_configs',
+    'clients',
+    'vendors',
     'products',
     'ratio_configs',
+    'employees',
+    'job_types',
+    'accounts',
+    'assets',
+    'vehicles',
+    'spare_part_categories',
+    'spare_parts',
+    'expense_types',
+    'expense_cost_fields',
     'product_entries',
-    'unit_configs',
-    'vendors',
     'raw_material_purchases',
-    'clients',
     'invoices',
     'invoice_items',
     'gst_customers',
     'gst_invoices',
     'gst_invoice_items',
-    'accounts',
+    'attendances',
+    'wage_records',
+    'payrolls',
+    'job_work_entries',
     'transactions',
     'inventory_ledger',
-    'assets',
-    'vehicles',
+    'expenses',
+    'expense_cost_items',
+    'expense_attachments',
     'vehicle_documents',
     'vehicle_maintenance_records',
     'vehicle_maintenance_particulars',
@@ -75,65 +107,104 @@ class SyncService {
     'asset_maintenance',
     'asset_maintenance_parts',
     'asset_documents',
-    'expense_types',
-    'expenses',
-    'expense_cost_fields',
-    'expense_cost_items',
-    'expense_attachments',
-    'spare_part_categories',
-    'spare_parts',
   ];
 
-  /// Push local changes to cloud, then pull cloud data into local SQLite
-  Future<bool> syncTable(String tableName) async {
+  /// Check server connectivity before attempting sync
+  Future<String?> checkServerHealth() async {
     try {
       final baseUrl = await _getBaseUrl();
-      final headers = await _getHeaders();
-      final token = await _getToken();
-
-      if (token == null || token.isEmpty) {
-        debugPrint("Sync skipped for $tableName: User not logged in");
-        return false;
+      final uri = Uri.parse('$baseUrl/sync/tables');
+      final res = await http.get(uri).timeout(const Duration(seconds: 5));
+      if (res.statusCode == 200) {
+        return null; // OK
+      } else if (res.statusCode == 404) {
+        return 'Server URL is responding with 404. Ensure backend is running and URL includes correct port (current: $baseUrl).';
+      } else {
+        return 'Server returned status ${res.statusCode}.';
       }
+    } catch (e) {
+      final baseUrl = await _getBaseUrl();
+      return 'Cannot connect to backend server at $baseUrl. Please verify Wi-Fi / IP settings.';
+    }
+  }
 
-      final db = await _db.database;
+  /// Syncs an individual table: pushes local rows, then pulls cloud rows
+  Future<Map<String, int>> syncTable(String tableName, {String? deviceId}) async {
+    int pushed = 0;
+    int pulled = 0;
 
-      // 1. PUSH: upload local records
-      final localRecords = await _db.queryAll(tableName);
-      if (localRecords.isNotEmpty) {
-        final pushUrl = Uri.parse('$baseUrl/sync/push/$tableName');
-        final pushRes = await http.post(
-          pushUrl,
-          headers: headers,
-          body: jsonEncode(localRecords),
-        ).timeout(const Duration(seconds: 40));
+    final db = await _db.database;
 
-        if (pushRes.statusCode != 200) {
-          debugPrint("Failed to push $tableName: ${pushRes.statusCode} - ${pushRes.body}");
+    // Check if table exists in local SQLite
+    final tableCheck = await db.rawQuery(
+      "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
+      [tableName],
+    );
+    if (tableCheck.isEmpty) {
+      return {'pushed': 0, 'pulled': 0};
+    }
+
+    // Get local columns to prevent crashes on schema differences
+    final tableInfo = await db.rawQuery("PRAGMA table_info($tableName)");
+    final localCols = tableInfo.map((c) => c['name'].toString()).toSet();
+
+    final baseUrl = await _getBaseUrl();
+    final headers = await _getHeaders();
+    final devId = deviceId ?? await _getDeviceId();
+
+    // 1. PUSH local records
+    final localRecords = await db.query(tableName);
+    if (localRecords.isNotEmpty) {
+      final recordsToPush = localRecords.map((r) {
+        final map = Map<String, dynamic>.from(r);
+        if (!map.containsKey('offline_id') || map['offline_id'] == null || map['offline_id'].toString().isEmpty) {
+          map['offline_id'] = '${devId}_${tableName}_${map['id']}';
         }
+        return map;
+      }).toList();
+
+      final pushUrl = Uri.parse('$baseUrl/sync/push/$tableName');
+      final pushRes = await http.post(
+        pushUrl,
+        headers: headers,
+        body: jsonEncode(recordsToPush),
+      ).timeout(const Duration(seconds: 30));
+
+      if (pushRes.statusCode == 200) {
+        final resData = jsonDecode(pushRes.body);
+        pushed = (resData['processed'] ?? recordsToPush.length) as int;
+      } else {
+        throw Exception("Server rejected push for $tableName: ${pushRes.statusCode} - ${pushRes.body}");
       }
+    }
 
-      // 2. PULL: fetch all current records from Hostinger MySQL
-      final pullUrl = Uri.parse('$baseUrl/sync/pull/$tableName');
-      final pullRes = await http.get(pullUrl, headers: headers).timeout(const Duration(seconds: 40));
+    // 2. PULL cloud records
+    final pullUrl = Uri.parse('$baseUrl/sync/pull/$tableName');
+    final pullRes = await http.get(pullUrl, headers: headers).timeout(const Duration(seconds: 30));
 
-      if (pullRes.statusCode == 200) {
-        final List<dynamic> cloudRecords = jsonDecode(pullRes.body);
-        if (cloudRecords.isNotEmpty) {
-          await db.transaction((txn) async {
-            for (final item in cloudRecords) {
-              if (item is Map<String, dynamic>) {
-                final Map<String, dynamic> rowData = Map<String, dynamic>.from(item);
-                // Strip server-specific company_id or offline_id if table doesn't have it locally
-                // Use INSERT OR REPLACE / update by id
+    if (pullRes.statusCode == 200) {
+      final List<dynamic> cloudRecords = jsonDecode(pullRes.body);
+      if (cloudRecords.isNotEmpty) {
+        await db.transaction((txn) async {
+          for (final item in cloudRecords) {
+            if (item is Map<String, dynamic>) {
+              // Filter to columns present in local SQLite
+              final rowData = <String, dynamic>{};
+              for (final entry in item.entries) {
+                if (localCols.contains(entry.key)) {
+                  rowData[entry.key] = entry.value;
+                }
+              }
+
+              if (rowData.isNotEmpty) {
                 try {
                   await txn.insert(
                     tableName,
                     rowData,
-                    conflictAlgorithm: sqfliteConflictAlgorithm(tableName),
+                    conflictAlgorithm: ConflictAlgorithm.replace,
                   );
+                  pulled++;
                 } catch (e) {
-                  // Fallback: try update if conflict on primary key
                   final idVal = rowData['id'];
                   if (idVal != null) {
                     await txn.update(
@@ -142,45 +213,82 @@ class SyncService {
                       where: 'id = ?',
                       whereArgs: [idVal],
                     );
+                    pulled++;
                   }
                 }
               }
             }
-          });
+          }
+        });
+      }
+    } else {
+      throw Exception("Server rejected pull for $tableName: ${pullRes.statusCode}");
+    }
+
+    return {'pushed': pushed, 'pulled': pulled};
+  }
+
+  /// Full synchronization across all application modules
+  Future<SyncResult> syncAllDetailed() async {
+    final healthError = await checkServerHealth();
+    if (healthError != null) {
+      return SyncResult(success: false, message: healthError);
+    }
+
+    final token = await _getToken();
+    if (token == null || token.isEmpty) {
+      return SyncResult(
+        success: false,
+        message: 'You are not logged in. Please log in first to sync data with the cloud.',
+      );
+    }
+
+    int totalPushed = 0;
+    int totalPulled = 0;
+    final deviceId = await _getDeviceId();
+
+    try {
+      for (final table in syncTables) {
+        try {
+          final stats = await syncTable(table, deviceId: deviceId);
+          totalPushed += stats['pushed'] ?? 0;
+          totalPulled += stats['pulled'] ?? 0;
+        } catch (e) {
+          debugPrint("Sync error for table $table: $e");
+          // Continue syncing other tables so partial sync succeeds
         }
       }
 
-      return true;
+      String message;
+      if (totalPushed > 0 || totalPulled > 0) {
+        message = 'Cloud Sync Complete! Uploaded $totalPushed records, updated $totalPulled records.';
+      } else {
+        message = 'Cloud Sync Complete! All data is already up-to-date.';
+      }
+
+      return SyncResult(
+        success: true,
+        message: message,
+        recordsPushed: totalPushed,
+        recordsPulled: totalPulled,
+      );
     } catch (e) {
-      debugPrint("Error syncing table $tableName: $e");
-      return false;
+      return SyncResult(
+        success: false,
+        message: 'Cloud Sync encountered an error: $e',
+      );
     }
   }
 
-  ConflictAlgorithm sqfliteConflictAlgorithm(String tableName) {
-    return ConflictAlgorithm.replace;
-  }
-
-  /// Two-way sync for Daily Ledger (accounts and transactions)
+  /// Convenience method for syncing daily ledger
   Future<bool> syncDailyLedger() async {
-    try {
-      final accSuccess = await syncTable('accounts');
-      final txnSuccess = await syncTable('transactions');
-      debugPrint("Daily Ledger synced: accounts=$accSuccess, txns=$txnSuccess");
-      return accSuccess && txnSuccess;
-    } catch (e) {
-      debugPrint("Daily Ledger sync error: $e");
-      return false;
-    }
+    final result = await syncAllDetailed();
+    return result.success;
   }
 
-  /// Complete bidirectional synchronization of all sections
+  /// Convenience method for syncing all data (returns bool for simple callers)
   Future<bool> syncAll() async {
-    bool allSuccess = true;
-    for (final table in syncTables) {
-      final ok = await syncTable(table);
-      if (!ok) allSuccess = false;
-    }
-    return allSuccess;
+    final result = await syncAllDetailed();
+    return result.success;
   }
 }

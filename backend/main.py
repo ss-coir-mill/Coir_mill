@@ -5,19 +5,9 @@ from database import engine, Base, SessionLocal
 import models
 import auth
 
-from routers import (
-    auth_router,
-    config_router,
-    hr_router,
-    inventory_router,
-    sales_router,
-    vendor_router,
-    product_type_router,
-    ledger_router,
-    sync_router,
-)
+from routers import auth_router, config_router, hr_router, inventory_router, sales_router, vendor_router, product_type_router, ledger_router, sync_router
 
-# Create all tables in the database (SQLite / MySQL)
+# Create all tables in the database (SQLite)
 models.Base.metadata.create_all(bind=engine)
 import migrate_wage_payroll
 migrate_wage_payroll.migrate()
@@ -57,3 +47,6 @@ app.mount("/uploads", StaticFiles(directory="uploads"), name="uploads")
 @app.get("/")
 def read_root():
     return {"message": "Welcome to the Account Manager API"}
+
+
+

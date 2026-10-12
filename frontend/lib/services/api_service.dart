@@ -7,7 +7,7 @@ import 'calculation_service.dart';
 import 'transaction_service.dart';
 
 class ApiService {
-  static const String defaultBaseUrl = 'https://coir-mill.onrender.com';
+  static const String defaultBaseUrl = 'https://am.veininfotech.com';
   String _baseUrl = defaultBaseUrl;
 
   String get baseUrl => _baseUrl;
@@ -76,7 +76,7 @@ class ApiService {
         uri,
         headers: {'Content-Type': 'application/x-www-form-urlencoded'},
         body: {'username': username, 'password': password},
-      ).timeout(const Duration(seconds: 45));
+      ).timeout(const Duration(seconds: 10));
 
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
@@ -85,13 +85,13 @@ class ApiService {
       } else if (response.statusCode == 401) {
         return 'Incorrect username or password.';
       } else if (response.statusCode == 404) {
-        return 'Server endpoint not found (404) at $_baseUrl.';
+        return 'Server endpoint not found (404). Check server URL.';
       } else {
         return 'Server error (${response.statusCode}): ${response.reasonPhrase ?? ""}';
       }
     } catch (e) {
       print("Login error: $e");
-      return 'Cannot reach server ($_baseUrl). Error: $e';
+      return 'Cannot reach server ($_baseUrl). Please verify your network and server URL in settings.';
     }
   }
 
@@ -1886,29 +1886,6 @@ class ApiService {
       }
       query += ' ORDER BY CASE WHEN name = "Petty Cash" THEN 0 ELSE 1 END, name ASC';
       final accs = await db.rawQuery(query);
-      
-      // If accounts is empty, fallback to app_configurations or defaults
-      if (accs.isEmpty) {
-        final cfgQuery = 'SELECT * FROM app_configurations WHERE category = "Payment Account"';
-        final cfgs = await db.rawQuery(cfgQuery);
-        if (cfgs.isNotEmpty) {
-          return cfgs.map((c) => {
-            'id': c['id'],
-            'name': c['name'],
-            'category': 'Payment Account',
-            'status': c['status'] ?? 'Active',
-            'extra_data': c['extra_data'],
-            'current_balance': 0.0,
-          }).toList();
-        }
-        // Fallback default
-        return [
-          {'id': 1, 'name': 'Petty Cash', 'category': 'Payment Account', 'status': 'Active', 'current_balance': 0.0},
-          {'id': 2, 'name': 'Default Bank', 'category': 'Payment Account', 'status': 'Active', 'current_balance': 0.0},
-          {'id': 3, 'name': 'Cash Desk', 'category': 'Payment Account', 'status': 'Active', 'current_balance': 0.0},
-        ];
-      }
-      
       return accs.map((a) => {
         'id': a['id'],
         'name': a['name'],

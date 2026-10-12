@@ -3,7 +3,6 @@ import 'package:provider/provider.dart';
 import 'package:intl/intl.dart';
 import '../services/transaction_service.dart';
 import '../services/api_service.dart';
-import '../services/sync_service.dart';
 
 class DailyLedgerScreen extends StatefulWidget {
   const DailyLedgerScreen({super.key});
@@ -14,7 +13,6 @@ class DailyLedgerScreen extends StatefulWidget {
 
 class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
   final TransactionService _txnService = TransactionService();
-  final SyncService _syncService = SyncService();
   List<Map<String, dynamic>> _transactions = [];
   Map<String, dynamic> _reportData = {};
   List<Map<String, dynamic>> _paymentAccounts = [];
@@ -37,9 +35,6 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
   Future<void> _loadData() async {
     setState(() => _isLoading = true);
     try {
-      // Background two-way sync so ledger matches cloud
-      await _syncService.syncDailyLedger();
-
       final api = Provider.of<ApiService>(context, listen: false);
       _paymentAccounts = await api.getAppConfigurations(category: 'Payment Account');
       
@@ -688,13 +683,11 @@ class _TransactionDialogState extends State<TransactionDialog> {
   };
 
   void _save() async {
-    if (_account == null || _account!.isEmpty) {
-      final availableAccounts = (widget.paymentAccounts.isNotEmpty 
-          ? widget.paymentAccounts 
-          : ['Petty Cash', 'Default Bank', 'Cash Desk']).toSet().toList();
-      _account = availableAccounts.first;
-    }
     if (!_formKey.currentState!.validate()) return;
+    if (_account == null) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please select a payment account')));
+      return;
+    }
     
     try {
       final txnService = TransactionService();
@@ -931,22 +924,12 @@ class _TransactionDialogState extends State<TransactionDialog> {
                 ),
 
               const SizedBox(height: 12),
-              Builder(
-                builder: (context) {
-                  final availableAccounts = (widget.paymentAccounts.isNotEmpty 
-                      ? widget.paymentAccounts 
-                      : ['Petty Cash', 'Default Bank', 'Cash Desk']).toSet().toList();
-                  final selectedVal = availableAccounts.contains(_account) 
-                      ? _account 
-                      : availableAccounts.first;
-                  return DropdownButtonFormField<String>(
-                    value: selectedVal,
-                    decoration: const InputDecoration(labelText: 'Payment Account', border: OutlineInputBorder()),
-                    items: availableAccounts.map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(),
-                    onChanged: (v) => setState(() => _account = v),
-                    validator: (v) => (v == null || v.isEmpty) ? 'Required' : null,
-                  );
-                },
+              DropdownButtonFormField<String>(
+                value: _account,
+                decoration: const InputDecoration(labelText: 'Payment Account', border: OutlineInputBorder()),
+                items: widget.paymentAccounts.map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(),
+                onChanged: (v) => setState(() => _account = v),
+                validator: (v) => v == null ? 'Required' : null,
               ),
               const SizedBox(height: 12),
               TextFormField(
