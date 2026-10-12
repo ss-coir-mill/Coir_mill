@@ -67,7 +67,7 @@ class _LoginScreenState extends State<LoginScreen> {
               controller: urlController,
               decoration: const InputDecoration(
                 labelText: "Server URL",
-                hintText: "https://am.veininfotech.com",
+                hintText: "https://coir-mill.onrender.com",
                 border: OutlineInputBorder(),
                 prefixIcon: Icon(Icons.link),
               ),

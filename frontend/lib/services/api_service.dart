@@ -7,7 +7,7 @@ import 'calculation_service.dart';
 import 'transaction_service.dart';
 
 class ApiService {
-  static const String defaultBaseUrl = 'https://am.veininfotech.com';
+  static const String defaultBaseUrl = 'https://coir-mill.onrender.com';
   String _baseUrl = defaultBaseUrl;
 
   String get baseUrl => _baseUrl;
