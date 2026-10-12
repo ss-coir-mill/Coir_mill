@@ -45,8 +45,8 @@ class SyncService {
 
   /// Initializes automatic background sync:
   /// 1. Immediately whenever internet connection transitions to online
-  /// 2. Periodically every [interval] (defaults to 2 minutes)
-  static void initAutoSync({Duration interval = const Duration(minutes: 2)}) {
+  /// 2. When the app is launched or resumed
+  static void initAutoSync() {
     _periodicTimer?.cancel();
     _connectivitySubscription?.cancel();
 
@@ -55,7 +55,7 @@ class SyncService {
         final hasNetwork = results.any((r) => r != ConnectivityResult.none);
         if (hasNetwork) {
           debugPrint("[AutoSync] Connectivity changed to online -> triggering sync");
-          triggerAutoSync(debounceSeconds: 3);
+          triggerAutoSync(debounceSeconds: 2);
         } else {
           syncStatus.value = SyncStatus.offline;
           syncStatusMessage.value = 'Offline - No Internet';
@@ -65,11 +65,7 @@ class SyncService {
       debugPrint("[AutoSync] Failed to setup connectivity listener: $e");
     }
 
-    _periodicTimer = Timer.periodic(interval, (_) {
-      triggerAutoSync(debounceSeconds: 1);
-    });
-
-    // Also trigger on startup
+    // Trigger initial sync on startup
     triggerAutoSync(debounceSeconds: 2);
   }
 

@@ -105,59 +105,6 @@ class _CustomScaffoldState extends State<CustomScaffold> {
           ],
         ),
         actions: [
-          ValueListenableBuilder<SyncStatus>(
-            valueListenable: SyncService.syncStatus,
-            builder: (context, status, _) {
-              Widget iconWidget;
-              switch (status) {
-                case SyncStatus.syncing:
-                  iconWidget = const SizedBox(
-                    width: 20,
-                    height: 20,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2.2,
-                      valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
-                    ),
-                  );
-                  break;
-                case SyncStatus.success:
-                  iconWidget = const Icon(Icons.cloud_done, color: Colors.greenAccent, size: 26);
-                  break;
-                case SyncStatus.offline:
-                  iconWidget = const Icon(Icons.cloud_off, color: Colors.orangeAccent, size: 26);
-                  break;
-                case SyncStatus.error:
-                  iconWidget = const Icon(Icons.sync_problem, color: Colors.amberAccent, size: 26);
-                  break;
-                case SyncStatus.idle:
-                  iconWidget = const Icon(Icons.cloud_sync, size: 26);
-                  break;
-              }
-
-              return IconButton(
-                icon: iconWidget,
-                tooltip: status == SyncStatus.syncing
-                    ? 'Syncing in background...'
-                    : 'Cloud Sync (${SyncService.syncStatusMessage.value})',
-                onPressed: () async {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Starting Cloud Sync...'), duration: Duration(seconds: 1)),
-                  );
-                  final syncService = SyncService();
-                  final result = await syncService.syncAllDetailed();
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text(result.message),
-                        backgroundColor: result.success ? Colors.green : Colors.red,
-                        duration: const Duration(seconds: 4),
-                      ),
-                    );
-                  }
-                },
-              );
-            },
-          ),
           ...?widget.actions,
         ],
         bottom: widget.bottom,
@@ -373,70 +320,6 @@ class _CustomScaffoldState extends State<CustomScaffold> {
               ),
             ),
 
-            InkWell(
-              onTap: () async {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Starting Cloud Sync...'), duration: Duration(seconds: 1)),
-                );
-                final syncService = SyncService();
-                final result = await syncService.syncAllDetailed();
-                if (context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text(result.message),
-                      backgroundColor: result.success ? Colors.green : Colors.red,
-                      duration: const Duration(seconds: 4),
-                    ),
-                  );
-                }
-              },
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
-                child: ValueListenableBuilder<SyncStatus>(
-                  valueListenable: SyncService.syncStatus,
-                  builder: (context, status, _) {
-                    final isSyncing = status == SyncStatus.syncing;
-                    return Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (isSyncing)
-                          const SizedBox(
-                            width: 20,
-                            height: 20,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
-                            ),
-                          )
-                        else
-                          Icon(
-                            status == SyncStatus.success
-                                ? Icons.cloud_done
-                                : status == SyncStatus.offline
-                                    ? Icons.cloud_off
-                                    : Icons.cloud_sync,
-                            color: status == SyncStatus.success
-                                ? Colors.greenAccent
-                                : status == SyncStatus.offline
-                                    ? Colors.orangeAccent
-                                    : Colors.white,
-                            size: 22,
-                          ),
-                        const SizedBox(height: 2),
-                        Text(
-                          isSyncing ? 'Syncing...' : 'Sync',
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 11,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                      ],
-                    );
-                  },
-                ),
-              ),
-            ),
           ],
         ),
       ),

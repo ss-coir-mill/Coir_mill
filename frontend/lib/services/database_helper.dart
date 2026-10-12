@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:path/path.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:path_provider/path_provider.dart';
+import 'sync_service.dart';
 
 class DatabaseHelper {
   static final DatabaseHelper _instance = DatabaseHelper._internal();
@@ -1487,7 +1488,9 @@ try { await db.execute('ALTER TABLE gst_invoices ADD COLUMN remarks TEXT'); } ca
   // Helper methods for CRUD operations
   Future<int> insert(String table, Map<String, dynamic> data) async {
     final db = await database;
-    return await db.insert(table, data);
+    final id = await db.insert(table, data);
+    SyncService.triggerAutoSync(debounceSeconds: 1);
+    return id;
   }
 
   Future<List<Map<String, dynamic>>> queryAll(String table) async {
@@ -1497,12 +1500,16 @@ try { await db.execute('ALTER TABLE gst_invoices ADD COLUMN remarks TEXT'); } ca
 
   Future<int> update(String table, Map<String, dynamic> data, int id) async {
     final db = await database;
-    return await db.update(table, data, where: 'id = ?', whereArgs: [id]);
+    final count = await db.update(table, data, where: 'id = ?', whereArgs: [id]);
+    SyncService.triggerAutoSync(debounceSeconds: 1);
+    return count;
   }
 
   Future<int> delete(String table, int id) async {
     final db = await database;
-    return await db.delete(table, where: 'id = ?', whereArgs: [id]);
+    final count = await db.delete(table, where: 'id = ?', whereArgs: [id]);
+    SyncService.triggerAutoSync(debounceSeconds: 1);
+    return count;
   }
 
   Future<Map<String, dynamic>?> queryById(String table, int id) async {
