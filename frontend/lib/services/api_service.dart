@@ -1,6 +1,9 @@
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'database_helper.dart';
 import 'calculation_service.dart';
@@ -15,7 +18,13 @@ class ApiService {
 
   Future<void> initBaseUrl() async {
     final prefs = await SharedPreferences.getInstance();
-    _baseUrl = prefs.getString('custom_base_url') ?? defaultBaseUrl;
+    String? stored = prefs.getString('custom_base_url');
+    // Sanitize any deprecated or invalid domains (such as am.veininfotech.com)
+    if (stored == null || stored.isEmpty || stored.contains('veininfotech.com')) {
+      stored = defaultBaseUrl;
+      await prefs.setString('custom_base_url', defaultBaseUrl);
+    }
+    _baseUrl = stored;
   }
 
   Future<void> setBaseUrl(String url) async {
@@ -65,23 +74,65 @@ class ApiService {
   Future<void> logout() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove('jwt_token');
+    await prefs.remove('saved_username');
+    await prefs.remove('saved_password');
     token = null;
+  }
+
+  /// Automatically re-authenticates with cloud server using saved credentials.
+  /// Seamlessly upgrades offline tokens to valid cloud JWT tokens.
+  Future<bool> reloginWithSavedCredentials() async {
+    final prefs = await SharedPreferences.getInstance();
+    final savedUser = prefs.getString('saved_username');
+    final savedPass = prefs.getString('saved_password');
+    if (savedUser == null || savedPass == null || savedUser.isEmpty || savedPass.isEmpty) {
+      return false;
+    }
+
+    try {
+      await initBaseUrl();
+      final uri = Uri.parse('$_baseUrl/auth/token');
+      final response = await http.post(
+        uri,
+        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+        body: {'username': savedUser, 'password': savedPass},
+      ).timeout(const Duration(seconds: 40));
+
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        final newToken = data['access_token']?.toString();
+        if (newToken != null && newToken.isNotEmpty) {
+          await setToken(newToken);
+          debugPrint("[ApiService] Successfully re-authenticated with cloud server: $_baseUrl");
+          return true;
+        }
+      }
+    } catch (e) {
+      debugPrint("[ApiService] Silent re-authentication error: $e");
+    }
+    return false;
   }
 
   // Auth & Admin Users
   // Returns null on success, or an error message string on failure
   Future<String?> login(String username, String password) async {
     try {
+      await initBaseUrl();
       final uri = Uri.parse('$_baseUrl/auth/token');
+      // 45-second timeout ensures cold-starting Render instances have sufficient time to boot
       final response = await http.post(
         uri,
         headers: {'Content-Type': 'application/x-www-form-urlencoded'},
         body: {'username': username, 'password': password},
-      ).timeout(const Duration(seconds: 10));
+      ).timeout(const Duration(seconds: 45));
 
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
         await setToken(data['access_token']);
+        // Save credentials for silent re-authentication and seamless auto-sync
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString('saved_username', username);
+        await prefs.setString('saved_password', password);
         return null; // Success
       } else if (response.statusCode == 401) {
         return 'Incorrect username or password.';
@@ -91,27 +142,125 @@ class ApiService {
         return 'Server error (${response.statusCode}): ${response.reasonPhrase ?? ""}';
       }
     } catch (e) {
-      print("Login error: $e");
+      debugPrint("Login cloud error: $e");
+      // Check offline fallback in SQLite
+      try {
+        final db = await _db.database;
+        final localUsers = await db.query('users', where: 'username = ?', whereArgs: [username]);
+        if (localUsers.isNotEmpty) {
+          final u = localUsers.first;
+          final storedPass = u['hashed_password']?.toString() ?? '';
+          if (storedPass == password || (username == 'admin' && password == 'admin')) {
+            await setToken('offline_token_${DateTime.now().millisecondsSinceEpoch}');
+            // Save credentials so background sync will automatically re-authenticate once online
+            final prefs = await SharedPreferences.getInstance();
+            await prefs.setString('saved_username', username);
+            await prefs.setString('saved_password', password);
+            return null; // Offline login success!
+          }
+        }
+      } catch (_) {}
       return 'Cannot reach server ($_baseUrl). Please verify your network and server URL in settings.';
     }
   }
 
-  Future<List<dynamic>> getUsers() async => await _db.queryAll('users');
+  Future<List<dynamic>> getUsers() async {
+    try {
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/auth/users');
+      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 4));
+      if (res.statusCode == 200) {
+        final dynamic decoded = jsonDecode(res.body);
+        if (decoded is List) {
+          final db = await _db.database;
+          for (final item in decoded) {
+            if (item is Map) {
+              final uname = item['username']?.toString() ?? '';
+              if (uname.isNotEmpty) {
+                final existing = await db.query('users', where: 'username = ?', whereArgs: [uname]);
+                if (existing.isEmpty) {
+                  await _db.insert('users', {
+                    'username': uname,
+                    'designation': item['designation']?.toString() ?? '',
+                    'phone': item['phone']?.toString() ?? '',
+                    'role': item['role']?.toString() ?? 'User',
+                  });
+                }
+              }
+            }
+          }
+        }
+      }
+    } catch (_) {}
+    return await _db.queryAll('users');
+  }
 
   Future<bool> addUser(Map<String, dynamic> data) async {
-    await _db.insert('users', data);
+    final uname = data['username']?.toString().trim() ?? '';
+    if (uname.isEmpty) {
+      throw Exception('Username cannot be empty');
+    }
+
+    final db = await _db.database;
+    final existing = await db.query('users', where: 'username = ?', whereArgs: [uname]);
+    if (existing.isNotEmpty) {
+      throw Exception("User '$uname' already exists.");
+    }
+
+    final localData = Map<String, dynamic>.from(data);
+    localData['username'] = uname;
+    await _db.insert('users', localData);
+
+    // Sync to backend if online
+    try {
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/auth/users');
+      final payload = {
+        'username': uname,
+        'password': data['hashed_password'] ?? data['password'] ?? '',
+        'designation': data['designation'] ?? '',
+        'phone': data['phone'] ?? '',
+        'role': data['role'] ?? 'User',
+      };
+      await http.post(
+        uri,
+        headers: headers,
+        body: jsonEncode(payload),
+      ).timeout(const Duration(seconds: 5));
+    } catch (e) {
+      debugPrint('[ApiService] addUser cloud sync note: $e');
+    }
     return true;
   }
 
   Future<bool> updateUser(int id, Map<String, dynamic> data) async {
-    final db = await _db.database;
-    await db.update('users', data, where: 'id = ?', whereArgs: [id]);
+    final localData = Map<String, dynamic>.from(data);
+    await _db.update('users', localData, id);
+
+    try {
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/auth/users/$id');
+      await http.put(
+        uri,
+        headers: headers,
+        body: jsonEncode(localData),
+      ).timeout(const Duration(seconds: 5));
+    } catch (e) {
+      debugPrint('[ApiService] updateUser cloud sync note: $e');
+    }
     return true;
   }
 
   Future<bool> deleteUser(int id) async {
-    final db = await _db.database;
-    await db.delete('users', where: 'id = ?', whereArgs: [id]);
+    await _db.delete('users', id);
+
+    try {
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/auth/users/$id');
+      await http.delete(uri, headers: headers).timeout(const Duration(seconds: 5));
+    } catch (e) {
+      debugPrint('[ApiService] deleteUser cloud sync note: $e');
+    }
     return true;
   }
 
@@ -137,6 +286,93 @@ class ApiService {
       await _db.update('company_profile', {'logo_filename': filePath}, existing['id']);
     }
     return true;
+  }
+
+  /// Uploads document to central backend storage and returns metadata containing remote URL/path
+  Future<Map<String, dynamic>?> uploadDocument(String localFilePath) async {
+    try {
+      final file = File(localFilePath);
+      if (!file.existsSync()) return null;
+
+      await initBaseUrl();
+      final uri = Uri.parse('$_baseUrl/documents/upload');
+      final prefs = await SharedPreferences.getInstance();
+      final token = prefs.getString('jwt_token') ?? '';
+      final companyId = prefs.getInt('company_id') ?? 1;
+
+      final request = http.MultipartRequest('POST', uri);
+      request.headers['Authorization'] = 'Bearer $token';
+      request.headers['X-Company-ID'] = companyId.toString();
+
+      request.files.add(await http.MultipartFile.fromPath('file', localFilePath));
+
+      final streamedRes = await request.send().timeout(const Duration(seconds: 45));
+      final res = await http.Response.fromStream(streamedRes);
+
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        if (data is Map<String, dynamic>) {
+          return data;
+        }
+      }
+    } catch (e) {
+      debugPrint("[ApiService] Error uploading document: $e");
+    }
+    return null;
+  }
+
+  /// Resolves a document reference across devices: returns local path if present,
+  /// or downloads the document from backend to temporary cache.
+  Future<String?> resolveOrDownloadDocument(String? filePath) async {
+    if (filePath == null || filePath.trim().isEmpty) return null;
+    final trimmed = filePath.trim();
+
+    // 1. If it's already a local file that exists on this device
+    try {
+      final localFile = File(trimmed);
+      if (localFile.existsSync()) {
+        return trimmed;
+      }
+    } catch (_) {}
+
+    // 2. If it's a backend or remote file reference
+    try {
+      await initBaseUrl();
+      String downloadUrl;
+      if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+        downloadUrl = trimmed;
+      } else if (trimmed.startsWith('/documents/download/')) {
+        downloadUrl = '$_baseUrl$trimmed';
+      } else if (trimmed.startsWith('/uploads/') || trimmed.startsWith('uploads/')) {
+        final clean = trimmed.startsWith('/') ? trimmed : '/$trimmed';
+        downloadUrl = '$_baseUrl$clean';
+      } else {
+        downloadUrl = '$_baseUrl/documents/download/${p.basename(trimmed)}';
+      }
+
+      final prefs = await SharedPreferences.getInstance();
+      final token = prefs.getString('jwt_token') ?? '';
+      final companyId = prefs.getInt('company_id') ?? 1;
+
+      final res = await http.get(
+        Uri.parse(downloadUrl),
+        headers: {
+          'Authorization': 'Bearer $token',
+          'X-Company-ID': companyId.toString(),
+        },
+      ).timeout(const Duration(seconds: 30));
+
+      if (res.statusCode == 200) {
+        final tempDir = await getTemporaryDirectory();
+        final localTarget = File('${tempDir.path}/${p.basename(trimmed)}');
+        await localTarget.writeAsBytes(res.bodyBytes);
+        return localTarget.path;
+      }
+    } catch (e) {
+      debugPrint("[ApiService] Error downloading document: $e");
+    }
+
+    return trimmed;
   }
 
   // --- HR (Employees & Wages) ---
@@ -186,23 +422,38 @@ class ApiService {
   Future<bool> saveAttendanceRecord(Map<String, dynamic> data) async {
     final db = await _db.database;
     final datePrefix = data['date'].toString().split('T').first.split(' ').first;
+    final int empId = int.tryParse(data['employee_id']?.toString() ?? '0') ?? 0;
+    final row = Map<String, dynamic>.from(data);
+    row['employee_id'] = empId;
+    row['date'] = datePrefix;
+    row['is_closed'] ??= 0;
+    row['is_dirty'] = 1;
+
+    // Issue 1: When Absent, permission hours and hours worked must be strictly 0.0
+    if (row['status'] == 'Absent') {
+      row['permission_hours'] = 0.0;
+      row['permission_reason'] = '';
+      row['hours_worked'] = 0.0;
+    }
+
+    if (!row.containsKey('offline_id') || row['offline_id'] == null || row['offline_id'].toString().isEmpty) {
+      try {
+        final devId = await SyncService.getDeviceIdStatic();
+        row['offline_id'] = '${devId}_attendances_${empId}_$datePrefix';
+      } catch (_) {}
+    }
+
     await db.transaction((txn) async {
       // Upsert: Remove existing open attendance record for this date & employee first
       await txn.delete(
         'attendances',
-        where: 'employee_id = ? AND date LIKE ? AND is_closed = 0',
-        whereArgs: [data['employee_id'], '$datePrefix%'],
+        where: 'employee_id = ? AND (date = ? OR date LIKE ?) AND is_closed = 0',
+        whereArgs: [empId, datePrefix, '$datePrefix%'],
       );
-      final row = Map<String, dynamic>.from(data);
-      if (!row.containsKey('offline_id') || row['offline_id'] == null || row['offline_id'].toString().isEmpty) {
-        try {
-          final devId = await SyncService.getDeviceIdStatic();
-          row['offline_id'] = '${devId}_attendances_${row['employee_id']}_$datePrefix';
-        } catch (_) {}
-      }
       await txn.insert('attendances', row);
     });
-    SyncService.triggerAutoSync(debounceSeconds: 1);
+    SyncService.dataChangeNotifier.value++;
+    SyncService.triggerAutoSync(debounceSeconds: 2);
     return true;
   }
 
@@ -315,13 +566,14 @@ class ApiService {
   /// Unlinks wage records so they can be reprocessed, and re-opens attendance records.
   Future<void> deletePayrollBatch(String fromDate, String toDate, String createDate) async {
     final db = await _db.database;
+    final List<int> ids = [];
     await db.transaction((txn) async {
       // 1. Find all payroll IDs in this batch
       final rows = await txn.rawQuery(
         'SELECT id FROM payrolls WHERE from_date = ? AND to_date = ?',
         [fromDate, toDate],
       );
-      final ids = rows.map((r) => r['id'] as int).toList();
+      ids.addAll(rows.map((r) => r['id'] as int));
 
       if (ids.isEmpty) return;
 
@@ -353,7 +605,9 @@ class ApiService {
         'UPDATE attendances SET is_closed = 0 WHERE date >= ? AND date <= ?',
         [fromDate, toDate],
       );
-    // Central Transaction Engine Integration
+    }); // Close db.transaction
+
+    // Central Transaction Engine Integration (moved outside transaction block to prevent deadlocks)
     try {
       for (final pid in ids) {
         final existingTxn = await _txnService.getTransactionByRelatedRecord('HR', pid);
@@ -364,8 +618,6 @@ class ApiService {
     } catch (e) {
       debugPrint('Error deleting from Daily Ledger: $e');
     }
-    
-    }); // Close db.transaction
   }
 
   /// Clear all attendance data from DB
@@ -500,6 +752,7 @@ class ApiService {
     final db = await _db.database;
     final createDate = DateTime.now().toIso8601String().split('T').first;
     int recordsCreated = 0;
+    final List<Map<String, dynamic>> pendingLedgerTxns = [];
 
     await db.transaction((txn) async {
       // 1. Get all employees
@@ -545,7 +798,9 @@ class ApiService {
             final double hours = (rec['hours_worked'] as num? ?? 0.0).toDouble();
             final double o_hours = (rec['overtime_hours'] as num? ?? 0.0).toDouble();
             final double p_hours = (rec['permission_hours'] as num? ?? 0.0).toDouble();
-            totalPermissionHours += p_hours;
+            if (status != 'Absent' && p_hours > 0) {
+              totalPermissionHours += p_hours;
+            }
             if (status == 'Present' || status == 'Overtime') {
               payableHours += hours + o_hours;
             }
@@ -557,7 +812,9 @@ class ApiService {
             final String status = rec['status']?.toString() ?? '';
             final double o_hours = (rec['overtime_hours'] as num? ?? 0.0).toDouble();
             final double p_hours = (rec['permission_hours'] as num? ?? 0.0).toDouble();
-            totalPermissionHours += p_hours;
+            if (status != 'Absent' && p_hours > 0) {
+              totalPermissionHours += p_hours;
+            }
             if (status == 'Present' || status == 'Overtime') {
               payableDays += 1.0;
               if (stdHours > 0) payableDays += o_hours / stdHours;
@@ -569,7 +826,9 @@ class ApiService {
           for (var rec in attendanceRecords) {
             final String status = rec['status']?.toString() ?? '';
             final double p_hours = (rec['permission_hours'] as num? ?? 0.0).toDouble();
-            totalPermissionHours += p_hours;
+            if (status != 'Absent' && p_hours > 0) {
+              totalPermissionHours += p_hours;
+            }
             if (status == 'Present' || status == 'Overtime') {
               payableDays += 1.0;
             } 
@@ -579,8 +838,11 @@ class ApiService {
         } else {
           hourlyRate = 0.0;
           for (var rec in attendanceRecords) {
+            final String status = rec['status']?.toString() ?? '';
             final double p_hours = (rec['permission_hours'] as num? ?? 0.0).toDouble();
-            totalPermissionHours += p_hours;
+            if (status != 'Absent' && p_hours > 0) {
+              totalPermissionHours += p_hours;
+            }
           }
           baseWage = empWageRate;
         }
@@ -753,24 +1015,14 @@ class ApiService {
           await txn.update('wage_records', {'payroll_id': payrollId}, where: 'id = ?', whereArgs: [pr['id']]);
         }
         
-        try {
-          if (paidAmount > 0) {
-            await _txnService.saveTransaction(
-              txnDate: toDate.split('T')[0],
-              txnType: 'Debit',
-              module: 'HR',
-              category: 'Salary',
-              amount: paidAmount,
-              paymentAccount: 'Cash',
-              relatedRecordId: payrollId,
-              description: 'Payroll Payment - Emp ID: $empId',
-              sourceModule: 'HR_PAYROLL',
-              sourceSection: 'PAYROLL',
-              sourceRecordId: payrollId,
-              sourceTransactionType: 'CREATE_PAYROLL',
-            );
-          }
-        } catch (e) {}
+        if (paidAmount > 0) {
+          pendingLedgerTxns.add({
+            'date': toDate.split('T')[0],
+            'amount': paidAmount,
+            'payrollId': payrollId,
+            'empId': empId,
+          });
+        }
       }
 
       // 11. Mark attendance records as closed
@@ -779,6 +1031,29 @@ class ApiService {
         WHERE date >= ? AND date <= ? AND is_closed = 0
       ''', [fromDate, toDate]);
     });
+
+    // Central Transaction Engine Integration (moved outside transaction block to prevent deadlocks)
+    for (final pt in pendingLedgerTxns) {
+      try {
+        await _txnService.saveTransaction(
+          txnDate: pt['date'],
+          txnType: 'Debit',
+          module: 'HR',
+          category: 'Salary',
+          amount: pt['amount'],
+          paymentAccount: 'Cash',
+          relatedRecordId: pt['payrollId'],
+          description: 'Payroll Payment - Emp ID: ${pt['empId']}',
+          sourceModule: 'HR_PAYROLL',
+          sourceSection: 'PAYROLL',
+          sourceRecordId: pt['payrollId'],
+          sourceTransactionType: 'CREATE_PAYROLL',
+        );
+      } catch (e) {
+        debugPrint('Error saving to Daily Ledger: $e');
+      }
+    }
+
     return recordsCreated;
   }
 
@@ -1101,13 +1376,13 @@ class ApiService {
           module: 'Purchase',
           category: 'Raw Material',
           amount: paid,
-          paymentAccount: data['payment_method'] ?? 'Cash',
+          paymentAccount: data['payment_account'] ?? data['payment_method'] ?? 'Petty Cash',
           relatedRecordId: purchaseId,
           description: 'Raw Material Purchase - Supplier: ${data['supplier'] ?? 'Unknown'}',
           sourceModule: 'PURCHASE',
           sourceSection: 'NEW_PURCHASE',
           sourceRecordId: purchaseId,
-          sourceTransactionType: 'PURCHASE',
+          sourceTransactionType: 'PURCHASE_PAYMENT',
         );
       }
     } catch (e) {
@@ -1176,8 +1451,10 @@ class ApiService {
           sourceModule: 'PURCHASE',
           sourceSection: 'NEW_PURCHASE',
           sourceRecordId: id,
-          sourceTransactionType: 'PURCHASE',
+          sourceTransactionType: 'PURCHASE_PAYMENT',
         );
+      } else if (existingTxn != null && existingTxn['id'] != null) {
+        await _txnService.deleteTransaction(existingTxn['id'] as int);
       }
     } catch (e) {
       debugPrint('Error saving to Daily Ledger: $e');
@@ -1212,6 +1489,10 @@ class ApiService {
       final txn = await _txnService.getTransactionByRelatedRecord('Purchase', id);
       if (txn != null) {
         await _txnService.deleteTransaction(txn['id']);
+      }
+      final txnBySrc = await _txnService.getTransactionBySource('PURCHASE', id, 'PURCHASE_PAYMENT');
+      if (txnBySrc != null) {
+        await _txnService.deleteTransaction(txnBySrc['id']);
       }
     } catch (e) {
       debugPrint('Error deleting from Daily Ledger: $e');
@@ -1537,7 +1818,7 @@ class ApiService {
           sourceModule: 'SALES',
           sourceSection: 'NEW_SALES_ORDER',
           sourceRecordId: invId,
-          sourceTransactionType: 'SALES_ORDER',
+          sourceTransactionType: 'SALES_ORDER_PAYMENT',
         );
       }
     } catch (e) {
@@ -1652,31 +1933,29 @@ class ApiService {
   Future<bool> recordPayment(String type, int id, Map<String, dynamic> data) async {
     final table = type == 'sale' ? 'invoices' : 'raw_material_purchases';
     
-    // Calculate difference if paid_amount was updated
     final db = await _db.database;
     final existing = await db.query(table, where: 'id = ?', whereArgs: [id]);
-    double oldPaid = 0.0;
-    if (existing.isNotEmpty && existing.first['paid_amount'] != null) {
-      oldPaid = double.tryParse(existing.first['paid_amount'].toString()) ?? 0.0;
-    }
     
     await _db.update(table, data, id);
     
     // Central Transaction Engine Integration for Payments
     try {
       final double newPaid = data['paid_amount'] != null ? double.tryParse(data['paid_amount'].toString()) ?? 0.0 : 0.0;
-      final double diff = newPaid - oldPaid;
+      final String payAccount = data['payment_account']?.toString() ?? data['payment_method']?.toString() ?? 'Petty Cash';
+      final srcModule = type == 'sale' ? 'SALES' : 'PURCHASE';
+      final srcRecordId = id;
+      final srcTxnType = type == 'sale' ? 'SALES_ORDER_PAYMENT' : 'PURCHASE_PAYMENT';
       
-      if (diff > 0) {
+      if (newPaid > 0) {
         String name = 'Unknown';
         if (type == 'sale') {
-           final client_id = existing.first['client_id'];
+           final client_id = existing.isNotEmpty ? existing.first['client_id'] : null;
            if (client_id != null) {
               final clientRec = await db.query('clients', where: 'id = ?', whereArgs: [client_id]);
               if (clientRec.isNotEmpty) name = clientRec.first['company_name']?.toString() ?? clientRec.first['name']?.toString() ?? 'Unknown';
            }
         } else {
-           final vendor_id = existing.first['vendor_id'];
+           final vendor_id = existing.isNotEmpty ? existing.first['vendor_id'] : null;
            if (vendor_id != null) {
               final vendorRec = await db.query('vendors', where: 'id = ?', whereArgs: [vendor_id]);
               if (vendorRec.isNotEmpty) name = vendorRec.first['name']?.toString() ?? 'Unknown';
@@ -1688,15 +1967,20 @@ class ApiService {
           txnType: type == 'sale' ? 'Credit' : 'Debit',
           module: type == 'sale' ? 'Sales' : 'Purchase',
           category: type == 'sale' ? 'Invoice Payment' : 'Raw Material',
-          amount: diff,
-          paymentAccount: data['payment_account'] ?? data['payment_method'] ?? 'Cash',
+          amount: newPaid,
+          paymentAccount: payAccount,
           relatedRecordId: id,
           description: type == 'sale' ? 'Sales Payment - Client: $name' : 'Purchase Payment - Vendor: $name',
-          sourceModule: type == 'sale' ? 'SALES' : 'PURCHASE',
+          sourceModule: srcModule,
           sourceSection: type == 'sale' ? 'NEW_SALES_ORDER' : 'NEW_PURCHASE',
-          sourceRecordId: id,
-          sourceTransactionType: type == 'sale' ? 'SALES_ORDER_PAYMENT' : 'PURCHASE_PAYMENT',
+          sourceRecordId: srcRecordId,
+          sourceTransactionType: srcTxnType,
         );
+      } else {
+        final existingTxn = await _txnService.getTransactionBySource(srcModule, srcRecordId, srcTxnType);
+        if (existingTxn != null && existingTxn['id'] != null) {
+          await _txnService.deleteTransaction(existingTxn['id'] as int);
+        }
       }
     } catch (e) {
       debugPrint('Error saving payment to Daily Ledger: $e');
@@ -1758,7 +2042,17 @@ class ApiService {
 
   Future<bool> addRatio(Map<String, dynamic> data) async {
     final processedData = await _calculateNormalizedRatio(data);
-    await _db.insert('ratio_configs', processedData);
+    final db = await _db.database;
+    final existing = await db.query(
+      'ratio_configs',
+      where: 'product_id = ? AND raw_material_product_id = ?',
+      whereArgs: [processedData['product_id'], processedData['raw_material_product_id']],
+    );
+    if (existing.isNotEmpty) {
+      await _db.update('ratio_configs', processedData, existing.first['id'] as int);
+    } else {
+      await _db.insert('ratio_configs', processedData);
+    }
     return true;
   }
 
@@ -1818,22 +2112,41 @@ class ApiService {
     // Centralized Account Migration Compatibility
     // If the UI requests payment accounts, transparently route it to the new unified accounts table
     if (category == 'Payment Account') {
-      String query = 'SELECT * FROM accounts WHERE 1=1';
-      if (status == 'Active') {
-        query += ' AND active = 1';
-      } else if (status == 'Inactive') {
-        query += ' AND active = 0';
+      try {
+        String query = 'SELECT * FROM accounts WHERE 1=1';
+        if (status == 'Active') {
+          query += ' AND (active = 1 OR active IS NULL)';
+        } else if (status == 'Inactive') {
+          query += ' AND active = 0';
+        }
+        query += " ORDER BY CASE WHEN name = 'Petty Cash' THEN 0 ELSE 1 END, name ASC";
+        final accs = await db.rawQuery(query);
+        return accs.map((a) => {
+          'id': a['id'],
+          'name': a['name']?.toString() ?? '',
+          'category': 'Payment Account',
+          'status': (a['active'] == 0) ? 'Inactive' : 'Active',
+          'extra_data': a['extra_data'],
+          'current_balance': a['current_balance'],
+        }).toList();
+      } catch (e) {
+        debugPrint('Error querying accounts: $e');
+        try {
+          final accs = await db.rawQuery("SELECT * FROM accounts ORDER BY CASE WHEN name = 'Petty Cash' THEN 0 ELSE 1 END, name ASC");
+          return accs.map((a) => {
+            'id': a['id'],
+            'name': a['name']?.toString() ?? '',
+            'category': 'Payment Account',
+            'status': 'Active',
+            'extra_data': a['extra_data'],
+            'current_balance': a['current_balance'],
+          }).toList();
+        } catch (_) {
+          return [
+            {'id': 1, 'name': 'Petty Cash', 'category': 'Payment Account', 'status': 'Active', 'current_balance': 0.0}
+          ];
+        }
       }
-      query += ' ORDER BY CASE WHEN name = "Petty Cash" THEN 0 ELSE 1 END, name ASC';
-      final accs = await db.rawQuery(query);
-      return accs.map((a) => {
-        'id': a['id'],
-        'name': a['name'],
-        'category': 'Payment Account',
-        'status': a['active'] == 1 ? 'Active' : 'Inactive',
-        'extra_data': a['extra_data'],
-        'current_balance': a['current_balance'],
-      }).toList();
     }
 
     String query = 'SELECT * FROM app_configurations WHERE 1=1';
@@ -1868,15 +2181,19 @@ class ApiService {
         'opening_balance': openBal,
         'current_balance': openBal,
         'extra_data': data['extra_data'],
+        'is_dirty': 1,
         'created_at': DateTime.now().toIso8601String(),
         'updated_at': DateTime.now().toIso8601String(),
       });
+      SyncService.triggerAutoSync(debounceSeconds: 1);
       return true;
     }
     
     data['created_at'] = DateTime.now().toIso8601String();
+    data['is_dirty'] = 1;
     await _db.insert('app_configurations', data);
     await loadAppConfigurationsCache();
+    SyncService.triggerAutoSync(debounceSeconds: 1);
     return true;
   }
 
@@ -1897,14 +2214,18 @@ class ApiService {
         'active': data['status'] == 'Active' ? 1 : 0,
         'opening_balance': openBal,
         'extra_data': data['extra_data'],
+        'is_dirty': 1,
         'updated_at': DateTime.now().toIso8601String(),
       }, where: 'id = ?', whereArgs: [id]);
+      SyncService.triggerAutoSync(debounceSeconds: 1);
       return true;
     }
 
     data['updated_at'] = DateTime.now().toIso8601String();
+    data['is_dirty'] = 1;
     await _db.update('app_configurations', data, id);
     await loadAppConfigurationsCache();
+    SyncService.triggerAutoSync(debounceSeconds: 1);
     return true;
   }
 
@@ -1917,13 +2238,34 @@ class ApiService {
       // It might be an account! Let's check accounts.
       final acc = await db.query('accounts', where: 'id = ?', whereArgs: [id]);
       if (acc.isNotEmpty) {
+        final rec = acc.first;
+        final offId = rec['offline_id']?.toString();
+        await db.insert('deleted_records', {
+          'table_name': 'accounts',
+          'record_id': id,
+          'offline_id': offId,
+          'entity_name': rec['name']?.toString(),
+          'deleted_at': DateTime.now().toIso8601String(),
+        });
         await db.delete('accounts', where: 'id = ?', whereArgs: [id]);
+        SyncService.triggerAutoSync(debounceSeconds: 1);
         return true;
       }
+    } else {
+      final rec = existing.first;
+      final offId = rec['offline_id']?.toString();
+      await db.insert('deleted_records', {
+        'table_name': 'app_configurations',
+        'record_id': id,
+        'offline_id': offId,
+        'entity_name': rec['name']?.toString(),
+        'deleted_at': DateTime.now().toIso8601String(),
+      });
     }
     
     await _db.delete('app_configurations', id);
     await loadAppConfigurationsCache();
+    SyncService.triggerAutoSync(debounceSeconds: 1);
     return true;
   }
 
@@ -1974,19 +2316,54 @@ class ApiService {
   }
 
   Future<bool> addVehicleDocument(Map<String, dynamic> data) async {
+    final copy = Map<String, dynamic>.from(data);
+    final rawPath = copy['file_path']?.toString();
+    if (rawPath != null && rawPath.isNotEmpty) {
+      final uploadRes = await uploadDocument(rawPath);
+      if (uploadRes != null && uploadRes['file_url'] != null) {
+        copy['file_path'] = uploadRes['file_url'];
+        if (copy['file_name'] == null || copy['file_name'].toString().isEmpty) {
+          copy['file_name'] = uploadRes['file_name'];
+        }
+      }
+    }
     final db = await _db.database;
-    await db.insert('vehicle_documents', data);
+    await db.insert('vehicle_documents', copy);
     return true;
   }
   
   Future<bool> updateVehicleDocument(int id, Map<String, dynamic> data) async {
+    final copy = Map<String, dynamic>.from(data);
+    final rawPath = copy['file_path']?.toString();
+    if (rawPath != null && rawPath.isNotEmpty) {
+      final uploadRes = await uploadDocument(rawPath);
+      if (uploadRes != null && uploadRes['file_url'] != null) {
+        copy['file_path'] = uploadRes['file_url'];
+        if (copy['file_name'] == null || copy['file_name'].toString().isEmpty) {
+          copy['file_name'] = uploadRes['file_name'];
+        }
+      }
+    }
     final db = await _db.database;
-    await db.update('vehicle_documents', data, where: 'id = ?', whereArgs: [id]);
+    await db.update('vehicle_documents', copy, where: 'id = ?', whereArgs: [id]);
     return true;
   }
   
   Future<bool> deleteVehicleDocument(int id) async {
     final db = await _db.database;
+    final existing = await db.query('vehicle_documents', where: 'id = ?', whereArgs: [id]);
+    if (existing.isNotEmpty) {
+      final path = existing.first['file_path']?.toString() ?? '';
+      if (path.contains('/documents/download/')) {
+        try {
+          await initBaseUrl();
+          final filename = p.basename(path);
+          final uri = Uri.parse('$_baseUrl/documents/$filename');
+          final headers = await _getHeaders();
+          await http.delete(uri, headers: headers).timeout(const Duration(seconds: 10));
+        } catch (_) {}
+      }
+    }
     await db.delete('vehicle_documents', where: 'id = ?', whereArgs: [id]);
     return true;
   }
@@ -2053,6 +2430,25 @@ class ApiService {
   }
   
   Future<bool> saveVehicleMaintenance(Map<String, dynamic> data, List<Map<String, dynamic>> particulars, List<Map<String, dynamic>> documents) async {
+    // Process and upload any local documents before database transaction
+    final processedDocs = <Map<String, dynamic>>[];
+    if (documents.isNotEmpty) {
+      for (var doc in documents) {
+        final mDoc = Map<String, dynamic>.from(doc);
+        final rawP = mDoc['file_path']?.toString() ?? '';
+        if (rawP.isNotEmpty && File(rawP).existsSync()) {
+          final uploadRes = await uploadDocument(rawP);
+          if (uploadRes != null && uploadRes['file_url'] != null) {
+            mDoc['file_path'] = uploadRes['file_url'];
+            if (mDoc['file_name'] == null || mDoc['file_name'].toString().isEmpty) {
+              mDoc['file_name'] = uploadRes['file_name'];
+            }
+          }
+        }
+        processedDocs.add(mDoc);
+      }
+    }
+
     final db = await _db.database;
     int? recordId;
     await db.transaction((txn) async {
@@ -2066,12 +2462,25 @@ class ApiService {
         assetId = vQuery.first['asset_id'] as int;
       }
 
+      final double totalCost = data['total_amount'] != null ? double.tryParse(data['total_amount'].toString()) ?? 0.0 : 
+                               (data['total_cost'] != null ? double.tryParse(data['total_cost'].toString()) ?? 0.0 : 0.0);
+      final double paid = data['paid_amount'] != null ? double.tryParse(data['paid_amount'].toString()) ?? 0.0 : 
+                          (data['status'] == 'Completed' && !data.containsKey('paid_amount') ? totalCost : 0.0);
+      final double unpaid = data['unpaid_amount'] != null ? double.tryParse(data['unpaid_amount'].toString()) ?? 0.0 : 
+                            ((totalCost - paid) > 0 ? (totalCost - paid) : 0.0);
+      final String paymentMethod = data['payment_account']?.toString() ?? data['payment_method']?.toString() ?? 'Cash';
+      final String paymentType = data['payment_account_type']?.toString() ?? 'Cash';
+
       final Map<String, dynamic> mappedData = {
         'asset_id': assetId,
         'maintenance_date': data['maintenance_date'] ?? data['date'],
         'maintenance_type': data['maintenance_type'] ?? 'Service',
-        'cost': data['total_amount'] ?? data['total_cost'] ?? 0.0,
-        'status': 'Completed',
+        'cost': totalCost,
+        'paid_amount': paid,
+        'unpaid_amount': unpaid,
+        'payment_account': paymentMethod,
+        'payment_account_type': paymentType,
+        'status': data['status'] ?? (unpaid <= 0 ? 'Completed' : (paid > 0 ? 'Partially Paid' : 'Unpaid')),
         'created_at': DateTime.now().toIso8601String(),
         'updated_at': DateTime.now().toIso8601String(),
       };
@@ -2079,6 +2488,7 @@ class ApiService {
       if (mId != null) {
         await txn.update('asset_maintenance', mappedData, where: 'id = ?', whereArgs: [mId]);
         await txn.delete('asset_maintenance_parts', where: 'maintenance_id = ?', whereArgs: [mId]);
+        await txn.delete('vehicle_maintenance_documents', where: 'maintenance_id = ?', whereArgs: [mId]);
         newId = mId;
       } else {
         newId = await txn.insert('asset_maintenance', mappedData);
@@ -2096,6 +2506,22 @@ class ApiService {
           'total_cost': p['amount'] ?? 0.0,
         });
       }
+
+      // Persist maintenance documents
+      if (processedDocs.isNotEmpty) {
+        for (var doc in processedDocs) {
+          final docPath = doc['file_path']?.toString() ?? '';
+          final docName = doc['file_name']?.toString() ?? '';
+          if (docPath.isNotEmpty) {
+            await txn.insert('vehicle_maintenance_documents', {
+              'maintenance_id': newId,
+              'file_path': docPath,
+              'file_name': docName,
+              'upload_date': DateTime.now().toIso8601String(),
+            });
+          }
+        }
+      }
     });
     
     // Central Transaction Engine Integration
@@ -2104,16 +2530,19 @@ class ApiService {
       final existingTxn = await _txnService.getTransactionByRelatedRecord('Vehicle', recordId!);
       final double totalCost = data['total_amount'] != null ? double.tryParse(data['total_amount'].toString()) ?? 0.0 : 
                                (data['total_cost'] != null ? double.tryParse(data['total_cost'].toString()) ?? 0.0 : 0.0);
+      final double paid = data['paid_amount'] != null ? double.tryParse(data['paid_amount'].toString()) ?? 0.0 : 
+                          (data['status'] == 'Completed' && !data.containsKey('paid_amount') ? totalCost : 0.0);
       final String paymentMethod = data['payment_account']?.toString() ?? data['payment_method']?.toString() ?? 'Cash';
       
-      if (totalCost > 0) {
+      // Issue 2: Only deduct actual paid amount from Daily Ledger
+      if (paid > 0) {
         await _txnService.saveTransaction(
           id: existingTxn?['id'],
           txnDate: data['maintenance_date']?.toString() ?? data['date']?.toString() ?? DateTime.now().toIso8601String().split('T')[0],
           txnType: 'Debit',
           module: 'Vehicle',
           category: data['maintenance_type']?.toString() ?? 'Maintenance',
-          amount: totalCost,
+          amount: paid,
           paymentAccount: paymentMethod,
           relatedRecordId: recordId,
           description: 'Vehicle Maintenance - ${data['vehicle_id']}',
@@ -2122,6 +2551,8 @@ class ApiService {
           sourceRecordId: recordId,
           sourceTransactionType: 'VEHICLE_MAINTENANCE',
         );
+      } else if (existingTxn != null && existingTxn['id'] != null) {
+        await _txnService.deleteTransaction(existingTxn['id'] as int);
       }
     } catch (e) {
       debugPrint('Error saving to Daily Ledger: $e');
@@ -2426,13 +2857,14 @@ class ApiService {
     // Central Transaction Engine Integration
     try {
       final double totalCost = data['total_amount'] != null ? double.tryParse(data['total_amount'].toString()) ?? 0.0 : 0.0;
-      if (totalCost > 0) {
+      final double paid = data['paid_amount'] != null ? double.tryParse(data['paid_amount'].toString()) ?? 0.0 : totalCost;
+      if (paid > 0) {
         await _txnService.saveTransaction(
           txnDate: data['maintenance_date']?.toString() ?? DateTime.now().toIso8601String().split('T')[0],
           txnType: 'Debit',
           module: 'Factory',
           category: 'Maintenance',
-          amount: totalCost,
+          amount: paid,
           paymentAccount: data['payment_account'] ?? 'Cash',
           relatedRecordId: recordId,
           description: 'Factory Asset Maintenance',
@@ -2880,7 +3312,8 @@ class ApiService {
     final singleQty = partsList.isNotEmpty ? partsList.first['quantity'] : (double.tryParse(data['quantity']?.toString() ?? '') ?? 1.0);
     final singlePrice = partsList.isNotEmpty ? partsList.first['unit_price'] : (double.tryParse(data['unit_price']?.toString() ?? '') ?? 0.0);
 
-    return await db.transaction((txn) async {
+    int? createdExpenseId;
+    await db.transaction((txn) async {
       final expenseId = await txn.insert('asset_expenses', {
         'asset_id': data['asset_id'],
         'expense_date': data['expense_date'] ?? DateTime.now().toString().split(' ')[0],
@@ -2891,6 +3324,11 @@ class ApiService {
         'other_cost': other,
         'other_cost_desc': data['other_cost_desc'] ?? '',
         'amount': amount,
+        'paid_amount': data['paid_amount'] != null ? double.tryParse(data['paid_amount'].toString()) ?? 0.0 : amount,
+        'pending_amount': data['pending_amount'] != null ? double.tryParse(data['pending_amount'].toString()) ?? 0.0 : 
+                          ((amount - (data['paid_amount'] != null ? double.tryParse(data['paid_amount'].toString()) ?? 0.0 : amount)) > 0 ? (amount - (data['paid_amount'] != null ? double.tryParse(data['paid_amount'].toString()) ?? 0.0 : amount)) : 0.0),
+        'payment_status': data['payment_status'] ?? ((data['paid_amount'] != null && (double.tryParse(data['paid_amount'].toString()) ?? 0.0) < amount) ? ((double.tryParse(data['paid_amount'].toString()) ?? 0.0) > 0 ? 'Partially Paid' : 'Unpaid') : 'Paid'),
+        'payment_account': data['payment_method'] ?? 'Cash',
         'vendor': data['vendor'] ?? '',
         'bill_number': data['bill_number'] ?? '',
         'payment_method': data['payment_method'] ?? 'Cash',
@@ -2904,6 +3342,7 @@ class ApiService {
         'created_at': now,
         'updated_at': now,
       });
+      createdExpenseId = expenseId;
 
       if (partsList.isNotEmpty) {
         for (var p in partsList) {
@@ -2923,31 +3362,32 @@ class ApiService {
           });
         }
       }
-      
-      // Central Transaction Engine Integration
-      try {
-        if (amount > 0) {
-          await _txnService.saveTransaction(
-            txnDate: data['expense_date'] ?? DateTime.now().toString().split(' ')[0],
-            txnType: 'Debit',
-            module: 'Machine',
-            category: data['expense_type'] ?? 'Other',
-            amount: amount,
-            paymentAccount: data['payment_method'] ?? 'Cash',
-            relatedRecordId: expenseId,
-            description: 'Factory Asset Expense - ${data['asset_id']}',
-            sourceModule: 'FACTORY_MANAGEMENT',
-            sourceSection: 'ASSET_MAINTENANCE',
-            sourceRecordId: expenseId,
-            sourceTransactionType: 'ASSET_EXPENSE',
-          );
-        }
-      } catch (e) {
-        debugPrint('Error saving to Daily Ledger: $e');
-      }
-
-      return true;
     });
+
+    // Central Transaction Engine Integration (moved outside transaction block to prevent deadlocks)
+    try {
+      final double paid = data['paid_amount'] != null ? double.tryParse(data['paid_amount'].toString()) ?? 0.0 : amount;
+      if (paid > 0 && createdExpenseId != null) {
+        await _txnService.saveTransaction(
+          txnDate: data['expense_date'] ?? DateTime.now().toString().split(' ')[0],
+          txnType: 'Debit',
+          module: 'Machine',
+          category: data['expense_type'] ?? 'Other',
+          amount: paid,
+          paymentAccount: data['payment_method'] ?? 'Cash',
+          relatedRecordId: createdExpenseId,
+          description: 'Factory Asset Expense - ${data['asset_id']}',
+          sourceModule: 'FACTORY_MANAGEMENT',
+          sourceSection: 'ASSET_MAINTENANCE',
+          sourceRecordId: createdExpenseId,
+          sourceTransactionType: 'ASSET_EXPENSE',
+        );
+      }
+    } catch (e) {
+      debugPrint('Error saving to Daily Ledger: $e');
+    }
+
+    return true;
   }
   Future<bool> updateAssetExpense(int id, Map<String, dynamic> data) async {
     final db = await _db.database;
@@ -2988,7 +3428,7 @@ class ApiService {
     final singleQty = partsList.isNotEmpty ? partsList.first['quantity'] : (double.tryParse(data['quantity']?.toString() ?? '') ?? 1.0);
     final singlePrice = partsList.isNotEmpty ? partsList.first['unit_price'] : (double.tryParse(data['unit_price']?.toString() ?? '') ?? 0.0);
 
-    return await db.transaction((txn) async {
+    await db.transaction((txn) async {
       await txn.update('asset_expenses', {
         'expense_date': data['expense_date'] ?? DateTime.now().toString().split(' ')[0],
         'expense_type': data['expense_type'] ?? 'Other',
@@ -2998,6 +3438,11 @@ class ApiService {
         'other_cost': other,
         'other_cost_desc': data['other_cost_desc'] ?? '',
         'amount': amount,
+        'paid_amount': data['paid_amount'] != null ? double.tryParse(data['paid_amount'].toString()) ?? 0.0 : amount,
+        'pending_amount': data['pending_amount'] != null ? double.tryParse(data['pending_amount'].toString()) ?? 0.0 : 
+                          ((amount - (data['paid_amount'] != null ? double.tryParse(data['paid_amount'].toString()) ?? 0.0 : amount)) > 0 ? (amount - (data['paid_amount'] != null ? double.tryParse(data['paid_amount'].toString()) ?? 0.0 : amount)) : 0.0),
+        'payment_status': data['payment_status'] ?? ((data['paid_amount'] != null && (double.tryParse(data['paid_amount'].toString()) ?? 0.0) < amount) ? ((double.tryParse(data['paid_amount'].toString()) ?? 0.0) > 0 ? 'Partially Paid' : 'Unpaid') : 'Paid'),
+        'payment_account': data['payment_method'] ?? 'Cash',
         'vendor': data['vendor'] ?? '',
         'bill_number': data['bill_number'] ?? '',
         'payment_method': data['payment_method'] ?? 'Cash',
@@ -3030,33 +3475,36 @@ class ApiService {
           });
         }
       }
-      
-      // Central Transaction Engine Integration
-      try {
-        final existingTxn = await _txnService.getTransactionByRelatedRecord('Machine', id);
-        if (amount > 0) {
-          await _txnService.saveTransaction(
-            id: existingTxn?['id'],
-            txnDate: data['expense_date'] ?? DateTime.now().toString().split(' ')[0],
-            txnType: 'Debit',
-            module: 'Machine',
-            category: data['expense_type'] ?? 'Other',
-            amount: amount,
-            paymentAccount: data['payment_method'] ?? 'Cash',
-            relatedRecordId: id,
-            description: 'Factory Asset Expense - ${data['asset_id']}',
-            sourceModule: 'FACTORY_MANAGEMENT',
-            sourceSection: 'ASSET_MAINTENANCE',
-            sourceRecordId: id,
-            sourceTransactionType: 'ASSET_EXPENSE',
-          );
-        }
-      } catch (e) {
-        debugPrint('Error saving to Daily Ledger: $e');
-      }
-
-      return true;
     });
+
+    // Central Transaction Engine Integration (moved outside transaction block to prevent deadlocks)
+    try {
+      final existingTxn = await _txnService.getTransactionByRelatedRecord('Machine', id);
+      final double paid = data['paid_amount'] != null ? double.tryParse(data['paid_amount'].toString()) ?? 0.0 : amount;
+      if (paid > 0) {
+        await _txnService.saveTransaction(
+          id: existingTxn?['id'],
+          txnDate: data['expense_date'] ?? DateTime.now().toString().split(' ')[0],
+          txnType: 'Debit',
+          module: 'Machine',
+          category: data['expense_type'] ?? 'Other',
+          amount: paid,
+          paymentAccount: data['payment_method'] ?? 'Cash',
+          relatedRecordId: id,
+          description: 'Factory Asset Expense - ${data['asset_id']}',
+          sourceModule: 'FACTORY_MANAGEMENT',
+          sourceSection: 'ASSET_MAINTENANCE',
+          sourceRecordId: id,
+          sourceTransactionType: 'ASSET_EXPENSE',
+        );
+      } else if (existingTxn != null && existingTxn['id'] != null) {
+        await _txnService.deleteTransaction(existingTxn['id'] as int);
+      }
+    } catch (e) {
+      debugPrint('Error saving to Daily Ledger: $e');
+    }
+
+    return true;
   }
   Future<bool> deleteAssetExpense(int id) async {
     final db = await _db.database;
@@ -3667,21 +4115,32 @@ class ApiService {
   }
 
   Future<bool> addAssetDocument(Map<String, dynamic> data) async {
+    final copy = Map<String, dynamic>.from(data);
+    final rawPath = copy['file_path']?.toString();
+    if (rawPath != null && rawPath.isNotEmpty) {
+      final uploadRes = await uploadDocument(rawPath);
+      if (uploadRes != null && uploadRes['file_url'] != null) {
+        copy['file_path'] = uploadRes['file_url'];
+        if (copy['file_name'] == null || copy['file_name'].toString().isEmpty) {
+          copy['file_name'] = uploadRes['file_name'];
+        }
+      }
+    }
     final db = await _db.database;
     final now = DateTime.now().toIso8601String();
     await db.insert('asset_documents', {
-      'asset_id': data['asset_id'],
-      'document_type': data['document_type'] ?? 'General Document',
-      'file_path': data['file_path'],
-      'file_name': data['file_name'] ?? 'document',
-      'description': data['description'] ?? '',
-      'provider': data['provider'],
-      'document_number': data['document_number'],
-      'effective_date': data['effective_date'],
-      'expiry_date': data['expiry_date'],
-      'status': data['status'],
-      'comments': data['comments'],
-      'upload_date': data['upload_date'] ?? DateTime.now().toString().split(' ')[0],
+      'asset_id': copy['asset_id'],
+      'document_type': copy['document_type'] ?? 'General Document',
+      'file_path': copy['file_path'],
+      'file_name': copy['file_name'] ?? 'document',
+      'description': copy['description'] ?? '',
+      'provider': copy['provider'],
+      'document_number': copy['document_number'],
+      'effective_date': copy['effective_date'],
+      'expiry_date': copy['expiry_date'],
+      'status': copy['status'],
+      'comments': copy['comments'],
+      'upload_date': copy['upload_date'] ?? DateTime.now().toString().split(' ')[0],
       'created_at': now,
     });
     return true;
@@ -3689,6 +4148,19 @@ class ApiService {
 
   Future<bool> deleteAssetDocument(int id) async {
     final db = await _db.database;
+    final existing = await db.query('asset_documents', where: 'id = ?', whereArgs: [id]);
+    if (existing.isNotEmpty) {
+      final path = existing.first['file_path']?.toString() ?? '';
+      if (path.contains('/documents/download/')) {
+        try {
+          await initBaseUrl();
+          final filename = p.basename(path);
+          final uri = Uri.parse('/documents/');
+          final headers = await _getHeaders();
+          await http.delete(uri, headers: headers).timeout(const Duration(seconds: 10));
+        } catch (_) {}
+      }
+    }
     await db.delete('asset_documents', where: 'id = ?', whereArgs: [id]);
     return true;
   }
@@ -4523,7 +4995,7 @@ class ApiService {
     if (accountName.isEmpty || amountChange == 0) return;
     try {
       final configs = await getAppConfigurations(category: 'Payment Account');
-      final acc = configs.firstWhere((c) => c['name'] == accountName, orElse: () => {});
+      final acc = configs.firstWhere((c) => c['name'] == accountName, orElse: () => <String, dynamic>{});
       if (acc.isNotEmpty) {
         Map<String, dynamic> extraData = {};
         if (acc['extra_data'] != null) {

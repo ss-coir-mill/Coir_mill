@@ -148,7 +148,7 @@ class _GstInvoiceListTabState extends State<GstInvoiceListTab> {
               style: const TextStyle(fontWeight: FontWeight.bold),
             ),
             subtitle: Text(
-              '${inv['customer_name'] ?? 'Unknown'}\n${inv['date'] ?? ''}',
+              '${inv['customer_name'] ?? 'Unknown'} • ${inv['date'] ?? ''}${inv['payment_account'] != null && inv['payment_account'].toString().isNotEmpty ? '\nA/C: ${inv['payment_account']}' : ''}${inv['status'] != null ? ' • ${inv['status']}' : ''}',
             ),
             isThreeLine: true,
             trailing: Row(
@@ -388,6 +388,15 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
         _paymentDueDateCtrl.text = inv['payment_due_date'] ?? '';
         _paymentMethod = inv['payment_method'] ?? 'Bank';
         _paymentAccountId = inv['payment_account_id'];
+        _selectedPaymentAccount = inv['payment_account']?.toString();
+        _selectedPaymentAccountType = inv['payment_account_type']?.toString();
+        if (_selectedPaymentAccount == null && _paymentAccountId != null) {
+          final found = _paymentAccounts.firstWhere((a) => a['id'] == _paymentAccountId, orElse: () => <String, dynamic>{});
+          if (found.isNotEmpty) {
+            _selectedPaymentAccount = found['name']?.toString();
+          }
+        }
+        _paidAmountCtrl.text = (inv['paid_amount'] ?? 0).toString();
         _declarationCtrl.text = inv['declaration'] ?? '';
         _status = inv['status'] ?? 'Draft';
 
@@ -458,7 +467,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                 .trim()
                 .toLowerCase()) ==
             searchName,
-        orElse: () => {},
+        orElse: () => <String, dynamic>{},
       );
       if (match.isNotEmpty) {
         matchedId = match['id'] as int?;
@@ -471,7 +480,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
       final match = _customers.firstWhere(
         (c) =>
             (c['gstin'] ?? '').toString().trim().toLowerCase() == searchGstin,
-        orElse: () => {},
+        orElse: () => <String, dynamic>{},
       );
       if (match.isNotEmpty) {
         matchedId = match['id'] as int?;
@@ -523,8 +532,16 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
     _lrCtrl.text = data['lr_no'] ?? '';
     _transporterCtrl.text = data['transporter'] ?? '';
     _freightCtrl.text = (data['freight_charges'] ?? 0.0).toString();
-    _bankCtrl.text = data['bank_details'] ?? '';
     _paidAmountCtrl.text = (data['paid_amount'] ?? 0).toString();
+    if (data['payment_account'] != null && data['payment_account'].toString().isNotEmpty) {
+      _selectedPaymentAccount = data['payment_account'].toString();
+    }
+    if (data['payment_account_type'] != null && data['payment_account_type'].toString().isNotEmpty) {
+      _selectedPaymentAccountType = data['payment_account_type'].toString();
+    }
+    if (_selectedPaymentAccount != null) {
+      _updateBankDetailsText();
+    }
 
     if (data['items'] != null &&
         data['items'] is List &&
@@ -570,7 +587,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
 
   void _updateBankDetailsText() {
     if (_selectedPaymentAccount == null) return;
-    final acc = _paymentAccounts.firstWhere((a) => a['name'] == _selectedPaymentAccount, orElse: () => {});
+    final acc = _paymentAccounts.firstWhere((a) => a['name'] == _selectedPaymentAccount, orElse: () => <String, dynamic>{});
     if (acc.isNotEmpty) {
       try {
         final d = jsonDecode(acc['extra_data'] ?? '{}');
@@ -681,7 +698,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
   }
 
   void _fillCustomer(int id) {
-    final c = _customers.firstWhere((c) => c['id'] == id, orElse: () => {});
+    final c = _customers.firstWhere((c) => c['id'] == id, orElse: () => <String, dynamic>{});
     if (c.isEmpty) return;
     _nameCtrl.text = c['name_board'] ?? c['company_name'] ?? '';
     _gstinCtrl.text = c['gstin'] ?? '';
@@ -728,6 +745,30 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
       final gstResult = _gst;
       final isInter = gstResult['igst']! > 0 ? 1 : 0;
 
+      int? matchedAccId = _paymentAccountId;
+      if (_selectedPaymentAccount != null && _selectedPaymentAccount!.isNotEmpty) {
+        final acc = _paymentAccounts.firstWhere(
+          (a) => a['name']?.toString().toLowerCase().trim() == _selectedPaymentAccount!.toLowerCase().trim(),
+          orElse: () => <String, dynamic>{},
+        );
+        if (acc.isNotEmpty && acc['id'] != null) {
+          matchedAccId = int.tryParse(acc['id'].toString());
+        }
+      }
+
+      final paidAmt = double.tryParse(_paidAmountCtrl.text) ?? 0.0;
+      final grandTot = gstResult['grand_total'] ?? 0.0;
+      final balAmt = (grandTot - paidAmt) > 0 ? (grandTot - paidAmt) : 0.0;
+
+      String computedStatus;
+      if (paidAmt >= grandTot && grandTot > 0) {
+        computedStatus = 'Paid';
+      } else if (paidAmt > 0) {
+        computedStatus = 'Partial';
+      } else {
+        computedStatus = (_status.isNotEmpty && _status != 'Paid' && _status != 'Partial') ? _status : 'Draft';
+      }
+
       final invData = {
         'invoice_no': _invoiceNo,
         'date': '${_date.day}/${_date.month}/${_date.year}',
@@ -739,7 +780,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
         'total_weight': weight + weightAdj,
         'loading_charges': loading,
         'freight_charges': freight,
-                'freight_paid_by': _freightPaidBy,
+        'freight_paid_by': _freightPaidBy,
         'due_date': _dueDateCtrl.text.trim(),
         'place_of_supply': _placeOfSupplyCtrl.text.trim(),
         'reverse_charge': _reverseCharge ? 1 : 0,
@@ -759,10 +800,12 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
         'delivery_date': _deliveryDateCtrl.text.trim(),
         'payment_terms': _paymentTermsCtrl.text.trim(),
         'payment_due_date': _paymentDueDateCtrl.text.trim(),
-        'payment_method': _paymentMethod,
-        'payment_account_id': _paymentAccountId,
+        'payment_method': _selectedPaymentAccountType ?? _paymentMethod,
+        'payment_account': _selectedPaymentAccount,
+        'payment_account_type': _selectedPaymentAccountType,
+        'payment_account_id': matchedAccId,
         'declaration': _declarationCtrl.text.trim(),
-        'status': _status,
+        'status': computedStatus,
 
         'vehicle_no': _vehicleCtrl.text.trim(),
         'lr_no': _lrCtrl.text.trim(),
@@ -778,8 +821,8 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
         'grand_total': gstResult['grand_total'],
         'remarks': _remarksCtrl.text.trim(),
         'bank_details': _bankCtrl.text.trim(),
-        'paid_amount': double.tryParse(_paidAmountCtrl.text) ?? 0,
-        'balance_amount': gstResult['grand_total']! - (double.tryParse(_paidAmountCtrl.text) ?? 0),
+        'paid_amount': paidAmt,
+        'balance_amount': balAmt,
         'created_at': DateTime.now().toIso8601String(),
       };
 
@@ -805,10 +848,24 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
           )
           .toList();
 
-      final id = await _svc.saveGstInvoice(
-        invoiceData: invData,
-        items: itemList,
-      );
+      int id;
+      if (widget.editInvoiceId != null) {
+        id = widget.editInvoiceId!;
+        await _svc.updateGstInvoice(
+          id,
+          invoiceData: invData,
+          items: itemList,
+        );
+      } else {
+        id = await _svc.saveGstInvoice(
+          invoiceData: invData,
+          items: itemList,
+        );
+      }
+
+      if (widget.onSaved != null) {
+        widget.onSaved!();
+      }
 
       final fullInv = await _svc.getGstInvoiceById(id);
       if (!mounted) return;
@@ -1428,38 +1485,80 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
             ),
             
             _sectionTitle('Bank Details'),
-            Row(
-              children: [
-                Expanded(
-                  child: DropdownButtonFormField<String>(
-                    value: _selectedPaymentAccount,
-                    isExpanded: true,
-                    decoration: const InputDecoration(labelText: 'Payment Account', border: OutlineInputBorder(), isDense: true, contentPadding: EdgeInsets.all(10)),
-                    items: _paymentAccounts.map((a) => DropdownMenuItem(value: a['name'] as String, child: Text(a['name'] as String, overflow: TextOverflow.ellipsis))).toList(),
-                    onChanged: (v) {
-                      setState(() {
-                        _selectedPaymentAccount = v;
-                        _updateBankDetailsText();
-                      });
-                    },
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: DropdownButtonFormField<String>(
-                    value: _selectedPaymentAccountType,
-                    isExpanded: true,
-                    decoration: const InputDecoration(labelText: 'Payment Account Type', border: OutlineInputBorder(), isDense: true, contentPadding: EdgeInsets.all(10)),
-                    items: _paymentAccountTypes.map((a) => DropdownMenuItem(value: a['name'] as String, child: Text(a['name'] as String, overflow: TextOverflow.ellipsis))).toList(),
-                    onChanged: (v) {
-                      setState(() {
-                        _selectedPaymentAccountType = v;
-                        _updateBankDetailsText();
-                      });
-                    },
-                  ),
-                ),
-              ],
+            Builder(
+              builder: (ctx) {
+                final accList = <String>[];
+                for (final a in _paymentAccounts) {
+                  final name = a['name']?.toString().trim();
+                  if (name != null && name.isNotEmpty && !accList.contains(name)) {
+                    accList.add(name);
+                  }
+                }
+                if (_selectedPaymentAccount != null && _selectedPaymentAccount!.trim().isNotEmpty && !accList.contains(_selectedPaymentAccount!.trim())) {
+                  accList.insert(0, _selectedPaymentAccount!.trim());
+                }
+
+                final typeList = <String>[];
+                for (final t in _paymentAccountTypes) {
+                  final name = t['name']?.toString().trim();
+                  if (name != null && name.isNotEmpty && !typeList.contains(name)) {
+                    typeList.add(name);
+                  }
+                }
+                if (typeList.isEmpty) {
+                  typeList.addAll(['Bank', 'Cash', 'Current Account', 'Savings Account', 'UPI']);
+                }
+                if (_selectedPaymentAccountType != null && _selectedPaymentAccountType!.trim().isNotEmpty && !typeList.contains(_selectedPaymentAccountType!.trim())) {
+                  typeList.insert(0, _selectedPaymentAccountType!.trim());
+                }
+
+                final currentAccValue = (accList.contains(_selectedPaymentAccount)) ? _selectedPaymentAccount : null;
+                final currentTypeValue = (typeList.contains(_selectedPaymentAccountType)) ? _selectedPaymentAccountType : null;
+
+                return Row(
+                  children: [
+                    Expanded(
+                      child: DropdownButtonFormField<String>(
+                        value: currentAccValue,
+                        isExpanded: true,
+                        decoration: const InputDecoration(
+                          labelText: 'Payment Account',
+                          border: OutlineInputBorder(),
+                          isDense: true,
+                          contentPadding: EdgeInsets.all(10),
+                        ),
+                        items: accList.map((n) => DropdownMenuItem(value: n, child: Text(n, overflow: TextOverflow.ellipsis))).toList(),
+                        onChanged: (v) {
+                          setState(() {
+                            _selectedPaymentAccount = v;
+                            _updateBankDetailsText();
+                          });
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: DropdownButtonFormField<String>(
+                        value: currentTypeValue,
+                        isExpanded: true,
+                        decoration: const InputDecoration(
+                          labelText: 'Payment Account Type',
+                          border: OutlineInputBorder(),
+                          isDense: true,
+                          contentPadding: EdgeInsets.all(10),
+                        ),
+                        items: typeList.map((n) => DropdownMenuItem(value: n, child: Text(n, overflow: TextOverflow.ellipsis))).toList(),
+                        onChanged: (v) {
+                          setState(() {
+                            _selectedPaymentAccountType = v;
+                            _updateBankDetailsText();
+                          });
+                        },
+                      ),
+                    ),
+                  ],
+                );
+              },
             ),
             const SizedBox(height: 10),
             _field(
@@ -1496,9 +1595,11 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                                 color: Colors.white,
                               ),
                             )
-                          : const Icon(Icons.picture_as_pdf),
+                          : Icon(widget.editInvoiceId != null ? Icons.save : Icons.picture_as_pdf),
                       label: Text(
-                        _saving ? 'Generating...' : 'Generate Invoice',
+                        _saving
+                            ? 'Saving...'
+                            : (widget.editInvoiceId != null ? 'Update Invoice' : 'Generate Invoice'),
                       ),
                       style: ElevatedButton.styleFrom(
                         backgroundColor: Colors.green.shade700,

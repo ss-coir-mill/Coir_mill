@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status, Body
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
 from datetime import timedelta
@@ -44,3 +44,34 @@ def create_user(user: schemas.UserCreate, db: Session = Depends(database.get_db)
 def read_users(skip: int = 0, limit: int = 100, db: Session = Depends(database.get_db)):
     users = db.query(models.User).offset(skip).limit(limit).all()
     return users
+
+@router.put("/users/{user_id}", response_model=schemas.User)
+def update_user(user_id: int, user_data: dict = Body(...), db: Session = Depends(database.get_db)):
+    db_user = db.query(models.User).filter(models.User.id == user_id).first()
+    if not db_user:
+        raise HTTPException(status_code=404, detail="User not found")
+    if "username" in user_data and user_data["username"]:
+        db_user.username = user_data["username"]
+    if "password" in user_data and user_data["password"]:
+        db_user.hashed_password = auth.get_password_hash(user_data["password"])
+    elif "hashed_password" in user_data and user_data["hashed_password"]:
+        db_user.hashed_password = auth.get_password_hash(user_data["hashed_password"])
+    if "designation" in user_data:
+        db_user.designation = user_data["designation"]
+    if "phone" in user_data:
+        db_user.phone = user_data["phone"]
+    if "role" in user_data and user_data["role"]:
+        db_user.role = user_data["role"]
+    db.commit()
+    db.refresh(db_user)
+    return db_user
+
+@router.delete("/users/{user_id}")
+def delete_user(user_id: int, db: Session = Depends(database.get_db)):
+    db_user = db.query(models.User).filter(models.User.id == user_id).first()
+    if not db_user:
+        raise HTTPException(status_code=404, detail="User not found")
+    db.delete(db_user)
+    db.commit()
+    return {"status": "success"}
+

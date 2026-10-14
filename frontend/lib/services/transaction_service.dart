@@ -1,14 +1,23 @@
-import 'dart:convert';
-import 'package:flutter/foundation.dart';
 import 'database_helper.dart';
-
-
+import 'sync_service.dart';
 class TransactionService {
   final DatabaseHelper _db = DatabaseHelper();
+
+  // Get all active accounts with current balances
+  Future<List<Map<String, dynamic>>> getAccountsWithBalances() async {
+    final db = await _db.database;
+    final results = await db.query(
+      'accounts',
+      where: 'active = 1 OR active IS NULL',
+      orderBy: "CASE WHEN name = 'Petty Cash' THEN 0 ELSE 1 END, name ASC",
+    );
+    return List<Map<String, dynamic>>.from(results);
+  }
 
   // Create or Update a Transaction
   Future<int> saveTransaction({
     int? id,
+    int? accountId,
     required String txnDate,
     required String txnType, // 'Debit' or 'Credit'
     required String module,
@@ -26,6 +35,54 @@ class TransactionService {
     int? sourceRecordId,
     String? sourceTransactionType,
   }) async {
+    final db = await _db.database;
+
+    // Look up or verify account_id and paymentAccount
+    int? resolvedAccountId = accountId;
+    String resolvedPaymentAccount = paymentAccount;
+
+    if (resolvedAccountId != null) {
+      final accQuery = await db.query('accounts', where: 'id = ?', whereArgs: [resolvedAccountId], limit: 1);
+      if (accQuery.isNotEmpty) {
+        resolvedPaymentAccount = accQuery.first['name']?.toString() ?? paymentAccount;
+      }
+    } else if (paymentAccount.isNotEmpty) {
+      final accQuery = await db.query('accounts', where: 'name = ?', whereArgs: [paymentAccount], limit: 1);
+      if (accQuery.isNotEmpty) {
+        resolvedAccountId = accQuery.first['id'] as int;
+      } else {
+        resolvedAccountId = await db.insert('accounts', {
+          'name': paymentAccount,
+          'type': paymentAccount.toLowerCase().contains('bank') ? 'Bank' : 'Cash',
+          'is_dirty': 1,
+          'created_at': DateTime.now().toIso8601String()
+        });
+      }
+    }
+
+    int? finalId = id;
+    String? oldPaymentAccount;
+    if (finalId == null && sourceModule != null && sourceRecordId != null) {
+      final existing = await getTransactionBySource(sourceModule, sourceRecordId, sourceTransactionType);
+      if (existing != null) {
+        finalId = existing['id'] as int;
+        oldPaymentAccount = existing['payment_account']?.toString();
+      }
+    } else if (finalId != null) {
+      final existing = await db.query('transactions', where: 'id = ?', whereArgs: [finalId], limit: 1);
+      if (existing.isNotEmpty) {
+        oldPaymentAccount = existing.first['payment_account']?.toString();
+      }
+    }
+
+    // If amount is 0 and record exists, delete to avoid invalid 0-deduction transactions
+    if (amount <= 0 && finalId != null) {
+      await deleteTransaction(finalId);
+      return finalId;
+    } else if (amount <= 0) {
+      return 0;
+    }
+
     final data = {
       'txn_date': txnDate,
       'txn_type': txnType,
@@ -34,7 +91,8 @@ class TransactionService {
       'subcategory': subcategory,
       'detail': detail,
       'amount': amount,
-      'payment_account': paymentAccount,
+      'payment_account': resolvedPaymentAccount,
+      'account_id': resolvedAccountId,
       'related_record_id': relatedRecordId,
       'reference': reference,
       'description': description,
@@ -43,36 +101,9 @@ class TransactionService {
       'source_section': sourceSection,
       'source_record_id': sourceRecordId,
       'source_transaction_type': sourceTransactionType,
+      'is_dirty': 1,
       'updated_at': DateTime.now().toIso8601String(),
     };
-
-    final db = await _db.database;
-
-    // Phase 1 Backward Compatibility: 
-    // Look up or create the account_id based on the string paymentAccount
-    int? accountId;
-    if (paymentAccount.isNotEmpty) {
-      final accQuery = await db.query('accounts', where: 'name = ?', whereArgs: [paymentAccount], limit: 1);
-      if (accQuery.isNotEmpty) {
-        accountId = accQuery.first['id'] as int;
-      } else {
-        accountId = await db.insert('accounts', {
-          'name': paymentAccount,
-          'type': paymentAccount.toLowerCase().contains('bank') ? 'Bank' : 'Cash',
-          'created_at': DateTime.now().toIso8601String()
-        });
-      }
-    }
-    
-    data['account_id'] = accountId;
-
-    int? finalId = id;
-    if (finalId == null && sourceModule != null && sourceRecordId != null && sourceTransactionType != null) {
-      final existing = await getTransactionBySource(sourceModule, sourceRecordId, sourceTransactionType);
-      if (existing != null) {
-        finalId = existing['id'] as int;
-      }
-    }
 
     int newId;
     if (finalId == null) {
@@ -83,17 +114,30 @@ class TransactionService {
       newId = finalId;
     }
     
-    await recalculatePaymentAccountBalance(paymentAccount);
+    await recalculatePaymentAccountBalance(resolvedPaymentAccount);
+    if (oldPaymentAccount != null && oldPaymentAccount != resolvedPaymentAccount) {
+      await recalculatePaymentAccountBalance(oldPaymentAccount);
+    }
+    SyncService.triggerAutoSync(debounceSeconds: 2);
     return newId;
   }
 
   // Find a transaction by module and related ID (to prevent duplicates)
-  Future<Map<String, dynamic>?> getTransactionBySource(String sourceModule, int sourceRecordId, String sourceTransactionType) async {
+  Future<Map<String, dynamic>?> getTransactionBySource(String sourceModule, int sourceRecordId, [String? sourceTransactionType]) async {
     final db = await _db.database;
+    if (sourceTransactionType != null && sourceTransactionType.isNotEmpty) {
+      final results = await db.query(
+        'transactions',
+        where: 'source_module = ? AND source_record_id = ? AND source_transaction_type = ?',
+        whereArgs: [sourceModule, sourceRecordId, sourceTransactionType],
+        limit: 1,
+      );
+      if (results.isNotEmpty) return results.first;
+    }
     final results = await db.query(
       'transactions',
-      where: 'source_module = ? AND source_record_id = ? AND source_transaction_type = ?',
-      whereArgs: [sourceModule, sourceRecordId, sourceTransactionType],
+      where: 'source_module = ? AND source_record_id = ?',
+      whereArgs: [sourceModule, sourceRecordId],
       limit: 1,
     );
     if (results.isNotEmpty) return results.first;
@@ -173,10 +217,11 @@ class TransactionService {
     final txn = await db.query('transactions', where: 'id = ?', whereArgs: [id], limit: 1);
     if (txn.isNotEmpty) {
       final account = txn.first['payment_account'] as String?;
-      await db.delete('transactions', where: 'id = ?', whereArgs: [id]);
+      await _db.delete('transactions', id);
       if (account != null) {
         await recalculatePaymentAccountBalance(account);
       }
+      SyncService.triggerAutoSync(debounceSeconds: 2);
     }
   }
 
@@ -207,7 +252,7 @@ class TransactionService {
     
     await db.update(
       'accounts',
-      {'current_balance': newBalance, 'updated_at': DateTime.now().toIso8601String()},
+      {'current_balance': newBalance, 'updated_at': DateTime.now().toIso8601String(), 'is_dirty': 1},
       where: 'id = ?',
       whereArgs: [acc['id']]
     );

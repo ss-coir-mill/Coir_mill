@@ -5,7 +5,7 @@ import models, schemas, database, auth
 
 router = APIRouter(prefix="/hr", tags=["hr"])
 
-def _ensure_default_wage_types(db: Session):
+def _ensure_default_wage_types(db: Session, company_id: int):
     existing = db.query(models.AppConfiguration).filter(models.AppConfiguration.company_id == company_id, models.AppConfiguration.category == "Wage Type").all()
     if not existing:
         defaults = ["Hourly", "Daily", "Monthly"]
@@ -13,14 +13,14 @@ def _ensure_default_wage_types(db: Session):
             db.add(models.AppConfiguration(company_id=company_id, category="Wage Type", name=d, status="Active"))
         db.commit()
 
-def _ensure_default_working_hours(db: Session):
+def _ensure_default_working_hours(db: Session, company_id: int):
     existing_hours = db.query(models.AppConfiguration).filter(models.AppConfiguration.company_id == company_id, 
         models.AppConfiguration.category == "System Settings",
         models.AppConfiguration.name == "Standard Working Hours/Day"
     ).first()
     if not existing_hours:
         db.add(models.AppConfiguration(
-            category="System Settings", name="Standard Working Hours/Day", description="8", status="Active"
+            company_id=company_id, category="System Settings", name="Standard Working Hours/Day", description="8", status="Active"
         ))
     
     existing_days = db.query(models.AppConfiguration).filter(models.AppConfiguration.company_id == company_id, 
@@ -29,7 +29,7 @@ def _ensure_default_working_hours(db: Session):
     ).first()
     if not existing_days:
         db.add(models.AppConfiguration(
-            category="System Settings", name="Working Days/Month", description="26", status="Active"
+            company_id=company_id, category="System Settings", name="Working Days/Month", description="26", status="Active"
         ))
     
     if not existing_hours or not existing_days:
@@ -38,7 +38,7 @@ def _ensure_default_working_hours(db: Session):
 # --- Wage-Based Pay Configuration ---
 @router.get("/wage-types", response_model=list[schemas.AppConfiguration])
 def get_wage_types(status: str = None, company_id: int = Depends(auth.get_current_company_id), db: Session = Depends(database.get_db)):
-    _ensure_default_wage_types(db)
+    _ensure_default_wage_types(db, company_id)
     query = db.query(models.AppConfiguration).filter(models.AppConfiguration.company_id == company_id, models.AppConfiguration.category == "Wage Type")
     if status:
         query = query.filter(models.AppConfiguration.status == status)
@@ -167,6 +167,12 @@ def get_attendance(date_str: str = None, company_id: int = Depends(auth.get_curr
 @router.post("/attendance", response_model=schemas.Attendance)
 def create_attendance(att: schemas.AttendanceCreate, company_id: int = Depends(auth.get_current_company_id), db: Session = Depends(database.get_db)):
     att_data = att.dict()
+    # Issue 1: Zero out permission hours and hours worked if Absent
+    if att.status == "Absent":
+        att_data['permission_hours'] = 0.0
+        att_data['permission_reason'] = None
+        att_data['hours_worked'] = 0.0
+
     db_att = models.Attendance(company_id=company_id, **att_data)
     db.add(db_att)
     
@@ -212,7 +218,7 @@ def calculate_payroll(req: schemas.PayrollCreate, company_id: int = Depends(auth
     employees = db.query(models.Employee).filter(models.Employee.company_id == company_id).all()
     created_payrolls = []
 
-    _ensure_default_working_hours(db)
+    _ensure_default_working_hours(db, company_id)
     
     # Fetch settings
     std_hours_cfg = db.query(models.AppConfiguration).filter(models.AppConfiguration.company_id == company_id, 
@@ -253,7 +259,7 @@ def calculate_payroll(req: schemas.PayrollCreate, company_id: int = Depends(auth
             for att in attendances:
                 if att.status == "Present" and att.hours_worked > 0:
                     payable_hours += att.hours_worked
-                if att.permission_hours and att.permission_hours > 0:
+                if att.status != "Absent" and att.permission_hours and att.permission_hours > 0:
                     total_permission_hours += att.permission_hours
             base_wage = round(wage_rate * payable_hours, 2)
         elif wage_type == "Daily":
@@ -263,7 +269,7 @@ def calculate_payroll(req: schemas.PayrollCreate, company_id: int = Depends(auth
                     payable_days += 1.0
                 elif att.status == "Half Day":
                     payable_days += 0.5
-                if att.permission_hours and att.permission_hours > 0:
+                if att.status != "Absent" and att.permission_hours and att.permission_hours > 0:
                     total_permission_hours += att.permission_hours
             base_wage = round(wage_rate * payable_days, 2)
         elif wage_type == "Monthly":
@@ -271,13 +277,13 @@ def calculate_payroll(req: schemas.PayrollCreate, company_id: int = Depends(auth
             for att in attendances:
                 if att.status == "Present":
                     payable_days += 1.0
-                if att.permission_hours and att.permission_hours > 0:
+                if att.status != "Absent" and att.permission_hours and att.permission_hours > 0:
                     total_permission_hours += att.permission_hours
             base_wage = round(wage_rate, 2)
         else:
             hourly_rate = 0.0
             for att in attendances:
-                if att.permission_hours and att.permission_hours > 0:
+                if att.status != "Absent" and att.permission_hours and att.permission_hours > 0:
                     total_permission_hours += att.permission_hours
             base_wage = round(wage_rate, 2)
 

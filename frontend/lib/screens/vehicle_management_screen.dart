@@ -729,8 +729,16 @@ class _VehicleManagementScreenState extends State<VehicleManagementScreen>
                                       const SizedBox(width: 8),
                                       if (doc['file_path'] != null) ...[
                                         InkWell(
-                                          onTap: () =>
-                                              OpenFile.open(doc['file_path']),
+                                          onTap: () async {
+                                            final rawPath = doc['file_path']?.toString();
+                                            if (rawPath != null && rawPath.isNotEmpty) {
+                                              final api = Provider.of<ApiService>(context, listen: false);
+                                              final resolved = await api.resolveOrDownloadDocument(rawPath);
+                                              if (resolved != null && resolved.isNotEmpty) {
+                                                OpenFile.open(resolved);
+                                              }
+                                            }
+                                          },
                                           child: const Icon(
                                             Icons.visibility,
                                             size: 14,

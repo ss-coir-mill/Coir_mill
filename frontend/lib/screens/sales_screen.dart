@@ -53,6 +53,7 @@ class _SalesListTabState extends State<SalesListTab> {
   List<dynamic> _clients = [];
   List<dynamic> _products = [];
   List<Map<String, dynamic>> _gstInvoices = [];
+  List<dynamic> _paymentAccounts = [];
   bool _isLoading = true;
 
   DateTime? _startDate;
@@ -179,10 +180,12 @@ class _SalesListTabState extends State<SalesListTab> {
       final prods = await api.getProducts();
       final gstSvc = InvoiceService();
       final gstInvs = await gstSvc.getGstInvoices();
+      final pAccounts = await api.getAppConfigurations(category: 'Payment Account', status: 'Active');
       if (mounted) {
         setState(() {
           _invoices = invs;
           _clients = cls;
+          _paymentAccounts = pAccounts;
           _products = prods;
           _gstInvoices = gstInvs;
           _isLoading = false;
@@ -224,7 +227,7 @@ class _SalesListTabState extends State<SalesListTab> {
           final snap = jsonDecode(gi['customer_snapshot'] as String);
           final client = _clients.firstWhere(
             (c) => c['id'] == clientId,
-            orElse: () => {},
+            orElse: () => <String, dynamic>{},
           );
           if (client.isNotEmpty &&
               (snap['name_board'] ?? snap['company_name'] ?? '')
@@ -254,7 +257,7 @@ class _SalesListTabState extends State<SalesListTab> {
   void _showDetails(dynamic invoice) {
     final client = _clients.firstWhere(
       (c) => c['id'] == invoice['client_id'],
-      orElse: () => {'company_name': 'Unknown'},
+      orElse: () => <String, dynamic>{'company_name': 'Unknown'},
     );
     final dtStr = invoice['date'] ?? '';
     final dt = dtStr.isNotEmpty
@@ -993,6 +996,19 @@ class _SalesListTabState extends State<SalesListTab> {
         ? DateTime.parse(inv['payment_date'])
         : DateTime.now();
 
+    final pAccountNames = _paymentAccounts
+        .map((a) => a['name']?.toString() ?? '')
+        .where((n) => n.isNotEmpty)
+        .toSet()
+        .toList();
+    if (pAccountNames.isEmpty) {
+      pAccountNames.add('Petty Cash');
+    }
+    String selectedPaymentAccount = inv['payment_account']?.toString() ?? '';
+    if (selectedPaymentAccount.isEmpty || !pAccountNames.contains(selectedPaymentAccount)) {
+      selectedPaymentAccount = pAccountNames.contains('Petty Cash') ? 'Petty Cash' : pAccountNames.first;
+    }
+
     showDialog(
       context: context,
       builder: (context) => StatefulBuilder(
@@ -1003,8 +1019,9 @@ class _SalesListTabState extends State<SalesListTab> {
 
           return AlertDialog(
             title: const Text("Manage Payment"),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
                   "Total Invoice: ₹$total",
@@ -1022,6 +1039,38 @@ class _SalesListTabState extends State<SalesListTab> {
                   decoration: const InputDecoration(labelText: "Discount"),
                   keyboardType: TextInputType.number,
                   onChanged: (v) => setDialogState(() {}),
+                ),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<String>(
+                  value: selectedPaymentAccount,
+                  isExpanded: true,
+                  decoration: const InputDecoration(
+                    labelText: "Payment Account",
+                    prefixIcon: Icon(Icons.account_balance_wallet_outlined),
+                    border: OutlineInputBorder(),
+                    contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                  ),
+                  items: pAccountNames.map((accName) {
+                    final accObj = _paymentAccounts.firstWhere(
+                      (a) => a['name']?.toString() == accName,
+                      orElse: () => null,
+                    );
+                    final balText = accObj != null && accObj['current_balance'] != null
+                        ? " (₹${(accObj['current_balance'] as num).toStringAsFixed(2)})"
+                        : "";
+                    return DropdownMenuItem<String>(
+                      value: accName,
+                      child: Text(
+                        "$accName$balText",
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    );
+                  }).toList(),
+                  onChanged: (val) {
+                    if (val != null) {
+                      setDialogState(() => selectedPaymentAccount = val);
+                    }
+                  },
                 ),
                 const SizedBox(height: 12),
                 ListTile(
@@ -1059,6 +1108,7 @@ class _SalesListTabState extends State<SalesListTab> {
                   ],
                 ),
               ],
+              ),
             ),
             actions: [
               TextButton(
@@ -1085,6 +1135,7 @@ class _SalesListTabState extends State<SalesListTab> {
                     'discount': finalDisc,
                     'payment_status': status,
                     'payment_date': selectedPayDate.toIso8601String(),
+                    'payment_account': selectedPaymentAccount,
                   });
                   _loadData();
                 },
@@ -1247,7 +1298,7 @@ class _SalesListTabState extends State<SalesListTab> {
               final inv = filtered[index];
               final client = _clients.firstWhere(
                 (c) => c['id'] == inv['client_id'],
-                orElse: () => {'company_name': 'Unknown'},
+                orElse: () => <String, dynamic>{'company_name': 'Unknown'},
               );
               final dtStr = inv['date'] ?? '';
               final dt = dtStr.isNotEmpty
@@ -1272,7 +1323,7 @@ class _SalesListTabState extends State<SalesListTab> {
                             if (val == 'create_gst') {
                               final client = _clients.firstWhere(
                                 (c) => c['id'] == inv['client_id'],
-                                orElse: () => {'company_name': 'Unknown'},
+                                orElse: () => <String, dynamic>{'company_name': 'Unknown'},
                               );
                               final rawItems = (inv['items'] as List?) ?? [];
                               List<Map<String, dynamic>> itemsList = [];
@@ -1283,7 +1334,7 @@ class _SalesListTabState extends State<SalesListTab> {
                                       i['product_id'] != null) {
                                     final found = _products.firstWhere(
                                       (p) => p['id'] == i['product_id'],
-                                      orElse: () => {},
+                                      orElse: () => <String, dynamic>{},
                                     );
                                     prodName = found['name'] ?? '';
                                   }
@@ -1296,7 +1347,7 @@ class _SalesListTabState extends State<SalesListTab> {
                                   } else if (i['product_id'] != null) {
                                     final found = _products.firstWhere(
                                       (p) => p != null && p['id'] == i['product_id'],
-                                      orElse: () => {},
+                                      orElse: () => <String, dynamic>{},
                                     );
                                     if (found.isNotEmpty && found['gst_rate'] != null) {
                                       gstRate = double.tryParse(found['gst_rate'].toString()) ?? 0.0;
@@ -1335,13 +1386,16 @@ class _SalesListTabState extends State<SalesListTab> {
                                 'clientPhone': client['phone'],
                                 'clientContact': client['contact_person'],
                                 'items': itemsList,
+                                'paid_amount': inv['paid_amount'],
+                                'payment_account': inv['payment_account'],
+                                'remarks': inv['remarks'],
                               };
                               int? existingGstId;
                               final saleId = inv['id'];
                               if (saleId != null) {
                                 final match = _gstInvoices.firstWhere(
                                   (gi) => gi['sale_id'] == saleId,
-                                  orElse: () => {},
+                                  orElse: () => <String, dynamic>{},
                                 );
                                 if (match.isNotEmpty) {
                                   existingGstId = match['id'] as int?;
@@ -1976,7 +2030,7 @@ class _SalesInvoicesTabState extends State<SalesInvoicesTab> {
                         final clients = await api.getClients();
                         final client = clients.firstWhere(
                           (c) => c['id'] == inv['client_id'],
-                          orElse: () => {'company_name': custName},
+                          orElse: () => <String, dynamic>{'company_name': custName},
                         );
                         final comp =
                             await api.getCompanyProfile() ?? {};

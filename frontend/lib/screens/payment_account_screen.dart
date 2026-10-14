@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../services/api_service.dart';
 import '../services/transaction_service.dart';
+import '../services/sync_service.dart';
 
 class PaymentAccountScreen extends StatefulWidget {
   const PaymentAccountScreen({super.key});
@@ -14,12 +15,26 @@ class PaymentAccountScreen extends StatefulWidget {
 class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
   List<Map<String, dynamic>> _accounts = [];
   bool _isLoading = true;
+  bool _isManualSyncing = false;
   String _search = '';
 
   @override
   void initState() {
     super.initState();
     _loadData();
+    SyncService.dataChangeNotifier.addListener(_onDataChanged);
+  }
+
+  @override
+  void dispose() {
+    SyncService.dataChangeNotifier.removeListener(_onDataChanged);
+    super.dispose();
+  }
+
+  void _onDataChanged() {
+    if (mounted) {
+      _loadData();
+    }
   }
 
   Future<void> _loadData() async {
@@ -173,6 +188,7 @@ class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
     );
 
     if (res == true) _loadData();
+    return res;
   }
 
   Future<void> _deleteAccount(Map<String, dynamic> item) async {
@@ -202,6 +218,33 @@ class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
     }
   }
 
+  Future<void> _manualSync() async {
+    setState(() => _isManualSyncing = true);
+    try {
+      final res = await SyncService().syncAllDetailed();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(res.success ? 'Sync completed successfully' : 'Sync error: ${res.message}'),
+            backgroundColor: res.success ? Colors.green : Colors.red,
+            duration: const Duration(seconds: 3),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Sync failed: $e'), backgroundColor: Colors.red),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isManualSyncing = false);
+        _loadData();
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final filtered = _accounts
@@ -225,7 +268,15 @@ class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
                   onChanged: (v) => setState(() => _search = v),
                 ),
               ),
-              const SizedBox(width: 12),
+              const SizedBox(width: 8),
+              OutlinedButton.icon(
+                onPressed: _isManualSyncing ? null : _manualSync,
+                icon: _isManualSyncing
+                    ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Icon(Icons.sync),
+                label: const Text('Sync Now'),
+              ),
+              const SizedBox(width: 8),
               ElevatedButton.icon(
                 onPressed: () async { final res = await _showAddEditDialog(); if (res == true) _loadData(); },
                 icon: const Icon(Icons.add),
@@ -237,52 +288,169 @@ class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
         Expanded(
           child: _isLoading
               ? const Center(child: CircularProgressIndicator())
-              : ListView.builder(
-                  itemCount: filtered.length,
-                  itemBuilder: (ctx, i) {
-                    final item = filtered[i];
-                    final isActive = item['status'] == 'Active';
+              : filtered.isEmpty
+                  ? const Center(child: Text('No payment accounts found'))
+                  : ListView.builder(
+                      itemCount: filtered.length,
+                      itemBuilder: (ctx, i) {
+                        final item = filtered[i];
+                        final isActive = item['status'] == 'Active';
+                        final currentBal = (item['current_balance'] as num?)?.toDouble() ?? 0.0;
 
-                    Map<String, dynamic> extraData = {};
-                    if (item['extra_data'] != null) {
-                      try {
-                        extraData = jsonDecode(item['extra_data']);
-                      } catch (e) {}
-                    }
+                        Map<String, dynamic> extraData = {};
+                        if (item['extra_data'] != null) {
+                          try {
+                            extraData = jsonDecode(item['extra_data']);
+                          } catch (e) {}
+                        }
 
-                    final bankStr = extraData['bank_name'] ?? 'N/A';
-                    final accNumStr = extraData['account_number'] ?? 'N/A';
+                        final accType = extraData['account_type'] ?? (item['name'].toString().toLowerCase().contains('cash') ? 'Petty Cash' : 'Bank');
+                        final isBank = accType != 'Petty Cash' && accType != 'Cash';
+                        final bankStr = extraData['bank_name']?.toString().trim() ?? '';
+                        final accNumStr = extraData['account_number']?.toString().trim() ?? '';
+                        final holderStr = extraData['holder_name']?.toString().trim() ?? '';
+                        final ifscStr = extraData['ifsc']?.toString().trim() ?? '';
+                        final branchStr = extraData['branch']?.toString().trim() ?? '';
 
-                    return Card(
-                      margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                      child: ListTile(
-                        title: Text(item['name'] ?? ''),
-                        subtitle: Text('$bankStr - $accNumStr'),
-                        isThreeLine: false,
-                        trailing: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            IconButton(
-                              icon: const Icon(Icons.edit, color: Colors.blue),
-                              onPressed: () async { final res = await _showAddEditDialog(item); if (res == true) _loadData(); },
+                        return Card(
+                          margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                          elevation: 1.5,
+                          child: Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    CircleAvatar(
+                                      radius: 18,
+                                      backgroundColor: isBank ? Colors.indigo.shade100 : Colors.teal.shade100,
+                                      child: Icon(
+                                        isBank ? Icons.account_balance : Icons.payments,
+                                        size: 20,
+                                        color: isBank ? Colors.indigo.shade800 : Colors.teal.shade800,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Row(
+                                            children: [
+                                              Flexible(
+                                                child: Text(
+                                                  item['name'] ?? '',
+                                                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                                                  overflow: TextOverflow.ellipsis,
+                                                ),
+                                              ),
+                                              const SizedBox(width: 8),
+                                              Container(
+                                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                                decoration: BoxDecoration(
+                                                  color: Colors.blueGrey.shade50,
+                                                  borderRadius: BorderRadius.circular(4),
+                                                  border: Border.all(color: Colors.blueGrey.shade200),
+                                                ),
+                                                child: Text(
+                                                  accType,
+                                                  style: TextStyle(fontSize: 11, color: Colors.blueGrey.shade800, fontWeight: FontWeight.w600),
+                                                ),
+                                              ),
+                                              const SizedBox(width: 6),
+                                              Container(
+                                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                                decoration: BoxDecoration(
+                                                  color: isActive ? Colors.green.shade50 : Colors.red.shade50,
+                                                  borderRadius: BorderRadius.circular(4),
+                                                ),
+                                                child: Text(
+                                                  isActive ? 'Active' : 'Inactive',
+                                                  style: TextStyle(fontSize: 11, color: isActive ? Colors.green.shade800 : Colors.red.shade800, fontWeight: FontWeight.bold),
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    IconButton(
+                                      icon: const Icon(Icons.edit, color: Colors.blue),
+                                      tooltip: 'Edit Account',
+                                      onPressed: () async { final res = await _showAddEditDialog(item); if (res == true) _loadData(); },
+                                    ),
+                                    IconButton(
+                                      icon: const Icon(Icons.delete, color: Colors.red),
+                                      tooltip: 'Delete Account',
+                                      onPressed: () => _deleteAccount(item),
+                                    ),
+                                  ],
+                                ),
+                                const Divider(height: 16),
+                                if (isBank) ...[
+                                  if (bankStr.isNotEmpty || accNumStr.isNotEmpty) ...[
+                                    Row(
+                                      children: [
+                                        if (bankStr.isNotEmpty)
+                                          Expanded(
+                                            child: Text('Bank: $bankStr', style: const TextStyle(fontWeight: FontWeight.w500, fontSize: 13)),
+                                          ),
+                                        if (accNumStr.isNotEmpty)
+                                          Expanded(
+                                            child: Text('A/C No: $accNumStr', style: const TextStyle(fontWeight: FontWeight.w500, fontSize: 13)),
+                                          ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 4),
+                                  ],
+                                  if (holderStr.isNotEmpty || ifscStr.isNotEmpty || branchStr.isNotEmpty) ...[
+                                    Wrap(
+                                      spacing: 12,
+                                      runSpacing: 4,
+                                      children: [
+                                        if (holderStr.isNotEmpty)
+                                          Text('Holder: $holderStr', style: TextStyle(color: Colors.grey.shade700, fontSize: 12)),
+                                        if (ifscStr.isNotEmpty)
+                                          Text('IFSC: $ifscStr', style: TextStyle(color: Colors.grey.shade700, fontSize: 12)),
+                                        if (branchStr.isNotEmpty)
+                                          Text('Branch: $branchStr', style: TextStyle(color: Colors.grey.shade700, fontSize: 12)),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 6),
+                                  ],
+                                  if (bankStr.isEmpty && accNumStr.isEmpty)
+                                    Padding(
+                                      padding: const EdgeInsets.only(bottom: 6),
+                                      child: Text(
+                                        'Bank details not configured yet - tap edit icon to add.',
+                                        style: TextStyle(fontStyle: FontStyle.italic, color: Colors.orange.shade800, fontSize: 12),
+                                      ),
+                                    ),
+                                ],
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    Text(
+                                      'Current Balance:',
+                                      style: TextStyle(fontSize: 13, color: Colors.grey.shade700),
+                                    ),
+                                    Text(
+                                      '₹${currentBal.toStringAsFixed(2)}',
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 15,
+                                        color: currentBal >= 0 ? Colors.green.shade800 : Colors.red.shade800,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
                             ),
-                            IconButton(
-                              icon: const Icon(Icons.delete, color: Colors.red),
-                              onPressed: () => _deleteAccount(item),
-                            ),
-                          ],
-                        ),
-                        leading: CircleAvatar(
-                          backgroundColor: isActive ? Colors.green.shade100 : Colors.red.shade100,
-                          child: Icon(
-                            isActive ? Icons.account_balance : Icons.money_off,
-                            color: isActive ? Colors.green : Colors.red,
                           ),
-                        ),
-                      ),
-                    );
-                  },
-                ),
+                        );
+                      },
+                    ),
         ),
       ],
     );

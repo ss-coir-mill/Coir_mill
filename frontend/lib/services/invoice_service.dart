@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'database_helper.dart';
-
+import 'sync_service.dart';
 import 'calculation_service.dart';
 import 'transaction_service.dart';
 
@@ -276,8 +276,8 @@ class InvoiceService {
   }
 
   Future<void> deleteGstCustomer(int id) async {
-    final db = await _db.database;
-    await db.delete('gst_customers', where: 'id = ?', whereArgs: [id]);
+    await _db.delete('gst_customers', id);
+    SyncService.triggerAutoSync(debounceSeconds: 2);
   }
 
   // ── Invoices CRUD ───────────────────────────────────────────────────────────
@@ -396,28 +396,12 @@ class InvoiceService {
         });
       }
     });
-        // --- Ledger Integration ---
-    if (invoiceData['status'] == 'Paid' && invoiceData['payment_account_id'] != null) {
-      try {
-        final txnSvc = TransactionService();
-        await txnSvc.saveTransaction(
-          txnDate: invoiceData['date'] ?? DateTime.now().toIso8601String().split('T')[0],
-          txnType: 'Credit',
-          module: 'Sales',
-          category: 'Invoice Payment',
-          subcategory: 'Income',
-          paymentAccount: invoiceData['payment_method'] ?? 'Bank',
-          amount: (invoiceData['grand_total'] ?? 0.0).toDouble(),
-          relatedRecordId: invoiceId,
-          description: 'Payment for Invoice ${invoiceData['invoice_no']}',
-        );
-      } catch (e) {
-        debugPrint('Error creating ledger transaction: $e');
-      }
-    }
-    gstInvoiceUpdateNotifier.value++;
-    return invoiceId;
+    // --- Ledger & Payment Account Integration ---
+    await _syncGstInvoiceToLedger(invoiceId, invoiceData);
 
+    gstInvoiceUpdateNotifier.value++;
+    SyncService.triggerAutoSync(debounceSeconds: 2);
+    return invoiceId;
   }
 
   Future<void> updateGstInvoice(
@@ -447,45 +431,88 @@ class InvoiceService {
         });
       }
     });
-        // --- Ledger Integration ---
-    if (invoiceData['status'] == 'Paid' && invoiceData['payment_account_id'] != null) {
-      try {
-        final txnSvc = TransactionService();
-        // Since we don't easily know if it already exists, a robust way is to delete the old txn and insert a new one,
-        // or just insert if it doesn't exist. For now we just insert if not exists.
-        final db = await _db.database;
-        final existingTxn = await db.query('transactions', where: 'module = ? AND related_record_id = ? AND category = ?', whereArgs: ['Sales', id, 'Invoice Payment']);
-        if (existingTxn.isEmpty) {
-          await txnSvc.saveTransaction(
-            txnDate: invoiceData['date'] ?? DateTime.now().toIso8601String().split('T')[0],
-            txnType: 'Credit',
-            module: 'Sales',
-            category: 'Invoice Payment',
-            subcategory: 'Income',
-            paymentAccount: invoiceData['payment_method'] ?? 'Bank',
-            amount: (invoiceData['grand_total'] ?? 0.0).toDouble(),
-            relatedRecordId: id,
-            description: 'Payment for Invoice ${invoiceData['invoice_no']}',
-          );
-        }
-      } catch (e) {
-        debugPrint('Error updating ledger transaction: $e');
-      }
-    }
+
+    // --- Ledger & Payment Account Integration ---
+    await _syncGstInvoiceToLedger(id, invoiceData);
+
     gstInvoiceUpdateNotifier.value++;
+    SyncService.triggerAutoSync(debounceSeconds: 2);
   }
 
+  Future<void> _syncGstInvoiceToLedger(int invoiceId, Map<String, dynamic> invoiceData) async {
+    try {
+      final txnSvc = TransactionService();
+      final double paidAmt = (invoiceData['paid_amount'] as num?)?.toDouble() ?? 
+                             double.tryParse(invoiceData['paid_amount']?.toString() ?? '0') ?? 0.0;
+      
+      final String? paymentAccount = invoiceData['payment_account']?.toString() ?? 
+                                     invoiceData['payment_method']?.toString();
+
+      // Parse date to YYYY-MM-DD
+      String txnDateStr = DateTime.now().toIso8601String().split('T')[0];
+      final rawDate = invoiceData['date']?.toString();
+      if (rawDate != null && rawDate.contains('/')) {
+        final parts = rawDate.split('/');
+        if (parts.length == 3) {
+          final d = parts[0].padLeft(2, '0');
+          final m = parts[1].padLeft(2, '0');
+          final y = parts[2];
+          txnDateStr = '$y-$m-$d';
+        }
+      } else if (rawDate != null && rawDate.contains('-')) {
+        txnDateStr = rawDate.split('T')[0];
+      }
+
+      if (paidAmt > 0 && paymentAccount != null && paymentAccount.trim().isNotEmpty) {
+        await txnSvc.saveTransaction(
+          txnDate: txnDateStr,
+          txnType: 'Credit',
+          module: 'Sales',
+          category: 'Invoice Payment',
+          subcategory: 'GST Invoice',
+          paymentAccount: paymentAccount.trim(),
+          amount: paidAmt,
+          relatedRecordId: invoiceId,
+          description: 'Payment for GST Invoice ${invoiceData['invoice_no'] ?? ''}'.trim(),
+          sourceModule: 'GST_INVOICE',
+          sourceSection: 'GST_INVOICE',
+          sourceRecordId: invoiceId,
+          sourceTransactionType: 'GST_INVOICE_PAYMENT',
+        );
+      } else {
+        // If paid amount is 0 or account is empty, remove any existing transaction
+        final existing = await txnSvc.getTransactionBySource('GST_INVOICE', invoiceId, 'GST_INVOICE_PAYMENT');
+        if (existing != null && existing['id'] is int) {
+          await txnSvc.deleteTransaction(existing['id'] as int);
+        }
+      }
+    } catch (e, stack) {
+      debugPrint('Error syncing GST invoice to ledger: $e\n$stack');
+    }
+  }
 
   Future<void> deleteGstInvoice(int id) async {
     final db = await _db.database;
-    await db.transaction((txn) async {
-      await txn.delete(
-        'gst_invoice_items',
-        where: 'invoice_id = ?',
-        whereArgs: [id],
-      );
-      await txn.delete('gst_invoices', where: 'id = ?', whereArgs: [id]);
-    });
+    final items = await db.query('gst_invoice_items', where: 'invoice_id = ?', whereArgs: [id]);
+    for (final it in items) {
+      if (it['id'] is int) {
+        await _db.delete('gst_invoice_items', it['id'] as int);
+      }
+    }
+    await _db.delete('gst_invoices', id);
+
+    // Delete linked ledger transaction if any
+    try {
+      final txnSvc = TransactionService();
+      final existing = await txnSvc.getTransactionBySource('GST_INVOICE', id, 'GST_INVOICE_PAYMENT');
+      if (existing != null && existing['id'] is int) {
+        await txnSvc.deleteTransaction(existing['id'] as int);
+      }
+    } catch (e) {
+      debugPrint('Error deleting ledger transaction for GST invoice: $e');
+    }
+
     gstInvoiceUpdateNotifier.value++;
+    SyncService.triggerAutoSync(debounceSeconds: 2);
   }
 }

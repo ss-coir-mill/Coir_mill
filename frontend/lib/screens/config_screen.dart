@@ -1,7 +1,11 @@
 import 'dart:io';
+import 'dart:convert';
+import 'package:http/http.dart' as http;
+import 'package:intl/intl.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../services/api_service.dart';
+import '../services/sync_service.dart';
 import '../widgets/custom_scaffold.dart';
 import 'package:image_picker/image_picker.dart';
 import '../providers/company_provider.dart';
@@ -106,6 +110,15 @@ class ConfigScreen extends StatelessWidget {
                 'Display Prefs',
                 Icons.settings_display,
                 () => _push(context, 'Display Prefs', const DisplayPrefsTab()),
+              ),
+              _buildConfigItem(
+                'Cloud Database & Sync',
+                Icons.cloud_sync,
+                () => _push(
+                  context,
+                  'Cloud Database & Sync',
+                  const CloudSyncTab(),
+                ),
               ),
             ],
           ),
@@ -746,17 +759,48 @@ class _SystemUsersTabState extends State<SystemUsersTab> {
             ),
             ElevatedButton(
               onPressed: () async {
+                final uname = nameCtrl.text.trim();
+                final pass = passCtrl.text;
+                if (uname.isEmpty) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Username cannot be empty')),
+                  );
+                  return;
+                }
+                if (pass.isEmpty) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Password cannot be empty')),
+                  );
+                  return;
+                }
+                final messenger = ScaffoldMessenger.of(context);
+                final api = Provider.of<ApiService>(context, listen: false);
                 Navigator.pop(context);
                 setState(() => _isLoading = true);
-                final api = Provider.of<ApiService>(context, listen: false);
-                await api.addUser({
-                  'username': nameCtrl.text,
-                  'hashed_password': passCtrl.text,
-                  'phone': phoneCtrl.text,
-                  'designation': desigCtrl.text,
-                  'role': roleValue,
-                });
-                _loadUsers();
+                try {
+                  await api.addUser({
+                    'username': uname,
+                    'hashed_password': pass,
+                    'phone': phoneCtrl.text.trim(),
+                    'designation': desigCtrl.text.trim(),
+                    'role': roleValue,
+                  });
+                  if (mounted) {
+                    messenger.showSnackBar(
+                      const SnackBar(content: Text('User added successfully'), backgroundColor: Colors.teal),
+                    );
+                  }
+                } catch (e) {
+                  if (mounted) {
+                    messenger.showSnackBar(
+                      SnackBar(content: Text('Failed to add user: $e'), backgroundColor: Colors.red),
+                    );
+                  }
+                } finally {
+                  if (mounted) {
+                    await _loadUsers();
+                  }
+                }
               },
               child: const Text('Add'),
             ),
@@ -818,17 +862,45 @@ class _SystemUsersTabState extends State<SystemUsersTab> {
             ),
             ElevatedButton(
               onPressed: () async {
+                final uname = nameCtrl.text.trim();
+                if (uname.isEmpty) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Username cannot be empty')),
+                  );
+                  return;
+                }
+                final messenger = ScaffoldMessenger.of(context);
+                final api = Provider.of<ApiService>(context, listen: false);
                 Navigator.pop(context);
                 setState(() => _isLoading = true);
-                final api = Provider.of<ApiService>(context, listen: false);
-                await api.updateUser(user['id'], {
-                  'username': nameCtrl.text,
-                  'hashed_password': passCtrl.text,
-                  'phone': phoneCtrl.text,
-                  'designation': desigCtrl.text,
-                  'role': roleValue,
-                });
-                _loadUsers();
+                try {
+                  final updateData = <String, dynamic>{
+                    'username': uname,
+                    'phone': phoneCtrl.text.trim(),
+                    'designation': desigCtrl.text.trim(),
+                    'role': roleValue,
+                  };
+                  if (passCtrl.text.isNotEmpty) {
+                    updateData['hashed_password'] = passCtrl.text;
+                    updateData['password'] = passCtrl.text;
+                  }
+                  await api.updateUser(user['id'], updateData);
+                  if (mounted) {
+                    messenger.showSnackBar(
+                      const SnackBar(content: Text('User updated successfully'), backgroundColor: Colors.teal),
+                    );
+                  }
+                } catch (e) {
+                  if (mounted) {
+                    messenger.showSnackBar(
+                      SnackBar(content: Text('Failed to update user: $e'), backgroundColor: Colors.red),
+                    );
+                  }
+                } finally {
+                  if (mounted) {
+                    await _loadUsers();
+                  }
+                }
               },
               child: const Text('Save'),
             ),
@@ -839,6 +911,8 @@ class _SystemUsersTabState extends State<SystemUsersTab> {
   }
 
   Future<void> _deleteUser(int id) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final api = Provider.of<ApiService>(context, listen: false);
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -856,9 +930,24 @@ class _SystemUsersTabState extends State<SystemUsersTab> {
     );
     if (confirm == true) {
       setState(() => _isLoading = true);
-      final api = Provider.of<ApiService>(context, listen: false);
-      await api.deleteUser(id);
-      _loadUsers();
+      try {
+        await api.deleteUser(id);
+        if (mounted) {
+          messenger.showSnackBar(
+            const SnackBar(content: Text('User deleted successfully'), backgroundColor: Colors.teal),
+          );
+        }
+      } catch (e) {
+        if (mounted) {
+          messenger.showSnackBar(
+            SnackBar(content: Text('Failed to delete user: $e'), backgroundColor: Colors.red),
+          );
+        }
+      } finally {
+        if (mounted) {
+          await _loadUsers();
+        }
+      }
     }
   }
 
@@ -876,35 +965,44 @@ class _SystemUsersTabState extends State<SystemUsersTab> {
           ),
         ),
         Expanded(
-          child: ListView.builder(
-            itemCount: _users.length,
-            itemBuilder: (context, idx) {
-              final user = _users[idx];
-              return ListTile(
-                leading: CircleAvatar(
-                  child: Text(user['username'][0].toUpperCase()),
+          child: _users.isEmpty
+              ? const Center(
+                  child: Text(
+                    'No system users found. Tap "Add User" to create one.',
+                    style: TextStyle(color: Colors.grey),
+                  ),
+                )
+              : ListView.builder(
+                  itemCount: _users.length,
+                  itemBuilder: (context, idx) {
+                    final user = _users[idx];
+                    final rawName = user['username']?.toString() ?? 'User';
+                    final initial = rawName.isNotEmpty ? rawName[0].toUpperCase() : 'U';
+                    return ListTile(
+                      leading: CircleAvatar(
+                        child: Text(initial),
+                      ),
+                      title: Text(rawName),
+                      subtitle: Text(
+                        '${user['designation'] ?? ''} - ${user['role'] ?? 'User'}',
+                      ),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(user['phone'] ?? ''),
+                          IconButton(
+                            icon: const Icon(Icons.edit, color: Colors.blue),
+                            onPressed: () => _showEditDialog(user),
+                          ),
+                          IconButton(
+                            icon: const Icon(Icons.delete, color: Colors.red),
+                            onPressed: () => _deleteUser(user['id']),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
                 ),
-                title: Text(user['username']),
-                subtitle: Text(
-                  '${user['designation'] ?? ''} - ${user['role']}',
-                ),
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(user['phone'] ?? ''),
-                    IconButton(
-                      icon: const Icon(Icons.edit, color: Colors.blue),
-                      onPressed: () => _showEditDialog(user),
-                    ),
-                    IconButton(
-                      icon: const Icon(Icons.delete, color: Colors.red),
-                      onPressed: () => _deleteUser(user['id']),
-                    ),
-                  ],
-                ),
-              );
-            },
-          ),
         ),
       ],
     );
@@ -1157,6 +1255,8 @@ class _ProductionRatiosTabState extends State<ProductionRatiosTab> {
   }
 
   Future<void> _deleteRatio(int id) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final api = Provider.of<ApiService>(context, listen: false);
     final confirm = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -1179,8 +1279,24 @@ class _ProductionRatiosTabState extends State<ProductionRatiosTab> {
 
     if (confirm == true) {
       setState(() => _isLoading = true);
-      await Provider.of<ApiService>(context, listen: false).deleteRatio(id);
-      _loadData();
+      try {
+        await api.deleteRatio(id);
+        if (mounted) {
+          messenger.showSnackBar(
+            const SnackBar(content: Text('Production ratio deleted successfully'), backgroundColor: Colors.teal),
+          );
+        }
+      } catch (e) {
+        if (mounted) {
+          messenger.showSnackBar(
+            SnackBar(content: Text('Failed to delete ratio: $e'), backgroundColor: Colors.red),
+          );
+        }
+      } finally {
+        if (mounted) {
+          await _loadData();
+        }
+      }
     }
   }
 
@@ -1517,18 +1633,39 @@ class _JobTypesTabState extends State<JobTypesTab> {
           ),
           ElevatedButton(
             onPressed: () async {
-              if (nameCtrl.text.trim().isEmpty) return;
+              final name = nameCtrl.text.trim();
+              if (name.isEmpty) return;
+              final messenger = ScaffoldMessenger.of(context);
               final api = Provider.of<ApiService>(context, listen: false);
               Navigator.pop(context);
               setState(() => _isLoading = true);
-              if (isEdit) {
-                await api.updateJobType(type['id'], {
-                  'name': nameCtrl.text.trim(),
-                });
-              } else {
-                await api.addJobType({'name': nameCtrl.text.trim()});
+              try {
+                if (isEdit) {
+                  await api.updateJobType(type['id'], {'name': name});
+                  if (mounted) {
+                    messenger.showSnackBar(
+                      const SnackBar(content: Text('Job type updated successfully'), backgroundColor: Colors.teal),
+                    );
+                  }
+                } else {
+                  await api.addJobType({'name': name});
+                  if (mounted) {
+                    messenger.showSnackBar(
+                      const SnackBar(content: Text('Job type added successfully'), backgroundColor: Colors.teal),
+                    );
+                  }
+                }
+              } catch (e) {
+                if (mounted) {
+                  messenger.showSnackBar(
+                    SnackBar(content: Text('Failed to save job type: $e'), backgroundColor: Colors.red),
+                  );
+                }
+              } finally {
+                if (mounted) {
+                  await _loadTypes();
+                }
               }
-              _loadTypes();
             },
             child: Text(isEdit ? "Update" : "Add"),
           ),
@@ -1538,10 +1675,48 @@ class _JobTypesTabState extends State<JobTypesTab> {
   }
 
   Future<void> _deleteType(int id) async {
+    final messenger = ScaffoldMessenger.of(context);
     final api = Provider.of<ApiService>(context, listen: false);
-    setState(() => _isLoading = true);
-    await api.deleteJobType(id);
-    _loadTypes();
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text("Delete Job Type?"),
+        content: const Text("Are you sure you want to delete this job type?"),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text("Cancel"),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
+            child: const Text("Delete"),
+          ),
+        ],
+      ),
+    );
+
+    if (confirm == true) {
+      setState(() => _isLoading = true);
+      try {
+        await api.deleteJobType(id);
+        if (mounted) {
+          messenger.showSnackBar(
+            const SnackBar(content: Text('Job type deleted successfully'), backgroundColor: Colors.teal),
+          );
+        }
+      } catch (e) {
+        if (mounted) {
+          messenger.showSnackBar(
+            SnackBar(content: Text('Failed to delete job type: $e'), backgroundColor: Colors.red),
+          );
+        }
+      } finally {
+        if (mounted) {
+          await _loadTypes();
+        }
+      }
+    }
   }
 
   @override
@@ -1593,3 +1768,401 @@ class _JobTypesTabState extends State<JobTypesTab> {
     );
   }
 }
+
+// --- Cloud Database & Sync Tab ---
+class CloudSyncTab extends StatefulWidget {
+  const CloudSyncTab({super.key});
+
+  @override
+  State<CloudSyncTab> createState() => _CloudSyncTabState();
+}
+
+class _CloudSyncTabState extends State<CloudSyncTab> {
+  bool _isTesting = false;
+  String? _testMessage;
+  bool _testSuccess = false;
+  Map<String, dynamic> _cloudStats = {};
+  bool _loadingStats = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _fetchCloudStats();
+  }
+
+  Future<void> _fetchCloudStats() async {
+    setState(() => _loadingStats = true);
+    final api = Provider.of<ApiService>(context, listen: false);
+    try {
+      final token = await api.loadToken().then((_) => api.token);
+      final uri = Uri.parse('${api.baseUrl}/sync/stats');
+      final res = await http.get(uri, headers: {
+        'Authorization': 'Bearer $token',
+        'X-Company-ID': '1',
+      }).timeout(const Duration(seconds: 15));
+
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is Map<String, dynamic>) {
+          setState(() {
+            _cloudStats = decoded;
+            _loadingStats = false;
+          });
+          return;
+        }
+      }
+    } catch (_) {}
+    if (mounted) setState(() => _loadingStats = false);
+  }
+
+  Future<void> _testConnection() async {
+    setState(() {
+      _isTesting = true;
+      _testMessage = "Testing connection to cloud backend & database...";
+    });
+    final api = Provider.of<ApiService>(context, listen: false);
+    final stopwatch = Stopwatch()..start();
+    try {
+      final uri = Uri.parse('${api.baseUrl}/sync/tables');
+      final res = await http.get(uri).timeout(const Duration(seconds: 35));
+      stopwatch.stop();
+      if (res.statusCode == 200) {
+        setState(() {
+          _isTesting = false;
+          _testSuccess = true;
+          _testMessage = "Connected successfully! Hostinger MySQL backend reachable via ${api.baseUrl} in ${stopwatch.elapsedMilliseconds}ms.";
+        });
+        _fetchCloudStats();
+      } else {
+        setState(() {
+          _isTesting = false;
+          _testSuccess = false;
+          _testMessage = "Server responded with HTTP ${res.statusCode} (${res.reasonPhrase}).";
+        });
+      }
+    } catch (e) {
+      stopwatch.stop();
+      setState(() {
+        _isTesting = false;
+        _testSuccess = false;
+        _testMessage = "Connection failed: $e";
+      });
+    }
+  }
+
+  void _showChangeServerDialog() {
+    final api = Provider.of<ApiService>(context, listen: false);
+    final urlCtrl = TextEditingController(text: api.baseUrl);
+
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text("Change Cloud Server URL"),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            TextField(
+              controller: urlCtrl,
+              decoration: const InputDecoration(
+                labelText: "Server Base URL",
+                hintText: "https://coir-mill.onrender.com",
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 6,
+              children: [
+                ActionChip(
+                  label: const Text("Hostinger via Render"),
+                  onPressed: () => urlCtrl.text = "https://coir-mill.onrender.com",
+                ),
+                ActionChip(
+                  label: const Text("Android Emulator"),
+                  onPressed: () => urlCtrl.text = "http://10.0.2.2:8000",
+                ),
+                ActionChip(
+                  label: const Text("Localhost"),
+                  onPressed: () => urlCtrl.text = "http://127.0.0.1:8000",
+                ),
+              ],
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text("Cancel")),
+          ElevatedButton(
+            onPressed: () async {
+              final newUrl = urlCtrl.text.trim();
+              if (newUrl.isNotEmpty) {
+                await api.setBaseUrl(newUrl);
+                if (mounted) {
+                  setState(() {});
+                  Navigator.pop(ctx);
+                  _testConnection();
+                }
+              }
+            },
+            child: const Text("Save & Connect"),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final api = Provider.of<ApiService>(context);
+
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        // Card 1: Cloud Server & DB Information
+        Card(
+          elevation: 2,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.cloud, color: Colors.teal, size: 28),
+                    const SizedBox(width: 10),
+                    const Expanded(
+                      child: Text(
+                        "Cloud Database Configuration",
+                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.edit, color: Colors.blue),
+                      tooltip: "Edit Server URL",
+                      onPressed: _showChangeServerDialog,
+                    ),
+                  ],
+                ),
+                const Divider(),
+                const SizedBox(height: 6),
+                _buildInfoRow("Backend Gateway", api.baseUrl),
+                const SizedBox(height: 6),
+                _buildInfoRow("Target Database", "Hostinger MySQL (u528000132_ssms_db)"),
+                const SizedBox(height: 6),
+                _buildInfoRow("Database Host", "193.203.184.96:3306"),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: _isTesting ? null : _testConnection,
+                        icon: _isTesting
+                            ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                            : const Icon(Icons.network_check),
+                        label: Text(_isTesting ? "Testing..." : "Test Cloud Connection"),
+                      ),
+                    ),
+                  ],
+                ),
+                if (_testMessage != null) ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: _testSuccess ? Colors.green.shade50 : Colors.red.shade50,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: _testSuccess ? Colors.green.shade300 : Colors.red.shade300),
+                    ),
+                    child: Text(
+                      _testMessage!,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: _testSuccess ? Colors.green.shade900 : Colors.red.shade900,
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+
+        const SizedBox(height: 16),
+
+        // Card 2: Manual Sync Control
+        Card(
+          elevation: 2,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Row(
+                  children: [
+                    Icon(Icons.sync, color: Colors.teal, size: 28),
+                    SizedBox(width: 10),
+                    Text(
+                      "Data Synchronization",
+                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                    ),
+                  ],
+                ),
+                const Divider(),
+                const SizedBox(height: 6),
+                ValueListenableBuilder<SyncStatus>(
+                  valueListenable: SyncService.syncStatus,
+                  builder: (context, status, _) {
+                    return ValueListenableBuilder<DateTime?>(
+                      valueListenable: SyncService.lastSyncTime,
+                      builder: (context, lastSync, _) {
+                        final timeStr = lastSync != null
+                            ? DateFormat('hh:mm:ss a, dd MMM yyyy').format(lastSync)
+                            : 'Not yet synchronized in this session';
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            _buildInfoRow("Sync Status", status.name.toUpperCase()),
+                            const SizedBox(height: 6),
+                            _buildInfoRow("Last Sync Time", timeStr),
+                          ],
+                        );
+                      },
+                    );
+                  },
+                ),
+                const SizedBox(height: 14),
+                ValueListenableBuilder<SyncStatus>(
+                  valueListenable: SyncService.syncStatus,
+                  builder: (context, status, _) {
+                    final isSyncing = status == SyncStatus.syncing;
+                    return SizedBox(
+                      width: double.infinity,
+                      child: ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.teal,
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                        ),
+                        onPressed: isSyncing
+                            ? null
+                            : () async {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(content: Text("Syncing all modules with Hostinger cloud database...")),
+                                );
+                                final res = await SyncService().syncAllDetailed();
+                                if (context.mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text(res.message),
+                                      backgroundColor: res.success ? Colors.teal : Colors.red,
+                                      duration: const Duration(seconds: 4),
+                                    ),
+                                  );
+                                  _fetchCloudStats();
+                                }
+                              },
+                        icon: isSyncing
+                            ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                            : const Icon(Icons.cloud_upload),
+                        label: Text(isSyncing ? "Syncing All Modules..." : "Sync All Data Now"),
+                      ),
+                    );
+                  },
+                ),
+              ],
+            ),
+          ),
+        ),
+
+        const SizedBox(height: 16),
+
+        // Card 3: Cloud Database Row Counts
+        Card(
+          elevation: 2,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Row(
+                      children: [
+                        Icon(Icons.table_chart, color: Colors.teal, size: 24),
+                        SizedBox(width: 10),
+                        Text(
+                          "Hostinger Cloud Row Counts",
+                          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                        ),
+                      ],
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.refresh, size: 20),
+                      tooltip: "Refresh Cloud Table Counts",
+                      onPressed: _loadingStats ? null : _fetchCloudStats,
+                    ),
+                  ],
+                ),
+                const Divider(),
+                if (_loadingStats)
+                  const Center(
+                    child: Padding(
+                      padding: EdgeInsets.all(16.0),
+                      child: CircularProgressIndicator(),
+                    ),
+                  )
+                else if (_cloudStats.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 8.0),
+                    child: Text(
+                      "Could not load cloud statistics. Ensure server is online and you are logged in.",
+                      style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+                    ),
+                  )
+                else
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: _cloudStats.entries
+                        .where((e) => (e.value as int? ?? 0) > 0)
+                        .map((e) => Chip(
+                              label: Text("${e.key}: ${e.value}"),
+                              backgroundColor: Colors.teal.shade50,
+                              labelStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w500),
+                            ))
+                        .toList(),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildInfoRow(String label, String value) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SizedBox(
+          width: 130,
+          child: Text(
+            label,
+            style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13, color: Colors.black87),
+          ),
+        ),
+        Expanded(
+          child: Text(
+            value,
+            style: TextStyle(fontSize: 13, color: Colors.grey.shade800),
+          ),
+        ),
+      ],
+    );
+  }
+}
+

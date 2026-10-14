@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:http/http.dart' as http;
 import '../services/api_service.dart';
 import '../services/sync_service.dart';
 import 'dashboard_screen.dart';
@@ -45,97 +46,169 @@ class _LoginScreenState extends State<LoginScreen> {
   void _showServerSettingsDialog() {
     final apiService = Provider.of<ApiService>(context, listen: false);
     final urlController = TextEditingController(text: apiService.baseUrl);
+    String? testStatus;
+    bool isTesting = false;
 
     showDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Row(
-          children: [
-            Icon(Icons.dns, color: Colors.teal),
-            SizedBox(width: 8),
-            Text("Server Settings"),
-          ],
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              "Set the backend server address:",
-              style: TextStyle(fontSize: 13, color: Colors.grey),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: urlController,
-              decoration: const InputDecoration(
-                labelText: "Server URL",
-                hintText: "https://coir-mill.onrender.com",
-                border: OutlineInputBorder(),
-                prefixIcon: Icon(Icons.link),
-              ),
-            ),
-            const SizedBox(height: 12),
-            Wrap(
-              spacing: 8,
-              runSpacing: 4,
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: const Row(
+            children: [
+              Icon(Icons.dns, color: Colors.teal),
+              SizedBox(width: 8),
+              Text("Server & Database Settings"),
+            ],
+          ),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                ActionChip(
-                  avatar: const Icon(Icons.cloud_done, size: 16, color: Colors.teal),
-                  label: const Text("Cloud (Render)"),
-                  onPressed: () {
-                    urlController.text = "https://coir-mill.onrender.com";
-                  },
+                const Text(
+                  "Configure the cloud backend server connected to the Hostinger MySQL database:",
+                  style: TextStyle(fontSize: 13, color: Colors.grey),
                 ),
-                ActionChip(
-                  label: const Text("Cloud (Hostinger)"),
-                  onPressed: () {
-                    urlController.text = "https://am.veininfotech.com";
-                  },
+                const SizedBox(height: 12),
+                TextField(
+                  controller: urlController,
+                  decoration: const InputDecoration(
+                    labelText: "Server URL",
+                    hintText: "https://coir-mill.onrender.com",
+                    border: OutlineInputBorder(),
+                    prefixIcon: Icon(Icons.link),
+                  ),
                 ),
-                ActionChip(
-                  label: const Text("Android Emulator"),
-                  onPressed: () {
-                    urlController.text = "http://10.0.2.2:8000";
-                  },
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  children: [
+                    ActionChip(
+                      avatar: const Icon(Icons.cloud_done, size: 16, color: Colors.teal),
+                      label: const Text("Cloud (Hostinger Database)"),
+                      onPressed: () {
+                        setDialogState(() {
+                          urlController.text = "https://coir-mill.onrender.com";
+                          testStatus = null;
+                        });
+                      },
+                    ),
+                    ActionChip(
+                      label: const Text("Android Emulator"),
+                      onPressed: () {
+                        setDialogState(() {
+                          urlController.text = "http://10.0.2.2:8000";
+                          testStatus = null;
+                        });
+                      },
+                    ),
+                    ActionChip(
+                      label: const Text("Localhost"),
+                      onPressed: () {
+                        setDialogState(() {
+                          urlController.text = "http://127.0.0.1:8000";
+                          testStatus = null;
+                        });
+                      },
+                    ),
+                  ],
                 ),
-                ActionChip(
-                  label: const Text("Localhost"),
-                  onPressed: () {
-                    urlController.text = "http://127.0.0.1:8000";
-                  },
+                const SizedBox(height: 12),
+                OutlinedButton.icon(
+                  onPressed: isTesting
+                      ? null
+                      : () async {
+                          setDialogState(() {
+                            isTesting = true;
+                            testStatus = "Testing connection to server...";
+                          });
+                          final testUrl = urlController.text.trim().replaceAll(RegExp(r'/+$'), '');
+                          final stopwatch = Stopwatch()..start();
+                          try {
+                            final uri = Uri.parse('$testUrl/sync/tables');
+                            final res = await http.get(uri).timeout(const Duration(seconds: 25));
+                            stopwatch.stop();
+                            if (res.statusCode == 200) {
+                              setDialogState(() {
+                                isTesting = false;
+                                testStatus = "Success! Connected to Hostinger MySQL via $testUrl (${stopwatch.elapsedMilliseconds}ms)";
+                              });
+                            } else {
+                              setDialogState(() {
+                                isTesting = false;
+                                testStatus = "Server responded with HTTP ${res.statusCode}";
+                              });
+                            }
+                          } catch (e) {
+                            stopwatch.stop();
+                            setDialogState(() {
+                              isTesting = false;
+                              testStatus = "Connection failed: $e";
+                            });
+                          }
+                        },
+                  icon: isTesting
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.network_check, size: 18),
+                  label: Text(isTesting ? "Checking..." : "Test Connection"),
                 ),
-                ActionChip(
-                  label: const Text("Local Wi-Fi PC"),
-                  onPressed: () {
-                    urlController.text = "http://10.150.89.251:8000";
-                  },
-                ),
+                if (testStatus != null) ...[
+                  const SizedBox(height: 8),
+                  Container(
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: testStatus!.startsWith("Success")
+                          ? Colors.green.shade50
+                          : Colors.red.shade50,
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(
+                        color: testStatus!.startsWith("Success")
+                            ? Colors.green.shade300
+                            : Colors.red.shade300,
+                      ),
+                    ),
+                    child: Text(
+                      testStatus!,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: testStatus!.startsWith("Success")
+                            ? Colors.green.shade900
+                            : Colors.red.shade900,
+                      ),
+                    ),
+                  ),
+                ],
               ],
             ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text("Cancel"),
+            ),
+            ElevatedButton(
+              onPressed: () async {
+                final newUrl = urlController.text.trim();
+                if (newUrl.isNotEmpty) {
+                  await apiService.setBaseUrl(newUrl);
+                  if (mounted) {
+                    setState(() {});
+                    Navigator.pop(ctx);
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text("Server URL updated: $newUrl")),
+                    );
+                  }
+                }
+              },
+              child: const Text("Save"),
+            ),
           ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text("Cancel"),
-          ),
-          ElevatedButton(
-            onPressed: () async {
-              final newUrl = urlController.text.trim();
-              if (newUrl.isNotEmpty) {
-                await apiService.setBaseUrl(newUrl);
-                if (mounted) {
-                  setState(() {});
-                  Navigator.pop(ctx);
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text("Server URL updated: $newUrl")),
-                  );
-                }
-              }
-            },
-            child: const Text("Save"),
-          ),
-        ],
       ),
     );
   }

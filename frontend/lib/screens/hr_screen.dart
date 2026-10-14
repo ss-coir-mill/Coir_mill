@@ -6,6 +6,7 @@ import 'attendance_view_screen.dart';
 import 'employees_screen.dart';
 import 'config_screen.dart';
 import '../services/calculation_service.dart';
+import '../services/sync_service.dart';
 
 class HrEmployeesScreen extends StatelessWidget {
   const HrEmployeesScreen({super.key});
@@ -60,10 +61,16 @@ class _AttendanceTabState extends State<AttendanceTab> {
   void initState() {
     super.initState();
     _loadData();
+    SyncService.dataChangeNotifier.addListener(_onDataChange);
+  }
+
+  void _onDataChange() {
+    if (mounted) _loadData();
   }
 
   @override
   void dispose() {
+    SyncService.dataChangeNotifier.removeListener(_onDataChange);
     for (var ctrl in _hoursControllers.values) {
       ctrl.dispose();
     }
@@ -71,11 +78,14 @@ class _AttendanceTabState extends State<AttendanceTab> {
   }
 
   Future<void> _loadData() async {
+    if (!mounted) return;
     setState(() => _isLoading = true);
     final api = Provider.of<ApiService>(context, listen: false);
     final emps = await api.getEmployees();
+    if (!mounted) return;
     final dateStr = _selectedDate.toIso8601String().split('T').first;
     final existingAtt = await api.getAttendance(dateStr);
+    if (!mounted) return;
 
     final Map<int, dynamic> attMap = {};
     for (var att in existingAtt) {
@@ -102,6 +112,7 @@ class _AttendanceTabState extends State<AttendanceTab> {
       _hoursControllers[empId] = TextEditingController(text: hours.toString());
     }
 
+    if (!mounted) return;
     setState(() {
       _employees = emps;
       _isLoading = false;
@@ -116,12 +127,15 @@ class _AttendanceTabState extends State<AttendanceTab> {
       lastDate: DateTime(2030),
     );
     if (picked!= null && picked!= _selectedDate) {
-      setState(() => _selectedDate = picked);
-      _loadData();
+      if (mounted) {
+        setState(() => _selectedDate = picked);
+        _loadData();
+      }
     }
   }
 
   Future<void> _saveAttendance() async {
+    if (!mounted) return;
     setState(() => _isSaving = true);
     final api = Provider.of<ApiService>(context, listen: false);
     final dateStr = _selectedDate.toIso8601String().split('T').first;
@@ -145,12 +159,15 @@ class _AttendanceTabState extends State<AttendanceTab> {
       }
     }
 
-    setState(() => _isSaving = false);
     if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Attendance registered successfully!')),
-      );
+      await _loadData();
     }
+
+    if (!mounted) return;
+    setState(() => _isSaving = false);
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Attendance registered successfully!')),
+    );
   }
 
   @override
@@ -368,9 +385,9 @@ class _WagesTabState extends State<WagesTab> {
 
     showDialog(
       context: context,
-      builder: (context) {
+      builder: (dialogCtx) {
         return StatefulBuilder(
-          builder: (context, setDialogState) {
+          builder: (dialogCtx, setDialogState) {
             return AlertDialog(
               title: const Text('Create Payroll'),
               content: SingleChildScrollView(
@@ -432,7 +449,7 @@ class _WagesTabState extends State<WagesTab> {
                     const SizedBox(height: 12),
                     InkWell(
                     onTap: () async {
-                      final date = await showDatePicker(context: context, initialDate: fromDate, firstDate: DateTime(2020), lastDate: DateTime(2030));
+                      final date = await showDatePicker(context: dialogCtx, initialDate: fromDate, firstDate: DateTime(2020), lastDate: DateTime(2030));
                       if (date != null) {
                         setDialogState(() {
                           fromDate = date;
@@ -447,7 +464,7 @@ class _WagesTabState extends State<WagesTab> {
                   const SizedBox(height: 12),
                   InkWell(
                     onTap: () async {
-                      final date = await showDatePicker(context: context, initialDate: toDate, firstDate: DateTime(2020), lastDate: DateTime(2030));
+                      final date = await showDatePicker(context: dialogCtx, initialDate: toDate, firstDate: DateTime(2020), lastDate: DateTime(2030));
                       if (date != null) {
                         setDialogState(() {
                           toDate = date;
@@ -463,37 +480,38 @@ class _WagesTabState extends State<WagesTab> {
               ),
             ),
               actions: [
-                TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+                TextButton(onPressed: () => Navigator.pop(dialogCtx), child: const Text('Cancel')),
                 FilledButton.icon(
                   onPressed: () async {
                     if (selectedEmployeeIds.isEmpty) {
-                      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                      ScaffoldMessenger.of(dialogCtx).showSnackBar(const SnackBar(
                         content: Text('Please select at least one employee.'),
                         backgroundColor: Colors.orange,
                       ));
                       return;
                     }
                     final api = Provider.of<ApiService>(context, listen: false);
-                    Navigator.pop(context);
+                    final messenger = ScaffoldMessenger.of(context);
+                    Navigator.pop(dialogCtx);
                     try {
                       final count = await api.createPayroll(fromCtrl.text, toCtrl.text, selectedWageTypes.toList(), selectedEmployeeIds.toList());
-                      await _loadPayrollHistory();
                       if (!mounted) return;
+                      await _loadPayrollHistory();
                       if (count == 0) {
-                        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                        messenger.showSnackBar(const SnackBar(
                           content: Text('No payroll created — no employees with wage data or attendance in this period.'),
                           duration: Duration(seconds: 4),
                         ));
                       } else {
-                        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                        messenger.showSnackBar(SnackBar(
                           content: Text('Payroll created for $count employee(s)!'),
                           backgroundColor: Colors.green,
                         ));
                       }
                     } catch (e) {
-                      await _loadPayrollHistory();
                       if (!mounted) return;
-                      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                      await _loadPayrollHistory();
+                      messenger.showSnackBar(SnackBar(
                         content: Text('Error creating payroll: $e'),
                         backgroundColor: Colors.red,
                         duration: const Duration(seconds: 6),
@@ -760,21 +778,36 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
   void initState() {
     super.initState();
     _loadData();
+    SyncService.dataChangeNotifier.addListener(_onDataChange);
+  }
+
+  void _onDataChange() {
+    if (mounted) _loadData();
+  }
+
+  @override
+  void dispose() {
+    SyncService.dataChangeNotifier.removeListener(_onDataChange);
+    super.dispose();
   }
 
   Future<void> _loadData() async {
+    if (!mounted) return;
     setState(() => _isLoading = true);
     final api = Provider.of<ApiService>(context, listen: false);
     final emps = await api.getEmployees();
+    if (!mounted) return;
 
     final dates = _displayDates;
     final firstMonth = "${dates.first.year}-${dates.first.month.toString().padLeft(2, '0')}";
     final lastMonth = "${dates.last.year}-${dates.last.month.toString().padLeft(2, '0')}";
 
     final attData = await api.getAttendance(firstMonth);
+    if (!mounted) return;
     List<dynamic> allAttData = List.from(attData);
     if (firstMonth!= lastMonth) {
       final attData2 = await api.getAttendance(lastMonth);
+      if (!mounted) return;
       allAttData.addAll(attData2);
     }
 
@@ -784,13 +817,14 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
     }
 
     for (var att in allAttData) {
-      final int empId = att['employee_id'];
-      final String date = att['date'];
+      final int empId = int.tryParse(att['employee_id']?.toString() ?? '0') ?? 0;
+      final String date = att['date'].toString().split('T').first.split(' ').first;
       if (map.containsKey(empId)) {
         map[empId]![date] = att;
       }
     }
 
+    if (!mounted) return;
     setState(() {
       _employees = emps;
       _attendanceMap = map;
@@ -817,7 +851,7 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
         _currentDate = _currentDate.add(Duration(days: 7 * weeksDelta));
       }
     });
-    _loadData();
+    if (mounted) _loadData();
   }
 
 
@@ -836,9 +870,10 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
 
     showDialog(
       context: context,
-      builder: (context) {
+      builder: (dialogCtx) {
+        bool isSaving = false;
         return StatefulBuilder(
-          builder: (context, setDialogState) {
+          builder: (dialogCtx, setDialogState) {
             return AlertDialog(
               title: Text('Attendance: ${emp['name']}'),
               content: SingleChildScrollView(
@@ -868,6 +903,10 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                           setDialogState(() {
                             status = s;
                             if (wageType == 'Hourly') hoursCtrl.text = '0';
+                            if (s == 'Absent') {
+                              permHoursCtrl.text = '0';
+                              permReasonCtrl.text = '';
+                            }
                           });
                         },
                         child: AnimatedContainer(
@@ -891,6 +930,10 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                                   setDialogState(() {
                                     status = v!;
                                     if (wageType == 'Hourly') hoursCtrl.text = '0';
+                                    if (v == 'Absent') {
+                                      permHoursCtrl.text = '0';
+                                      permReasonCtrl.text = '';
+                                    }
                                   });
                                 },
                                 activeColor: s == 'Present'? Colors.green : Colors.red,
@@ -910,7 +953,7 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                       const SizedBox(height: 12),
                       TextField(controller: hoursCtrl, decoration: const InputDecoration(labelText: 'Hours Worked'), keyboardType: const TextInputType.numberWithOptions(decimal: true)),
                     ],
-                    if (wageType != 'Hourly' && wageType != 'Hour') ...[
+                    if (wageType != 'Hourly' && wageType != 'Hour' && status != 'Absent') ...[
                       const SizedBox(height: 12),
                       const Text('Permission', style: TextStyle(fontSize: 13, color: Colors.grey, fontWeight: FontWeight.w600)),
                       const SizedBox(height: 4),
@@ -924,25 +967,48 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                 ),
               ),
               actions: [
-                TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+                TextButton(
+                  onPressed: isSaving ? null : () {
+                    if (dialogCtx.mounted) Navigator.of(dialogCtx).pop();
+                  },
+                  child: const Text('Cancel'),
+                ),
                 FilledButton(
-                  onPressed: () async {
+                  onPressed: isSaving ? null : () async {
+                    setDialogState(() => isSaving = true);
                     final api = Provider.of<ApiService>(context, listen: false);
                     final double hoursVal = double.tryParse(hoursCtrl.text)?? 0.0;
-                    final double permHoursVal = double.tryParse(permHoursCtrl.text)?? 0.0;
-                    await api.saveAttendanceRecord({
-                      'employee_id': emp['id'],
-                      'date': dateStr,
-                      'status': status,
-                      'hours_worked': (wageType == 'Hourly' && status == 'Present')? hoursVal : 0.0,
-                      'permission_hours': permHoursVal,
-                      'permission_reason': permReasonCtrl.text,
-                      'notes': notesCtrl.text,
-                    });
-                    if (mounted) Navigator.pop(context);
-                    _loadData();
+                    final double permHoursVal = status == 'Absent' ? 0.0 : (double.tryParse(permHoursCtrl.text)?? 0.0);
+                    try {
+                      await api.saveAttendanceRecord({
+                        'employee_id': emp['id'],
+                        'date': dateStr,
+                        'status': status,
+                        'hours_worked': (wageType == 'Hourly' && status == 'Present')? hoursVal : 0.0,
+                        'permission_hours': status == 'Absent' ? 0.0 : permHoursVal,
+                        'permission_reason': status == 'Absent' ? '' : permReasonCtrl.text,
+                        'notes': notesCtrl.text,
+                      });
+                      if (dialogCtx.mounted) {
+                        Navigator.of(dialogCtx).pop();
+                      }
+                      if (mounted) {
+                        await _loadData();
+                      }
+                    } catch (e) {
+                      if (dialogCtx.mounted) {
+                        setDialogState(() => isSaving = false);
+                      }
+                      if (mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(content: Text('Failed to save attendance: $e')),
+                        );
+                      }
+                    }
                   },
-                  child: const Text('Save'),
+                  child: isSaving
+                      ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                      : const Text('Save'),
                 ),
               ],
             );
@@ -1025,7 +1091,7 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                       _viewType = newSelection.first;
                       _currentDate = DateTime.now();
                     });
-                    _loadData();
+                    if (mounted) _loadData();
                   },
                 ),
               ],
@@ -1430,12 +1496,14 @@ class _PayrollBatchScreenState extends State<PayrollBatchScreen> {
   }
 
   Future<void> _loadData() async {
+    if (!mounted) return;
     setState(() => _isLoading = true);
     final api = Provider.of<ApiService>(context, listen: false);
     final fromDate = widget.batch['from_date']?.toString() ?? '';
     final toDate = widget.batch['to_date']?.toString() ?? '';
     final createDate = widget.batch['create_date']?.toString() ?? '';
     final emps = await api.getPayrollsByBatch(fromDate, toDate, createDate);
+    if (!mounted) return;
     setState(() {
       _employees = emps;
       _isLoading = false;
@@ -1449,7 +1517,7 @@ class _PayrollBatchScreenState extends State<PayrollBatchScreen> {
         builder: (context) => PayslipScreen(
           payroll: payroll,
           onUpdated: () {
-            _loadData();
+            if (mounted) _loadData();
             widget.onPayrollUpdated();
           },
         ),
@@ -1581,15 +1649,17 @@ class _PayslipScreenState extends State<PayslipScreen> {
   }
 
   Future<void> _loadData() async {
+    if (!mounted) return;
     setState(() => _isLoading = true);
     final api = Provider.of<ApiService>(context, listen: false);
     final payrollId = widget.payroll['id'] as int;
     final empId = widget.payroll['employee_id'] as int;
     
     final details = await api.getPayrollDetail(payrollId);
+    if (!mounted) return;
     final toDate = widget.payroll['to_date'] as String;
     final bal = await api.getEmployeeAdvanceBalanceTillDate(empId, toDate);
-    
+    if (!mounted) return;
     setState(() {
       _details = details;
       _advanceBalance = bal;

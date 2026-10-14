@@ -127,6 +127,11 @@ class RawMaterialPurchaseBase(BaseModel):
     vendor_id: Optional[int] = None
     supplier: Optional[str] = None
     cost: float = 0.0
+    paid_amount: Optional[float] = 0.0
+    discount: Optional[float] = 0.0
+    payment_status: Optional[str] = "Unpaid"
+    payment_date: Optional[str] = None
+    payment_account: Optional[str] = None
 
 class RawMaterialPurchaseCreate(RawMaterialPurchaseBase):
     date: Optional[datetime] = None # Support custom date from frontend
@@ -140,6 +145,11 @@ class RawMaterialPurchaseUpdate(BaseModel):
     vendor_id: Optional[int] = None
     cost: Optional[float] = None
     date: Optional[datetime] = None
+    paid_amount: Optional[float] = None
+    discount: Optional[float] = None
+    payment_status: Optional[str] = None
+    payment_date: Optional[str] = None
+    payment_account: Optional[str] = None
 
 class VendorBase(BaseModel):
     name: str

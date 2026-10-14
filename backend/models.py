@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Float, ForeignKey, DateTime, Boolean
+from sqlalchemy import Column, Integer, String, Float, ForeignKey, DateTime, Boolean, Text
 from sqlalchemy.orm import relationship
 from database import Base
 import datetime
@@ -123,6 +123,11 @@ class RawMaterialPurchase(Base):
     date = Column(DateTime, default=datetime.datetime.utcnow)
     supplier = Column(String(255), nullable=True) # legacy/text
     cost = Column(Float, default=0.0) # total amount
+    paid_amount = Column(Float, default=0.0)
+    discount = Column(Float, default=0.0)
+    payment_status = Column(String(50), default="Unpaid")
+    payment_date = Column(String(50), nullable=True)
+    payment_account = Column(String(255), nullable=True)
 
     employee = relationship("Employee")
     vendor = relationship("Vendor")
@@ -186,6 +191,11 @@ class Invoice(Base):
     date = Column(DateTime, default=datetime.datetime.utcnow)
     total_amount = Column(Float, default=0.0)
     additional_notes = Column(String(255), nullable=True)
+    paid_amount = Column(Float, default=0.0)
+    discount = Column(Float, default=0.0)
+    payment_status = Column(String(50), default="Unpaid")
+    payment_date = Column(String(50), nullable=True)
+    payment_account = Column(String(255), nullable=True)
 
     client = relationship("Client")
     items = relationship("InvoiceItem", back_populates="invoice")
@@ -296,6 +306,7 @@ class Account(Base):
     opening_balance = Column(Float, default=0.0)
     current_balance = Column(Float, default=0.0)
     active = Column(Integer, default=1)
+    extra_data = Column(Text, nullable=True)
     created_at = Column(String(255), nullable=True)
     updated_at = Column(String(255), nullable=True)
 
@@ -441,6 +452,33 @@ class GstInvoice(Base):
     grand_total = Column(Float)
     remarks = Column(String(255))
     bank_details = Column(String(255))
+    payment_account = Column(String(255))
+    payment_account_type = Column(String(100))
+    payment_account_id = Column(Integer)
+    payment_method = Column(String(100))
+    paid_amount = Column(Float, default=0.0)
+    balance_amount = Column(Float, default=0.0)
+    status = Column(String(50), default='Draft')
+    due_date = Column(String(50))
+    place_of_supply = Column(String(255))
+    reverse_charge = Column(Integer, default=0)
+    irn = Column(String(255))
+    ack_no = Column(String(255))
+    ack_date = Column(String(50))
+    qr_code = Column(Text)
+    e_way_bill_no = Column(String(255))
+    ship_name = Column(String(255))
+    ship_address = Column(Text)
+    ship_gstin = Column(String(50))
+    ship_state = Column(String(100))
+    ship_state_code = Column(String(10))
+    ship_contact = Column(String(100))
+    ship_phone = Column(String(50))
+    transport_mode = Column(String(50))
+    delivery_date = Column(String(50))
+    payment_terms = Column(String(255))
+    payment_due_date = Column(String(50))
+    declaration = Column(Text)
     created_at = Column(String(255))
 
 class GstInvoiceItem(Base):
@@ -454,6 +492,19 @@ class GstInvoiceItem(Base):
     qty = Column(Float)
     rate = Column(Float)
     amount = Column(Float)
+    unit = Column(String(50))
+    discount = Column(Float, default=0.0)
+    taxable_amount = Column(Float, default=0.0)
+    cgst_rate = Column(Float, default=0.0)
+    cgst_amount = Column(Float, default=0.0)
+    sgst_rate = Column(Float, default=0.0)
+    sgst_amount = Column(Float, default=0.0)
+    igst_rate = Column(Float, default=0.0)
+    igst_amount = Column(Float, default=0.0)
+    item_total = Column(Float, default=0.0)
+    unit_type = Column(String(50))
+    secondary_quantity = Column(String(50))
+    secondary_unit = Column(String(50))
 
 class VehicleDocument(Base):
     __tablename__ = 'vehicle_documents'

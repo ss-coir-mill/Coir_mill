@@ -400,7 +400,7 @@ class _FactoryManagementScreenState extends State<FactoryManagementScreen>
                     final r = _filteredMaintenance[idx];
                     final factoryAsset = _factoryAssets.firstWhere(
                       (m) => m['id'] == r['factory_asset_id'],
-                      orElse: () => {
+                      orElse: () => <String, dynamic>{
                         'factory_asset_name': 'Unknown',
                         'particulars': '',
                       },

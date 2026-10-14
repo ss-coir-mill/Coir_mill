@@ -127,6 +127,73 @@ class _CustomScaffoldState extends State<CustomScaffold> {
           ],
         ),
         actions: [
+          ValueListenableBuilder<SyncStatus>(
+            valueListenable: SyncService.syncStatus,
+            builder: (context, status, _) {
+              if (status == SyncStatus.syncing) {
+                return const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 14.0),
+                  child: Center(
+                    child: SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                      ),
+                    ),
+                  ),
+                );
+              }
+
+              IconData icon;
+              Color color;
+              String tooltip;
+
+              switch (status) {
+                case SyncStatus.error:
+                  icon = Icons.sync_problem;
+                  color = Colors.amberAccent;
+                  tooltip = "Cloud sync issue. Tap to retry sync.";
+                  break;
+                case SyncStatus.offline:
+                  icon = Icons.cloud_off;
+                  color = Colors.orangeAccent;
+                  tooltip = "Offline. Tap to connect.";
+                  break;
+                case SyncStatus.success:
+                case SyncStatus.idle:
+                default:
+                  icon = Icons.cloud_done;
+                  color = Colors.white;
+                  tooltip = "Cloud database connected. Tap to sync now.";
+                  break;
+              }
+
+              return IconButton(
+                icon: Icon(icon, color: color),
+                tooltip: tooltip,
+                onPressed: () async {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text("Syncing with Hostinger cloud database..."),
+                      duration: Duration(seconds: 2),
+                    ),
+                  );
+                  final res = await SyncService().syncAllDetailed();
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(res.message),
+                        backgroundColor: res.success ? Colors.teal : Colors.red,
+                        duration: const Duration(seconds: 4),
+                      ),
+                    );
+                  }
+                },
+              );
+            },
+          ),
           ...?widget.actions,
         ],
         bottom: widget.bottom,

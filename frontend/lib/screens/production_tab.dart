@@ -541,7 +541,7 @@ class _ProductionTabState extends State<ProductionTab> {
               final dt = DateTime.parse(entry['date']).toLocal();
               final prod = _products.firstWhere(
                 (p) => p['id'] == entry['product_id'],
-                orElse: () => {
+                orElse: () => <String, dynamic>{
                   'name': 'Unknown',
                   'primary_unit': 'Units',
                   'stock_primary': 0,
@@ -549,7 +549,7 @@ class _ProductionTabState extends State<ProductionTab> {
               );
               final emp = _employees.firstWhere(
                 (e) => e['id'] == entry['handled_by_employee_id'],
-                orElse: () => {'name': 'Unknown'},
+                orElse: () => <String, dynamic>{'name': 'Unknown'},
               );
 
               return Card(

@@ -5,12 +5,14 @@ from database import engine, Base, SessionLocal
 import models
 import auth
 
-from routers import auth_router, config_router, hr_router, inventory_router, sales_router, vendor_router, product_type_router, ledger_router, sync_router
+from routers import auth_router, config_router, hr_router, inventory_router, sales_router, vendor_router, product_type_router, ledger_router, sync_router, document_router
 
 # Create all tables in the database (SQLite)
 models.Base.metadata.create_all(bind=engine)
 import migrate_wage_payroll
 migrate_wage_payroll.migrate()
+import migrate_purchase_payment
+migrate_purchase_payment.migrate()
 
 # Create Default Admin
 db = SessionLocal()
@@ -38,6 +40,7 @@ app.include_router(vendor_router.router)
 app.include_router(product_type_router.router)
 app.include_router(ledger_router.router)
 app.include_router(sync_router.router)
+app.include_router(document_router.router)
 
 import os
 if not os.path.exists("uploads"):

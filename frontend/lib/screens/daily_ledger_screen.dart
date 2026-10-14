@@ -16,6 +16,7 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
   List<Map<String, dynamic>> _transactions = [];
   Map<String, dynamic> _reportData = {};
   List<Map<String, dynamic>> _paymentAccounts = [];
+  List<Map<String, dynamic>> _accountsWithBalances = [];
   Map<String, String> _employeeNames = {};
   bool _isLoading = true;
 
@@ -37,6 +38,7 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
     try {
       final api = Provider.of<ApiService>(context, listen: false);
       _paymentAccounts = await api.getAppConfigurations(category: 'Payment Account');
+      _accountsWithBalances = await _txnService.getAccountsWithBalances();
       
       final emps = await api.getEmployees();
       final newEmpNames = <String, String>{};
@@ -79,6 +81,7 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
       context: context,
       builder: (context) => TransactionDialog(
         paymentAccounts: _paymentAccounts.map((e) => e['name'].toString()).toList(),
+        accountsList: _accountsWithBalances,
       ),
     ).then((value) {
       if (value == true) _loadData();
@@ -99,7 +102,7 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
 
     double pettyCashBal = 0.0;
     try {
-      final pc = _paymentAccounts.firstWhere((e) => e['name'] == 'Petty Cash', orElse: () => {});
+      final pc = _paymentAccounts.firstWhere((e) => e['name'] == 'Petty Cash', orElse: () => <String, dynamic>{});
       if (pc.isNotEmpty) pettyCashBal = (pc['current_balance'] as num?)?.toDouble() ?? 0.0;
     } catch (_) {}
 
@@ -229,6 +232,7 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
       context: context,
       builder: (context) => TransactionDialog(
         paymentAccounts: _paymentAccounts.map((e) => e['name'].toString()).toList(),
+        accountsList: _accountsWithBalances,
         editTxn: txn,
       ),
     ).then((value) {
@@ -585,8 +589,9 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
 // Minimal Transaction Dialog for direct Ledger entries
 class TransactionDialog extends StatefulWidget {
   final List<String> paymentAccounts;
+  final List<Map<String, dynamic>>? accountsList;
   final Map<String, dynamic>? editTxn;
-  const TransactionDialog({super.key, required this.paymentAccounts, this.editTxn});
+  const TransactionDialog({super.key, required this.paymentAccounts, this.accountsList, this.editTxn});
 
   @override
   State<TransactionDialog> createState() => _TransactionDialogState();
@@ -598,6 +603,10 @@ class _TransactionDialogState extends State<TransactionDialog> {
   String _type = 'Debit';
   String _module = 'General';
   String? _account;
+  int? _selectedAccountId;
+  double _selectedAccountBalance = 0.0;
+  String _selectedAccountType = 'Cash';
+  double _projectedBalance = 0.0;
   String? _category;
   
   final _amountCtrl = TextEditingController();
@@ -610,6 +619,7 @@ class _TransactionDialogState extends State<TransactionDialog> {
   List<dynamic> _vehicles = [];
   List<dynamic> _assets = [];
   List<dynamic> _products = [];
+  List<Map<String, dynamic>> _accounts = [];
   
   // Selected relational IDs
   int? _selectedEmployeeId;
@@ -622,11 +632,15 @@ class _TransactionDialogState extends State<TransactionDialog> {
   final _qtyCtrl = TextEditingController();
 
   final _apiService = ApiService();
+  final _txnService = TransactionService();
 
   @override
   void initState() {
     super.initState();
+    _amountCtrl.addListener(_updateProjectedBalance);
     _loadRelations();
+    _initAccounts();
+
     if (widget.editTxn != null) {
       final txn = widget.editTxn!;
       if (txn['txn_date'] != null) {
@@ -639,15 +653,103 @@ class _TransactionDialogState extends State<TransactionDialog> {
       _module = txn['module'] ?? 'General';
       if (!_moduleCategories.containsKey(_module)) _module = 'General';
       _category = txn['category'] ?? _moduleCategories[_module]?.first ?? 'Other';
-      _account = txn['payment_account'];
-      if (_account != null && !widget.paymentAccounts.contains(_account)) {
-        _account = widget.paymentAccounts.isNotEmpty ? widget.paymentAccounts.first : null;
-      }
       _amountCtrl.text = txn['amount']?.toString() ?? '';
       _descCtrl.text = txn['description'] ?? '';
-    } else {
-      _account = widget.paymentAccounts.isNotEmpty ? widget.paymentAccounts.first : null;
     }
+  }
+
+  @override
+  void dispose() {
+    _amountCtrl.removeListener(_updateProjectedBalance);
+    _amountCtrl.dispose();
+    _descCtrl.dispose();
+    _qtyCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _initAccounts() async {
+    List<Map<String, dynamic>> list = [];
+    if (widget.accountsList != null && widget.accountsList!.isNotEmpty) {
+      list = List<Map<String, dynamic>>.from(widget.accountsList!);
+    } else {
+      list = await _txnService.getAccountsWithBalances();
+    }
+    if (!mounted) return;
+    setState(() {
+      _accounts = list;
+    });
+
+    if (widget.editTxn != null) {
+      final txn = widget.editTxn!;
+      final editAccId = txn['account_id'] as int?;
+      final editAccName = txn['payment_account']?.toString();
+      Map<String, dynamic>? matched;
+      if (editAccId != null) {
+        for (var a in _accounts) {
+          if (a['id'] == editAccId) {
+            matched = a;
+            break;
+          }
+        }
+      }
+      if (matched == null && editAccName != null) {
+        for (var a in _accounts) {
+          if (a['name']?.toString() == editAccName) {
+            matched = a;
+            break;
+          }
+        }
+      }
+      if (matched != null) {
+        _selectedAccountId = matched['id'] as int;
+        _account = matched['name']?.toString();
+        _selectedAccountBalance = (matched['current_balance'] as num?)?.toDouble() ?? 0.0;
+        _selectedAccountType = matched['type']?.toString() ?? 'Cash';
+      } else if (_accounts.isNotEmpty) {
+        _selectedAccountId = _accounts.first['id'] as int;
+        _account = _accounts.first['name']?.toString();
+        _selectedAccountBalance = (_accounts.first['current_balance'] as num?)?.toDouble() ?? 0.0;
+        _selectedAccountType = _accounts.first['type']?.toString() ?? 'Cash';
+      }
+    } else {
+      if (_accounts.isNotEmpty) {
+        _selectedAccountId = _accounts.first['id'] as int;
+        _account = _accounts.first['name']?.toString();
+        _selectedAccountBalance = (_accounts.first['current_balance'] as num?)?.toDouble() ?? 0.0;
+        _selectedAccountType = _accounts.first['type']?.toString() ?? 'Cash';
+      }
+    }
+    _updateProjectedBalance();
+  }
+
+  void _updateProjectedBalance() {
+    final enteredAmount = double.tryParse(_amountCtrl.text.trim()) ?? 0.0;
+    double baseBal = _selectedAccountBalance;
+
+    // In edit mode: if this is the original account, back out the original transaction first
+    if (widget.editTxn != null) {
+      final oldAccId = widget.editTxn!['account_id'] as int?;
+      final oldAccName = widget.editTxn!['payment_account']?.toString();
+      final isOriginalAccount = (oldAccId != null && oldAccId == _selectedAccountId) ||
+                                (oldAccName != null && oldAccName == _account);
+      if (isOriginalAccount) {
+        final oldAmount = (widget.editTxn!['amount'] as num?)?.toDouble() ?? 0.0;
+        final oldType = widget.editTxn!['txn_type']?.toString() ?? 'Debit';
+        if (oldType == 'Debit') {
+          baseBal += oldAmount;
+        } else {
+          baseBal -= oldAmount;
+        }
+      }
+    }
+
+    if (_type == 'Debit') {
+      _projectedBalance = baseBal - enteredAmount;
+    } else {
+      _projectedBalance = baseBal + enteredAmount;
+    }
+
+    if (mounted) setState(() {});
   }
 
   Future<void> _loadRelations() async {
@@ -684,115 +786,125 @@ class _TransactionDialogState extends State<TransactionDialog> {
 
   void _save() async {
     if (!_formKey.currentState!.validate()) return;
-    if (_account == null) {
+    if (_selectedAccountId == null && (_account == null || _account!.isEmpty)) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please select a payment account')));
       return;
     }
+    final amount = double.tryParse(_amountCtrl.text.trim()) ?? 0.0;
+    if (amount <= 0) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please enter a valid amount greater than 0')));
+      return;
+    }
+    
+    final dateStr = DateFormat('yyyy-MM-dd').format(_date);
     
     try {
-      final txnService = TransactionService();
-      final amount = double.tryParse(_amountCtrl.text) ?? 0.0;
-      final dateStr = DateFormat('yyyy-MM-dd').format(_date);
-    
-    if (widget.editTxn != null) {
-      await _apiService.updateTransactionFromLedger(
-        widget.editTxn!['id'] as int,
-        amount,
-        _account!,
-        _descCtrl.text,
-        dateStr,
-      );
-      if (mounted) Navigator.pop(context, true);
-      return;
-    }
-    
-    if (_module == 'HR & Payroll' && _category == 'Advance' && _selectedEmployeeId != null) {
-      await _apiService.addEmployeeAdvance(_selectedEmployeeId!, amount, "${dateStr}T00:00:00.000", paymentAccount: _account!, paymentAccountType: _type);
-      if (mounted) Navigator.pop(context, true);
-      return;
-    }
-    
-    if (_module == 'Purchase' && _selectedVendorId != null && _selectedProductId != null) {
-      final qty = double.tryParse(_qtyCtrl.text) ?? 1.0;
-      await _apiService.addRawMaterial({
-        'vendor_id': _selectedVendorId,
-        'product_id': _selectedProductId,
-        'quantity_primary': qty,
-        'price_per_unit': amount / qty,
-        'amount': amount,
-        'paid_amount': amount,
-        'payment_account': _account,
-        'date': dateStr,
-      });
-      if (mounted) Navigator.pop(context, true);
-      return;
-    }
-    
-    if (_module == 'Sales' && _selectedClientId != null && _selectedProductId != null) {
-      final qty = double.tryParse(_qtyCtrl.text) ?? 1.0;
-      await _apiService.addInvoice({
-        'client_id': _selectedClientId,
-        'total_amount': amount,
-        'paid_amount': amount,
-        'payment_account': _account,
-        'date': dateStr,
-        'items': [
+      if (widget.editTxn != null) {
+        await _txnService.saveTransaction(
+          id: widget.editTxn!['id'] as int?,
+          accountId: _selectedAccountId,
+          txnDate: dateStr,
+          txnType: _type,
+          module: _module,
+          category: _category ?? 'General',
+          amount: amount,
+          paymentAccount: _account ?? '',
+          description: _descCtrl.text.trim(),
+        );
+        if (mounted) Navigator.pop(context, true);
+        return;
+      }
+      
+      if (_module == 'HR & Payroll' && _category == 'Advance' && _selectedEmployeeId != null) {
+        await _apiService.addEmployeeAdvance(_selectedEmployeeId!, amount, "${dateStr}T00:00:00.000", paymentAccount: _account ?? 'Cash', paymentAccountType: _type);
+        if (mounted) Navigator.pop(context, true);
+        return;
+      }
+      
+      if (_module == 'Purchase' && _selectedVendorId != null && _selectedProductId != null) {
+        final qty = double.tryParse(_qtyCtrl.text) ?? 1.0;
+        await _apiService.addRawMaterial({
+          'vendor_id': _selectedVendorId,
+          'product_id': _selectedProductId,
+          'quantity_primary': qty,
+          'price_per_unit': amount / qty,
+          'amount': amount,
+          'paid_amount': amount,
+          'payment_account': _account,
+          'date': dateStr,
+        });
+        if (mounted) Navigator.pop(context, true);
+        return;
+      }
+      
+      if (_module == 'Sales' && _selectedClientId != null && _selectedProductId != null) {
+        final qty = double.tryParse(_qtyCtrl.text) ?? 1.0;
+        await _apiService.addInvoice({
+          'client_id': _selectedClientId,
+          'total_amount': amount,
+          'paid_amount': amount,
+          'payment_account': _account,
+          'date': dateStr,
+          'items': [
+            {
+              'product_id': _selectedProductId,
+              'quantity': qty,
+              'price_per_unit': amount / qty,
+              'amount': amount
+            }
+          ]
+        });
+        if (mounted) Navigator.pop(context, true);
+        return;
+      }
+      
+      // TWO-WAY SYNC: Vehicle and Asset Maintenance Creation
+      if (_module == 'Vehicle' && _selectedVehicleId != null) {
+        await _apiService.saveVehicleMaintenance(
           {
-            'product_id': _selectedProductId,
-            'quantity': qty,
-            'price_per_unit': amount / qty,
-            'amount': amount
-          }
-        ]
-      });
-      if (mounted) Navigator.pop(context, true);
-      return;
-    }
-    
-    // TWO-WAY SYNC: Vehicle and Asset Maintenance Creation
-    if (_module == 'Vehicle' && _selectedVehicleId != null) {
-      await _apiService.saveVehicleMaintenance(
-        {
-          'vehicle_id': _selectedVehicleId,
-          'maintenance_date': dateStr,
-          'maintenance_type': _category,
-          'total_amount': amount,
-          'payment_account': _account,
-        },
-        [{'type': 'Other', 'particular': _descCtrl.text.isEmpty ? 'Daily Ledger Entry' : _descCtrl.text, 'amount': amount}],
-        []
-      );
-      if (mounted) Navigator.pop(context, true);
-      return;
-    }
-    if (_module == 'Asset' && _selectedAssetId != null) {
-      await _apiService.addFactoryAssetMaintenance(
-        {
-          'factory_asset_id': _selectedAssetId,
-          'maintenance_date': dateStr,
-          'maintenance_type': _category,
-          'total_amount': amount,
-          'other_description': _descCtrl.text,
-          'payment_account': _account,
-        },
-        [{'particular': _descCtrl.text.isEmpty ? 'Daily Ledger Entry' : _descCtrl.text, 'amount': amount}]
-      );
-      if (mounted) Navigator.pop(context, true);
-      return;
-    }
+            'vehicle_id': _selectedVehicleId,
+            'maintenance_date': dateStr,
+            'maintenance_type': _category,
+            'total_amount': amount,
+            'paid_amount': amount,
+            'payment_account': _account,
+          },
+          [{'type': 'Other', 'particular': _descCtrl.text.isEmpty ? 'Daily Ledger Entry' : _descCtrl.text, 'amount': amount}],
+          []
+        );
+        if (mounted) Navigator.pop(context, true);
+        return;
+      }
+      if (_module == 'Asset' && _selectedAssetId != null) {
+        await _apiService.addFactoryAssetMaintenance(
+          {
+            'factory_asset_id': _selectedAssetId,
+            'maintenance_date': dateStr,
+            'maintenance_type': _category,
+            'total_amount': amount,
+            'paid_amount': amount,
+            'other_description': _descCtrl.text,
+            'payment_account': _account,
+          },
+          [{'particular': _descCtrl.text.isEmpty ? 'Daily Ledger Entry' : _descCtrl.text, 'amount': amount}]
+        );
+        if (mounted) Navigator.pop(context, true);
+        return;
+      }
 
-    // Default generic save
-    await txnService.saveTransaction(
-      txnDate: dateStr,
-      txnType: _type,
-      module: _module,
-      category: _category ?? 'General',
-      amount: amount,
-      paymentAccount: _account!,
-      description: _descCtrl.text,
-    );
-    
-    if (mounted) Navigator.pop(context, true);
+      // Default generic save
+      await _txnService.saveTransaction(
+        accountId: _selectedAccountId,
+        txnDate: dateStr,
+        txnType: _type,
+        module: _module,
+        category: _category ?? 'General',
+        amount: amount,
+        paymentAccount: _account ?? 'Cash',
+        description: _descCtrl.text.trim(),
+      );
+      
+      if (mounted) Navigator.pop(context, true);
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error saving: $e')));
@@ -826,7 +938,10 @@ class _TransactionDialogState extends State<TransactionDialog> {
                 value: _type,
                 decoration: const InputDecoration(labelText: 'Transaction Type', border: OutlineInputBorder()),
                 items: ['Debit', 'Credit'].map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(),
-                onChanged: widget.editTxn != null ? null : (v) => setState(() => _type = v!),
+                onChanged: widget.editTxn != null ? null : (v) {
+                  setState(() => _type = v!);
+                  _updateProjectedBalance();
+                },
               ),
               const SizedBox(height: 12),
               DropdownButtonFormField<String>(
@@ -924,19 +1039,147 @@ class _TransactionDialogState extends State<TransactionDialog> {
                 ),
 
               const SizedBox(height: 12),
-              DropdownButtonFormField<String>(
-                value: _account,
-                decoration: const InputDecoration(labelText: 'Payment Account', border: OutlineInputBorder()),
-                items: widget.paymentAccounts.map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(),
-                onChanged: (v) => setState(() => _account = v),
-                validator: (v) => v == null ? 'Required' : null,
+              // Account Dropdown displaying Account Name, Type, and Available Balance
+              DropdownButtonFormField<int>(
+                value: _selectedAccountId,
+                decoration: const InputDecoration(
+                  labelText: 'Payment Account',
+                  border: OutlineInputBorder(),
+                  prefixIcon: Icon(Icons.account_balance_wallet_outlined),
+                ),
+                isExpanded: true,
+                items: _accounts.map((acc) {
+                  final accId = acc['id'] as int;
+                  final name = acc['name']?.toString() ?? 'Account #$accId';
+                  final type = acc['type']?.toString() ?? 'Cash';
+                  final bal = (acc['current_balance'] as num?)?.toDouble() ?? 0.0;
+                  return DropdownMenuItem<int>(
+                    value: accId,
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Expanded(
+                          child: Text(
+                            '$name ($type)',
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontWeight: FontWeight.w500),
+                          ),
+                        ),
+                        Text(
+                          '₹${bal.toStringAsFixed(2)}',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold,
+                            color: bal >= 0 ? Colors.green.shade700 : Colors.red.shade700,
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                }).toList(),
+                onChanged: (id) {
+                  if (id != null) {
+                    Map<String, dynamic>? selected;
+                    for (var a in _accounts) {
+                      if (a['id'] == id) {
+                        selected = a;
+                        break;
+                      }
+                    }
+                    if (selected != null) {
+                      setState(() {
+                        _selectedAccountId = id;
+                        _account = selected!['name']?.toString();
+                        _selectedAccountBalance = (selected['current_balance'] as num?)?.toDouble() ?? 0.0;
+                        _selectedAccountType = selected['type']?.toString() ?? 'Cash';
+                        _updateProjectedBalance();
+                      });
+                    }
+                  }
+                },
+                validator: (v) => v == null ? 'Please select a payment account' : null,
               ),
               const SizedBox(height: 12),
               TextFormField(
                 controller: _amountCtrl,
-                decoration: const InputDecoration(labelText: 'Amount (₹)', border: OutlineInputBorder()),
-                keyboardType: TextInputType.number,
-                validator: (v) => v!.isEmpty ? 'Required' : null,
+                decoration: const InputDecoration(
+                  labelText: 'Amount (₹)',
+                  border: OutlineInputBorder(),
+                  prefixIcon: Icon(Icons.currency_rupee),
+                ),
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                validator: (v) {
+                  if (v == null || v.trim().isEmpty) return 'Amount is required';
+                  final val = double.tryParse(v.trim());
+                  if (val == null || val <= 0) return 'Enter a valid amount > 0';
+                  return null;
+                },
+              ),
+              const SizedBox(height: 8),
+
+              // Projected Balance Card displaying Current Balance, Transaction Amount, and Projected Balance
+              Container(
+                margin: const EdgeInsets.symmetric(vertical: 4),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Colors.grey.shade50,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: Colors.grey.shade300),
+                ),
+                child: Column(
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text('Current Balance:', style: TextStyle(fontSize: 13, color: Colors.black54)),
+                        Text(
+                          '₹${_selectedAccountBalance.toStringAsFixed(2)}',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: _selectedAccountBalance >= 0 ? Colors.black87 : Colors.red.shade700,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          '$_type Amount:',
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: _type == 'Debit' ? Colors.red.shade700 : Colors.green.shade700,
+                          ),
+                        ),
+                        Text(
+                          '${_type == 'Debit' ? '-' : '+'} ₹${(double.tryParse(_amountCtrl.text.trim()) ?? 0.0).toStringAsFixed(2)}',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: _type == 'Debit' ? Colors.red.shade700 : Colors.green.shade700,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const Divider(height: 12),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text('Projected Balance:', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+                        Text(
+                          '₹${_projectedBalance.toStringAsFixed(2)}',
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.bold,
+                            color: _projectedBalance >= 0 ? Colors.blue.shade800 : Colors.red.shade800,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
               ),
               const SizedBox(height: 12),
               TextFormField(
@@ -955,4 +1198,3 @@ class _TransactionDialogState extends State<TransactionDialog> {
     );
   }
 }
-

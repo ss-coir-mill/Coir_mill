@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../services/api_service.dart';
+import '../services/sync_service.dart';
 import '../widgets/custom_scaffold.dart';
+import 'package:intl/intl.dart';
 import 'login_screen.dart';
 import 'config_screen.dart';
 import 'hr_screen.dart';
@@ -10,22 +12,10 @@ import 'billing_screen.dart';
 import 'vehicle_management_screen.dart';
 import 'factory_management_screen.dart';
 import 'asset_management_screen.dart';
-import 'product_screen.dart';
 import 'daily_ledger_screen.dart';
 
 class DashboardScreen extends StatelessWidget {
   const DashboardScreen({super.key});
-
-  void _logout(BuildContext context) async {
-    final apiService = Provider.of<ApiService>(context, listen: false);
-    await apiService.logout();
-    if (context.mounted) {
-      Navigator.pushReplacement(
-        context,
-        MaterialPageRoute(builder: (context) => const LoginScreen()),
-      );
-    }
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -39,6 +29,8 @@ class DashboardScreen extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                _buildSyncDatabaseBanner(context),
+                const SizedBox(height: 14),
                 GridView.count(
                   crossAxisCount: isWide ? 3 : 2,
                   shrinkWrap: true,
@@ -178,6 +170,123 @@ class DashboardScreen extends StatelessWidget {
     );
   }
 
+  Widget _buildSyncDatabaseBanner(BuildContext context) {
+    return ValueListenableBuilder<SyncStatus>(
+      valueListenable: SyncService.syncStatus,
+      builder: (context, status, _) {
+        final isSyncing = status == SyncStatus.syncing;
+        final isError = status == SyncStatus.error;
+        final isOffline = status == SyncStatus.offline;
+
+        Color bannerColor;
+        Color borderColor;
+        IconData statusIcon;
+        String statusLabel;
+
+        if (isSyncing) {
+          bannerColor = Colors.blue.shade50;
+          borderColor = Colors.blue.shade200;
+          statusIcon = Icons.sync;
+          statusLabel = "Syncing with Cloud Database...";
+        } else if (isError) {
+          bannerColor = Colors.amber.shade50;
+          borderColor = Colors.amber.shade300;
+          statusIcon = Icons.warning_amber_rounded;
+          statusLabel = "Sync issue - Tap Sync Now to retry";
+        } else if (isOffline) {
+          bannerColor = Colors.orange.shade50;
+          borderColor = Colors.orange.shade300;
+          statusIcon = Icons.cloud_off;
+          statusLabel = "Offline Mode - Storing locally";
+        } else {
+          bannerColor = Colors.teal.shade50;
+          borderColor = Colors.teal.shade200;
+          statusIcon = Icons.cloud_done;
+          statusLabel = "Hostinger Cloud Database Connected";
+        }
+
+        return Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          decoration: BoxDecoration(
+            color: bannerColor,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: borderColor, width: 1.2),
+          ),
+          child: Row(
+            children: [
+              isSyncing
+                  ? const SizedBox(
+                      width: 24,
+                      height: 24,
+                      child: CircularProgressIndicator(strokeWidth: 2.5),
+                    )
+                  : Icon(statusIcon, color: Theme.of(context).primaryColor, size: 26),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      statusLabel,
+                      style: const TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 13,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    ValueListenableBuilder<DateTime?>(
+                      valueListenable: SyncService.lastSyncTime,
+                      builder: (context, lastSync, _) {
+                        final timeStr = lastSync != null
+                            ? DateFormat('hh:mm a, dd MMM').format(lastSync)
+                            : 'Pending first sync';
+                        return Text(
+                          "Target: Hostinger MySQL | Last Synced: $timeStr",
+                          style: TextStyle(fontSize: 11, color: Colors.grey.shade700),
+                        );
+                      },
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              FilledButton.tonalIcon(
+                onPressed: isSyncing
+                    ? null
+                    : () async {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text("Initiating full synchronization across all modules..."),
+                            duration: Duration(seconds: 2),
+                          ),
+                        );
+                        final result = await SyncService().syncAllDetailed();
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(result.message),
+                              backgroundColor: result.success ? Colors.teal : Colors.red,
+                              duration: const Duration(seconds: 4),
+                            ),
+                          );
+                        }
+                      },
+                icon: const Icon(Icons.sync, size: 16),
+                label: const Text("Sync Now", style: TextStyle(fontSize: 12)),
+                style: FilledButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
   Widget _buildCard(
     BuildContext context,
     String title,
@@ -234,3 +343,4 @@ class DashboardScreen extends StatelessWidget {
     );
   }
 }
+

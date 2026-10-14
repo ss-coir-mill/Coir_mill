@@ -53,6 +53,7 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
   List<dynamic> _products = [];
   List<dynamic> _employees = [];
   List<dynamic> _vendors = [];
+  List<dynamic> _paymentAccounts = [];
   bool _isLoading = true;
 
   DateTime? _startDate;
@@ -171,6 +172,7 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
       final prods = await api.getProducts();
       final emps = await api.getEmployees();
       final vends = await api.getVendors();
+      final pAccounts = await api.getAppConfigurations(category: 'Payment Account', status: 'Active');
 
       if (mounted) {
         setState(() {
@@ -178,6 +180,7 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
           _products = prods;
           _employees = emps;
           _vendors = vends;
+          _paymentAccounts = pAccounts;
           _isLoading = false;
         });
       }
@@ -208,83 +211,150 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
     }
   }
 
-  void _showPaymentDialog(dynamic item) {
-    final double total = (item['cost'] ?? 0).toDouble();
-    final double initialPaid = (item['paid_amount'] ?? 0).toDouble();
-    final double initialDiscount = (item['discount'] ?? 0).toDouble();
+  Future<void> _showPaymentDialog(dynamic item) async {
+    try {
+      final double total = double.tryParse(item['cost']?.toString() ?? '0') ?? 0.0;
+      final double initialPaid = double.tryParse(item['paid_amount']?.toString() ?? '0') ?? 0.0;
+      final double initialDiscount = double.tryParse(item['discount']?.toString() ?? '0') ?? 0.0;
 
-    final paidCtrl = TextEditingController(text: initialPaid.toString());
-    final discCtrl = TextEditingController(text: initialDiscount.toString());
-    DateTime selectedPayDate = item['payment_date'] != null
-        ? DateTime.parse(item['payment_date'])
-        : DateTime.now();
+      final paidCtrl = TextEditingController(text: initialPaid > 0 ? initialPaid.toString() : '');
+      final discCtrl = TextEditingController(text: initialDiscount > 0 ? initialDiscount.toString() : '');
+      
+      DateTime selectedPayDate = DateTime.now();
+      if (item['payment_date'] != null && item['payment_date'].toString().trim().isNotEmpty) {
+        try {
+          selectedPayDate = DateTime.parse(item['payment_date'].toString().trim());
+        } catch (_) {
+          selectedPayDate = DateTime.now();
+        }
+      }
 
-    showDialog(
-      context: context,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setDialogState) {
-          double p = double.tryParse(paidCtrl.text) ?? 0;
-          double d = double.tryParse(discCtrl.text) ?? 0;
-          double bal = CalculationService.calculatePendingBalance(totalAmount: total, paidAmount: p, discount: d);
+      if (_paymentAccounts.isEmpty) {
+        try {
+          final api = Provider.of<ApiService>(context, listen: false);
+          _paymentAccounts = await api.getAppConfigurations(category: 'Payment Account', status: 'Active');
+        } catch (_) {}
+      }
 
-          return AlertDialog(
-            title: const Text("Manage Payment"),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  "Total Cost: ₹$total",
-                  style: const TextStyle(fontWeight: FontWeight.bold),
-                ),
-                const Divider(),
-                TextField(
-                  controller: paidCtrl,
-                  decoration: const InputDecoration(labelText: "Paid Amount"),
-                  keyboardType: TextInputType.number,
-                  onChanged: (v) => setDialogState(() {}),
-                ),
-                TextField(
-                  controller: discCtrl,
-                  decoration: const InputDecoration(labelText: "Discount"),
-                  keyboardType: TextInputType.number,
-                  onChanged: (v) => setDialogState(() {}),
-                ),
-                const SizedBox(height: 12),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text("Payment Date"),
-                  subtitle: Text(
-                    "${selectedPayDate.day}/${selectedPayDate.month}/${selectedPayDate.year}",
-                  ),
-                  trailing: const Icon(Icons.calendar_today),
-                  onTap: () async {
-                    final dt = await showDatePicker(
-                      context: context,
-                      initialDate: selectedPayDate,
-                      firstDate: DateTime(2020),
-                      lastDate: DateTime(2030),
-                    );
-                    if (dt != null) setDialogState(() => selectedPayDate = dt);
-                  },
-                ),
-                const Divider(),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      final pAccountNames = _paymentAccounts
+          .map((a) => a['name']?.toString().trim() ?? '')
+          .where((n) => n.isNotEmpty)
+          .toSet()
+          .toList();
+      if (!pAccountNames.contains('Petty Cash')) {
+        pAccountNames.insert(0, 'Petty Cash');
+      }
+
+      String selectedPaymentAccount = item['payment_account']?.toString().trim() ?? '';
+      if (selectedPaymentAccount.isEmpty || !pAccountNames.contains(selectedPaymentAccount)) {
+        selectedPaymentAccount = pAccountNames.contains('Petty Cash') ? 'Petty Cash' : pAccountNames.first;
+      }
+
+      if (!mounted) return;
+      showDialog(
+        context: context,
+        builder: (context) => StatefulBuilder(
+          builder: (context, setDialogState) {
+            double p = double.tryParse(paidCtrl.text) ?? 0;
+            double d = double.tryParse(discCtrl.text) ?? 0;
+            double bal = CalculationService.calculatePendingBalance(totalAmount: total, paidAmount: p, discount: d);
+
+            return AlertDialog(
+              title: const Text("Manage Payment"),
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    const Text(
-                      "Balance: ",
-                      style: TextStyle(fontWeight: FontWeight.bold),
-                    ),
                     Text(
-                      "₹${bal.toStringAsFixed(2)}",
-                      style: TextStyle(
-                        color: bal <= 0 ? Colors.green : Colors.red,
-                        fontWeight: FontWeight.bold,
-                      ),
+                      "Total Cost: ₹${total.toStringAsFixed(2)}",
+                      style: const TextStyle(fontWeight: FontWeight.bold),
                     ),
-                  ],
-                ),
-              ],
+                    const Divider(),
+                    TextField(
+                      controller: paidCtrl,
+                      decoration: const InputDecoration(labelText: "Paid Amount"),
+                      keyboardType: TextInputType.number,
+                      onChanged: (v) => setDialogState(() {}),
+                    ),
+                    TextField(
+                      controller: discCtrl,
+                      decoration: const InputDecoration(labelText: "Discount"),
+                      keyboardType: TextInputType.number,
+                      onChanged: (v) => setDialogState(() {}),
+                    ),
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<String>(
+                      value: selectedPaymentAccount,
+                      isExpanded: true,
+                      decoration: const InputDecoration(
+                        labelText: "Payment Account",
+                        prefixIcon: Icon(Icons.account_balance_wallet_outlined),
+                        border: OutlineInputBorder(),
+                        contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                      ),
+                      items: pAccountNames.map((accName) {
+                        dynamic accObj;
+                        try {
+                          accObj = _paymentAccounts.firstWhere(
+                            (a) => a['name']?.toString().trim() == accName,
+                            orElse: () => null,
+                          );
+                        } catch (_) {}
+                        final num? cb = (accObj?['current_balance'] is num) 
+                            ? (accObj['current_balance'] as num) 
+                            : double.tryParse(accObj?['current_balance']?.toString() ?? '');
+                        final balText = cb != null ? " (₹${cb.toStringAsFixed(2)})" : "";
+                        return DropdownMenuItem<String>(
+                          value: accName,
+                          child: Text(
+                            "$accName$balText",
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        );
+                      }).toList(),
+                      onChanged: (val) {
+                        if (val != null) {
+                          setDialogState(() => selectedPaymentAccount = val);
+                        }
+                      },
+                    ),
+                  const SizedBox(height: 12),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text("Payment Date"),
+                    subtitle: Text(
+                      "${selectedPayDate.day}/${selectedPayDate.month}/${selectedPayDate.year}",
+                    ),
+                    trailing: const Icon(Icons.calendar_today),
+                    onTap: () async {
+                      final dt = await showDatePicker(
+                        context: context,
+                        initialDate: selectedPayDate,
+                        firstDate: DateTime(2020),
+                        lastDate: DateTime(2030),
+                      );
+                      if (dt != null) setDialogState(() => selectedPayDate = dt);
+                    },
+                  ),
+                  const Divider(),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Text(
+                        "Balance: ",
+                        style: TextStyle(fontWeight: FontWeight.bold),
+                      ),
+                      Text(
+                        "₹${bal.toStringAsFixed(2)}",
+                        style: TextStyle(
+                          color: bal <= 0 ? Colors.green : Colors.red,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
             ),
             actions: [
               TextButton(
@@ -311,6 +381,7 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
                     'discount': finalDisc,
                     'payment_status': status,
                     'payment_date': selectedPayDate.toIso8601String(),
+                    'payment_account': selectedPaymentAccount,
                   });
                   _loadData();
                 },
@@ -321,17 +392,25 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
         },
       ),
     );
+    } catch (e, stack) {
+      debugPrint('Error showing payment dialog: $e\n$stack');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error opening payment dialog: $e'), backgroundColor: Colors.red),
+        );
+      }
+    }
   }
 
   void _showDetails(dynamic item) {
     final dt = DateTime.parse(item['date']).toLocal();
     final emp = _employees.firstWhere(
       (e) => e['id'] == item['handled_by_employee_id'],
-      orElse: () => {'name': 'Unknown'},
+      orElse: () => <String, dynamic>{'name': 'Unknown'},
     );
     final vendor = _vendors.firstWhere(
       (v) => v['id'] == item['vendor_id'],
-      orElse: () => {'name': 'None'},
+      orElse: () => <String, dynamic>{'name': 'None'},
     );
     final p = item['product'] ?? {};
 
@@ -374,6 +453,8 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
                 "₹${CalculationService.calculatePendingBalance(totalAmount: (item['cost'] ?? 0).toDouble(), paidAmount: (item['paid_amount'] ?? 0).toDouble(), discount: (item['discount'] ?? 0).toDouble())}",
               ),
               _detailRow("Status", item['payment_status'] ?? 'Unpaid'),
+              if (item['payment_account'] != null && item['payment_account'].toString().isNotEmpty)
+                _detailRow("Payment Account", item['payment_account'].toString()),
               if (item['payment_date'] != null)
                 _detailRow("Payment Date", item['payment_date'].split('T')[0]),
             ],
@@ -827,7 +908,7 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
               final dt = DateTime.parse(item['date']).toLocal();
               final emp = _employees.firstWhere(
                 (e) => e['id'] == item['handled_by_employee_id'],
-                orElse: () => {'name': 'Unknown'},
+                orElse: () => <String, dynamic>{'name': 'Unknown'},
               );
 
               return Card(
@@ -930,7 +1011,7 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
                                 fontWeight: FontWeight.bold,
                               ),
                             ),
-                            if ((item['paid_amount'] ?? 0) > 0)
+                            if ((item['paid_amount'] ?? 0) > 0) ...[
                               Text(
                                 "Paid: ₹${item['paid_amount']}",
                                 style: const TextStyle(
@@ -938,6 +1019,17 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
                                   color: Colors.blueGrey,
                                 ),
                               ),
+                              if (item['payment_account'] != null && item['payment_account'].toString().isNotEmpty)
+                                Text(
+                                  "A/C: ${item['payment_account']}",
+                                  style: const TextStyle(
+                                    fontSize: 8,
+                                    color: Colors.indigo,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                            ],
                           ],
                         ),
                       ),
@@ -1042,11 +1134,11 @@ class _PurchaseInvoicesTabState extends State<PurchaseInvoicesTab> {
     final dt = DateTime.parse(item['date']).toLocal();
     final emp = _employees.firstWhere(
       (e) => e['id'] == item['handled_by_employee_id'],
-      orElse: () => {'name': 'Unknown'},
+      orElse: () => <String, dynamic>{'name': 'Unknown'},
     );
     final vendor = _vendors.firstWhere(
       (v) => v['id'] == item['vendor_id'],
-      orElse: () => {'name': 'None'},
+      orElse: () => <String, dynamic>{'name': 'None'},
     );
     final p = item['product'] ?? {};
 
@@ -1089,6 +1181,8 @@ class _PurchaseInvoicesTabState extends State<PurchaseInvoicesTab> {
                 "₹${CalculationService.calculatePendingBalance(totalAmount: (item['cost'] ?? 0).toDouble(), paidAmount: (item['paid_amount'] ?? 0).toDouble(), discount: (item['discount'] ?? 0).toDouble())}",
               ),
               _detailRow("Status", item['payment_status'] ?? 'Unpaid'),
+              if (item['payment_account'] != null && item['payment_account'].toString().isNotEmpty)
+                _detailRow("Payment Account", item['payment_account'].toString()),
               if (item['payment_date'] != null)
                 _detailRow("Payment Date", item['payment_date'].split('T')[0]),
             ],

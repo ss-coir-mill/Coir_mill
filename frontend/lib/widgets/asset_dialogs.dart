@@ -536,8 +536,16 @@ class _AddEditVehicleDialogState extends State<AddEditVehicleDialog> {
                                     const SizedBox(width: 8),
                                     if (doc['file_path'] != null) ...[
                                       InkWell(
-                                        onTap: () =>
-                                            OpenFile.open(doc['file_path']),
+                                        onTap: () async {
+                                          final rawPath = doc['file_path']?.toString();
+                                          if (rawPath != null && rawPath.isNotEmpty) {
+                                            final api = Provider.of<ApiService>(context, listen: false);
+                                            final resolved = await api.resolveOrDownloadDocument(rawPath);
+                                            if (resolved != null && resolved.isNotEmpty) {
+                                              OpenFile.open(resolved);
+                                            }
+                                          }
+                                        },
                                         child: const Icon(
                                           Icons.visibility,
                                           size: 14,
@@ -1558,7 +1566,7 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
         } else if (_selectedAssetId != null) {
           final found = _assets.firstWhere(
             (a) => a['id'] == _selectedAssetId,
-            orElse: () => {},
+            orElse: () => <String, dynamic>{},
           );
           if (found.isNotEmpty) {
             _selectedAssetType = found['asset_type'];
@@ -1840,7 +1848,7 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
 
     final selectedAsset = _assets.firstWhere(
       (a) => a['id'] == _selectedAssetId,
-      orElse: () => {},
+      orElse: () => <String, dynamic>{},
     );
 
     return Dialog(
@@ -1932,7 +1940,7 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
                                 _selectedAssetId = val;
                                 final a = _assets.firstWhere(
                                   (x) => x['id'] == val,
-                                  orElse: () => {},
+                                  orElse: () => <String, dynamic>{},
                                 );
                                 if (a.isNotEmpty) {
                                   _selectedAssetType = a['asset_type'];
@@ -3057,7 +3065,7 @@ class _AddEditAssetMaintenanceDialogState
         } else if (_selectedAssetId != null) {
           final found = _assets.firstWhere(
             (a) => a['id'] == _selectedAssetId,
-            orElse: () => {},
+            orElse: () => <String, dynamic>{},
           );
           if (found.isNotEmpty) {
             _selectedAssetType = found['asset_type'];
@@ -3332,7 +3340,7 @@ class _AddEditAssetMaintenanceDialogState
     final isVehicle = _selectedAssetType == 'VEHICLE';
     final selectedAsset = _assets.firstWhere(
       (a) => a['id'] == _selectedAssetId,
-      orElse: () => {},
+      orElse: () => <String, dynamic>{},
     );
 
     final categories = _getEffectiveCategoriesMaint();
@@ -3427,7 +3435,7 @@ class _AddEditAssetMaintenanceDialogState
                                 _selectedAssetId = val;
                                 final a = _assets.firstWhere(
                                   (x) => x['id'] == val,
-                                  orElse: () => {},
+                                  orElse: () => <String, dynamic>{},
                                 );
                                 if (a.isNotEmpty) {
                                   _selectedAssetType = a['asset_type'];
