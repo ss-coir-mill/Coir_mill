@@ -4,13 +4,14 @@
 The release APK has been compiled and updated:
 - **Root binary**: `SSMS_Account_Manager_v1.apk` (60.9 MB)
 - **Build output**: `frontend/build/app/outputs/flutter-apk/app-release.apk`
-- **Version**: `1.0.3+4` (configured for clean in-place upgrade on Android)
+- **Version**: `1.0.4+5` (configured for clean in-place upgrade on Android)
 - **Default backend URL**: `https://coir-mill.onrender.com`
 - **Network Permissions**: `android.permission.INTERNET` and `android.permission.ACCESS_NETWORK_STATE` enabled in production manifest.
 
-### Key Changes in v1.0.3:
-- **Unified Asset Management Hub**: Consolidated Vehicle Management and Factory Machinery into a modern 4-tab Asset Management dashboard (Overview, Vehicles, Factory Machinery, Spare Parts Master).
-- **Two-Way Daily Ledger Integration**: Maintenance records in both Vehicles and Factory Machinery now integrate directly into Daily Ledger (`paid_amount`, `unpaid_amount`, `payment_account`, `payment_account_type`). Deletions and updates synchronize automatically.
+### Key Changes in v1.0.4:
+- **Consolidated Single Asset Management Section**: Removed separate "Vehicle Management" and "Factory Management" dashboard tiles in favor of a single, unified "Asset Management" section and entry point.
+- **Unified Assets Tab**: Integrated Vehicles and Factory Machinery into a single "Assets" tab with clean segmented switching (`[ Vehicles | Factory Machinery ]`).
+- **Two-Way Daily Ledger Integration**: Maintenance records in both Vehicles and Factory Machinery integrate directly into Daily Ledger (`paid_amount`, `unpaid_amount`, `payment_account`, `payment_account_type`). Deletions and updates synchronize automatically.
 - **Machinery Running Hours Tracking**: Operating hours meter logging with strict decrease-prevention validation to ensure audit integrity.
 - **Fleet Statutory Compliance Alert System**: Real-time status cards and countdown badges for Insurance, Fitness Certificate (FC), and Pollution Under Control (PUC) expiries with color-coded alerts (Overdue, Due in < 30 days, Valid).
 - **PDF Maintenance Work Order & Service Report Generator**: Formatted professional work orders and maintenance invoices with company header, spare parts breakdown, labour costs, and signature lines. Direct printing and PDF sharing support via `printing` package.
@@ -22,10 +23,10 @@ The release APK has been compiled and updated:
 A GitHub Actions workflow is configured in [`.github/workflows/release.yml`](.github/workflows/release.yml). Whenever you push a release tag, GitHub will automatically compile the APK and attach `SSMS_Account_Manager.apk` to a new GitHub Release:
 ```bash
 git add .
-git commit -m "Release v1.0.3: Unified Asset Management & Two-Way Daily Ledger Integration"
-git tag v1.0.3
+git commit -m "Release v1.0.4: Unified Asset Management single section"
+git tag v1.0.4
 git push origin main
-git push origin v1.0.3
+git push origin v1.0.4
 ```
 
 ### Option 2: Manual Upload on GitHub Web
