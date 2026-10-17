@@ -65,15 +65,15 @@ class DashboardScreen extends StatelessWidget {
                       context,
                       "Vehicle Management",
                       Icons.local_shipping,
-                      const VehicleManagementScreen(),
+                      const AssetManagementScreen(initialTabIndex: 1),
                       subtitle: "Vehicles, fuel, repairs & documents",
                     ),
                     _buildCard(
                       context,
                       "Factory Management",
                       Icons.precision_manufacturing,
-                      const FactoryManagementScreen(),
-                      subtitle: "Factory assets & maintenance",
+                      const AssetManagementScreen(initialTabIndex: 2),
+                      subtitle: "Factory machinery & maintenance",
                     ),
                     _buildCard(
                       context,
@@ -197,7 +197,7 @@ class DashboardScreen extends StatelessWidget {
           bannerColor = Colors.orange.shade50;
           borderColor = Colors.orange.shade300;
           statusIcon = Icons.cloud_off;
-          statusLabel = "Offline Mode - Storing locally";
+          statusLabel = "Offline - No Internet Connection";
         } else {
           bannerColor = Colors.teal.shade50;
           borderColor = Colors.teal.shade200;
@@ -240,9 +240,9 @@ class DashboardScreen extends StatelessWidget {
                       builder: (context, lastSync, _) {
                         final timeStr = lastSync != null
                             ? DateFormat('hh:mm a, dd MMM').format(lastSync)
-                            : 'Pending first sync';
+                            : 'Live';
                         return Text(
-                          "Target: Hostinger MySQL | Last Synced: $timeStr",
+                          "Direct Cloud Database | Live ($timeStr)",
                           style: TextStyle(fontSize: 11, color: Colors.grey.shade700),
                         );
                       },
@@ -257,8 +257,8 @@ class DashboardScreen extends StatelessWidget {
                     : () async {
                         ScaffoldMessenger.of(context).showSnackBar(
                           const SnackBar(
-                            content: Text("Initiating full synchronization across all modules..."),
-                            duration: Duration(seconds: 2),
+                            content: Text("Checking Hostinger cloud database connection..."),
+                            duration: Duration(seconds: 1),
                           ),
                         );
                         final result = await SyncService().syncAllDetailed();
@@ -267,13 +267,13 @@ class DashboardScreen extends StatelessWidget {
                             SnackBar(
                               content: Text(result.message),
                               backgroundColor: result.success ? Colors.teal : Colors.red,
-                              duration: const Duration(seconds: 4),
+                              duration: const Duration(seconds: 3),
                             ),
                           );
                         }
                       },
-                icon: const Icon(Icons.sync, size: 16),
-                label: const Text("Sync Now", style: TextStyle(fontSize: 12)),
+                icon: const Icon(Icons.refresh, size: 16),
+                label: const Text("Refresh", style: TextStyle(fontSize: 12)),
                 style: FilledButton.styleFrom(
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                   minimumSize: Size.zero,

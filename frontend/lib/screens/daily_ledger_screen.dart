@@ -263,7 +263,7 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                     const SizedBox(height: 12),
                     _buildDropdown('Type', _selectedTxnType, ['Debit', 'Credit'], (v) => setDialogState(() => _selectedTxnType = v)),
                     const SizedBox(height: 12),
-                    _buildDropdown('Module', _selectedModule, ['General', 'HR & Payroll', 'Vehicle', 'Machine', 'Factory', 'Purchase', 'Sales', 'Expense'], (v) => setDialogState(() => _selectedModule = v)),
+                    _buildDropdown('Module', _selectedModule, ['General', 'HR & Payroll', 'Vehicle', 'Factory Machine', 'Purchase', 'Sales', 'Expense'], (v) => setDialogState(() => _selectedModule = v)),
                   ],
                 ),
               ),
@@ -781,6 +781,7 @@ class _TransactionDialogState extends State<TransactionDialog> {
     'Sales': ['Product Sales', 'Service Income', 'Other'],
     'HR & Payroll': ['Salary', 'Advance', 'Other'],
     'Vehicle': ['Maintenance', 'Fuel', 'Insurance', 'Tax', 'Other'],
+    'Factory Machine': ['Maintenance', 'Repair', 'Service', 'Other'],
     'Asset': ['Maintenance', 'Repair', 'Other']
   };
 
@@ -868,6 +869,7 @@ class _TransactionDialogState extends State<TransactionDialog> {
             'total_amount': amount,
             'paid_amount': amount,
             'payment_account': _account,
+            'payment_account_type': _type,
           },
           [{'type': 'Other', 'particular': _descCtrl.text.isEmpty ? 'Daily Ledger Entry' : _descCtrl.text, 'amount': amount}],
           []
@@ -875,7 +877,7 @@ class _TransactionDialogState extends State<TransactionDialog> {
         if (mounted) Navigator.pop(context, true);
         return;
       }
-      if (_module == 'Asset' && _selectedAssetId != null) {
+      if ((_module == 'Factory Machine' || _module == 'Asset') && _selectedAssetId != null) {
         await _apiService.addFactoryAssetMaintenance(
           {
             'factory_asset_id': _selectedAssetId,
@@ -883,8 +885,9 @@ class _TransactionDialogState extends State<TransactionDialog> {
             'maintenance_type': _category,
             'total_amount': amount,
             'paid_amount': amount,
-            'other_description': _descCtrl.text,
+            'other_description': _descCtrl.text.isEmpty ? 'Daily Ledger Entry' : _descCtrl.text,
             'payment_account': _account,
+            'payment_account_type': _type,
           },
           [{'particular': _descCtrl.text.isEmpty ? 'Daily Ledger Entry' : _descCtrl.text, 'amount': amount}]
         );
@@ -1030,11 +1033,14 @@ class _TransactionDialogState extends State<TransactionDialog> {
                   onChanged: (v) => setState(() => _selectedVehicleId = v),
                 ),
               
-              if (widget.editTxn == null && _module == 'Asset')
+              if (widget.editTxn == null && (_module == 'Factory Machine' || _module == 'Asset'))
                 DropdownButtonFormField<int>(
                   value: _selectedAssetId,
-                  decoration: const InputDecoration(labelText: 'Asset', border: OutlineInputBorder()),
-                  items: _assets.map((e) => DropdownMenuItem<int>(value: e['id'] as int, child: Text(e['name']?.toString() ?? e['asset_name']?.toString() ?? ''))).toList(),
+                  decoration: const InputDecoration(labelText: 'Factory Machine / Asset', border: OutlineInputBorder()),
+                  items: _assets.map((e) {
+                    final label = e['factory_asset_name']?.toString() ?? e['name']?.toString() ?? e['asset_name']?.toString() ?? 'Machine #${e['id']}';
+                    return DropdownMenuItem<int>(value: e['id'] as int, child: Text(label));
+                  }).toList(),
                   onChanged: (v) => setState(() => _selectedAssetId = v),
                 ),
 

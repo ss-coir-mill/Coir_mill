@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import 'package:file_picker/file_picker.dart';
 import '../services/api_service.dart';
 
 class FactoryAssetMaintenanceDialog extends StatefulWidget {
@@ -187,13 +186,23 @@ class _FactoryAssetMaintenanceDialogState
         'other_description': _otherDescCtrl.text.trim(),
         'other_amount': double.tryParse(_otherAmountCtrl.text) ?? 0.0,
         'total_amount': _totalAmount,
+        'paid_amount': _paid,
+        'unpaid_amount': (_totalAmount - _paid) > 0 ? (_totalAmount - _paid) : 0.0,
         'status': _status,
       };
 
-      await api.addFactoryAssetMaintenance(payload, _particulars);
+      final int? editId = widget.initialData != null
+          ? (widget.initialData!['id'] ?? widget.initialData!['maintenance_id'])
+          : null;
+
+      if (editId != null && editId > 0) {
+        await api.updateFactoryAssetMaintenance(editId, payload, _particulars);
+      } else {
+        await api.addFactoryAssetMaintenance(payload, _particulars);
+      }
 
       if (mounted) {
-        Navigator.pop(context);
+        Navigator.pop(context, true);
         if (widget.onSaved != null) widget.onSaved!();
       }
     } catch (e) {

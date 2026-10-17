@@ -75,6 +75,8 @@ class _AddEditVehicleDialogState extends State<AddEditVehicleDialog> {
     _currentKmCtrl = TextEditingController(
       text: d['current_km'] != null ? d['current_km'].toString() : '0',
     );
+    _driverCtrl = TextEditingController(text: d['driver'] ?? '');
+    _locationCtrl = TextEditingController(text: d['location'] ?? '');
     _notesCtrl = TextEditingController(
       text: d['notes'] ?? d['vehicle_notes'] ?? '',
     );
@@ -132,6 +134,8 @@ class _AddEditVehicleDialogState extends State<AddEditVehicleDialog> {
     _modelCtrl.dispose();
     _purchaseCostCtrl.dispose();
     _currentKmCtrl.dispose();
+    _driverCtrl.dispose();
+    _locationCtrl.dispose();
     _notesCtrl.dispose();
     super.dispose();
   }
@@ -155,8 +159,8 @@ class _AddEditVehicleDialogState extends State<AddEditVehicleDialog> {
         'current_km': double.tryParse(_currentKmCtrl.text.trim()) ?? 0.0,
         'status': _status,
         'notes': _notesCtrl.text.trim(),
-        'driver': '',
-        'location': '',
+        'driver': _driverCtrl.text.trim(),
+        'location': _locationCtrl.text.trim(),
         'documents': _pendingDocuments,
       };
 
@@ -444,6 +448,36 @@ class _AddEditVehicleDialogState extends State<AddEditVehicleDialog> {
                                     .toList(),
                                 onChanged: (val) =>
                                     setState(() => _status = val ?? 'Active'),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 12),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextFormField(
+                                controller: _driverCtrl,
+                                decoration: const InputDecoration(
+                                  labelText: 'Driver / In-charge',
+                                  hintText: 'e.g. Ramesh',
+                                  prefixIcon: Icon(Icons.person_outline, size: 20),
+                                  border: OutlineInputBorder(),
+                                  isDense: true,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: TextFormField(
+                                controller: _locationCtrl,
+                                decoration: const InputDecoration(
+                                  labelText: 'Location / Base',
+                                  hintText: 'e.g. Yard 1, Factory A',
+                                  prefixIcon: Icon(Icons.location_on_outlined, size: 20),
+                                  border: OutlineInputBorder(),
+                                  isDense: true,
+                                ),
                               ),
                             ),
                           ],
@@ -3295,7 +3329,6 @@ class _AddEditAssetMaintenanceDialogState
         'next_due_hours': double.tryParse(_nextHoursCtrl.text.trim()) ?? 0.0,
         'status': _status,
         'notes': _notesCtrl.text.trim(),
-        'parts': partsPayload,
       };
 
       if (widget.initialData != null && widget.initialData!['id'] != null) {
@@ -4595,3 +4628,5 @@ class AddEditMachineMaintenanceDialog extends StatelessWidget {
     );
   }
 }
+
+typedef AddEditMachineDialog = AddEditFactoryAssetDialog;

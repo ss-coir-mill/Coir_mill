@@ -8,7 +8,8 @@ import '../widgets/custom_scaffold.dart';
 // SPARE PARTS MANAGEMENT SCREEN
 // ─────────────────────────────────────────────────────────────────────────────
 class SparePartsManagementScreen extends StatefulWidget {
-  const SparePartsManagementScreen({super.key});
+  final bool embedded;
+  const SparePartsManagementScreen({super.key, this.embedded = false});
 
   @override
   State<SparePartsManagementScreen> createState() =>
@@ -33,44 +34,50 @@ class _SparePartsManagementScreenState extends State<SparePartsManagementScreen>
 
   @override
   Widget build(BuildContext context) {
+    final content = Column(
+      children: [
+        Material(
+          color: Theme.of(context).cardColor,
+          elevation: 2,
+          child: TabBar(
+            controller: _tabController,
+            isScrollable: true,
+            tabAlignment: TabAlignment.start,
+            labelColor: Theme.of(context).colorScheme.primary,
+            unselectedLabelColor: Colors.grey,
+            indicatorColor: Theme.of(context).colorScheme.primary,
+            indicatorWeight: 3,
+            tabs: const [
+              Tab(
+                icon: Icon(Icons.local_shipping),
+                text: 'Vehicle Spare Parts',
+              ),
+              Tab(
+                icon: Icon(Icons.precision_manufacturing),
+                text: 'Machine Spare Parts',
+              ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: TabBarView(
+            controller: _tabController,
+            children: [
+              _SparePartsTab(assetType: 'VEHICLE'),
+              _SparePartsTab(assetType: 'MACHINE'),
+            ],
+          ),
+        ),
+      ],
+    );
+
+    if (widget.embedded) {
+      return content;
+    }
+
     return CustomScaffold(
       title: 'Spare Parts Management',
-      body: Column(
-        children: [
-          Material(
-            color: Theme.of(context).cardColor,
-            elevation: 2,
-            child: TabBar(
-              controller: _tabController,
-              isScrollable: true,
-              tabAlignment: TabAlignment.start,
-              labelColor: Theme.of(context).colorScheme.primary,
-              unselectedLabelColor: Colors.grey,
-              indicatorColor: Theme.of(context).colorScheme.primary,
-              indicatorWeight: 3,
-              tabs: const [
-                Tab(
-                  icon: Icon(Icons.local_shipping),
-                  text: 'Vehicle Spare Parts',
-                ),
-                Tab(
-                  icon: Icon(Icons.precision_manufacturing),
-                  text: 'Machine Spare Parts',
-                ),
-              ],
-            ),
-          ),
-          Expanded(
-            child: TabBarView(
-              controller: _tabController,
-              children: [
-                _SparePartsTab(assetType: 'VEHICLE'),
-                _SparePartsTab(assetType: 'MACHINE'),
-              ],
-            ),
-          ),
-        ],
-      ),
+      body: content,
     );
   }
 }

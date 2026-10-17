@@ -675,6 +675,10 @@ class AssetMaintenance(Base):
     next_due_hours = Column(Float)
     status = Column(String(255))
     notes = Column(String(255))
+    paid_amount = Column(Float, default=0.0)
+    unpaid_amount = Column(Float, default=0.0)
+    payment_account = Column(String(255))
+    payment_account_type = Column(String(255))
     created_at = Column(String(255))
     updated_at = Column(String(255))
 

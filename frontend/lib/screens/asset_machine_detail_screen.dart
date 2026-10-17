@@ -764,10 +764,42 @@ class _AssetMachineDetailScreenState extends State<AssetMachineDetailScreen>
         subtitle: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              'Serviced: $date • Cost: ₹${_fmt(cost)}',
-              style: TextStyle(fontSize: 11, color: Colors.grey.shade700),
+            Row(
+              children: [
+                Text(
+                  'Serviced: $date • Cost: ₹${_fmt(cost)}',
+                  style: TextStyle(fontSize: 11, color: Colors.grey.shade700),
+                ),
+                if (m['unpaid_amount'] != null && (m['unpaid_amount'] as num) > 0) ...[
+                  const SizedBox(width: 6),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                    decoration: BoxDecoration(
+                      color: Colors.amber.shade100,
+                      borderRadius: BorderRadius.circular(3),
+                    ),
+                    child: Text(
+                      'Unpaid: ₹${_fmt(m['unpaid_amount'])}',
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.bold,
+                        color: Colors.amber.shade900,
+                      ),
+                    ),
+                  ),
+                ],
+              ],
             ),
+            if (m['particulars'] is List && (m['particulars'] as List).isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Text(
+                  'Parts: ${(m['particulars'] as List).map((p) => p['particular'] ?? p['spare_part_name'] ?? p['part_name']).where((n) => n != null && n.toString().isNotEmpty).join(', ')}',
+                  style: TextStyle(fontSize: 11, color: Colors.grey.shade600, fontStyle: FontStyle.italic),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
             if (desc.isNotEmpty)
               Text(desc, style: const TextStyle(fontSize: 12)),
             if (nextDate != null || nextHours != null)
@@ -795,9 +827,18 @@ class _AssetMachineDetailScreenState extends State<AssetMachineDetailScreen>
                     );
                   } else if (val == 'delete') {
                     _confirmDeleteMaintenance(m['id']);
+                  } else if (val == 'print_pdf') {
+                    _printWorkOrder(m);
                   }
                 },
                 itemBuilder: (ctx) => const [
+                  PopupMenuItem(
+                    value: 'print_pdf',
+                    child: ListTile(
+                      leading: Icon(Icons.print, color: Colors.teal),
+                      title: Text('Print Work Order'),
+                    ),
+                  ),
                   PopupMenuItem(
                     value: 'edit',
                     child: ListTile(
@@ -817,7 +858,11 @@ class _AssetMachineDetailScreenState extends State<AssetMachineDetailScreen>
                   ),
                 ],
               )
-            : null,
+            : IconButton(
+                icon: const Icon(Icons.print, size: 20, color: Colors.teal),
+                tooltip: 'Print Work Order',
+                onPressed: () => _printWorkOrder(m),
+              ),
       ),
     );
   }
@@ -1527,6 +1572,24 @@ class _AssetMachineDetailScreenState extends State<AssetMachineDetailScreen>
         ],
       ),
     );
+  }
+
+  Future<void> _printWorkOrder(Map<String, dynamic> m) async {
+    try {
+      final api = Provider.of<ApiService>(context, listen: false);
+      final company = await api.getCompanyProfile() ?? {};
+      await PdfInvoiceService().printOrShareMaintenanceWorkOrder(
+        maintenance: m,
+        asset: _machine ?? {},
+        company: company,
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error generating work order PDF: $e')),
+        );
+      }
+    }
   }
 
   void _confirmDeleteDocument(int id) {

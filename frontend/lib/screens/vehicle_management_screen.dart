@@ -12,7 +12,12 @@ import 'asset_vehicle_detail_screen.dart';
 
 class VehicleManagementScreen extends StatefulWidget {
   final int initialTabIndex;
-  const VehicleManagementScreen({super.key, this.initialTabIndex = 0});
+  final bool embedded;
+  const VehicleManagementScreen({
+    super.key,
+    this.initialTabIndex = 0,
+    this.embedded = false,
+  });
 
   @override
   State<VehicleManagementScreen> createState() =>
@@ -312,45 +317,51 @@ class _VehicleManagementScreenState extends State<VehicleManagementScreen>
 
   @override
   Widget build(BuildContext context) {
+    final content = _isLoading
+        ? const Center(child: CircularProgressIndicator())
+        : Column(
+            children: [
+              Material(
+                color: Theme.of(context).cardColor,
+                elevation: 2,
+                child: TabBar(
+                  controller: _tabController,
+                  isScrollable: true,
+                  tabAlignment: TabAlignment.start,
+                  labelColor: Theme.of(context).colorScheme.primary,
+                  unselectedLabelColor: Colors.grey,
+                  indicatorColor: Theme.of(context).colorScheme.primary,
+                  indicatorWeight: 3,
+                  tabs: const [
+                    Tab(
+                      icon: Icon(Icons.directions_car),
+                      text: "Vehicle List",
+                    ),
+                    Tab(icon: Icon(Icons.build), text: "Vehicle Maintenance"),
+                    Tab(icon: Icon(Icons.analytics), text: "Vehicle Reports"),
+                  ],
+                ),
+              ),
+              Expanded(
+                child: TabBarView(
+                  controller: _tabController,
+                  children: [
+                    _buildVehicleListTab(),
+                    _buildMaintenanceTab(),
+                    _buildReportsTab(),
+                  ],
+                ),
+              ),
+            ],
+          );
+
+    if (widget.embedded) {
+      return content;
+    }
+
     return CustomScaffold(
       title: "Vehicle Management",
-      body: _isLoading
-          ? const Center(child: CircularProgressIndicator())
-          : Column(
-              children: [
-                Material(
-                  color: Theme.of(context).cardColor,
-                  elevation: 2,
-                  child: TabBar(
-                    controller: _tabController,
-                    isScrollable: true,
-                    tabAlignment: TabAlignment.start,
-                    labelColor: Theme.of(context).colorScheme.primary,
-                    unselectedLabelColor: Colors.grey,
-                    indicatorColor: Theme.of(context).colorScheme.primary,
-                    indicatorWeight: 3,
-                    tabs: const [
-                      Tab(
-                        icon: Icon(Icons.directions_car),
-                        text: "Vehicle List",
-                      ),
-                      Tab(icon: Icon(Icons.build), text: "Vehicle Maintenance"),
-                      Tab(icon: Icon(Icons.analytics), text: "Vehicle Reports"),
-                    ],
-                  ),
-                ),
-                Expanded(
-                  child: TabBarView(
-                    controller: _tabController,
-                    children: [
-                      _buildVehicleListTab(),
-                      _buildMaintenanceTab(),
-                      _buildReportsTab(),
-                    ],
-                  ),
-                ),
-              ],
-            ),
+      body: content,
     );
   }
 

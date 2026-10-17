@@ -182,8 +182,12 @@ class TransactionService {
       whereArgs.add(paymentAccount);
     }
     if (module != null && module.isNotEmpty) {
-      where += ' AND module = ?';
-      whereArgs.add(module);
+      if (module == 'Factory Machine') {
+        where += " AND module IN ('Factory Machine', 'Machine', 'Factory', 'Asset')";
+      } else {
+        where += ' AND module = ?';
+        whereArgs.add(module);
+      }
     }
     if (txnType != null && txnType.isNotEmpty) {
       where += ' AND txn_type = ?';
@@ -283,7 +287,12 @@ class TransactionService {
     for (var txn in txns) {
       final amount = (txn['amount'] as num?)?.toDouble() ?? 0.0;
       final type = txn['txn_type'] as String?;
-      final module = txn['module'] as String? ?? 'Unknown';
+      String module = txn['module'] as String? ?? 'Unknown';
+
+      // Normalize factory machine module aliases
+      if (module == 'Machine' || module == 'Factory' || module == 'Asset') {
+        module = 'Factory Machine';
+      }
 
       if (type == 'Credit') {
         totalIncome += amount;

@@ -2049,7 +2049,7 @@ class _CloudSyncTabState extends State<CloudSyncTab> {
                             ? null
                             : () async {
                                 ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(content: Text("Syncing all modules with Hostinger cloud database...")),
+                                  const SnackBar(content: Text("Connecting directly to Hostinger cloud database...")),
                                 );
                                 final res = await SyncService().syncAllDetailed();
                                 if (context.mounted) {
@@ -2065,8 +2065,8 @@ class _CloudSyncTabState extends State<CloudSyncTab> {
                               },
                         icon: isSyncing
                             ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                            : const Icon(Icons.cloud_upload),
-                        label: Text(isSyncing ? "Syncing All Modules..." : "Sync All Data Now"),
+                            : const Icon(Icons.cloud_done),
+                        label: Text(isSyncing ? "Connecting..." : "Test Cloud Database Connection"),
                       ),
                     );
                   },

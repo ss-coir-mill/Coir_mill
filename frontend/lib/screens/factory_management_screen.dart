@@ -4,10 +4,16 @@ import '../services/api_service.dart';
 import '../widgets/custom_scaffold.dart';
 import '../widgets/asset_dialogs.dart';
 import '../widgets/factory_asset_maintenance_dialog.dart';
+import 'asset_machine_detail_screen.dart';
 
 class FactoryManagementScreen extends StatefulWidget {
   final int initialTabIndex;
-  const FactoryManagementScreen({super.key, this.initialTabIndex = 0});
+  final bool embedded;
+  const FactoryManagementScreen({
+    super.key,
+    this.initialTabIndex = 0,
+    this.embedded = false,
+  });
 
   @override
   State<FactoryManagementScreen> createState() =>
@@ -258,6 +264,17 @@ class _FactoryManagementScreenState extends State<FactoryManagementScreen>
                       elevation: 2,
                       child: ListTile(
                         contentPadding: const EdgeInsets.all(16),
+                        onTap: () async {
+                          await Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => AssetMachineDetailScreen(
+                                machineId: m['id'],
+                              ),
+                            ),
+                          );
+                          _loadData();
+                        },
                         title: Text(
                           '${m['factory_asset_name']}',
                           style: const TextStyle(fontWeight: FontWeight.bold),
@@ -269,12 +286,47 @@ class _FactoryManagementScreenState extends State<FactoryManagementScreen>
                             Text(
                               'Type: ${m['factoryAsset_type'] ?? "N/A"} | No: ${m['factoryAsset_number'] ?? "N/A"}',
                             ),
-                            Text('Status: ${m['status']}'),
+                            const SizedBox(height: 4),
+                            Row(
+                              children: [
+                                Text('Status: ${m['status']}'),
+                                const Text(' • '),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 1,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: Colors.teal.shade50,
+                                    borderRadius: BorderRadius.circular(4),
+                                    border: Border.all(
+                                      color: Colors.teal.shade200,
+                                    ),
+                                  ),
+                                  child: Text(
+                                    'Hours: ${(m['current_hours'] as num?)?.toStringAsFixed(1) ?? "0.0"} hrs',
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.bold,
+                                      color: Colors.teal.shade800,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
                           ],
                         ),
                         trailing: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
+                            IconButton(
+                              icon: const Icon(
+                                Icons.speed,
+                                color: Colors.teal,
+                              ),
+                              tooltip: 'Log Running Hours',
+                              onPressed: () => _showLogHoursDialog(m),
+                            ),
                             IconButton(
                               icon: const Icon(
                                 Icons.build,
@@ -335,6 +387,85 @@ class _FactoryManagementScreenState extends State<FactoryManagementScreen>
                 ),
         ),
       ],
+    );
+  }
+
+  void _showLogHoursDialog(Map<String, dynamic> m) {
+    final current = (m['current_hours'] as num?)?.toDouble() ?? 0.0;
+    final ctrl = TextEditingController(text: current.toStringAsFixed(1));
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Log Running Hours - ${m['factory_asset_name']}'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Current Meter Reading: ${current.toStringAsFixed(1)} hrs',
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: ctrl,
+              keyboardType: const TextInputType.numberWithOptions(
+                decimal: true,
+              ),
+              decoration: const InputDecoration(
+                labelText: 'New Running Hours',
+                suffixText: 'hrs',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () async {
+              final newHours = double.tryParse(ctrl.text.trim());
+              if (newHours == null) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Please enter a valid number')),
+                );
+                return;
+              }
+              if (newHours < current) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text(
+                      'Validation Error: Running hours cannot decrease from ${current.toStringAsFixed(1)} hrs!',
+                    ),
+                    backgroundColor: Colors.red,
+                  ),
+                );
+                return;
+              }
+              Navigator.pop(ctx);
+              final api = Provider.of<ApiService>(context, listen: false);
+              await api.updateFactoryAsset(
+                m['id'],
+                {'current_hours': newHours},
+              );
+              _loadData();
+              if (mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text(
+                      'Running hours updated to ${newHours.toStringAsFixed(1)} hrs successfully!',
+                    ),
+                    backgroundColor: Colors.green,
+                  ),
+                );
+              }
+            },
+            child: const Text('Save Hours'),
+          ),
+        ],
+      ),
     );
   }
 
@@ -589,41 +720,47 @@ class _FactoryManagementScreenState extends State<FactoryManagementScreen>
 
   @override
   Widget build(BuildContext context) {
+    final content = _isLoading
+        ? const Center(child: CircularProgressIndicator())
+        : Column(
+            children: [
+              Container(
+                color: Colors.white,
+                child: TabBar(
+                  controller: _tabController,
+                  labelColor: Colors.teal,
+                  unselectedLabelColor: Colors.grey,
+                  indicatorColor: Colors.teal,
+                  tabs: const [
+                    Tab(
+                      text: 'Machines',
+                      icon: Icon(Icons.precision_manufacturing),
+                    ),
+                    Tab(text: 'Maintenance', icon: Icon(Icons.build)),
+                    Tab(text: 'Reports', icon: Icon(Icons.pie_chart)),
+                  ],
+                ),
+              ),
+              Expanded(
+                child: TabBarView(
+                  controller: _tabController,
+                  children: [
+                    _buildFactoryAssetListTab(),
+                    _buildMaintenanceTab(),
+                    _buildReportsTab(),
+                  ],
+                ),
+              ),
+            ],
+          );
+
+    if (widget.embedded) {
+      return content;
+    }
+
     return CustomScaffold(
-      title: 'FactoryAssets',
-      body: _isLoading
-          ? const Center(child: CircularProgressIndicator())
-          : Column(
-              children: [
-                Container(
-                  color: Colors.white,
-                  child: TabBar(
-                    controller: _tabController,
-                    labelColor: Colors.teal,
-                    unselectedLabelColor: Colors.grey,
-                    indicatorColor: Colors.teal,
-                    tabs: const [
-                      Tab(
-                        text: 'FactoryAssets',
-                        icon: Icon(Icons.precision_manufacturing),
-                      ),
-                      Tab(text: 'Asset Maintenance', icon: Icon(Icons.build)),
-                      Tab(text: 'Reports', icon: Icon(Icons.pie_chart)),
-                    ],
-                  ),
-                ),
-                Expanded(
-                  child: TabBarView(
-                    controller: _tabController,
-                    children: [
-                      _buildFactoryAssetListTab(),
-                      _buildMaintenanceTab(),
-                      _buildReportsTab(),
-                    ],
-                  ),
-                ),
-              ],
-            ),
+      title: 'Factory Machine Management',
+      body: content,
     );
   }
 }

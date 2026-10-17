@@ -385,65 +385,77 @@ class SparePartsCatalog {
   // 2. MACHINE CATALOG
   // ===========================================================================
 
-  static const String factoryAssetTypeDefibering =
-      'Coir Fiber Extraction / Defibering FactoryAsset';
-  static const String factoryAssetTypeCleaning = 'Coir Fiber Cleaning FactoryAsset';
-  static const String factoryAssetTypeSpinning = 'Coir Fiber Spinning FactoryAsset';
-  static const String factoryAssetTypeRope = 'Coir Rope Making FactoryAsset';
-  static const String factoryAssetTypeBristle =
-      'Coir Bristle / Fiber Processing FactoryAsset';
-  static const String factoryAssetTypeConveyor =
+  static const String machineTypeDefibering =
+      'Coir Fiber Extraction / Defibering Machine';
+  static const String machineTypeCleaning = 'Coir Fiber Cleaning Machine';
+  static const String machineTypeSpinning = 'Coir Fiber Spinning Machine';
+  static const String machineTypeRope = 'Coir Rope Making Machine';
+  static const String machineTypeBristle =
+      'Coir Bristle / Fiber Processing Machine';
+  static const String machineTypeConveyor =
       'Conveyor / Material Handling System';
-  static const String factoryAssetTypeHydraulic = 'Hydraulic / Pneumatic FactoryAsset';
-  static const String factoryAssetTypeOthers = 'Others';
+  static const String machineTypeHydraulic = 'Hydraulic / Pneumatic Machine';
+  static const String machineTypeOthers = 'Others';
 
-  static const List<String> factoryAssetTypes = [
-    factoryAssetTypeDefibering,
-    factoryAssetTypeCleaning,
-    factoryAssetTypeSpinning,
-    factoryAssetTypeRope,
-    factoryAssetTypeBristle,
-    factoryAssetTypeConveyor,
-    factoryAssetTypeHydraulic,
-    factoryAssetTypeOthers,
+  static const List<String> machineTypes = [
+    machineTypeDefibering,
+    machineTypeCleaning,
+    machineTypeSpinning,
+    machineTypeRope,
+    machineTypeBristle,
+    machineTypeConveyor,
+    machineTypeHydraulic,
+    machineTypeOthers,
   ];
 
-  /// Normalizes factoryAsset type string to standard catalog type
+  // Backward-compatible aliases for FactoryAsset nomenclature
+  static const String factoryAssetTypeDefibering = machineTypeDefibering;
+  static const String factoryAssetTypeCleaning = machineTypeCleaning;
+  static const String factoryAssetTypeSpinning = machineTypeSpinning;
+  static const String factoryAssetTypeRope = machineTypeRope;
+  static const String factoryAssetTypeBristle = machineTypeBristle;
+  static const String factoryAssetTypeConveyor = machineTypeConveyor;
+  static const String factoryAssetTypeHydraulic = machineTypeHydraulic;
+  static const String factoryAssetTypeOthers = machineTypeOthers;
+
+  static const List<String> factoryAssetTypes = machineTypes;
+
+  /// Normalizes machine/factoryAsset type string to standard catalog type
   static String normalizeMachineType(String? raw) {
-    if (raw == null || raw.trim().isEmpty) return factoryAssetTypeDefibering;
+    if (raw == null || raw.trim().isEmpty) return machineTypeDefibering;
     final l = raw.trim().toLowerCase();
     if (l.contains('defiber') ||
         l.contains('extraction') ||
         l.contains('decorticator')) {
-      return factoryAssetTypeDefibering;
+      return machineTypeDefibering;
     }
     if (l.contains('clean') || l.contains('screener') || l.contains('sieve')) {
-      return factoryAssetTypeCleaning;
+      return machineTypeCleaning;
     }
     if (l.contains('spin') || l.contains('yarn')) {
-      return factoryAssetTypeSpinning;
+      return machineTypeSpinning;
     }
     if (l.contains('rope') || l.contains('twisting')) {
-      return factoryAssetTypeRope;
+      return machineTypeRope;
     }
     if (l.contains('bristle') ||
         l.contains('processing') ||
         l.contains('cutter') ||
         l.contains('drying')) {
-      return factoryAssetTypeBristle;
+      return machineTypeBristle;
     }
     if (l.contains('conveyor') ||
         l.contains('material') ||
         l.contains('handling')) {
-      return factoryAssetTypeConveyor;
+      return machineTypeConveyor;
     }
     if (l.contains('hydraulic') ||
         l.contains('pneumatic') ||
         l.contains('bale') ||
         l.contains('press')) {
-      return factoryAssetTypeHydraulic;
+      return machineTypeHydraulic;
     }
-    return factoryAssetTypeOthers;
+    return machineTypeOthers;
   }
 
   // --- Common FactoryAsset Parts (Available to ALL FactoryAssets) ---
@@ -760,13 +772,13 @@ class SparePartsCatalog {
         specificCats = otherMachineSpareParts.keys.toList();
     }
 
-    return [...specificCats, 'Common FactoryAsset Parts', 'Other Categories'];
+    return [...specificCats, 'Common Machine Parts', 'Common FactoryAsset Parts', 'Other Categories'];
   }
 
   /// Returns spare parts for a factoryAsset type and category
   static List<String> getMachineParts(String? factoryAssetType, String? category) {
     if (category == null || category.isEmpty) return ['Others'];
-    if (category == 'Common FactoryAsset Parts') {
+    if (category == 'Common Machine Parts' || category == 'Common FactoryAsset Parts') {
       return commonMachineParts;
     }
     if (category == 'Other Categories') {

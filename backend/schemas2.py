@@ -392,6 +392,10 @@ class AssetMaintenanceBase(BaseModel):
     next_due_hours: Optional[float] = None
     status: Optional[str] = None
     notes: Optional[str] = None
+    paid_amount: Optional[float] = 0.0
+    unpaid_amount: Optional[float] = 0.0
+    payment_account: Optional[str] = None
+    payment_account_type: Optional[str] = None
     created_at: Optional[str] = None
     updated_at: Optional[str] = None
 

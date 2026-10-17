@@ -558,17 +558,28 @@ class _AssetVehicleDetailScreenState extends State<AssetVehicleDetailScreen>
                   subtitle: Text(
                     "Total: ₹${m['total_amount']} | Paid: ₹${m['paid_amount']} | Unpaid: ₹${m['unpaid_amount']}\nAccount: ${m['payment_account']} (${m['payment_account_type']})",
                   ),
-                  trailing: IconButton(
-                    icon: const Icon(Icons.edit, color: Colors.blue),
-                    onPressed: () {
-                      showDialog(
-                        context: context,
-                        builder: (_) => VehicleMaintenanceDialog(
-                          initialData: m,
-                          onSaved: _loadVehicle,
-                        ),
-                      );
-                    },
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconButton(
+                        icon: const Icon(Icons.print, color: Colors.teal),
+                        tooltip: 'Print Work Order',
+                        onPressed: () => _printVehicleWorkOrder(m),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.edit, color: Colors.blue),
+                        tooltip: 'Edit Maintenance',
+                        onPressed: () {
+                          showDialog(
+                            context: context,
+                            builder: (_) => VehicleMaintenanceDialog(
+                              initialData: m,
+                              onSaved: _loadVehicle,
+                            ),
+                          );
+                        },
+                      ),
+                    ],
                   ),
                 ),
               );
@@ -577,6 +588,24 @@ class _AssetVehicleDetailScreenState extends State<AssetVehicleDetailScreen>
         ),
       ],
     );
+  }
+
+  Future<void> _printVehicleWorkOrder(Map<String, dynamic> m) async {
+    try {
+      final api = Provider.of<ApiService>(context, listen: false);
+      final company = await api.getCompanyProfile() ?? {};
+      await PdfInvoiceService().printOrShareMaintenanceWorkOrder(
+        maintenance: m,
+        asset: _vehicle ?? {},
+        company: company,
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error generating work order PDF: $e')),
+        );
+      }
+    }
   }
 
   // ── Documents Tab ───────────────────────────────────────────────────────────

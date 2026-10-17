@@ -10,8 +10,7 @@ import '../screens/hr_screen.dart';
 import '../screens/inventory_screen.dart';
 import '../screens/billing_screen.dart';
 import '../screens/login_screen.dart';
-import '../screens/vehicle_management_screen.dart';
-import '../screens/factory_management_screen.dart';
+import '../screens/asset_management_screen.dart';
 
 class CustomScaffold extends StatefulWidget {
   final Widget body;
@@ -166,7 +165,7 @@ class _CustomScaffoldState extends State<CustomScaffold> {
                 default:
                   icon = Icons.cloud_done;
                   color = Colors.white;
-                  tooltip = "Cloud database connected. Tap to sync now.";
+                  tooltip = "Cloud database connected. Tap to test connection.";
                   break;
               }
 
@@ -176,8 +175,8 @@ class _CustomScaffoldState extends State<CustomScaffold> {
                 onPressed: () async {
                   ScaffoldMessenger.of(context).showSnackBar(
                     const SnackBar(
-                      content: Text("Syncing with Hostinger cloud database..."),
-                      duration: Duration(seconds: 2),
+                      content: Text("Connecting to Hostinger cloud database..."),
+                      duration: Duration(seconds: 1),
                     ),
                   );
                   final res = await SyncService().syncAllDetailed();
@@ -251,19 +250,11 @@ class _CustomScaffoldState extends State<CustomScaffold> {
 
 
             _buildDrawerItem(
-              icon: Icons.car_repair,
-              label: "Vehicle Maintenance",
+              icon: Icons.precision_manufacturing,
+              label: "Asset Management",
               onTap: () => _navigate(
                 context,
-                const VehicleManagementScreen(initialTabIndex: 2),
-              ),
-            ),
-            _buildDrawerItem(
-              icon: Icons.build_circle,
-              label: "Asset Maintenance",
-              onTap: () => _navigate(
-                context,
-                const FactoryManagementScreen(initialTabIndex: 2),
+                const AssetManagementScreen(),
               ),
             ),
             _buildDrawerItem(

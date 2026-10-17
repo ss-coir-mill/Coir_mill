@@ -1523,4 +1523,291 @@ class PdfInvoiceService {
     if (q == q.roundToDouble()) return q.toInt().toString();
     return q.toStringAsFixed(2);
   }
+
+  /// Generate Work Order / Maintenance Report PDF for Vehicles or Factory Machinery
+  Future<Uint8List> generateAssetMaintenanceWorkOrderPdf({
+    required Map<String, dynamic> maintenance,
+    required Map<String, dynamic> asset,
+    required Map<String, dynamic> company,
+    List<Map<String, dynamic>>? particulars,
+  }) async {
+    final pdf = pw.Document();
+
+    final companyName = (company['company_name'] ?? 'SS Coir Mill').toString().trim();
+    final companyAddress = (company['address'] ?? '').toString().trim();
+    final companyPhone = (company['phone'] ?? '').toString().trim();
+    final companyGstin = (company['gstin'] ?? '').toString().trim();
+
+    final maintId = maintenance['id'] ?? 0;
+    final workOrderNo = 'WO-${maintId.toString().padLeft(4, '0')}';
+    final maintDate = maintenance['maintenance_date']?.toString() ?? DateTime.now().toIso8601String().split('T')[0];
+    final maintType = (maintenance['maintenance_type'] ?? 'General Service').toString();
+    final vendor = (maintenance['vendor'] ?? maintenance['garage_vendor'] ?? 'In-House').toString();
+    final billNo = (maintenance['bill_number'] ?? maintenance['bill_no'] ?? '-').toString();
+    final status = (maintenance['status'] ?? 'Completed').toString();
+    final desc = (maintenance['description'] ?? maintenance['other_description'] ?? '').toString();
+
+    final isVehicle = (asset['asset_type'] ?? '').toString().toUpperCase() == 'VEHICLE' || asset.containsKey('vehicle_number');
+    final assetCode = (asset['asset_code'] ?? asset['vehicle_number'] ?? asset['asset_number'] ?? 'ASSET-$maintId').toString();
+    final assetName = (asset['name'] ?? asset['vehicle_name'] ?? asset['factory_asset_name'] ?? 'Equipment').toString();
+    final assetTypeDetail = (asset['vehicle_type'] ?? asset['factoryAsset_type'] ?? asset['asset_type'] ?? (isVehicle ? 'Vehicle' : 'Machine')).toString();
+    final primaryMetric = isVehicle 
+        ? 'Current KM: ${asset['current_km'] ?? maintenance['odometer_km'] ?? '0'} km'
+        : 'Running Hours: ${asset['current_hours'] ?? maintenance['running_hours'] ?? '0'} hrs';
+    final assignedPerson = (asset['driver'] ?? asset['operator'] ?? '-').toString();
+
+    final double partsCost = (maintenance['parts_cost'] as num?)?.toDouble() ?? 0.0;
+    final double labourCost = (maintenance['labour_cost'] as num?)?.toDouble() ?? 0.0;
+    final double totalCost = (maintenance['cost'] ?? maintenance['total_amount'] as num?)?.toDouble() ?? (partsCost + labourCost);
+    final double paidAmount = (maintenance['paid_amount'] as num?)?.toDouble() ?? totalCost;
+    final double unpaidAmount = (maintenance['unpaid_amount'] as num?)?.toDouble() ?? (totalCost - paidAmount).clamp(0.0, double.infinity);
+    final String paymentAccount = (maintenance['payment_account'] ?? 'Cash').toString();
+
+    final partsList = particulars ?? (maintenance['particulars'] as List?)?.map((e) => Map<String, dynamic>.from(e as Map)).toList() ?? [];
+
+    pdf.addPage(
+      pw.Page(
+        pageFormat: PdfPageFormat.a4,
+        margin: const pw.EdgeInsets.all(32),
+        build: (pw.Context context) {
+          return pw.Column(
+            crossAxisAlignment: pw.CrossAxisAlignment.start,
+            children: [
+              // Header
+              pw.Row(
+                mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                crossAxisAlignment: pw.CrossAxisAlignment.start,
+                children: [
+                  pw.Column(
+                    crossAxisAlignment: pw.CrossAxisAlignment.start,
+                    children: [
+                      pw.Text(companyName, style: pw.TextStyle(fontSize: 18, fontWeight: pw.FontWeight.bold, color: PdfColors.teal800)),
+                      if (companyAddress.isNotEmpty) pw.Text(companyAddress, style: const pw.TextStyle(fontSize: 9, color: PdfColors.grey700)),
+                      if (companyPhone.isNotEmpty) pw.Text('Phone: $companyPhone', style: const pw.TextStyle(fontSize: 9, color: PdfColors.grey700)),
+                      if (companyGstin.isNotEmpty) pw.Text('GSTIN: $companyGstin', style: const pw.TextStyle(fontSize: 9, color: PdfColors.grey700)),
+                    ],
+                  ),
+                  pw.Column(
+                    crossAxisAlignment: pw.CrossAxisAlignment.end,
+                    children: [
+                      pw.Container(
+                        padding: const pw.EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                        decoration: pw.BoxDecoration(color: PdfColors.teal800, borderRadius: pw.BorderRadius.circular(4)),
+                        child: pw.Text('WORK ORDER', style: pw.TextStyle(fontSize: 12, fontWeight: pw.FontWeight.bold, color: PdfColors.white)),
+                      ),
+                      pw.SizedBox(height: 4),
+                      pw.Text('No: $workOrderNo', style: pw.TextStyle(fontSize: 10, fontWeight: pw.FontWeight.bold)),
+                      pw.Text('Date: $maintDate', style: const pw.TextStyle(fontSize: 9)),
+                      pw.Text('Status: $status', style: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold, color: status == 'Completed' ? PdfColors.green800 : PdfColors.orange800)),
+                    ],
+                  ),
+                ],
+              ),
+              pw.Divider(thickness: 1, color: PdfColors.grey400),
+              pw.SizedBox(height: 8),
+
+              // Asset & Service Information Box
+              pw.Container(
+                padding: const pw.EdgeInsets.all(10),
+                decoration: pw.BoxDecoration(
+                  color: PdfColors.grey100,
+                  borderRadius: pw.BorderRadius.circular(6),
+                  border: pw.Border.all(color: PdfColors.grey300),
+                ),
+                child: pw.Row(
+                  crossAxisAlignment: pw.CrossAxisAlignment.start,
+                  children: [
+                    pw.Expanded(
+                      child: pw.Column(
+                        crossAxisAlignment: pw.CrossAxisAlignment.start,
+                        children: [
+                          pw.Text('EQUIPMENT / ASSET DETAILS', style: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold, color: PdfColors.teal900)),
+                          pw.SizedBox(height: 4),
+                          pw.Text('Asset: $assetName ($assetCode)', style: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold)),
+                          pw.Text('Type: $assetTypeDetail', style: const pw.TextStyle(fontSize: 9)),
+                          pw.Text(primaryMetric, style: const pw.TextStyle(fontSize: 9)),
+                          if (assignedPerson != '-') pw.Text('${isVehicle ? 'Driver' : 'Operator'}: $assignedPerson', style: const pw.TextStyle(fontSize: 9)),
+                        ],
+                      ),
+                    ),
+                    pw.SizedBox(width: 16),
+                    pw.Expanded(
+                      child: pw.Column(
+                        crossAxisAlignment: pw.CrossAxisAlignment.start,
+                        children: [
+                          pw.Text('SERVICE & WORKSHOP DETAILS', style: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold, color: PdfColors.teal900)),
+                          pw.SizedBox(height: 4),
+                          pw.Text('Maintenance Type: $maintType', style: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold)),
+                          pw.Text('Workshop / Vendor: $vendor', style: const pw.TextStyle(fontSize: 9)),
+                          pw.Text('Bill / Ref No: $billNo', style: const pw.TextStyle(fontSize: 9)),
+                          if (desc.isNotEmpty) pw.Text('Remarks: $desc', style: const pw.TextStyle(fontSize: 8.5, color: PdfColors.grey800)),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              pw.SizedBox(height: 14),
+
+              // Parts & Consumables Table
+              pw.Text('PARTS & SERVICE PARTICULAR BREAKDOWN', style: pw.TextStyle(fontSize: 10, fontWeight: pw.FontWeight.bold, color: PdfColors.teal900)),
+              pw.SizedBox(height: 6),
+              pw.Table(
+                border: pw.TableBorder.all(color: PdfColors.grey300, width: 0.5),
+                children: [
+                  pw.TableRow(
+                    decoration: const pw.BoxDecoration(color: PdfColors.teal50),
+                    children: [
+                      _th('#', align: pw.TextAlign.center),
+                      _th('Particular / Spare Part Description'),
+                      _th('Category'),
+                      _th('Qty', align: pw.TextAlign.center),
+                      _th('Rate (Rs.)', align: pw.TextAlign.right),
+                      _th('Total (Rs.)', align: pw.TextAlign.right),
+                    ],
+                  ),
+                  if (partsList.isEmpty)
+                    pw.TableRow(
+                      children: [
+                        _td('1', align: pw.TextAlign.center),
+                        _td(maintType),
+                        _td('General Service'),
+                        _td('1', align: pw.TextAlign.center),
+                        _td(_fmt(partsCost > 0 ? partsCost : totalCost), align: pw.TextAlign.right),
+                        _td(_fmt(partsCost > 0 ? partsCost : totalCost), align: pw.TextAlign.right),
+                      ],
+                    )
+                  else
+                    ...partsList.asMap().entries.map((entry) {
+                      final idx = entry.key + 1;
+                      final pItem = entry.value;
+                      final name = (pItem['particular'] ?? pItem['spare_part_name'] ?? pItem['part_name'] ?? 'Spare Part').toString();
+                      final cat = (pItem['spare_part_category'] ?? pItem['category'] ?? '-').toString();
+                      final qty = (pItem['quantity'] as num?)?.toDouble() ?? 1.0;
+                      final rate = (pItem['unit_price'] as num?)?.toDouble() ?? ((pItem['amount'] ?? pItem['total_cost'] as num?)?.toDouble() ?? 0.0) / (qty > 0 ? qty : 1.0);
+                      final amt = (pItem['amount'] ?? pItem['total_cost'] as num?)?.toDouble() ?? (qty * rate);
+
+                      return pw.TableRow(
+                        children: [
+                          _td(idx.toString(), align: pw.TextAlign.center),
+                          _td(name),
+                          _td(cat),
+                          _td(_fmtQty(qty), align: pw.TextAlign.center),
+                          _td(_fmt(rate), align: pw.TextAlign.right),
+                          _td(_fmt(amt), align: pw.TextAlign.right),
+                        ],
+                      );
+                    }),
+                ],
+              ),
+              pw.SizedBox(height: 12),
+
+              // Totals & Financial Accounting Reconciliation Box
+              pw.Row(
+                crossAxisAlignment: pw.CrossAxisAlignment.start,
+                children: [
+                  pw.Expanded(
+                    flex: 3,
+                    child: pw.Container(
+                      padding: const pw.EdgeInsets.all(8),
+                      decoration: pw.BoxDecoration(
+                        border: pw.TableBorder.all(color: PdfColors.grey300, width: 0.5),
+                        borderRadius: pw.BorderRadius.circular(4),
+                      ),
+                      child: pw.Column(
+                        crossAxisAlignment: pw.CrossAxisAlignment.start,
+                        children: [
+                          pw.Text('FINANCIAL & LEDGER AUDIT TRAIL', style: pw.TextStyle(fontSize: 8.5, fontWeight: pw.FontWeight.bold, color: PdfColors.teal900)),
+                          pw.SizedBox(height: 4),
+                          pw.Text('Payment Account: $paymentAccount', style: const pw.TextStyle(fontSize: 8.5)),
+                          pw.Text('Accounting Mode: Direct Ledger Integration', style: const pw.TextStyle(fontSize: 8.5)),
+                          pw.Text('Verified By: SSMS Automated Financial Engine', style: const pw.TextStyle(fontSize: 8.5, color: PdfColors.grey700)),
+                        ],
+                      ),
+                    ),
+                  ),
+                  pw.SizedBox(width: 14),
+                  pw.Expanded(
+                    flex: 2,
+                    child: pw.Container(
+                      padding: const pw.EdgeInsets.all(8),
+                      decoration: pw.BoxDecoration(
+                        color: PdfColors.grey50,
+                        border: pw.TableBorder.all(color: PdfColors.grey300, width: 0.5),
+                        borderRadius: pw.BorderRadius.circular(4),
+                      ),
+                      child: pw.Column(
+                        children: [
+                          _summaryRow('Spare Parts Cost:', 'Rs. ${_fmt(partsCost)}'),
+                          _summaryRow('Labour & Service Charges:', 'Rs. ${_fmt(labourCost)}'),
+                          pw.Divider(color: PdfColors.grey300),
+                          _summaryRow('Total Expense:', 'Rs. ${_fmt(totalCost)}', isBold: true),
+                          _summaryRow('Amount Paid:', 'Rs. ${_fmt(paidAmount)}', color: PdfColors.green800, isBold: true),
+                          if (unpaidAmount > 0)
+                            _summaryRow('Outstanding Balance:', 'Rs. ${_fmt(unpaidAmount)}', color: PdfColors.red800, isBold: true),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              pw.Spacer(),
+
+              // Signatures
+              pw.Row(
+                mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                children: [
+                  pw.Column(
+                    crossAxisAlignment: pw.CrossAxisAlignment.center,
+                    children: [
+                      pw.Container(width: 130, height: 1, color: PdfColors.grey500),
+                      pw.SizedBox(height: 4),
+                      pw.Text('Workshop / Technician Signature', style: const pw.TextStyle(fontSize: 8.5)),
+                    ],
+                  ),
+                  pw.Column(
+                    crossAxisAlignment: pw.CrossAxisAlignment.center,
+                    children: [
+                      pw.Container(width: 130, height: 1, color: PdfColors.grey500),
+                      pw.SizedBox(height: 4),
+                      pw.Text('Authorized Plant / Fleet Manager', style: const pw.TextStyle(fontSize: 8.5, fontWeight: pw.FontWeight.bold)),
+                    ],
+                  ),
+                ],
+              ),
+              pw.SizedBox(height: 8),
+              pw.Center(
+                child: pw.Text('Generated electronically by SSMS Account Manager • Coir Mill ERP System', style: const pw.TextStyle(fontSize: 7.5, color: PdfColors.grey600)),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+
+    return pdf.save();
+  }
+
+  /// Print or Share Maintenance Work Order PDF
+  Future<void> printOrShareMaintenanceWorkOrder({
+    required Map<String, dynamic> maintenance,
+    required Map<String, dynamic> asset,
+    required Map<String, dynamic> company,
+    List<Map<String, dynamic>>? particulars,
+    String? customFileName,
+  }) async {
+    final bytes = await generateAssetMaintenanceWorkOrderPdf(
+      maintenance: maintenance,
+      asset: asset,
+      company: company,
+      particulars: particulars,
+    );
+
+    final id = maintenance['id'] ?? 'WO';
+    final name = customFileName ?? 'Work_Order_$id.pdf';
+    await Printing.layoutPdf(
+      onLayout: (PdfPageFormat format) async => bytes,
+      name: name,
+    );
+  }
 }
