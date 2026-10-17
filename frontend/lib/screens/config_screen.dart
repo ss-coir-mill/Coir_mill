@@ -12,7 +12,6 @@ import '../providers/company_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'payment_account_screen.dart';
 import 'product_screen.dart';
-import 'spare_parts_management_screen.dart';
 
 class ConfigScreen extends StatelessWidget {
   const ConfigScreen({super.key});
@@ -197,19 +196,6 @@ class ConfigScreen extends StatelessWidget {
                 ),
               ),
               _buildConfigItem(
-                'Spare Parts Master',
-                Icons.build_circle,
-                () => Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => const SparePartsManagementScreen(
-                      initialTabIndex: 0,
-                      filterAssetType: 'VEHICLE',
-                    ),
-                  ),
-                ),
-              ),
-              _buildConfigItem(
                 'Maintenance Spares',
                 Icons.build_circle,
                 () => _pushAppConfig(
@@ -309,19 +295,6 @@ class ConfigScreen extends StatelessWidget {
                 'Factory Asset Types',
                 Icons.settings,
                 () => _pushAppConfig(context, 'Factory Asset Types', 'Factory Asset Type'),
-              ),
-              _buildConfigItem(
-                'Spare Parts Master',
-                Icons.build_circle,
-                () => Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => const SparePartsManagementScreen(
-                      initialTabIndex: 1,
-                      filterAssetType: 'MACHINE',
-                    ),
-                  ),
-                ),
               ),
               _buildConfigItem(
                 'Machinery Particulars',

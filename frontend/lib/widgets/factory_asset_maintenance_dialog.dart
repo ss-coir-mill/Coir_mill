@@ -566,9 +566,29 @@ class _FactoryParticularDialogState extends State<FactoryParticularDialog> {
     ]);
 
     _particularsMap = {
-      'Machinery': api.getConfigList('Factory Asset Particular Machinery', []),
-      'Electronics': api.getConfigList('Factory Asset Particular Electronics', []),
-      'Others': api.getConfigList('Factory Asset Particular Others', []),
+      'Machinery': api.getConfigList('Factory Asset Particular Machinery', [
+        'Beater Pins / Teeth',
+        'Bearings & Pillow Blocks',
+        'Drive Belts & Pulleys',
+        'Conveyor Belt & Rollers',
+        'Hydraulic Oil & Seals',
+        'Shaft & Gears',
+        'Other Machinery Spare',
+      ]),
+      'Electronics': api.getConfigList('Factory Asset Particular Electronics', [
+        'Electric Motor',
+        'Starter / Contactor',
+        'Switch & Push Button',
+        'Wiring & Cable',
+        'Sensor & Limit Switch',
+        'Other Electronics',
+      ]),
+      'Others': api.getConfigList('Factory Asset Particular Others', [
+        'Grease & Lubrication',
+        'Fasteners & Bolts',
+        'Safety Guard / Sheet',
+        'Other',
+      ]),
     };
 
     if (widget.initialData != null) {

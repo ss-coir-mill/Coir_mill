@@ -4,7 +4,6 @@ import '../services/api_service.dart';
 import '../widgets/custom_scaffold.dart';
 import 'vehicle_management_screen.dart';
 import 'factory_management_screen.dart';
-import 'spare_parts_management_screen.dart';
 import 'asset_vehicle_detail_screen.dart';
 import 'daily_ledger_screen.dart';
 
@@ -265,24 +264,6 @@ class _AssetManagementScreenState extends State<AssetManagementScreen>
               onTap: () {
                 setState(() => _assetType = 'vehicles');
                 _tabController.animateTo(1);
-              },
-            ),
-            const SizedBox(height: 12),
-            _buildModuleCard(
-              title: "Spare Parts Master",
-              icon: Icons.build_circle,
-              color: Colors.deepOrange.shade600,
-              subtitle:
-                  "Vehicle & machine parts catalog. Configured under Settings & Config > Vehicle & Factory.",
-              buttonLabel: "Open Spare Parts Master",
-              countText: "Configured in Settings & Config",
-              onTap: () {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => const SparePartsManagementScreen(),
-                  ),
-                );
               },
             ),
             const SizedBox(height: 24),
