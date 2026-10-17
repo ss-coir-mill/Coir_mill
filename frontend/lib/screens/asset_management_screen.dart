@@ -29,16 +29,14 @@ class _AssetManagementScreenState extends State<AssetManagementScreen>
   void initState() {
     super.initState();
     int initialIndex = 0;
-    if (widget.initialTabIndex == 1 || widget.initialTabIndex == 2) {
+    if (widget.initialTabIndex >= 1) {
       initialIndex = 1;
       if (widget.initialTabIndex == 2) {
         _assetType = 'machinery';
       }
-    } else if (widget.initialTabIndex >= 3) {
-      initialIndex = 2;
     }
     _tabController = TabController(
-      length: 3,
+      length: 2,
       vsync: this,
       initialIndex: initialIndex,
     );
@@ -155,10 +153,6 @@ class _AssetManagementScreenState extends State<AssetManagementScreen>
                   icon: Icon(Icons.precision_manufacturing),
                   text: "Assets",
                 ),
-                Tab(
-                  icon: Icon(Icons.build_circle),
-                  text: "Spare Parts Master",
-                ),
               ],
             ),
           ),
@@ -168,7 +162,6 @@ class _AssetManagementScreenState extends State<AssetManagementScreen>
               children: [
                 _buildOverviewTab(),
                 _buildAssetsTab(),
-                const SparePartsManagementScreen(embedded: true),
               ],
             ),
           ),
@@ -275,16 +268,22 @@ class _AssetManagementScreenState extends State<AssetManagementScreen>
               },
             ),
             const SizedBox(height: 12),
-            // Spare Parts Management
             _buildModuleCard(
-              title: "Spare Parts Catalog & History",
+              title: "Spare Parts Master",
               icon: Icons.build_circle,
               color: Colors.deepOrange.shade600,
               subtitle:
-                  "Parts inventory, replacement consumption records, and supplier catalogs.",
-              buttonLabel: "View Spare Parts Master",
-              countText: "Universal Parts Directory",
-              onTap: () => _tabController.animateTo(2),
+                  "Vehicle & machine parts catalog. Configured under Settings & Config > Vehicle & Factory.",
+              buttonLabel: "Open Spare Parts Master",
+              countText: "Configured in Settings & Config",
+              onTap: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => const SparePartsManagementScreen(),
+                  ),
+                );
+              },
             ),
             const SizedBox(height: 24),
 

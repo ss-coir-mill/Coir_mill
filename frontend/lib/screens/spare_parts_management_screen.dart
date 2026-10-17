@@ -9,7 +9,14 @@ import '../widgets/custom_scaffold.dart';
 // ─────────────────────────────────────────────────────────────────────────────
 class SparePartsManagementScreen extends StatefulWidget {
   final bool embedded;
-  const SparePartsManagementScreen({super.key, this.embedded = false});
+  final int initialTabIndex;
+  final String? filterAssetType; // 'VEHICLE' or 'MACHINE'
+  const SparePartsManagementScreen({
+    super.key,
+    this.embedded = false,
+    this.initialTabIndex = 0,
+    this.filterAssetType,
+  });
 
   @override
   State<SparePartsManagementScreen> createState() =>
@@ -23,7 +30,12 @@ class _SparePartsManagementScreenState extends State<SparePartsManagementScreen>
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 2, vsync: this);
+    final idx = (widget.filterAssetType == 'MACHINE' || widget.initialTabIndex == 1) ? 1 : 0;
+    _tabController = TabController(
+      length: 2,
+      vsync: this,
+      initialIndex: idx,
+    );
   }
 
   @override
@@ -34,6 +46,24 @@ class _SparePartsManagementScreenState extends State<SparePartsManagementScreen>
 
   @override
   Widget build(BuildContext context) {
+    if (widget.filterAssetType == 'VEHICLE') {
+      final tab = _SparePartsTab(assetType: 'VEHICLE');
+      if (widget.embedded) return tab;
+      return CustomScaffold(
+        title: 'Vehicle Spare Parts Master',
+        body: tab,
+      );
+    }
+
+    if (widget.filterAssetType == 'MACHINE') {
+      final tab = _SparePartsTab(assetType: 'MACHINE');
+      if (widget.embedded) return tab;
+      return CustomScaffold(
+        title: 'Factory Machinery Spare Parts Master',
+        body: tab,
+      );
+    }
+
     final content = Column(
       children: [
         Material(
@@ -76,7 +106,7 @@ class _SparePartsManagementScreenState extends State<SparePartsManagementScreen>
     }
 
     return CustomScaffold(
-      title: 'Spare Parts Management',
+      title: 'Spare Parts Master',
       body: content,
     );
   }
