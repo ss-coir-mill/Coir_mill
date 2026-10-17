@@ -20,6 +20,7 @@ class _AssetManagementScreenState extends State<AssetManagementScreen>
     with SingleTickerProviderStateMixin {
   late TabController _tabController;
   bool _isLoading = true;
+  String _assetType = 'vehicles';
   Map<String, dynamic> _summary = {};
   List<Map<String, dynamic>> _upcomingMaintenance = [];
   List<Map<String, dynamic>> _statutoryAlerts = [];
@@ -27,12 +28,19 @@ class _AssetManagementScreenState extends State<AssetManagementScreen>
   @override
   void initState() {
     super.initState();
+    int initialIndex = 0;
+    if (widget.initialTabIndex == 1 || widget.initialTabIndex == 2) {
+      initialIndex = 1;
+      if (widget.initialTabIndex == 2) {
+        _assetType = 'machinery';
+      }
+    } else if (widget.initialTabIndex >= 3) {
+      initialIndex = 2;
+    }
     _tabController = TabController(
-      length: 4,
+      length: 3,
       vsync: this,
-      initialIndex: (widget.initialTabIndex >= 0 && widget.initialTabIndex < 4)
-          ? widget.initialTabIndex
-          : 0,
+      initialIndex: initialIndex,
     );
     _loadSummary();
   }
@@ -144,12 +152,8 @@ class _AssetManagementScreenState extends State<AssetManagementScreen>
                   text: "Overview",
                 ),
                 Tab(
-                  icon: Icon(Icons.local_shipping),
-                  text: "Vehicles",
-                ),
-                Tab(
                   icon: Icon(Icons.precision_manufacturing),
-                  text: "Factory Machinery",
+                  text: "Assets",
                 ),
                 Tab(
                   icon: Icon(Icons.build_circle),
@@ -163,14 +167,59 @@ class _AssetManagementScreenState extends State<AssetManagementScreen>
               controller: _tabController,
               children: [
                 _buildOverviewTab(),
-                const VehicleManagementScreen(embedded: true),
-                const FactoryManagementScreen(embedded: true),
+                _buildAssetsTab(),
                 const SparePartsManagementScreen(embedded: true),
               ],
             ),
           ),
         ],
       ),
+    );
+  }
+
+  Widget _buildAssetsTab() {
+    final totalVehicles = _summary['total_vehicles'] ?? 0;
+    final totalMachines = _summary['total_machines'] ?? 0;
+
+    return Column(
+      children: [
+        Container(
+          color: Theme.of(context).cardColor,
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          child: Row(
+            children: [
+              Expanded(
+                child: SegmentedButton<String>(
+                  segments: [
+                    ButtonSegment(
+                      value: 'vehicles',
+                      label: Text('Vehicles ($totalVehicles)'),
+                      icon: const Icon(Icons.local_shipping, size: 18),
+                    ),
+                    ButtonSegment(
+                      value: 'machinery',
+                      label: Text('Factory Machinery ($totalMachines)'),
+                      icon: const Icon(Icons.precision_manufacturing, size: 18),
+                    ),
+                  ],
+                  selected: {_assetType},
+                  onSelectionChanged: (Set<String> newSelection) {
+                    setState(() {
+                      _assetType = newSelection.first;
+                    });
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+        const Divider(height: 1),
+        Expanded(
+          child: _assetType == 'vehicles'
+              ? const VehicleManagementScreen(embedded: true)
+              : const FactoryManagementScreen(embedded: true),
+        ),
+      ],
     );
   }
 
@@ -211,66 +260,18 @@ class _AssetManagementScreenState extends State<AssetManagementScreen>
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Top Section Switcher Cards
-            LayoutBuilder(
-              builder: (context, constraints) {
-                final isNarrow = constraints.maxWidth < 750;
-                if (isNarrow) {
-                  return Column(
-                    children: [
-                      _buildModuleCard(
-                        title: "Vehicle Fleet",
-                        icon: Icons.local_shipping,
-                        color: Colors.teal,
-                        subtitle:
-                            "Fleet registry, mileage, insurance, tax, fuel, and service logs.",
-                        buttonLabel: "View Vehicles Sub-section",
-                        countText: "$totalVehicles Registered",
-                        onTap: () => _tabController.animateTo(1),
-                      ),
-                      const SizedBox(height: 12),
-                      _buildModuleCard(
-                        title: "Factory Machinery",
-                        icon: Icons.precision_manufacturing,
-                        color: Colors.blue.shade700,
-                        subtitle:
-                            "Plant machinery, motors, maintenance logs, and breakdown reports.",
-                        buttonLabel: "View Machinery Sub-section",
-                        countText: "$totalMachines Registered",
-                        onTap: () => _tabController.animateTo(2),
-                      ),
-                    ],
-                  );
-                }
-                return Row(
-                  children: [
-                    Expanded(
-                      child: _buildModuleCard(
-                        title: "Vehicle Fleet",
-                        icon: Icons.local_shipping,
-                        color: Colors.teal,
-                        subtitle:
-                            "Fleet registry, mileage, insurance, tax, fuel, and service logs.",
-                        buttonLabel: "View Vehicles Sub-section",
-                        countText: "$totalVehicles Registered",
-                        onTap: () => _tabController.animateTo(1),
-                      ),
-                    ),
-                    const SizedBox(width: 16),
-                    Expanded(
-                      child: _buildModuleCard(
-                        title: "Factory Machinery",
-                        icon: Icons.precision_manufacturing,
-                        color: Colors.blue.shade700,
-                        subtitle:
-                            "Plant machinery, motors, maintenance logs, and breakdown reports.",
-                        buttonLabel: "View Machinery Sub-section",
-                        countText: "$totalMachines Registered",
-                        onTap: () => _tabController.animateTo(2),
-                      ),
-                    ),
-                  ],
-                );
+            // Unified Company Assets Card
+            _buildModuleCard(
+              title: "Company Assets Register",
+              icon: Icons.precision_manufacturing,
+              color: Colors.teal.shade700,
+              subtitle:
+                  "Comprehensive registry for fleet vehicles and factory machinery, operating meters, and maintenance.",
+              buttonLabel: "Manage Assets",
+              countText: "$totalVehicles Vehicles • $totalMachines Machines",
+              onTap: () {
+                setState(() => _assetType = 'vehicles');
+                _tabController.animateTo(1);
               },
             ),
             const SizedBox(height: 12),
@@ -283,7 +284,7 @@ class _AssetManagementScreenState extends State<AssetManagementScreen>
                   "Parts inventory, replacement consumption records, and supplier catalogs.",
               buttonLabel: "View Spare Parts Master",
               countText: "Universal Parts Directory",
-              onTap: () => _tabController.animateTo(3),
+              onTap: () => _tabController.animateTo(2),
             ),
             const SizedBox(height: 24),
 

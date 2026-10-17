@@ -63,17 +63,10 @@ class DashboardScreen extends StatelessWidget {
 
                     _buildCard(
                       context,
-                      "Vehicle Management",
-                      Icons.local_shipping,
-                      const AssetManagementScreen(initialTabIndex: 1),
-                      subtitle: "Vehicles, fuel, repairs & documents",
-                    ),
-                    _buildCard(
-                      context,
-                      "Factory Management",
+                      "Asset Management",
                       Icons.precision_manufacturing,
-                      const AssetManagementScreen(initialTabIndex: 2),
-                      subtitle: "Factory machinery & maintenance",
+                      const AssetManagementScreen(),
+                      subtitle: "Vehicles, machinery & maintenance",
                     ),
                     _buildCard(
                       context,
@@ -90,77 +83,6 @@ class DashboardScreen extends StatelessWidget {
                       subtitle: "Company profile & configuration",
                     ),
                   ],
-                ),
-                const SizedBox(height: 20),
-
-                // Asset Management Summary Quick Banner
-                Card(
-                  elevation: 2,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  color: Colors.teal.shade50,
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(10),
-                    onTap: () {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) => const AssetManagementScreen(),
-                        ),
-                      );
-                    },
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 14,
-                      ),
-                      child: Row(
-                        children: [
-                          Container(
-                            padding: const EdgeInsets.all(10),
-                            decoration: BoxDecoration(
-                              color: Colors.teal.shade700,
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            child: const Icon(
-                              Icons.analytics_outlined,
-                              color: Colors.white,
-                              size: 24,
-                            ),
-                          ),
-                          const SizedBox(width: 14),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                const Text(
-                                  "Asset Management Overview",
-                                  style: TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 15,
-                                  ),
-                                ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  "High-level combined expense summary & urgent maintenance alerts",
-                                  style: TextStyle(
-                                    color: Colors.grey.shade700,
-                                    fontSize: 12,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          const Icon(
-                            Icons.arrow_forward_ios,
-                            size: 16,
-                            color: Colors.teal,
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
                 ),
               ],
             ),
