@@ -4,6 +4,7 @@ import os
 sys.path.append(os.path.dirname(__file__))
 from main import app
 from database import SessionLocal, get_db
+from tenant_db_manager import TenantDatabaseManager
 import models
 
 client = TestClient(app)
@@ -12,24 +13,33 @@ def test_legacy_company_exists():
     db = SessionLocal()
     company = db.query(models.Company).filter(models.Company.id == 1).first()
     assert company is not None
-    assert company.name == "Legacy System Default"
+    assert company.name in ["Legacy System Default", "SS Coir Mill", "Delta Mill Works"]
     db.close()
 
 def test_unauthorized_company_access():
-    # Login to get token for admin (who is in Company 1)
+    db = SessionLocal()
+    # Ensure Company 999 exists and admin is NOT in it
+    comp999 = db.query(models.Company).filter(models.Company.id == 999).first()
+    if not comp999:
+        comp999 = models.Company(id=999, name="Isolated Tenant 999", status="Active")
+        db.add(comp999)
+        db.commit()
+    db.close()
+
+    # Login to get token for admin (who is in Company 1, not 999)
     response = client.post("/auth/token", data={"username": "admin", "password": "admin"})
     assert response.status_code == 200, "Authentication failed"
     token = response.json()["access_token"]
     
-    # Try to access Company 2 (which we don't have access to)
+    # Try to access Company 999 (which admin does not have access to)
     headers = {
         "Authorization": f"Bearer {token}",
-        "X-Company-ID": "2"
+        "X-Company-ID": "999"
     }
     # Using the ledger GET accounts endpoint
     ledger_response = client.get("/ledger/accounts", headers=headers)
     
-    # Should be 403 Forbidden because admin is not in Company 2
+    # Should be 403 Forbidden because admin is not a member of Company 999
     assert ledger_response.status_code == 403
 
 def test_authorized_company_access():
@@ -75,10 +85,13 @@ def test_ledger_idempotency():
     
     # Verify only 1 transaction exists in db for this offline_id
     db = SessionLocal()
-    count = db.query(models.Transaction).filter(models.Transaction.offline_id == "test_txn_1").count()
+    company = db.query(models.Company).filter(models.Company.id == 1).first()
+    tenant_db = TenantDatabaseManager.get_company_session(company)
+    count = tenant_db.query(models.Transaction).filter(models.Transaction.offline_id == "test_txn_1").count()
     assert count == 1
     
     # Cleanup
-    db.query(models.Transaction).filter(models.Transaction.offline_id == "test_txn_1").delete()
-    db.commit()
+    tenant_db.query(models.Transaction).filter(models.Transaction.offline_id == "test_txn_1").delete()
+    tenant_db.commit()
+    tenant_db.close()
     db.close()

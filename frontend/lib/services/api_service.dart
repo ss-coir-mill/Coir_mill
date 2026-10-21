@@ -9,6 +9,7 @@ import 'database_helper.dart';
 import 'calculation_service.dart';
 import 'transaction_service.dart';
 import 'sync_service.dart';
+import 'invoice_service.dart';
 
 class ApiService {
   static const String defaultBaseUrl = 'https://coir-mill.onrender.com';
@@ -78,6 +79,1038 @@ class ApiService {
     await prefs.remove('saved_password');
     token = null;
   }
+
+  // --- Multi-Tenant Organisation & Company Management ---
+
+  Future<Map<String, dynamic>?> fetchUserProfile() async {
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/auth/me');
+      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 4));
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is Map<String, dynamic>) {
+          return decoded;
+        }
+      }
+    } catch (e) {
+      debugPrint('[ApiService] fetchUserProfile HTTP error: $e');
+    }
+
+    // Direct Database Fallback (Cloud MySQL)
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final username = prefs.getString('saved_username') ?? 'admin';
+      final userRows = await _db.query('users', where: 'username = ?', whereArgs: [username]);
+      final user = userRows.isNotEmpty ? userRows.first : {'id': 1, 'username': username, 'role': 'Admin'};
+
+      final orgRows = await _db.queryAll('organisations');
+      final compRows = await _db.queryAll('companies');
+
+      final effectiveOrgs = orgRows.isNotEmpty
+          ? orgRows
+          : [
+              {'id': 1, 'name': 'SS Coir Group', 'code': 'ss_coir_group', 'status': 'Active'}
+            ];
+
+      final effectiveComps = compRows.isNotEmpty
+          ? compRows
+          : [
+              {
+                'id': 1,
+                'name': 'SS Coir Mill',
+                'code': 'ss_coir_mill',
+                'organisation_id': 1,
+                'status': 'Active',
+                'role': 'CompanyAdmin',
+                'permissions': ['*']
+              }
+            ];
+
+      final userRole = user['role']?.toString() ?? 'User';
+      final isGlobalSuperAdmin = userRole == 'SuperAdmin' ||
+          user['is_global_admin'] == 1 ||
+          user['is_global_admin'] == true;
+
+      final companyDetails = <Map<String, dynamic>>[];
+      for (final c in effectiveComps) {
+        final compId = c['id'] is int
+            ? c['id'] as int
+            : int.tryParse(c['id']?.toString() ?? '1') ?? 1;
+
+        // Query user's assigned role in this specific company
+        final cuRows = await _db.query(
+          'company_users',
+          where: 'company_id = ? AND user_id = ?',
+          whereArgs: [compId, user['id']],
+        );
+        String compRole = 'User';
+        if (cuRows.isNotEmpty) {
+          compRole = cuRows.first['role']?.toString() ?? 'User';
+        } else if (isGlobalSuperAdmin) {
+          compRole = 'CompanyAdmin';
+        }
+
+        List<String> perms = [];
+        if (isGlobalSuperAdmin || compRole == 'CompanyAdmin' || compRole == 'Owner') {
+          perms = ['*'];
+        } else {
+          perms = await fetchUserEffectivePermissions(
+            compId,
+            (user['id'] is int ? user['id'] as int : 1),
+            compRole,
+          );
+        }
+
+        companyDetails.add({
+          ...c,
+          'role': compRole,
+          'permissions': perms,
+        });
+      }
+
+      return {
+        'id': user['id'] ?? 1,
+        'username': user['username'] ?? username,
+        'role': userRole,
+        'is_global_admin': isGlobalSuperAdmin,
+        'organisations': effectiveOrgs,
+        'companies': companyDetails,
+      };
+    } catch (dbErr) {
+      debugPrint('[ApiService] fetchUserProfile direct DB error: $dbErr');
+    }
+    return null;
+  }
+
+  Future<List<Map<String, dynamic>>> fetchOrganisations() async {
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/organisations');
+      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 4));
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is List) {
+          return decoded.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+        }
+      }
+    } catch (e) {
+      debugPrint('[ApiService] fetchOrganisations HTTP error: $e');
+    }
+
+    try {
+      final rows = await _db.queryAll('organisations');
+      if (rows.isNotEmpty) return rows;
+    } catch (e) {
+      debugPrint('[ApiService] fetchOrganisations DB error: $e');
+    }
+    return [
+      {'id': 1, 'name': 'SS Coir Group', 'code': 'ss_coir_group', 'status': 'Active'}
+    ];
+  }
+
+  Future<Map<String, dynamic>?> createOrganisation({
+    required String name,
+    required String code,
+  }) async {
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/organisations');
+      final res = await http.post(
+        uri,
+        headers: headers,
+        body: jsonEncode({'name': name.trim(), 'code': code.trim().toUpperCase()}),
+      ).timeout(const Duration(seconds: 10));
+      if (res.statusCode == 200 || res.statusCode == 201) {
+        return jsonDecode(res.body) as Map<String, dynamic>;
+      }
+    } catch (e) {
+      debugPrint('[ApiService] createOrganisation error: $e');
+    }
+
+    try {
+      final id = await _db.insert('organisations', {
+        'name': name.trim(),
+        'code': code.trim().toUpperCase(),
+        'status': 'Active',
+        'created_at': DateTime.now().toIso8601String(),
+        'updated_at': DateTime.now().toIso8601String(),
+      });
+      return {
+        'id': id,
+        'name': name.trim(),
+        'code': code.trim().toUpperCase(),
+        'status': 'Active',
+      };
+    } catch (e) {
+      debugPrint('[ApiService] createOrganisation DB error: $e');
+    }
+    return null;
+  }
+
+  Future<List<Map<String, dynamic>>> fetchCompaniesForOrg(int orgId) async {
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/organisations/$orgId/companies');
+      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 4));
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is List) {
+          return decoded.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+        }
+      }
+    } catch (e) {
+      debugPrint('[ApiService] fetchCompaniesForOrg HTTP error: $e');
+    }
+
+    try {
+      final rows = await _db.query('companies', where: 'organisation_id = ?', whereArgs: [orgId]);
+      if (rows.isNotEmpty) return rows;
+      final allComps = await _db.queryAll('companies');
+      if (allComps.isNotEmpty) return allComps;
+    } catch (e) {
+      debugPrint('[ApiService] fetchCompaniesForOrg DB error: $e');
+    }
+    return [];
+  }
+
+  Future<Map<String, dynamic>?> createCompany({
+    required int orgId,
+    required String name,
+    required String code,
+    String? dbName,
+    String? dbHost,
+    int? dbPort,
+    String? dbUser,
+    String? dbPassword,
+  }) async {
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/organisations/$orgId/companies');
+      final payload = {
+        'name': name.trim(),
+        'code': code.trim().toUpperCase(),
+        if (dbName != null && dbName.isNotEmpty) 'db_name': dbName.trim(),
+        if (dbHost != null && dbHost.isNotEmpty) 'db_host': dbHost.trim(),
+        if (dbPort != null) 'db_port': dbPort,
+        if (dbUser != null && dbUser.isNotEmpty) 'db_user': dbUser.trim(),
+        if (dbPassword != null && dbPassword.isNotEmpty) 'db_password': dbPassword.trim(),
+      };
+      final res = await http.post(
+        uri,
+        headers: headers,
+        body: jsonEncode(payload),
+      ).timeout(const Duration(seconds: 15));
+      if (res.statusCode == 200 || res.statusCode == 201) {
+        return jsonDecode(res.body) as Map<String, dynamic>;
+      } else if (res.statusCode != 404 && res.statusCode != 405) {
+        try {
+          final err = jsonDecode(res.body);
+          if (err['detail'] != null) {
+            return {'error': err['detail']};
+          }
+        } catch (_) {}
+      }
+    } catch (e) {
+      debugPrint('[ApiService] createCompany HTTP error: $e');
+    }
+
+    // Direct Cloud MySQL Fallback
+    try {
+      final existing = await _db.query(
+        'companies',
+        where: 'name = ?',
+        whereArgs: [name.trim()],
+      );
+      if (existing.isNotEmpty) {
+        return {'error': "Company with name '$name' already exists."};
+      }
+
+      final now = DateTime.now().toIso8601String();
+      final cleanCode = code.trim().toUpperCase();
+      final cleanDbName = (dbName != null && dbName.trim().isNotEmpty)
+          ? dbName.trim()
+          : 'u528000132_ssms_db';
+
+      final newId = await _db.insert('companies', {
+        'organisation_id': orgId,
+        'name': name.trim(),
+        'code': cleanCode,
+        'db_name': cleanDbName,
+        if (dbHost != null && dbHost.isNotEmpty) 'db_host': dbHost.trim(),
+        if (dbPort != null) 'db_port': dbPort,
+        if (dbUser != null && dbUser.isNotEmpty) 'db_user': dbUser.trim(),
+        if (dbPassword != null && dbPassword.isNotEmpty) 'db_password_encrypted': dbPassword.trim(),
+        'status': 'Active',
+        'schema_version': '1.0.0',
+        'created_at': now,
+        'updated_at': now,
+      });
+
+      // Assign current user as CompanyAdmin
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        final username = prefs.getString('saved_username') ?? 'admin';
+        final userRows = await _db.query('users', where: 'username = ?', whereArgs: [username]);
+        final userId = userRows.isNotEmpty ? userRows.first['id'] : 1;
+
+        await _db.insert('company_users', {
+          'company_id': newId,
+          'user_id': userId,
+          'role': 'CompanyAdmin',
+          'created_at': now,
+        });
+      } catch (cuErr) {
+        debugPrint('[ApiService] company_users insert error: $cuErr');
+      }
+
+      // Seed default accounts and master configuration for this new company so all modules work immediately
+      try {
+        await _db.insert('accounts', {
+          'name': 'Cash',
+          'type': 'Cash',
+          'opening_balance': 0.0,
+          'current_balance': 0.0,
+          'is_active': 1,
+          'company_id': newId,
+        });
+        await _db.insert('accounts', {
+          'name': 'Bank Account',
+          'type': 'Bank',
+          'opening_balance': 0.0,
+          'current_balance': 0.0,
+          'is_active': 1,
+          'company_id': newId,
+        });
+        await seedTenantMasterDefaults(newId, name.trim());
+      } catch (accErr) {
+        debugPrint('[ApiService] default master data insert error: $accErr');
+      }
+
+      return {
+        'id': newId,
+        'organisation_id': orgId,
+        'name': name.trim(),
+        'code': cleanCode,
+        'db_name': cleanDbName,
+        'status': 'Active',
+        'schema_version': '1.0.0',
+      };
+    } catch (dbErr) {
+      debugPrint('[ApiService] createCompany direct DB error: $dbErr');
+      return {'error': 'Failed to create company: $dbErr'};
+    }
+  }
+
+  Future<Map<String, dynamic>?> fetchCompanyStatus(int companyId) async {
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/companies/$companyId/status');
+      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 10));
+      if (res.statusCode == 200) {
+        return jsonDecode(res.body) as Map<String, dynamic>;
+      }
+    } catch (e) {
+      debugPrint('[ApiService] fetchCompanyStatus error: $e');
+    }
+    return null;
+  }
+
+  Future<Map<String, dynamic>?> retryProvisionCompany(int companyId) async {
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/companies/$companyId/retry-provision');
+      final res = await http.post(uri, headers: headers).timeout(const Duration(seconds: 45));
+      if (res.statusCode == 200) {
+        return jsonDecode(res.body) as Map<String, dynamic>;
+      }
+    } catch (e) {
+      debugPrint('[ApiService] retryProvisionCompany error: $e');
+    }
+    return null;
+  }
+
+  Future<List<Map<String, dynamic>>> fetchCompanyUsers(int companyId) async {
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/companies/$companyId/users');
+      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 4));
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is List && decoded.isNotEmpty) {
+          return decoded.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+        }
+      }
+    } catch (e) {
+      debugPrint('[ApiService] fetchCompanyUsers error: $e');
+    }
+
+    // Direct Cloud MySQL Fallback
+    try {
+      final db = await _db.database;
+      final rows = await db.rawQuery('''
+        SELECT 
+          cu.id,
+          cu.company_id,
+          cu.user_id,
+          cu.role,
+          cu.created_at,
+          u.username,
+          u.phone,
+          u.designation,
+          u.role as global_role
+        FROM company_users cu
+        JOIN users u ON cu.user_id = u.id
+        WHERE cu.company_id = ?
+        ORDER BY u.username ASC
+      ''', [companyId]);
+      if (rows.isNotEmpty) return rows;
+    } catch (e) {
+      debugPrint('[ApiService] fetchCompanyUsers direct DB error: $e');
+    }
+    return [];
+  }
+
+  Future<Map<String, dynamic>?> assignCompanyUser({
+    required int companyId,
+    required int userId,
+    required String role,
+  }) async {
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/companies/$companyId/users');
+      final res = await http.post(
+        uri,
+        headers: headers,
+        body: jsonEncode({'user_id': userId, 'role': role}),
+      ).timeout(const Duration(seconds: 5));
+      if (res.statusCode == 200 || res.statusCode == 201) {
+        return jsonDecode(res.body) as Map<String, dynamic>;
+      }
+    } catch (e) {
+      debugPrint('[ApiService] assignCompanyUser HTTP error: $e');
+    }
+
+    // Direct Cloud MySQL Fallback
+    try {
+      final db = await _db.database;
+      final existing = await db.query(
+        'company_users',
+        where: 'company_id = ? AND user_id = ?',
+        whereArgs: [companyId, userId],
+      );
+      if (existing.isNotEmpty) {
+        await db.update(
+          'company_users',
+          {'role': role},
+          where: 'company_id = ? AND user_id = ?',
+          whereArgs: [companyId, userId],
+        );
+      } else {
+        await db.insert('company_users', {
+          'company_id': companyId,
+          'user_id': userId,
+          'role': role,
+          'created_at': DateTime.now().toIso8601String(),
+        });
+      }
+      return {'status': 'success', 'company_id': companyId, 'user_id': userId, 'role': role};
+    } catch (e) {
+      debugPrint('[ApiService] assignCompanyUser DB error: $e');
+    }
+    return null;
+  }
+
+  Future<bool> removeCompanyUser(int companyId, int userId) async {
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/companies/$companyId/users/$userId');
+      final res = await http.delete(uri, headers: headers).timeout(const Duration(seconds: 5));
+      if (res.statusCode == 200) return true;
+    } catch (e) {
+      debugPrint('[ApiService] removeCompanyUser HTTP error: $e');
+    }
+
+    // Direct Cloud MySQL Fallback
+    try {
+      final db = await _db.database;
+      await db.delete(
+        'company_users',
+        where: 'company_id = ? AND user_id = ?',
+        whereArgs: [companyId, userId],
+      );
+      return true;
+    } catch (e) {
+      debugPrint('[ApiService] removeCompanyUser DB error: $e');
+      return false;
+    }
+  }
+
+  Future<List<Map<String, dynamic>>> fetchSystemPermissions() async {
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/permissions');
+      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 4));
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is List && decoded.isNotEmpty) {
+          return decoded.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+        }
+      }
+    } catch (e) {
+      debugPrint('[ApiService] fetchSystemPermissions HTTP error: $e');
+    }
+
+    // Direct Cloud MySQL Fallback
+    try {
+      final db = await _db.database;
+      final rows = await db.query('permissions', orderBy: 'module ASC, action ASC');
+      if (rows.isNotEmpty) return rows;
+    } catch (e) {
+      debugPrint('[ApiService] fetchSystemPermissions DB error: $e');
+    }
+    return [];
+  }
+
+  Future<Map<String, dynamic>?> updateUserCompanyPermissions({
+    required int companyId,
+    required int userId,
+    required List<Map<String, dynamic>> overrides,
+  }) async {
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/companies/$companyId/users/$userId/permissions');
+      final res = await http.put(
+        uri,
+        headers: headers,
+        body: jsonEncode({'overrides': overrides}),
+      ).timeout(const Duration(seconds: 5));
+      if (res.statusCode == 200) {
+        return jsonDecode(res.body) as Map<String, dynamic>;
+      }
+    } catch (e) {
+      debugPrint('[ApiService] updateUserCompanyPermissions HTTP error: $e');
+    }
+
+    // Direct Cloud MySQL Fallback
+    try {
+      final db = await _db.database;
+      await db.transaction((txn) async {
+        for (final o in overrides) {
+          final permId = o['permission_id'] is int
+              ? o['permission_id'] as int
+              : int.tryParse(o['permission_id'].toString()) ?? 0;
+          final isGranted = (o['is_granted'] == true || o['is_granted'] == 1) ? 1 : 0;
+          if (permId > 0) {
+            final exist = await txn.query(
+              'user_company_permissions',
+              where: 'company_id = ? AND user_id = ? AND permission_id = ?',
+              whereArgs: [companyId, userId, permId],
+            );
+            if (exist.isNotEmpty) {
+              await txn.update(
+                'user_company_permissions',
+                {'is_granted': isGranted},
+                where: 'company_id = ? AND user_id = ? AND permission_id = ?',
+                whereArgs: [companyId, userId, permId],
+              );
+            } else {
+              await txn.insert('user_company_permissions', {
+                'company_id': companyId,
+                'user_id': userId,
+                'permission_id': permId,
+                'is_granted': isGranted,
+              });
+            }
+          }
+        }
+      });
+      return {'status': 'success', 'updated_count': overrides.length};
+    } catch (e) {
+      debugPrint('[ApiService] updateUserCompanyPermissions DB error: $e');
+    }
+    return null;
+  }
+
+  Future<List<String>> fetchUserEffectivePermissions(int companyId, int userId, String role) async {
+    if (role == 'SuperAdmin' || role == 'CompanyAdmin' || role == 'Owner') {
+      return ['*'];
+    }
+
+    try {
+      final db = await _db.database;
+      // 1. Base permissions for the role
+      final roleRows = await db.rawQuery('''
+        SELECT p.module, p.action
+        FROM permissions p
+        JOIN role_permissions rp ON rp.permission_id = p.id
+        WHERE rp.role_name = ?
+      ''', [role]);
+
+      final perms = <String>{};
+      for (final r in roleRows) {
+        final m = r['module']?.toString();
+        final a = r['action']?.toString();
+        if (m != null && a != null) {
+          perms.add('$m.$a');
+          perms.add('$m:$a');
+        }
+      }
+
+      // 2. User specific overrides
+      final overrideRows = await db.rawQuery('''
+        SELECT p.module, p.action, ucp.is_granted
+        FROM user_company_permissions ucp
+        JOIN permissions p ON ucp.permission_id = p.id
+        WHERE ucp.company_id = ? AND ucp.user_id = ?
+      ''', [companyId, userId]);
+
+      for (final r in overrideRows) {
+        final m = r['module']?.toString();
+        final a = r['action']?.toString();
+        final granted = r['is_granted'] == 1 || r['is_granted'] == true;
+        if (m != null && a != null) {
+          if (granted) {
+            perms.add('$m.$a');
+            perms.add('$m:$a');
+          } else {
+            perms.remove('$m.$a');
+            perms.remove('$m:$a');
+          }
+        }
+      }
+
+      return perms.toList();
+    } catch (e) {
+      debugPrint('[ApiService] fetchUserEffectivePermissions error: $e');
+    }
+    return [];
+  }
+
+  // --- Administration, Roles, Organisations, and Audit APIs ---
+
+  Future<Map<String, dynamic>?> updateOrganisation(
+    int orgId, {
+    required String name,
+    required String code,
+    String? status,
+    String? description,
+    String? phone,
+    String? email,
+    String? address,
+  }) async {
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/organisations/$orgId');
+      final payload = {
+        'name': name.trim(),
+        'code': code.trim().toUpperCase(),
+        if (status != null) 'status': status,
+        if (description != null) 'description': description,
+        if (phone != null) 'phone': phone,
+        if (email != null) 'email': email,
+        if (address != null) 'address': address,
+      };
+      final res = await http.put(uri, headers: headers, body: jsonEncode(payload)).timeout(const Duration(seconds: 10));
+      if (res.statusCode == 200) {
+        return jsonDecode(res.body) as Map<String, dynamic>;
+      }
+    } catch (e) {
+      debugPrint('[ApiService] updateOrganisation error: $e');
+    }
+
+    try {
+      await _db.update('organisations', {
+        'name': name.trim(),
+        'code': code.trim().toUpperCase(),
+        if (status != null) 'status': status,
+        if (description != null) 'description': description,
+        if (phone != null) 'phone': phone,
+        if (email != null) 'email': email,
+        if (address != null) 'address': address,
+        'updated_at': DateTime.now().toIso8601String(),
+      }, orgId);
+      return {'id': orgId, 'name': name, 'code': code, 'status': status ?? 'Active'};
+    } catch (e) {
+      debugPrint('[ApiService] updateOrganisation DB error: $e');
+    }
+    return null;
+  }
+
+  Future<bool> setOrganisationStatus(int orgId, String status) async {
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/organisations/$orgId/status');
+      final res = await http.patch(uri, headers: headers, body: jsonEncode({'status': status})).timeout(const Duration(seconds: 10));
+      if (res.statusCode == 200) return true;
+    } catch (e) {
+      debugPrint('[ApiService] setOrganisationStatus error: $e');
+    }
+    try {
+      await _db.update('organisations', {'status': status, 'updated_at': DateTime.now().toIso8601String()}, orgId);
+      return true;
+    } catch (e) {
+      debugPrint('[ApiService] setOrganisationStatus DB error: $e');
+    }
+    return false;
+  }
+
+  Future<Map<String, dynamic>?> updateCompany(
+    int companyId, {
+    required String name,
+    String? code,
+    String? status,
+    int? organisationId,
+  }) async {
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/companies/$companyId');
+      final payload = {
+        'name': name.trim(),
+        if (code != null) 'code': code.trim().toUpperCase(),
+        if (status != null) 'status': status,
+        if (organisationId != null) 'organisation_id': organisationId,
+      };
+      final res = await http.put(uri, headers: headers, body: jsonEncode(payload)).timeout(const Duration(seconds: 10));
+      if (res.statusCode == 200) {
+        return jsonDecode(res.body) as Map<String, dynamic>;
+      }
+    } catch (e) {
+      debugPrint('[ApiService] updateCompany error: $e');
+    }
+    try {
+      await _db.update('companies', {
+        'name': name.trim(),
+        if (code != null) 'code': code.trim().toUpperCase(),
+        if (status != null) 'status': status,
+        if (organisationId != null) 'organisation_id': organisationId,
+        'updated_at': DateTime.now().toIso8601String(),
+      }, companyId);
+      return {'id': companyId, 'name': name, 'status': status ?? 'Active'};
+    } catch (e) {
+      debugPrint('[ApiService] updateCompany DB error: $e');
+    }
+    return null;
+  }
+
+  Future<bool> setCompanyStatus(int companyId, String status) async {
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/companies/$companyId/status');
+      final res = await http.patch(uri, headers: headers, body: jsonEncode({'status': status})).timeout(const Duration(seconds: 10));
+      if (res.statusCode == 200) return true;
+    } catch (e) {
+      debugPrint('[ApiService] setCompanyStatus error: $e');
+    }
+    try {
+      await _db.update('companies', {'status': status, 'updated_at': DateTime.now().toIso8601String()}, companyId);
+      return true;
+    } catch (e) {
+      debugPrint('[ApiService] setCompanyStatus DB error: $e');
+    }
+    return false;
+  }
+
+  Future<List<Map<String, dynamic>>> fetchRoles({int? companyId}) async {
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final query = companyId != null ? '?company_id=$companyId' : '';
+      final uri = Uri.parse('$_baseUrl/roles$query');
+      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 6));
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is List) {
+          return decoded.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+        }
+      }
+    } catch (e) {
+      debugPrint('[ApiService] fetchRoles HTTP error: $e');
+    }
+    try {
+      final db = await _db.database;
+      final rows = await db.query('roles', orderBy: 'id ASC');
+      if (rows.isNotEmpty) return rows;
+    } catch (e) {
+      debugPrint('[ApiService] fetchRoles DB error: $e');
+    }
+    return [];
+  }
+
+  Future<Map<String, dynamic>?> createRole({
+    required String name,
+    required String code,
+    String scope = 'company',
+    int? organisationId,
+    int? companyId,
+    String? description,
+    List<int>? permissionIds,
+  }) async {
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/roles');
+      final payload = {
+        'name': name.trim(),
+        'code': code.trim().toLowerCase().replaceAll(' ', '_'),
+        'scope': scope,
+        if (organisationId != null) 'organisation_id': organisationId,
+        if (companyId != null) 'company_id': companyId,
+        if (description != null) 'description': description.trim(),
+        if (permissionIds != null) 'permission_ids': permissionIds,
+      };
+      final res = await http.post(uri, headers: headers, body: jsonEncode(payload)).timeout(const Duration(seconds: 10));
+      if (res.statusCode == 200 || res.statusCode == 201) {
+        return jsonDecode(res.body) as Map<String, dynamic>;
+      }
+    } catch (e) {
+      debugPrint('[ApiService] createRole error: $e');
+    }
+    return null;
+  }
+
+  Future<Map<String, dynamic>?> updateRole(
+    int roleId, {
+    String? name,
+    String? description,
+    String? status,
+  }) async {
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/roles/$roleId');
+      final payload = {
+        if (name != null) 'name': name.trim(),
+        if (description != null) 'description': description.trim(),
+        if (status != null) 'status': status,
+      };
+      final res = await http.put(uri, headers: headers, body: jsonEncode(payload)).timeout(const Duration(seconds: 10));
+      if (res.statusCode == 200) {
+        return jsonDecode(res.body) as Map<String, dynamic>;
+      }
+    } catch (e) {
+      debugPrint('[ApiService] updateRole error: $e');
+    }
+    return null;
+  }
+
+  Future<bool> deleteRole(int roleId) async {
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/roles/$roleId');
+      final res = await http.delete(uri, headers: headers).timeout(const Duration(seconds: 10));
+      if (res.statusCode == 200) return true;
+    } catch (e) {
+      debugPrint('[ApiService] deleteRole error: $e');
+    }
+    return false;
+  }
+
+  Future<List<int>> fetchRolePermissions(int roleId) async {
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/roles/$roleId/permissions');
+      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 5));
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is List) {
+          return decoded.map((e) => (e['permission_id'] ?? e['id']) as int).toList();
+        }
+      }
+    } catch (e) {
+      debugPrint('[ApiService] fetchRolePermissions error: $e');
+    }
+    try {
+      final db = await _db.database;
+      final rows = await db.query('role_permissions', where: 'role_id = ?', whereArgs: [roleId]);
+      return rows.map((r) => r['permission_id'] as int).toList();
+    } catch (e) {
+      debugPrint('[ApiService] fetchRolePermissions DB error: $e');
+    }
+    return [];
+  }
+
+  Future<bool> updateRolePermissions(int roleId, List<int> permissionIds) async {
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/roles/$roleId/permissions');
+      final res = await http.post(uri, headers: headers, body: jsonEncode({'permission_ids': permissionIds})).timeout(const Duration(seconds: 10));
+      if (res.statusCode == 200) return true;
+    } catch (e) {
+      debugPrint('[ApiService] updateRolePermissions error: $e');
+    }
+    return false;
+  }
+
+  Future<List<Map<String, dynamic>>> fetchAuditLogs({
+    int? companyId,
+    int? organisationId,
+    int? userId,
+    String? action,
+    String? entityType,
+    int limit = 100,
+    int skip = 0,
+  }) async {
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final params = <String>[];
+      if (companyId != null) params.add('company_id=$companyId');
+      if (organisationId != null) params.add('organisation_id=$organisationId');
+      if (userId != null) params.add('user_id=$userId');
+      if (action != null && action.isNotEmpty) params.add('action=${Uri.encodeComponent(action)}');
+      if (entityType != null && entityType.isNotEmpty) params.add('entity_type=${Uri.encodeComponent(entityType)}');
+      params.add('limit=$limit');
+      params.add('skip=$skip');
+      final uri = Uri.parse('$_baseUrl/audit-logs?${params.join('&')}');
+      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 10));
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is List) {
+          return decoded.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+        }
+      }
+    } catch (e) {
+      debugPrint('[ApiService] fetchAuditLogs error: $e');
+    }
+    try {
+      final db = await _db.database;
+      final rows = await db.query('audit_logs', orderBy: 'id DESC', limit: limit);
+      return rows;
+    } catch (e) {
+      debugPrint('[ApiService] fetchAuditLogs DB error: $e');
+    }
+    return [];
+  }
+
+  Future<bool> updateUserStatus(int userId, String status) async {
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/auth/users/$userId/status');
+      final res = await http.patch(uri, headers: headers, body: jsonEncode({'status': status})).timeout(const Duration(seconds: 5));
+      if (res.statusCode == 200) return true;
+    } catch (e) {
+      debugPrint('[ApiService] updateUserStatus error: $e');
+    }
+    try {
+      final db = await _db.database;
+      await db.update('users', {'status': status}, where: 'id = ?', whereArgs: [userId]);
+      return true;
+    } catch (_) {}
+    return false;
+  }
+
+  Future<List<Map<String, dynamic>>> fetchScopedConfigs({
+    String? scope,
+    int? organisationId,
+    int? companyId,
+    String? category,
+  }) async {
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final params = <String>[];
+      if (scope != null) params.add('scope=$scope');
+      if (organisationId != null) params.add('organisation_id=$organisationId');
+      if (companyId != null) params.add('company_id=$companyId');
+      if (category != null) params.add('category=${Uri.encodeComponent(category)}');
+      final uri = Uri.parse('$_baseUrl/config/items?${params.join('&')}');
+      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 6));
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is List) {
+          return decoded.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+        }
+      }
+    } catch (e) {
+      debugPrint('[ApiService] fetchScopedConfigs error: $e');
+    }
+    return [];
+  }
+
+  Future<void> setActiveCompany({
+    required int id,
+    required String name,
+    String? code,
+    String? role,
+    List<dynamic>? permissions,
+    int? organisationId,
+    String? organisationName,
+    String? dbName,
+    String? dbHost,
+    int? dbPort,
+    String? dbUser,
+    String? dbPassword,
+  }) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt('company_id', id);
+    await prefs.setString('company_name', name);
+    if (code != null) await prefs.setString('company_code', code);
+    if (role != null) await prefs.setString('company_role', role);
+    if (organisationId != null) await prefs.setInt('organisation_id', organisationId);
+    if (organisationName != null) await prefs.setString('organisation_name', organisationName);
+    if (permissions != null) {
+      await prefs.setString('company_permissions', jsonEncode(permissions));
+    }
+    
+    // Switch database pool if dedicated database is configured
+    final targetDb = (dbName != null && dbName.isNotEmpty) ? dbName : CloudDatabaseConfig.defaultDatabase;
+    await DatabaseHelper.switchCompanyDatabase(
+      dbName: targetDb,
+      host: dbHost,
+      port: dbPort,
+      user: dbUser,
+      pass: dbPassword,
+    );
+
+    // Refresh configurations for active company
+    _configCache.clear();
+    await loadAppConfigurationsCache();
+  }
+
+  Future<Map<String, dynamic>> getActiveCompanyInfo() async {
+    final prefs = await SharedPreferences.getInstance();
+    final permsJson = prefs.getString('company_permissions');
+    List<String> perms = [];
+    if (permsJson != null && permsJson.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(permsJson);
+        if (decoded is List) {
+          perms = decoded.map((e) => e.toString()).toList();
+        }
+      } catch (_) {}
+    }
+    return {
+      'company_id': prefs.getInt('company_id') ?? 1,
+      'company_name': prefs.getString('company_name') ?? 'Account Manager',
+      'company_code': prefs.getString('company_code'),
+      'company_role': prefs.getString('company_role') ?? 'User',
+      'organisation_id': prefs.getInt('organisation_id'),
+      'organisation_name': prefs.getString('organisation_name'),
+      'permissions': perms,
+    };
+  }
+
 
   /// Automatically re-authenticates with cloud server using saved credentials.
   /// Seamlessly upgrades offline tokens to valid cloud JWT tokens.
@@ -404,22 +1437,25 @@ class ApiService {
 
   Future<List<dynamic>> getAttendance(String dateStr) async {
     final db = await _db.database;
+    final compId = await _getCompanyId();
     return await db.rawQuery('''
       SELECT attendances.*, employees.name as employee_name, employees.wage_type, employees.wage_rate
       FROM attendances
-      JOIN employees ON attendances.employee_id = employees.id
-      WHERE attendances.date LIKE ?
-    ''', ['$dateStr%']);
+      JOIN employees ON (attendances.employee_id = employees.id AND employees.company_id = ?)
+      WHERE attendances.company_id = ? AND attendances.date LIKE ?
+    ''', [compId, compId, '$dateStr%']);
   }
 
   Future<List<dynamic>> getAllAttendance() async {
     final db = await _db.database;
+    final compId = await _getCompanyId();
     return await db.rawQuery('''
       SELECT attendances.*, employees.name as employee_name, employees.wage_type, employees.wage_rate
       FROM attendances
-      JOIN employees ON attendances.employee_id = employees.id
+      JOIN employees ON (attendances.employee_id = employees.id AND employees.company_id = ?)
+      WHERE attendances.company_id = ?
       ORDER BY attendances.date DESC, employees.name ASC
-    ''');
+    ''', [compId, compId]);
   }
 
   Future<bool> saveAttendanceRecord(Map<String, dynamic> data) async {
@@ -1063,6 +2099,7 @@ class ApiService {
   /// Get payroll history — distinct batches grouped by from_date, to_date, create_date
   Future<List<Map<String, dynamic>>> getPayrollHistory() async {
     final db = await _db.database;
+    final compId = await _getCompanyId();
     final batches = await db.rawQuery('''
       SELECT from_date, to_date, create_date,
              COUNT(*) as employee_count,
@@ -1070,23 +2107,25 @@ class ApiService {
              SUM(net_salary) as total_net,
              SUM(paid_amount) as total_paid
       FROM payrolls
+      WHERE company_id = ?
       GROUP BY from_date, to_date, create_date
       ORDER BY create_date DESC, from_date DESC
-    ''');
+    ''', [compId]);
     return batches.map((b) => Map<String, dynamic>.from(b)).toList();
   }
 
   /// Get all employee payroll records for a specific batch
   Future<List<Map<String, dynamic>>> getPayrollsByBatch(String fromDate, String toDate, String createDate) async {
     final db = await _db.database;
+    final compId = await _getCompanyId();
     final records = await db.rawQuery('''
       SELECT payrolls.*, employees.name as employee_name, employees.designation,
              employees.wage_type as emp_wage_type, employees.wage_rate as emp_wage_rate
       FROM payrolls
-      JOIN employees ON payrolls.employee_id = employees.id
-      WHERE payrolls.from_date = ? AND payrolls.to_date = ? AND (payrolls.create_date = ? OR (? = \'\' AND payrolls.create_date IS NULL))
+      JOIN employees ON (payrolls.employee_id = employees.id AND employees.company_id = ?)
+      WHERE payrolls.company_id = ? AND payrolls.from_date = ? AND payrolls.to_date = ? AND (payrolls.create_date = ? OR (? = '' AND payrolls.create_date IS NULL))
       ORDER BY employees.name ASC
-    ''', [fromDate, toDate, createDate, createDate]);
+    ''', [compId, compId, fromDate, toDate, createDate, createDate]);
     return records.map((r) => Map<String, dynamic>.from(r)).toList();
   }
 
@@ -1323,13 +2362,15 @@ class ApiService {
   // --- Inventory & Processing ---
   Future<List<dynamic>> getRawMaterials() async {
     final db = await _db.database;
+    final compId = await _getCompanyId();
     final list = await db.rawQuery('''
       SELECT rmp.*, 
              p.name as p_name, p.primary_unit as p_punit, p.secondary_unit as p_sunit, p.conversion_factor as p_cf
       FROM raw_material_purchases rmp
-      LEFT JOIN products p ON rmp.product_id = p.id
+      LEFT JOIN products p ON (rmp.product_id = p.id AND p.company_id = ?)
+      WHERE rmp.company_id = ?
       ORDER BY rmp.id DESC
-    ''');
+    ''', [compId, compId]);
     return list.map((m) {
       final item = Map<String, dynamic>.from(m);
       item['product'] = {
@@ -1350,14 +2391,15 @@ class ApiService {
       purchaseId = await txn.insert('raw_material_purchases', data);
       
       // Update stock
-      if (data['product_id'] != null) {
-        final double qty = (data['quantity_primary'] as num).toDouble();
-        await txn.rawUpdate('UPDATE products SET stock_primary = stock_primary + ? WHERE id = ?', [qty, data['product_id']]);
+      final int? prodId = _safeInt(data['product_id']);
+      if (prodId != null) {
+        final double qty = _safeDouble(data['quantity_primary'], 0.0);
+        await txn.rawUpdate('UPDATE products SET stock_primary = stock_primary + ? WHERE id = ?', [qty, prodId]);
         
         // Inventory Ledger Integration
         await txn.insert('inventory_ledger', {
           'date': data['date']?.toString() ?? DateTime.now().toIso8601String().split('T')[0],
-          'item_id': data['product_id'],
+          'item_id': prodId,
           'item_type': 'RawMaterial',
           'transaction_type': 'StockIn',
           'quantity': qty,
@@ -1401,15 +2443,17 @@ class ApiService {
       final old = await txn.query('raw_material_purchases', where: 'id = ?', whereArgs: [id]);
       if (old.isNotEmpty) {
         // Reverse old stock
-        if (old.first['product_id'] != null) {
-          await txn.rawUpdate('UPDATE products SET stock_primary = stock_primary - ? WHERE id = ?', [old.first['quantity_primary'], old.first['product_id']]);
+        final int? oldProdId = _safeInt(old.first['product_id']);
+        if (oldProdId != null) {
+          final double oldQty = _safeDouble(old.first['quantity_primary'], 0.0);
+          await txn.rawUpdate('UPDATE products SET stock_primary = stock_primary - ? WHERE id = ?', [oldQty, oldProdId]);
           
           await txn.insert('inventory_ledger', {
             'date': DateTime.now().toIso8601String().split('T')[0],
-            'item_id': old.first['product_id'],
+            'item_id': oldProdId,
             'item_type': 'RawMaterial',
             'transaction_type': 'StockOut',
-            'quantity': old.first['quantity_primary'],
+            'quantity': oldQty,
             'source_module': 'Purchase (Reversal)',
             'source_record_id': id,
             'notes': 'Raw Material Purchase Reversal',
@@ -1419,15 +2463,17 @@ class ApiService {
       }
       await txn.update('raw_material_purchases', data, where: 'id = ?', whereArgs: [id]);
       // Apply new stock
-      if (data['product_id'] != null) {
-        await txn.rawUpdate('UPDATE products SET stock_primary = stock_primary + ? WHERE id = ?', [data['quantity_primary'], data['product_id']]);
+      final int? newProdId = _safeInt(data['product_id']);
+      if (newProdId != null) {
+        final double newQty = _safeDouble(data['quantity_primary'], 0.0);
+        await txn.rawUpdate('UPDATE products SET stock_primary = stock_primary + ? WHERE id = ?', [newQty, newProdId]);
         
         await txn.insert('inventory_ledger', {
           'date': data['date']?.toString() ?? DateTime.now().toIso8601String().split('T')[0],
-          'item_id': data['product_id'],
+          'item_id': newProdId,
           'item_type': 'RawMaterial',
           'transaction_type': 'StockIn',
-          'quantity': data['quantity_primary'],
+          'quantity': newQty,
           'source_module': 'Purchase',
           'source_record_id': id,
           'notes': 'Raw Material Purchase (Updated)',
@@ -1506,11 +2552,14 @@ class ApiService {
 
   Future<List<dynamic>> getProducts() async {
     final db = await _db.database;
+    final compId = await _getCompanyId();
     final list = await db.rawQuery('''
       SELECT products.*, product_types.name as type_name
       FROM products
       LEFT JOIN product_types ON products.type_id = product_types.id
-    ''');
+      WHERE products.company_id = ?
+      ORDER BY products.name ASC
+    ''', [compId]);
     return list.map((item) {
       final m = Map<String, dynamic>.from(item);
       if (m['type_name'] != null) {
@@ -1522,14 +2571,15 @@ class ApiService {
 
   Future<void> clearRawMaterialStock() async {
     final db = await _db.database;
+    final compId = await _getCompanyId();
     await db.rawUpdate('''
       UPDATE products 
       SET stock_primary = 0 
-      WHERE type_id IN (
+      WHERE company_id = ? AND type_id IN (
         SELECT id FROM product_types 
         WHERE name LIKE '%raw%' OR name LIKE '%material%'
       )
-    ''');
+    ''', [compId]);
   }
 
   Future<List<dynamic>> getStockAtDate(String dateIso) async {
@@ -1588,9 +2638,28 @@ class ApiService {
 
   Future<List<dynamic>> getProductionEntries({int? productId}) async {
     final db = await _db.database;
-    String query = 'SELECT * FROM product_entries';
-    if (productId != null) query += ' WHERE product_id = $productId';
-    return await db.rawQuery(query);
+    final compId = await _getCompanyId();
+    String query = 'SELECT * FROM product_entries WHERE company_id = ?';
+    List<dynamic> args = [compId];
+    if (productId != null) {
+      query += ' AND product_id = ?';
+      args.add(productId);
+    }
+    query += ' ORDER BY id DESC';
+    return await db.rawQuery(query, args);
+  }
+
+  double _safeDouble(dynamic val, [double def = 0.0]) {
+    if (val == null) return def;
+    if (val is num) return val.toDouble();
+    return double.tryParse(val.toString()) ?? def;
+  }
+
+  int? _safeInt(dynamic val) {
+    if (val == null) return null;
+    if (val is int) return val;
+    if (val is num) return val.toInt();
+    return int.tryParse(val.toString());
   }
 
   Future<List<Map<String, dynamic>>> _calculateConsumption(int productId, double qtyEntered, String unitType) async {
@@ -1599,37 +2668,41 @@ class ApiService {
     final fgList = await db.query('products', where: 'id = ?', whereArgs: [productId]);
     if (fgList.isEmpty) return [];
     final fgProduct = fgList.first;
+    final double fgConv = _safeDouble(fgProduct['conversion_factor'], 1.0);
 
     List<Map<String, dynamic>> consumptions = [];
 
     for (var ratio in ratios) {
-      double fgRatioQty = (ratio['fg_qty'] as num).toDouble();
-      double rmRatioQty = (ratio['rm_qty'] as num).toDouble();
+      double fgRatioQty = _safeDouble(ratio['fg_qty'], 1.0);
+      double rmRatioQty = _safeDouble(ratio['rm_qty'], 1.0);
       if (fgRatioQty <= 0) continue;
 
       double producedInRatioUnit = qtyEntered;
-      if (unitType != ratio['fg_unit_type']) {
+      if (unitType != (ratio['fg_unit_type']?.toString() ?? 'Primary')) {
         double producedPrimary = qtyEntered;
-        if (unitType == 'Secondary') producedPrimary *= (fgProduct['conversion_factor'] as num).toDouble();
+        if (unitType == 'Secondary') producedPrimary *= fgConv;
         
         double ratioFGPrimary = fgRatioQty;
-        if (ratio['fg_unit_type'] == 'Secondary') ratioFGPrimary *= (fgProduct['conversion_factor'] as num).toDouble();
+        if ((ratio['fg_unit_type']?.toString() ?? 'Primary') == 'Secondary') ratioFGPrimary *= fgConv;
         
-        producedInRatioUnit = (producedPrimary / ratioFGPrimary) * fgRatioQty;
+        producedInRatioUnit = ratioFGPrimary > 0 ? ((producedPrimary / ratioFGPrimary) * fgRatioQty) : producedPrimary;
       }
       
       double rmToDeductInRatioUnit = (producedInRatioUnit / fgRatioQty) * rmRatioQty;
       double rmToDeductPrimary = rmToDeductInRatioUnit;
       
-      if (ratio['rm_unit_type'] == 'Secondary') {
-        final rmList = await db.query('products', where: 'id = ?', whereArgs: [ratio['raw_material_product_id']]);
+      final rmId = _safeInt(ratio['raw_material_product_id']);
+      if (rmId == null) continue;
+
+      if ((ratio['rm_unit_type']?.toString() ?? 'Primary') == 'Secondary') {
+        final rmList = await db.query('products', where: 'id = ?', whereArgs: [rmId]);
         if (rmList.isNotEmpty) {
-          rmToDeductPrimary *= (rmList.first['conversion_factor'] as num).toDouble();
+          rmToDeductPrimary *= _safeDouble(rmList.first['conversion_factor'], 1.0);
         }
       }
       
       consumptions.add({
-        'rm_id': ratio['raw_material_product_id'],
+        'rm_id': rmId,
         'qty_primary': rmToDeductPrimary
       });
     }
@@ -1637,61 +2710,150 @@ class ApiService {
   }
 
   Future<bool> logProduction(Map<String, dynamic> data) async {
+    final int prodId = _safeInt(data['product_id']) ?? 0;
+    final double qtyEntered = _safeDouble(data['quantity_entered']);
+    final String unitType = data['unit_type']?.toString() ?? 'Primary';
+
     // Pre-calculate consumption BEFORE opening transaction to avoid SQLite deadlock
     final consumptions = await _calculateConsumption(
-      data['product_id'] as int,
-      (data['quantity_entered'] as num).toDouble(),
-      data['unit_type'] as String,
+      prodId,
+      qtyEntered,
+      unitType,
     );
+    if (consumptions.isEmpty && data['manual_rm_id'] != null) {
+      final rmId = _safeInt(data['manual_rm_id']);
+      final rmQty = _safeDouble(data['manual_rm_qty']);
+      if (rmId != null && rmQty > 0) {
+        consumptions.add({'rm_id': rmId, 'qty_primary': rmQty});
+      }
+    }
 
     final db = await _db.database;
     await db.transaction((txn) async {
-      await txn.insert('product_entries', data);
-      final double qtyPrimary = (data['quantity_primary_produced'] as num).toDouble();
-      await txn.rawUpdate('UPDATE products SET stock_primary = stock_primary + ? WHERE id = ?', [qtyPrimary, data['product_id']]);
-      
-      for (var c in consumptions) {
-        await txn.rawUpdate('UPDATE products SET stock_primary = stock_primary - ? WHERE id = ?', [c['qty_primary'], c['rm_id']]);
+      final insertData = Map<String, dynamic>.from(data);
+      insertData.remove('manual_rm_id');
+      insertData.remove('manual_rm_qty');
+      await txn.insert('product_entries', insertData);
+      final double qtyPrimary = _safeDouble(data['quantity_primary_produced'], qtyEntered);
+      if (prodId > 0) {
+        await txn.rawUpdate('UPDATE products SET stock_primary = stock_primary + ? WHERE id = ?', [qtyPrimary, prodId]);
       }
       
-      final emps = await txn.query('employees', where: 'id = ?', whereArgs: [data['handled_by_employee_id']]);
-      if (emps.isNotEmpty && emps.first['wage_type'] == 'Per Unit') {
-        final double amount = qtyPrimary * (emps.first['wage_rate'] as num).toDouble();
-        await txn.insert('wage_records', {
-          'employee_id': emps.first['id'],
-          'description': "Production of $qtyPrimary units",
-          'amount': amount,
-          'date': data['date'],
-          'is_paid': 0
-        });
+      for (var c in consumptions) {
+        if (c['rm_id'] != null) {
+          await txn.rawUpdate('UPDATE products SET stock_primary = stock_primary - ? WHERE id = ?', [c['qty_primary'], c['rm_id']]);
+        }
+      }
+      
+      final empId = _safeInt(data['handled_by_employee_id']);
+      if (empId != null) {
+        final emps = await txn.query('employees', where: 'id = ?', whereArgs: [empId]);
+        if (emps.isNotEmpty && emps.first['wage_type'] == 'Per Unit') {
+          final double amount = qtyPrimary * _safeDouble(emps.first['wage_rate']);
+          await txn.insert('wage_records', {
+            'employee_id': emps.first['id'],
+            'description': "Production of $qtyPrimary units",
+            'amount': amount,
+            'date': data['date'],
+            'is_paid': 0
+          });
+        }
       }
     });
     return true;
   }
 
   Future<bool> updateProduction(int id, Map<String, dynamic> data) async {
-    await deleteProduction(id);
-    return await logProduction(data);
+    final db = await _db.database;
+    final old = await db.query('product_entries', where: 'id = ?', whereArgs: [id]);
+    if (old.isEmpty) {
+      return await logProduction(data);
+    }
+
+    final oldItem = old.first;
+    final int oldProdId = _safeInt(oldItem['product_id']) ?? 0;
+    final double oldQtyEntered = _safeDouble(oldItem['quantity_entered']);
+    final String oldUnitType = oldItem['unit_type']?.toString() ?? 'Primary';
+    final double oldQtyPrimary = _safeDouble(oldItem['quantity_primary_produced'], oldQtyEntered);
+
+    List<Map<String, dynamic>> oldConsumptions = [];
+    if (oldProdId > 0) {
+      oldConsumptions = await _calculateConsumption(oldProdId, oldQtyEntered, oldUnitType);
+    }
+
+    final int newProdId = _safeInt(data['product_id']) ?? 0;
+    final double newQtyEntered = _safeDouble(data['quantity_entered']);
+    final String newUnitType = data['unit_type']?.toString() ?? 'Primary';
+    final double newQtyPrimary = _safeDouble(data['quantity_primary_produced'], newQtyEntered);
+
+    List<Map<String, dynamic>> newConsumptions = [];
+    if (newProdId > 0) {
+      newConsumptions = await _calculateConsumption(newProdId, newQtyEntered, newUnitType);
+    }
+    if (newConsumptions.isEmpty && data['manual_rm_id'] != null) {
+      final rmId = _safeInt(data['manual_rm_id']);
+      final rmQty = _safeDouble(data['manual_rm_qty']);
+      if (rmId != null && rmQty > 0) {
+        newConsumptions.add({'rm_id': rmId, 'qty_primary': rmQty});
+      }
+    }
+
+    await db.transaction((txn) async {
+      // 1. Revert old stock impact
+      if (oldProdId > 0) {
+        await txn.rawUpdate('UPDATE products SET stock_primary = stock_primary - ? WHERE id = ?', [oldQtyPrimary, oldProdId]);
+      }
+      for (var c in oldConsumptions) {
+        if (c['rm_id'] != null) {
+          await txn.rawUpdate('UPDATE products SET stock_primary = stock_primary + ? WHERE id = ?', [c['qty_primary'], c['rm_id']]);
+        }
+      }
+
+      // 2. Update production entry row in-place
+      final updateData = Map<String, dynamic>.from(data);
+      updateData.remove('id');
+      updateData.remove('manual_rm_id');
+      updateData.remove('manual_rm_qty');
+      await txn.update('product_entries', updateData, where: 'id = ?', whereArgs: [id]);
+
+      // 3. Apply new stock impact
+      if (newProdId > 0) {
+        await txn.rawUpdate('UPDATE products SET stock_primary = stock_primary + ? WHERE id = ?', [newQtyPrimary, newProdId]);
+      }
+      for (var c in newConsumptions) {
+        if (c['rm_id'] != null) {
+          await txn.rawUpdate('UPDATE products SET stock_primary = stock_primary - ? WHERE id = ?', [c['qty_primary'], c['rm_id']]);
+        }
+      }
+    });
+
+    return true;
   }
 
   Future<bool> deleteProduction(int id) async {
-    // Fetch the entry first, then pre-calculate consumption BEFORE transaction to avoid deadlock
     final db = await _db.database;
     final old = await db.query('product_entries', where: 'id = ?', whereArgs: [id]);
     if (old.isEmpty) return false;
 
     final item = old.first;
-    final consumptions = await _calculateConsumption(
-      item['product_id'] as int,
-      (item['quantity_entered'] as num).toDouble(),
-      item['unit_type'] as String,
-    );
+    final int prodId = _safeInt(item['product_id']) ?? 0;
+    final double qtyEntered = _safeDouble(item['quantity_entered']);
+    final String unitType = item['unit_type']?.toString() ?? 'Primary';
+
+    List<Map<String, dynamic>> consumptions = [];
+    if (prodId > 0) {
+      consumptions = await _calculateConsumption(prodId, qtyEntered, unitType);
+    }
 
     await db.transaction((txn) async {
-      final double qtyPrimary = (item['quantity_primary_produced'] as num).toDouble();
-      await txn.rawUpdate('UPDATE products SET stock_primary = stock_primary - ? WHERE id = ?', [qtyPrimary, item['product_id']]);
+      final double qtyPrimary = _safeDouble(item['quantity_primary_produced'], qtyEntered);
+      if (prodId > 0) {
+        await txn.rawUpdate('UPDATE products SET stock_primary = stock_primary - ? WHERE id = ?', [qtyPrimary, prodId]);
+      }
       for (var c in consumptions) {
-        await txn.rawUpdate('UPDATE products SET stock_primary = stock_primary + ? WHERE id = ?', [c['qty_primary'], c['rm_id']]);
+        if (c['rm_id'] != null) {
+          await txn.rawUpdate('UPDATE products SET stock_primary = stock_primary + ? WHERE id = ?', [c['qty_primary'], c['rm_id']]);
+        }
       }
       await txn.delete('product_entries', where: 'id = ?', whereArgs: [id]);
     });
@@ -1742,10 +2904,12 @@ class ApiService {
 
   Future<int?> addInvoiceReturnId(Map<String, dynamic> data) async {
     final db = await _db.database;
+    final compId = await _getCompanyId();
     int? invId;
     await db.transaction((txn) async {
       final items = data['items'] as List;
       final Map<String, dynamic> insertData = {
+        'company_id': compId,
         'client_id': data['client_id'],
         'total_amount': data['total_amount'],
         'paid_amount': data['paid_amount'] ?? 0.0,
@@ -1769,6 +2933,7 @@ class ApiService {
       
       for (var item in items) {
         await txn.insert('invoice_items', {
+          'company_id': compId,
           'invoice_id': invId,
           'product_id': item['product_id'],
           'quantity': item['quantity'],
@@ -1864,11 +3029,110 @@ class ApiService {
   }
 
   Future<bool> updateInvoice(int id, Map<String, dynamic> data) async {
-    await deleteInvoice(id);
-    final updateData = Map<String, dynamic>.from(data);
-    updateData['id'] = id;
-    final resId = await addInvoiceReturnId(updateData);
-    return resId != null;
+    final db = await _db.database;
+    await db.transaction((txn) async {
+      // 1. Revert previous stock deductions from old items
+      final oldItems = await txn.query('invoice_items', where: 'invoice_id = ?', whereArgs: [id]);
+      for (var item in oldItems) {
+        final prods = await txn.query('products', where: 'id = ?', whereArgs: [item['product_id']]);
+        if (prods.isNotEmpty) {
+          final prod = prods.first;
+          double qtyToRestore = _safeDouble(item['quantity']);
+          if (item['unit_type'] == prod['secondary_unit']) {
+            qtyToRestore *= _safeDouble(prod['conversion_factor'], 1.0);
+          }
+          await txn.rawUpdate('UPDATE products SET stock_primary = stock_primary + ? WHERE id = ?', [qtyToRestore, prod['id']]);
+          
+          await txn.insert('inventory_ledger', {
+            'date': DateTime.now().toIso8601String().split('T')[0],
+            'item_id': prod['id'],
+            'item_type': 'Product',
+            'transaction_type': 'StockIn',
+            'quantity': qtyToRestore,
+            'source_module': 'Sales (Reversal)',
+            'source_record_id': id,
+            'notes': 'Sales Order Update Reversal',
+            'created_at': DateTime.now().toIso8601String()
+          });
+        }
+      }
+
+      // 2. Delete old invoice items
+      await txn.delete('invoice_items', where: 'invoice_id = ?', whereArgs: [id]);
+
+      // 3. Update the invoice row in-place
+      final Map<String, dynamic> updateData = {
+        'client_id': data['client_id'],
+        'total_amount': data['total_amount'],
+        'additional_notes': data['additional_notes'],
+        'remarks': data['remarks'],
+        'vehicle_no': data['vehicle_no'],
+        'lr_no': data['lr_no'],
+        'transporter': data['transporter'],
+        'freight_charges': data['freight_charges'],
+        'freight_gst': data['freight_gst'],
+        'bank_details': data['bank_details'],
+        'date': data['date']
+      };
+      if (data.containsKey('paid_amount') && data['paid_amount'] != null) {
+        updateData['paid_amount'] = data['paid_amount'];
+      }
+      if (data.containsKey('discount') && data['discount'] != null) {
+        updateData['discount'] = data['discount'];
+      }
+      if (data.containsKey('payment_status') && data['payment_status'] != null) {
+        updateData['payment_status'] = data['payment_status'];
+      }
+      if (data.containsKey('payment_date') && data['payment_date'] != null) {
+        updateData['payment_date'] = data['payment_date'];
+      }
+      if (data.containsKey('payment_account') && data['payment_account'] != null) {
+        updateData['payment_account'] = data['payment_account'];
+      }
+
+      await txn.update('invoices', updateData, where: 'id = ?', whereArgs: [id]);
+
+      // 4. Insert new items and deduct stock
+      final items = (data['items'] as List?) ?? [];
+      for (var item in items) {
+        await txn.insert('invoice_items', {
+          'invoice_id': id,
+          'product_id': item['product_id'],
+          'quantity': item['quantity'],
+          'unit_type': item['unit_type'],
+          'price_per_unit': item['price_per_unit'],
+          'amount': item['amount'],
+          'secondary_unit': item['secondary_unit'],
+          'secondary_quantity': item['secondary_quantity'],
+          'secondary_price_per_unit': item['secondary_price_per_unit'],
+          'gst_rate': item['gst_rate'],
+        });
+
+        final prods = await txn.query('products', where: 'id = ?', whereArgs: [item['product_id']]);
+        if (prods.isNotEmpty) {
+          final prod = prods.first;
+          double qtyPrimary = _safeDouble(item['quantity']);
+          if (item['unit_type'] == prod['secondary_unit']) {
+            qtyPrimary *= _safeDouble(prod['conversion_factor'], 1.0);
+          }
+          await txn.rawUpdate('UPDATE products SET stock_primary = stock_primary - ? WHERE id = ?', [qtyPrimary, prod['id']]);
+          
+          await txn.insert('inventory_ledger', {
+            'date': data['date']?.toString() ?? DateTime.now().toIso8601String().split('T')[0],
+            'item_id': prod['id'],
+            'item_type': 'Product',
+            'transaction_type': 'StockOut',
+            'quantity': qtyPrimary,
+            'source_module': 'Sales',
+            'source_record_id': id,
+            'notes': 'Sales Order Update',
+            'created_at': DateTime.now().toIso8601String()
+          });
+        }
+      }
+    });
+
+    return true;
   }
 
   Future<bool> deleteInvoice(int id) async {
@@ -1941,6 +3205,39 @@ class ApiService {
     
     await _db.update(table, data, id);
     
+    // Sync payment details to any linked GST invoices for this sale
+    if (type == 'sale') {
+      try {
+        final double newPaid = data['paid_amount'] != null ? double.tryParse(data['paid_amount'].toString()) ?? 0.0 : 0.0;
+        final double newDisc = data['discount'] != null ? double.tryParse(data['discount'].toString()) ?? 0.0 : 0.0;
+        final String? payAcc = data['payment_account']?.toString() ?? data['payment_method']?.toString();
+        final gstInvs = await db.query('gst_invoices', where: 'sale_id = ?', whereArgs: [id]);
+        for (var gInv in gstInvs) {
+          final gId = gInv['id'];
+          final gTotal = (gInv['grand_total'] as num?)?.toDouble() ?? 0.0;
+          final gBal = (gTotal - newPaid - newDisc).clamp(0.0, double.infinity);
+          String gStatus = 'Unpaid';
+          if (gBal <= 0.01 || (gTotal > 0 && (newPaid + newDisc) >= gTotal - 0.01)) {
+            gStatus = 'Paid';
+          } else if (newPaid > 0.01) {
+            gStatus = 'Partial';
+          }
+          final Map<String, dynamic> gstUpdate = {
+            'paid_amount': newPaid,
+            'balance_amount': gBal,
+            'status': gStatus,
+          };
+          if (payAcc != null && payAcc.isNotEmpty) {
+            gstUpdate['payment_account'] = payAcc;
+          }
+          await db.update('gst_invoices', gstUpdate, where: 'id = ?', whereArgs: [gId]);
+        }
+        InvoiceService.gstInvoiceUpdateNotifier.value++;
+      } catch (e) {
+        debugPrint('Error syncing sale payment to gst_invoices: $e');
+      }
+    }
+    
     // Central Transaction Engine Integration for Payments
     try {
       final double newPaid = data['paid_amount'] != null ? double.tryParse(data['paid_amount'].toString()) ?? 0.0 : 0.0;
@@ -1995,14 +3292,17 @@ class ApiService {
   // --- Production Ratios ---
   Future<List<dynamic>> getRatios() async {
     final db = await _db.database;
+    final compId = await _getCompanyId();
     final list = await db.rawQuery('''
       SELECT rc.*, 
              p1.name as p_name, p1.primary_unit as p_punit, p1.secondary_unit as p_sunit,
              p2.name as rm_name, p2.primary_unit as rm_punit, p2.secondary_unit as rm_sunit
       FROM ratio_configs rc
-      JOIN products p1 ON rc.product_id = p1.id
-      JOIN products p2 ON rc.raw_material_product_id = p2.id
-    ''');
+      JOIN products p1 ON (rc.product_id = p1.id AND p1.company_id = ?)
+      LEFT JOIN products p2 ON (rc.raw_material_product_id = p2.id AND p2.company_id = ?)
+      WHERE rc.company_id = ?
+      ORDER BY rc.id DESC
+    ''', [compId, compId, compId]);
     return list.map((m) {
       final item = Map<String, dynamic>.from(m);
       item['product'] = {
@@ -2011,9 +3311,40 @@ class ApiService {
         'secondary_unit': item['p_sunit'],
       };
       item['raw_material'] = {
-        'name': item['rm_name'],
-        'primary_unit': item['rm_punit'],
+        'name': item['rm_name'] ?? 'Unknown Raw Material',
+        'primary_unit': item['rm_punit'] ?? 'Primary',
         'secondary_unit': item['rm_sunit'],
+      };
+      return item;
+    }).toList();
+  }
+
+  Future<List<Map<String, dynamic>>> getRatiosForProduct(int productId) async {
+    final db = await _db.database;
+    final compId = await _getCompanyId();
+    final list = await db.rawQuery('''
+      SELECT rc.*, 
+             p1.name as p_name, p1.primary_unit as p_punit, p1.secondary_unit as p_sunit,
+             p2.name as rm_name, p2.primary_unit as rm_punit, p2.secondary_unit as rm_sunit,
+             p2.stock_primary as rm_stock
+      FROM ratio_configs rc
+      JOIN products p1 ON (rc.product_id = p1.id AND p1.company_id = ?)
+      LEFT JOIN products p2 ON (rc.raw_material_product_id = p2.id AND p2.company_id = ?)
+      WHERE rc.company_id = ? AND rc.product_id = ?
+    ''', [compId, compId, compId, productId]);
+    return list.map((m) {
+      final item = Map<String, dynamic>.from(m);
+      item['product'] = {
+        'name': item['p_name'],
+        'primary_unit': item['p_punit'],
+        'secondary_unit': item['p_sunit'],
+      };
+      item['raw_material'] = {
+        'id': item['raw_material_product_id'],
+        'name': item['rm_name'] ?? 'Unknown Raw Material',
+        'primary_unit': item['rm_punit'] ?? 'Primary',
+        'secondary_unit': item['rm_sunit'],
+        'stock_primary': item['rm_stock'] ?? 0.0,
       };
       return item;
     }).toList();
@@ -2073,8 +3404,146 @@ class ApiService {
   // --- App Configurations (Generic Master Data) ---
   Map<String, List<String>> _configCache = {};
 
+  Future<void> seedTenantMasterDefaults(int companyId, [String? companyName]) async {
+    try {
+      final db = await _db.database;
+      
+      // 1. App Configurations (per category check)
+      final categories = [
+        'Wage Type',
+        'Payment Account',
+        'Payment Account Type',
+        'Maintenance Type',
+        'Expense Type',
+        'Unit of Measurement',
+        'Unit Type',
+        'Vehicle Type',
+        'Vehicle Expense Type',
+        'Vehicle Maintenance Type',
+        'Vehicle Document Type',
+        'Machine Type',
+        'Machine Expense Type',
+        'Machine Maintenance Type',
+        'Machine Document Type',
+        'System Settings',
+        'Customer Group',
+        'Vendor Group',
+      ];
+      for (final cat in categories) {
+        final existingCat = await db.query(
+          'app_configurations',
+          where: 'category = ? AND company_id = ?',
+          whereArgs: [cat, companyId],
+          limit: 1,
+        );
+        if (existingCat.isEmpty) {
+          final defaults = DatabaseHelper.getDefaultsForCategory(cat);
+          for (final item in defaults) {
+            await db.insert('app_configurations', {
+              'company_id': companyId,
+              'category': cat,
+              'name': item,
+              'status': 'Active',
+              'created_at': DateTime.now().toIso8601String(),
+            });
+          }
+        }
+      }
+
+      // 2. Default Accounts (Petty Cash, Cash, Bank Account)
+      final defaultAccs = [
+        {'name': 'Petty Cash', 'type': 'Cash'},
+        {'name': 'Cash', 'type': 'Cash'},
+        {'name': 'Bank Account', 'type': 'Bank'},
+      ];
+      for (final acc in defaultAccs) {
+        final existingAcc = await db.query(
+          'accounts',
+          where: 'name = ? AND company_id = ?',
+          whereArgs: [acc['name'], companyId],
+          limit: 1,
+        );
+        if (existingAcc.isEmpty) {
+          await db.insert('accounts', {
+            'company_id': companyId,
+            'name': acc['name'],
+            'type': acc['type'],
+            'opening_balance': 0.0,
+            'current_balance': 0.0,
+            'active': 1,
+            'created_at': DateTime.now().toIso8601String(),
+          });
+        }
+      }
+
+      // 3. Default Product Types
+      final defaultTypes = ['Raw Material', 'Finished Good', 'Byproduct', 'Waste'];
+      for (final type in defaultTypes) {
+        final existing = await db.query(
+          'product_types',
+          where: 'name = ? AND company_id = ?',
+          whereArgs: [type, companyId],
+          limit: 1,
+        );
+        if (existing.isEmpty) {
+          await db.insert('product_types', {
+            'company_id': companyId,
+            'name': type,
+          });
+        }
+      }
+
+      // 4. Default Job Types
+      final defaultJobTypes = [
+        'Curling', 'Drying', 'Baling', 'Loading', 'Unloading',
+        'Machine Operator', 'Maintenance'
+      ];
+      for (final jt in defaultJobTypes) {
+        final existing = await db.query(
+          'job_types',
+          where: 'name = ? AND company_id = ?',
+          whereArgs: [jt, companyId],
+          limit: 1,
+        );
+        if (existing.isEmpty) {
+          await db.insert('job_types', {
+            'company_id': companyId,
+            'name': jt,
+          });
+        }
+      }
+
+      // 5. Default Company Profile
+      final existingProfile = await db.query(
+        'company_profile',
+        where: 'company_id = ?',
+        whereArgs: [companyId],
+        limit: 1,
+      );
+      if (existingProfile.isEmpty) {
+        String finalName = companyName ?? '';
+        if (finalName.isEmpty) {
+          final compRows = await db.query('companies', where: 'id = ?', whereArgs: [companyId], limit: 1);
+          if (compRows.isNotEmpty) {
+            finalName = compRows.first['name']?.toString() ?? 'Company $companyId';
+          } else {
+            finalName = 'Company $companyId';
+          }
+        }
+        await db.insert('company_profile', {
+          'company_id': companyId,
+          'company_name': finalName,
+          'owner': 'Admin',
+        });
+      }
+    } catch (e) {
+      debugPrint('[ApiService] seedTenantMasterDefaults error: $e');
+    }
+  }
+
   Future<void> loadAppConfigurationsCache() async {
     try {
+      final compId = await _getCompanyId() ?? 1;
       final data = await getAppConfigurations(status: 'Active');
       _configCache.clear();
       for (var row in data) {
@@ -2084,10 +3553,12 @@ class ApiService {
         _configCache[cat]!.add(name);
       }
       
-      // Auto-populate defaults if essential config is missing
-      if (!_configCache.containsKey('Maintenance Type') || !_configCache.containsKey('Payment Account') || !_configCache.containsKey('Wage Type')) {
-        final db = await _db.database;
-        await _db.populateInitialConfigDefaults(db);
+      // Auto-populate defaults if essential config is missing for this company
+      if (!_configCache.containsKey('Maintenance Type') ||
+          !_configCache.containsKey('Payment Account') ||
+          !_configCache.containsKey('Wage Type') ||
+          !_configCache.containsKey('Unit of Measurement')) {
+        await seedTenantMasterDefaults(compId);
         final freshData = await getAppConfigurations(status: 'Active');
         _configCache.clear();
         for (var row in freshData) {
@@ -2111,49 +3582,56 @@ class ApiService {
 
   Future<List<Map<String, dynamic>>> getAppConfigurations({String? category, String? status}) async {
     final db = await _db.database;
+    final compId = await _getCompanyId();
     
     // Centralized Account Migration Compatibility
     // If the UI requests payment accounts, transparently route it to the new unified accounts table
     if (category == 'Payment Account') {
       try {
-        String query = 'SELECT * FROM accounts WHERE 1=1';
+        String query = 'SELECT * FROM accounts WHERE (company_id = ?)';
+        List<dynamic> args = [compId];
         if (status == 'Active') {
           query += ' AND (active = 1 OR active IS NULL)';
         } else if (status == 'Inactive') {
           query += ' AND active = 0';
         }
         query += " ORDER BY CASE WHEN name = 'Petty Cash' THEN 0 ELSE 1 END, name ASC";
-        final accs = await db.rawQuery(query);
+        final accs = await db.rawQuery(query, args);
         return accs.map((a) => {
           'id': a['id'],
           'name': a['name']?.toString() ?? '',
           'category': 'Payment Account',
           'status': (a['active'] == 0) ? 'Inactive' : 'Active',
+          'opening_balance': (a['opening_balance'] as num?)?.toDouble() ?? 0.0,
+          'current_balance': (a['current_balance'] as num?)?.toDouble() ?? 0.0,
           'extra_data': a['extra_data'],
-          'current_balance': a['current_balance'],
         }).toList();
       } catch (e) {
         debugPrint('Error querying accounts: $e');
         try {
-          final accs = await db.rawQuery("SELECT * FROM accounts ORDER BY CASE WHEN name = 'Petty Cash' THEN 0 ELSE 1 END, name ASC");
+          final accs = await db.rawQuery(
+            "SELECT * FROM accounts WHERE (company_id = ?) ORDER BY CASE WHEN name = 'Petty Cash' THEN 0 ELSE 1 END, name ASC",
+            [compId],
+          );
           return accs.map((a) => {
             'id': a['id'],
             'name': a['name']?.toString() ?? '',
             'category': 'Payment Account',
             'status': 'Active',
+            'opening_balance': (a['opening_balance'] as num?)?.toDouble() ?? 0.0,
+            'current_balance': (a['current_balance'] as num?)?.toDouble() ?? 0.0,
             'extra_data': a['extra_data'],
-            'current_balance': a['current_balance'],
           }).toList();
         } catch (_) {
           return [
-            {'id': 1, 'name': 'Petty Cash', 'category': 'Payment Account', 'status': 'Active', 'current_balance': 0.0}
+            {'id': 1, 'name': 'Petty Cash', 'category': 'Payment Account', 'status': 'Active', 'opening_balance': 0.0, 'current_balance': 0.0}
           ];
         }
       }
     }
 
-    String query = 'SELECT * FROM app_configurations WHERE 1=1';
-    List<dynamic> args = [];
+    String query = 'SELECT * FROM app_configurations WHERE (company_id = ?)';
+    List<dynamic> args = [compId];
     if (category != null && category.isNotEmpty) {
       query += ' AND category = ?';
       args.add(category);
@@ -2170,16 +3648,21 @@ class ApiService {
     final db = await _db.database;
     if (data['category'] == 'Payment Account') {
       double openBal = 0.0;
+      String accType = 'Cash';
       if (data['extra_data'] != null) {
         try {
           final ed = jsonDecode(data['extra_data']);
           openBal = (ed['opening_balance'] as num?)?.toDouble() ?? 0.0;
+          if (ed['account_type'] != null && ed['account_type'].toString().isNotEmpty) {
+            accType = ed['account_type'].toString();
+          }
         } catch (_) {}
       }
       
+      final isBank = accType != 'Petty Cash' && accType != 'Cash';
       await db.insert('accounts', {
         'name': data['name'],
-        'type': data['name'].toString().toLowerCase().contains('bank') ? 'Bank' : 'Cash',
+        'type': isBank ? 'Bank' : 'Cash',
         'active': data['status'] == 'Active' ? 1 : 0,
         'opening_balance': openBal,
         'current_balance': openBal,
@@ -2204,22 +3687,36 @@ class ApiService {
     final db = await _db.database;
     if (data['category'] == 'Payment Account') {
       double openBal = 0.0;
+      String accType = 'Cash';
       if (data['extra_data'] != null) {
         try {
           final ed = jsonDecode(data['extra_data']);
           openBal = (ed['opening_balance'] as num?)?.toDouble() ?? 0.0;
+          if (ed['account_type'] != null && ed['account_type'].toString().isNotEmpty) {
+            accType = ed['account_type'].toString();
+          }
         } catch (_) {}
       }
 
+      final isBank = accType != 'Petty Cash' && accType != 'Cash';
       await db.update('accounts', {
         'name': data['name'],
-        'type': data['name'].toString().toLowerCase().contains('bank') ? 'Bank' : 'Cash',
+        'type': isBank ? 'Bank' : 'Cash',
         'active': data['status'] == 'Active' ? 1 : 0,
         'opening_balance': openBal,
         'extra_data': data['extra_data'],
         'is_dirty': 1,
         'updated_at': DateTime.now().toIso8601String(),
       }, where: 'id = ?', whereArgs: [id]);
+      
+      // Immediately recalculate balance with the new opening balance
+      try {
+        final txnService = TransactionService();
+        await txnService.recalculatePaymentAccountBalance(data['name']);
+      } catch (e) {
+        debugPrint('Error recalculating payment account balance: $e');
+      }
+
       SyncService.triggerAutoSync(debounceSeconds: 1);
       return true;
     }
@@ -2273,7 +3770,18 @@ class ApiService {
   }
 
   // --- Product Types ---
-  Future<List<dynamic>> getProductTypes() async => await _db.queryAll('product_types');
+  Future<List<dynamic>> getProductTypes() async {
+    final types = await _db.queryAll('product_types');
+    final hasRawMaterial = types.any((t) {
+      final n = (t['name'] ?? '').toString().toLowerCase();
+      return n.contains('raw') || n.contains('material');
+    });
+    if (!hasRawMaterial) {
+      await _db.insert('product_types', {'name': 'Raw Material'});
+      return await _db.queryAll('product_types');
+    }
+    return types;
+  }
 
   Future<bool> addProductType(Map<String, dynamic> data) async {
     await _db.insert('product_types', data);
@@ -2286,6 +3794,17 @@ class ApiService {
   }
 
   Future<bool> deleteProductType(int id) async {
+    final db = await _db.database;
+    final types = await db.query('product_types', where: 'id = ?', whereArgs: [id]);
+    if (types.isNotEmpty) {
+      final name = (types.first['name'] ?? '').toString().toLowerCase();
+      if (name.contains('raw material') || name.contains('finished good')) {
+        return false; // Protect essential system types from deletion
+      }
+    }
+    final prods = await db.query('products', where: 'type_id = ?', whereArgs: [id]);
+    if (prods.isNotEmpty) return false;
+
     await _db.delete('product_types', id);
     return true;
   }
@@ -2404,7 +3923,13 @@ class ApiService {
     }
     q += ' ORDER BY m.maintenance_date DESC, m.id DESC';
     final records = await db.rawQuery(q, args);
-    return List<Map<String, dynamic>>.from(records);
+    return records.map((r) {
+      final d = Map<String, dynamic>.from(r);
+      if (d['vehicle_number'] != null) {
+        d['vehicle_number'] = d['vehicle_number'].toString().toUpperCase();
+      }
+      return d;
+    }).toList();
   }
   
   Future<Map<String, dynamic>?> getVehicleMaintenanceById(int id) async {
@@ -2644,7 +4169,7 @@ class ApiService {
       List<dynamic> args = [];
 
       if (compId != null) {
-        query += ' AND (v.company_id = ? OR v.company_id IS NULL)';
+        query += ' AND v.company_id = ?';
         args.add(compId);
       }
 
@@ -2670,6 +4195,9 @@ class ApiService {
       
       return results.map((r) {
         final d = Map<String, dynamic>.from(r);
+        if (d['vehicle_number'] != null) {
+          d['vehicle_number'] = d['vehicle_number'].toString().toUpperCase();
+        }
         d['documents'] = docs.where((doc) => doc['vehicle_id'] == r['vehicle_id']).toList();
         return d;
       }).toList();
@@ -2681,6 +4209,7 @@ class ApiService {
 
   Future<Map<String, dynamic>?> getVehicleById(int vehicleId) async {
     final db = await _db.database;
+    final compId = await _getCompanyId();
     final rows = await db.rawQuery('''
       SELECT 
         v.*,
@@ -2696,12 +4225,15 @@ class ApiService {
         a.created_at,
         a.updated_at
       FROM vehicles v
-      JOIN assets a ON v.asset_id = a.id
-      WHERE v.id = ?
-    ''', [vehicleId]);
+      JOIN assets a ON (v.asset_id = a.id AND a.company_id = ?)
+      WHERE v.id = ? AND v.company_id = ?
+    ''', [compId, vehicleId, compId]);
 
     if (rows.isEmpty) return null;
     final result = Map<String, dynamic>.from(rows.first);
+    if (result['vehicle_number'] != null) {
+      result['vehicle_number'] = result['vehicle_number'].toString().toUpperCase();
+    }
     final assetId = result['asset_id'];
 
     // Load expenses
@@ -2774,6 +4306,7 @@ class ApiService {
           ? data['asset_code']
           : 'VH-${DateTime.now().millisecondsSinceEpoch % 100000}';
 
+      final vehicleStatus = data['status'] ?? 'Active';
       final assetId = await txn.insert('assets', {
         'asset_type': 'VEHICLE',
         'asset_code': code,
@@ -2784,10 +4317,14 @@ class ApiService {
         'purchase_date': data['purchase_date'] ?? '',
         'purchase_cost': double.tryParse(data['purchase_cost']?.toString() ?? '') ?? 0.0,
         'location': data['location'] ?? '',
-        'status': data['status'] ?? 'Active',
+        'status': vehicleStatus,
         'created_at': now,
         'updated_at': now,
       });
+
+      try {
+        await txn.execute('ALTER TABLE vehicles ADD COLUMN status TEXT');
+      } catch (_) {}
 
       final vehicleId = await txn.insert('vehicles', {
         'asset_id': assetId,
@@ -2796,6 +4333,11 @@ class ApiService {
         'vehicle_type': data['vehicle_type'] ?? 'Lorry',
         'current_km': double.tryParse(data['current_km']?.toString() ?? '') ?? 0.0,
         'driver': data['driver'] ?? '',
+        'fuel_type': data['fuel_type'] ?? '',
+        'insurance_expiry': data['insurance_expiry'] ?? '',
+        'fc_expiry': data['fc_expiry'] ?? '',
+        'pollution_expiry': data['pollution_expiry'] ?? '',
+        'status': vehicleStatus,
         'notes': data['notes'] ?? '',
       });
       
@@ -2825,6 +4367,7 @@ class ApiService {
     }
 
     final now = DateTime.now().toIso8601String();
+    final vehicleStatus = data['status'] ?? 'Active';
     return await db.transaction((txn) async {
       await txn.update('assets', {
         'name': vNum,
@@ -2834,9 +4377,13 @@ class ApiService {
         'purchase_date': data['purchase_date'] ?? '',
         'purchase_cost': double.tryParse(data['purchase_cost']?.toString() ?? '') ?? 0.0,
         'location': data['location'] ?? '',
-        'status': data['status'] ?? 'Active',
+        'status': vehicleStatus,
         'updated_at': now,
       }, where: 'id = ?', whereArgs: [assetId]);
+
+      try {
+        await txn.execute('ALTER TABLE vehicles ADD COLUMN status TEXT');
+      } catch (_) {}
 
       await txn.update('vehicles', {
         'vehicle_number': vNum,
@@ -2844,9 +4391,11 @@ class ApiService {
         'vehicle_type': data['vehicle_type'] ?? 'Lorry',
         'current_km': double.tryParse(data['current_km']?.toString() ?? '') ?? 0.0,
         'driver': data['driver'] ?? '',
+        'fuel_type': data['fuel_type'] ?? '',
         'insurance_expiry': data['insurance_expiry'] ?? '',
         'fc_expiry': data['fc_expiry'] ?? '',
         'pollution_expiry': data['pollution_expiry'] ?? '',
+        'status': vehicleStatus,
         'notes': data['notes'] ?? '',
       }, where: 'id = ?', whereArgs: [vehicleId]);
       return true;
@@ -2855,15 +4404,49 @@ class ApiService {
 
   Future<bool> deleteVehicle(int vehicleId) async {
     final db = await _db.database;
-    final row = await db.query('vehicles', columns: ['asset_id'], where: 'id = ?', whereArgs: [vehicleId]);
+    final row = await db.query('vehicles', where: 'id = ?', whereArgs: [vehicleId]);
+    int? assetId;
+    String? vNum;
     if (row.isNotEmpty) {
-      final assetId = row.first['asset_id'];
-      await db.delete('assets', where: 'id = ?', whereArgs: [assetId]);
-      await db.delete('vehicles', where: 'id = ?', whereArgs: [vehicleId]);
-      await db.delete('asset_expenses', where: 'asset_id = ?', whereArgs: [assetId]);
-      await db.delete('asset_maintenance', where: 'asset_id = ?', whereArgs: [assetId]);
-      await db.delete('asset_documents', where: 'asset_id = ?', whereArgs: [assetId]);
+      assetId = row.first['asset_id'] as int?;
+      vNum = row.first['vehicle_number']?.toString();
+    } else {
+      // In case vehicleId was passed as asset_id
+      final aRow = await db.query('assets', where: 'id = ?', whereArgs: [vehicleId]);
+      if (aRow.isNotEmpty) {
+        assetId = vehicleId;
+        vNum = aRow.first['name']?.toString();
+      }
     }
+
+    await db.transaction((txn) async {
+      if (assetId != null && assetId > 0) {
+        await txn.delete('assets', where: 'id = ?', whereArgs: [assetId]);
+        await txn.delete('asset_expenses', where: 'asset_id = ?', whereArgs: [assetId]);
+        await txn.delete('asset_maintenance', where: 'asset_id = ?', whereArgs: [assetId]);
+        await txn.delete('asset_documents', where: 'asset_id = ?', whereArgs: [assetId]);
+      }
+      if (vNum != null && vNum.isNotEmpty) {
+        await txn.delete('assets', where: "name = ? AND asset_type = 'VEHICLE'", whereArgs: [vNum]);
+      }
+      await txn.delete('vehicles', where: 'id = ?', whereArgs: [vehicleId]);
+      if (assetId != null && assetId > 0) {
+        await txn.delete('vehicles', where: 'asset_id = ?', whereArgs: [assetId]);
+      }
+      await txn.delete('vehicle_documents', where: 'vehicle_id = ?', whereArgs: [vehicleId]);
+      await txn.delete('vehicle_maintenance_records', where: 'vehicle_id = ?', whereArgs: [vehicleId]);
+
+      // Always clean up any orphaned vehicle asset records
+      try {
+        await txn.rawDelete('''
+          DELETE FROM assets 
+          WHERE asset_type = 'VEHICLE' 
+            AND id NOT IN (SELECT asset_id FROM vehicles WHERE asset_id IS NOT NULL)
+        ''');
+      } catch (_) {}
+    });
+
+    SyncService.notifyDataChanged();
     return true;
   }
 
@@ -3134,7 +4717,7 @@ class ApiService {
       List<dynamic> args = [];
 
       if (compId != null) {
-        query += ' AND (m.company_id = ? OR m.company_id IS NULL)';
+        query += ' AND m.company_id = ?';
         args.add(compId);
       }
 
@@ -3159,6 +4742,7 @@ class ApiService {
 
   Future<Map<String, dynamic>?> getFactoryAssetById(int machineId) async {
     final db = await _db.database;
+    final compId = await _getCompanyId();
     final rows = await db.rawQuery('''
       SELECT 
         m.*,
@@ -3174,9 +4758,9 @@ class ApiService {
         a.created_at,
         a.updated_at
       FROM factory_assets m
-      JOIN assets a ON m.asset_id = a.id
-      WHERE m.id = ?
-    ''', [machineId]);
+      JOIN assets a ON (m.asset_id = a.id AND a.company_id = ?)
+      WHERE m.id = ? AND m.company_id = ?
+    ''', [compId, machineId, compId]);
 
     if (rows.isEmpty) return null;
     final result = Map<String, dynamic>.from(rows.first);
@@ -3255,6 +4839,7 @@ class ApiService {
           ? data['asset_code']
           : 'MC-${DateTime.now().millisecondsSinceEpoch % 100000}';
 
+      final faStatus = data['status'] ?? 'Active';
       final assetId = await txn.insert('assets', {
         'asset_type': 'MACHINE',
         'asset_code': code,
@@ -3265,13 +4850,16 @@ class ApiService {
         'purchase_date': data['purchase_date'] ?? '',
         'purchase_cost': double.tryParse(data['purchase_cost']?.toString() ?? '') ?? 0.0,
         'location': data['location'] ?? '',
-        'status': data['status'] ?? 'Active',
+        'status': faStatus,
         'created_at': now,
         'updated_at': now,
       });
 
       try {
         await txn.execute('ALTER TABLE factory_assets ADD COLUMN particulars TEXT');
+      } catch (_) {}
+      try {
+        await txn.execute('ALTER TABLE factory_assets ADD COLUMN status TEXT');
       } catch (_) {}
 
       await txn.insert('factory_assets', {
@@ -3282,6 +4870,7 @@ class ApiService {
         'serial_number': data['serial_number'] ?? '',
         'installation_date': data['installation_date'] ?? '',
         'current_hours': double.tryParse(data['current_hours']?.toString() ?? '') ?? 0.0,
+        'status': faStatus,
         'notes': data['notes'] ?? '',
       });
       return true;
@@ -3302,6 +4891,7 @@ class ApiService {
     }
 
     final now = DateTime.now().toIso8601String();
+    final faStatus = data['status'] ?? 'Active';
     return await db.transaction((txn) async {
       await txn.update('assets', {
         'name': data['factory_asset_name'] ?? data['machine_name'] ?? mNum,
@@ -3311,12 +4901,15 @@ class ApiService {
         'purchase_date': data['purchase_date'] ?? '',
         'purchase_cost': double.tryParse(data['purchase_cost']?.toString() ?? '') ?? 0.0,
         'location': data['location'] ?? '',
-        'status': data['status'] ?? 'Active',
+        'status': faStatus,
         'updated_at': now,
       }, where: 'id = ?', whereArgs: [assetId]);
 
       try {
         await txn.execute('ALTER TABLE factory_assets ADD COLUMN particulars TEXT');
+      } catch (_) {}
+      try {
+        await txn.execute('ALTER TABLE factory_assets ADD COLUMN status TEXT');
       } catch (_) {}
 
       await txn.update('factory_assets', {
@@ -3326,6 +4919,7 @@ class ApiService {
         'serial_number': data['serial_number'] ?? '',
         'installation_date': data['installation_date'] ?? '',
         'current_hours': double.tryParse(data['current_hours']?.toString() ?? '') ?? 0.0,
+        'status': faStatus,
         'notes': data['notes'] ?? '',
       }, where: 'id = ?', whereArgs: [machineId]);
       return true;
@@ -3334,15 +4928,47 @@ class ApiService {
 
   Future<bool> deleteFactoryAsset(int machineId) async {
     final db = await _db.database;
-    final row = await db.query('factory_assets', columns: ['asset_id'], where: 'id = ?', whereArgs: [machineId]);
+    final row = await db.query('factory_assets', where: 'id = ?', whereArgs: [machineId]);
+    int? assetId;
+    String? name;
     if (row.isNotEmpty) {
-      final assetId = row.first['asset_id'];
-      await db.delete('assets', where: 'id = ?', whereArgs: [assetId]);
-      await db.delete('factory_assets', where: 'id = ?', whereArgs: [machineId]);
-      await db.delete('asset_expenses', where: 'asset_id = ?', whereArgs: [assetId]);
-      await db.delete('asset_maintenance', where: 'asset_id = ?', whereArgs: [assetId]);
-      await db.delete('asset_documents', where: 'asset_id = ?', whereArgs: [assetId]);
+      assetId = row.first['asset_id'] as int?;
+      name = row.first['particulars']?.toString();
+    } else {
+      final aRow = await db.query('assets', where: 'id = ?', whereArgs: [machineId]);
+      if (aRow.isNotEmpty) {
+        assetId = machineId;
+        name = aRow.first['name']?.toString();
+      }
     }
+
+    await db.transaction((txn) async {
+      if (assetId != null && assetId > 0) {
+        await txn.delete('assets', where: 'id = ?', whereArgs: [assetId]);
+        await txn.delete('asset_expenses', where: 'asset_id = ?', whereArgs: [assetId]);
+        await txn.delete('asset_maintenance', where: 'asset_id = ?', whereArgs: [assetId]);
+        await txn.delete('asset_documents', where: 'asset_id = ?', whereArgs: [assetId]);
+      }
+      if (name != null && name.isNotEmpty) {
+        await txn.delete('assets', where: "name = ? AND asset_type = 'MACHINE'", whereArgs: [name]);
+      }
+      await txn.delete('factory_assets', where: 'id = ?', whereArgs: [machineId]);
+      if (assetId != null && assetId > 0) {
+        await txn.delete('factory_assets', where: 'asset_id = ?', whereArgs: [assetId]);
+      }
+      await txn.delete('factory_maintenance_records', where: 'factory_asset_id = ?', whereArgs: [machineId]);
+
+      // Always clean up any orphaned machine asset records
+      try {
+        await txn.rawDelete('''
+          DELETE FROM assets 
+          WHERE asset_type = 'MACHINE' 
+            AND id NOT IN (SELECT asset_id FROM factory_assets WHERE asset_id IS NOT NULL)
+        ''');
+      } catch (_) {}
+    });
+
+    SyncService.notifyDataChanged();
     return true;
   }
 
@@ -3351,6 +4977,7 @@ class ApiService {
   // --- Combined Assets List for Dropdowns ---
   Future<List<Map<String, dynamic>>> getAllAssetsList() async {
     final db = await _db.database;
+    final compId = await _getCompanyId();
     return await db.rawQuery('''
       SELECT 
         a.id,
@@ -3369,8 +4996,9 @@ class ApiService {
           ELSE (SELECT m.asset_type FROM factory_assets m WHERE m.asset_id = a.id)
         END as detail_type
       FROM assets a
+      WHERE a.company_id = ?
       ORDER BY a.asset_type DESC, a.name ASC
-    ''');
+    ''', [compId]);
   }
 
   // --- Asset Expenses ---
@@ -3388,6 +5016,7 @@ class ApiService {
   }) async {
     try {
       final db = await _db.database;
+      final compId = await _getCompanyId();
       String query = '''
         SELECT 
           ae.*,
@@ -3403,10 +5032,10 @@ class ApiService {
             ELSE (SELECT m.asset_type FROM factory_assets m WHERE m.asset_id = a.id)
           END as asset_type_detail
         FROM asset_expenses ae
-        LEFT JOIN assets a ON ae.asset_id = a.id
-        WHERE 1=1
+        LEFT JOIN assets a ON (ae.asset_id = a.id AND a.company_id = ?)
+        WHERE ae.company_id = ?
       ''';
-      List<dynamic> args = [];
+      List<dynamic> args = [compId, compId];
 
       if (assetId != null) {
         query += ' AND ae.asset_id = ?';
@@ -3552,6 +5181,12 @@ class ApiService {
     // Central Transaction Engine Integration (moved outside transaction block to prevent deadlocks)
     try {
       final double paid = data['paid_amount'] != null ? double.tryParse(data['paid_amount'].toString()) ?? 0.0 : amount;
+      final String payAcc = (data['payment_account'] != null && data['payment_account'].toString().isNotEmpty)
+          ? data['payment_account'].toString()
+          : (data['payment_method'] ?? 'Cash');
+      final String desc = (data['description'] != null && data['description'].toString().trim().isNotEmpty)
+          ? data['description'].toString().trim()
+          : (data['asset_id'] != null ? 'Factory Asset Expense - ${data['asset_id']}' : 'Factory Expense - ${data['expense_type'] ?? 'General'}');
       if (paid > 0 && createdExpenseId != null) {
         await _txnService.saveTransaction(
           txnDate: data['expense_date'] ?? DateTime.now().toString().split(' ')[0],
@@ -3559,9 +5194,9 @@ class ApiService {
           module: 'Machine',
           category: data['expense_type'] ?? 'Other',
           amount: paid,
-          paymentAccount: data['payment_method'] ?? 'Cash',
+          paymentAccount: payAcc,
           relatedRecordId: createdExpenseId,
-          description: 'Factory Asset Expense - ${data['asset_id']}',
+          description: desc,
           sourceModule: 'FACTORY_MANAGEMENT',
           sourceSection: 'ASSET_MAINTENANCE',
           sourceRecordId: createdExpenseId,
@@ -3615,6 +5250,7 @@ class ApiService {
 
     await db.transaction((txn) async {
       await txn.update('asset_expenses', {
+        'asset_id': data.containsKey('asset_id') ? data['asset_id'] : null,
         'expense_date': data['expense_date'] ?? DateTime.now().toString().split(' ')[0],
         'expense_type': data['expense_type'] ?? 'Other',
         'description': data['description'] ?? '',
@@ -3664,8 +5300,15 @@ class ApiService {
 
     // Central Transaction Engine Integration (moved outside transaction block to prevent deadlocks)
     try {
-      final existingTxn = await _txnService.getTransactionByRelatedRecord('Machine', id);
+      final existingTxn = await _txnService.getTransactionBySource('FACTORY_MANAGEMENT', id, 'ASSET_EXPENSE') ??
+                          await _txnService.getTransactionByRelatedRecord('Machine', id);
       final double paid = data['paid_amount'] != null ? double.tryParse(data['paid_amount'].toString()) ?? 0.0 : amount;
+      final String payAcc = (data['payment_account'] != null && data['payment_account'].toString().isNotEmpty)
+          ? data['payment_account'].toString()
+          : (data['payment_method'] ?? 'Cash');
+      final String desc = (data['description'] != null && data['description'].toString().trim().isNotEmpty)
+          ? data['description'].toString().trim()
+          : (data['asset_id'] != null ? 'Factory Asset Expense - ${data['asset_id']}' : 'Factory Expense - ${data['expense_type'] ?? 'General'}');
       if (paid > 0) {
         await _txnService.saveTransaction(
           id: existingTxn?['id'],
@@ -3674,9 +5317,9 @@ class ApiService {
           module: 'Machine',
           category: data['expense_type'] ?? 'Other',
           amount: paid,
-          paymentAccount: data['payment_method'] ?? 'Cash',
+          paymentAccount: payAcc,
           relatedRecordId: id,
-          description: 'Factory Asset Expense - ${data['asset_id']}',
+          description: desc,
           sourceModule: 'FACTORY_MANAGEMENT',
           sourceSection: 'ASSET_MAINTENANCE',
           sourceRecordId: id,
@@ -3721,6 +5364,7 @@ class ApiService {
   }) async {
     try {
       final db = await _db.database;
+      final compId = await _getCompanyId();
       String query = '''
         SELECT 
           am.*,
@@ -3737,10 +5381,10 @@ class ApiService {
           END as asset_type_detail,
           COALESCE((SELECT COUNT(*) FROM asset_maintenance_parts amp WHERE amp.maintenance_id = am.id), 0) as parts_count
         FROM asset_maintenance am
-        LEFT JOIN assets a ON am.asset_id = a.id
-        WHERE 1=1
+        LEFT JOIN assets a ON (am.asset_id = a.id AND a.company_id = ?)
+        WHERE am.company_id = ?
       ''';
-      List<dynamic> args = [];
+      List<dynamic> args = [compId, compId];
 
       if (assetId != null) {
         query += ' AND am.asset_id = ?';
@@ -3789,6 +5433,7 @@ class ApiService {
 
   Future<List<Map<String, dynamic>>> getUpcomingMaintenance() async {
     final db = await _db.database;
+    final compId = await _getCompanyId();
     return await db.rawQuery('''
       SELECT 
         am.*,
@@ -3800,11 +5445,11 @@ class ApiService {
           ELSE (SELECT m.asset_number FROM factory_assets m WHERE m.asset_id = a.id)
         END as asset_identifier
       FROM asset_maintenance am
-      JOIN assets a ON am.asset_id = a.id
-      WHERE am.status != 'Completed'
+      JOIN assets a ON (am.asset_id = a.id AND a.company_id = ?)
+      WHERE am.company_id = ? AND am.status != 'Completed'
       ORDER BY am.next_due_date ASC, am.id DESC
       LIMIT 10
-    ''');
+    ''', [compId, compId]);
   }
 
   Future<List<Map<String, dynamic>>> getMaintenanceParts(int maintenanceId) async {
@@ -4481,27 +6126,35 @@ class ApiService {
     final now = DateTime.now();
     final yearMonth = '${now.year}-${now.month.toString().padLeft(2, '0')}';
 
-    // Total Vehicles
-    final vCountRes = await db.rawQuery("SELECT COUNT(*) as count FROM assets WHERE asset_type = 'VEHICLE'");
+    final compId = await _getCompanyId() ?? 1;
+
+    // Total Vehicles: Count from vehicles table for this company
+    final vCountRes = await db.rawQuery(
+      "SELECT COUNT(*) as count FROM vehicles WHERE company_id = ?",
+      [compId],
+    );
     final int totalVehicles = (vCountRes.first['count'] as num?)?.toInt() ?? 0;
 
-    // Total Machines
-    final mCountRes = await db.rawQuery("SELECT COUNT(*) as count FROM assets WHERE asset_type = 'MACHINE'");
+    // Total Machines: Count from factory_assets table for this company
+    final mCountRes = await db.rawQuery(
+      "SELECT COUNT(*) as count FROM factory_assets WHERE company_id = ?",
+      [compId],
+    );
     final int totalMachines = (mCountRes.first['count'] as num?)?.toInt() ?? 0;
 
     // Vehicle Expenses This Month (Sum of asset_expenses AND asset_maintenance)
     final vExpMonthRes = await db.rawQuery('''
       SELECT COALESCE(SUM(ae.amount), 0.0) as total
       FROM asset_expenses ae
-      JOIN assets a ON ae.asset_id = a.id
-      WHERE a.asset_type = 'VEHICLE' AND ae.expense_date LIKE ?
-    ''', ['$yearMonth%']);
+      JOIN assets a ON (ae.asset_id = a.id AND a.company_id = ?)
+      WHERE ae.company_id = ? AND a.asset_type = 'VEHICLE' AND ae.expense_date LIKE ?
+    ''', [compId, compId, '$yearMonth%']);
     final vMaintMonthRes = await db.rawQuery('''
       SELECT COALESCE(SUM(am.cost), 0.0) as total
       FROM asset_maintenance am
-      JOIN assets a ON am.asset_id = a.id
-      WHERE a.asset_type = 'VEHICLE' AND am.maintenance_date LIKE ?
-    ''', ['$yearMonth%']);
+      JOIN assets a ON (am.asset_id = a.id AND a.company_id = ?)
+      WHERE am.company_id = ? AND a.asset_type = 'VEHICLE' AND am.maintenance_date LIKE ?
+    ''', [compId, compId, '$yearMonth%']);
     final double vehicleMonthExp = ((vExpMonthRes.first['total'] as num?)?.toDouble() ?? 0.0) +
                                    ((vMaintMonthRes.first['total'] as num?)?.toDouble() ?? 0.0);
 
@@ -4509,15 +6162,15 @@ class ApiService {
     final mExpMonthRes = await db.rawQuery('''
       SELECT COALESCE(SUM(ae.amount), 0.0) as total
       FROM asset_expenses ae
-      JOIN assets a ON ae.asset_id = a.id
-      WHERE a.asset_type = 'MACHINE' AND ae.expense_date LIKE ?
-    ''', ['$yearMonth%']);
+      JOIN assets a ON (ae.asset_id = a.id AND a.company_id = ?)
+      WHERE ae.company_id = ? AND a.asset_type = 'MACHINE' AND ae.expense_date LIKE ?
+    ''', [compId, compId, '$yearMonth%']);
     final mMaintMonthRes = await db.rawQuery('''
       SELECT COALESCE(SUM(am.cost), 0.0) as total
       FROM asset_maintenance am
-      JOIN assets a ON am.asset_id = a.id
-      WHERE a.asset_type = 'MACHINE' AND am.maintenance_date LIKE ?
-    ''', ['$yearMonth%']);
+      JOIN assets a ON (am.asset_id = a.id AND a.company_id = ?)
+      WHERE am.company_id = ? AND a.asset_type = 'MACHINE' AND am.maintenance_date LIKE ?
+    ''', [compId, compId, '$yearMonth%']);
     final double machineMonthExp = ((mExpMonthRes.first['total'] as num?)?.toDouble() ?? 0.0) +
                                    ((mMaintMonthRes.first['total'] as num?)?.toDouble() ?? 0.0);
 
@@ -4525,13 +6178,13 @@ class ApiService {
     final repairExpRes = await db.rawQuery('''
       SELECT COALESCE(SUM(amount), 0.0) as total
       FROM asset_expenses
-      WHERE LOWER(expense_type) LIKE '%repair%'
-    ''');
+      WHERE company_id = ? AND LOWER(expense_type) LIKE '%repair%'
+    ''', [compId]);
     final repairMaintRes = await db.rawQuery('''
       SELECT COALESCE(SUM(cost), 0.0) as total
       FROM asset_maintenance
-      WHERE LOWER(maintenance_type) LIKE '%repair%' OR LOWER(description) LIKE '%repair%'
-    ''');
+      WHERE company_id = ? AND (LOWER(maintenance_type) LIKE '%repair%' OR LOWER(description) LIKE '%repair%')
+    ''', [compId]);
     final double repairExpenses = ((repairExpRes.first['total'] as num?)?.toDouble() ?? 0.0) +
                                   ((repairMaintRes.first['total'] as num?)?.toDouble() ?? 0.0);
 
@@ -4539,12 +6192,13 @@ class ApiService {
     final maintExpRes = await db.rawQuery('''
       SELECT COALESCE(SUM(amount), 0.0) as total
       FROM asset_expenses
-      WHERE LOWER(expense_type) LIKE '%service%' OR LOWER(expense_type) LIKE '%maintenance%'
-    ''');
+      WHERE company_id = ? AND (LOWER(expense_type) LIKE '%service%' OR LOWER(expense_type) LIKE '%maintenance%')
+    ''', [compId]);
     final allMaintRes = await db.rawQuery('''
       SELECT COALESCE(SUM(cost), 0.0) as total
       FROM asset_maintenance
-    ''');
+      WHERE company_id = ?
+    ''', [compId]);
     final double maintenanceExpenses = ((maintExpRes.first['total'] as num?)?.toDouble() ?? 0.0) +
                                        ((allMaintRes.first['total'] as num?)?.toDouble() ?? 0.0);
 
@@ -4552,15 +6206,15 @@ class ApiService {
     final allVExpRes = await db.rawQuery('''
       SELECT COALESCE(SUM(ae.amount), 0.0) as total
       FROM asset_expenses ae
-      JOIN assets a ON ae.asset_id = a.id
-      WHERE a.asset_type = 'VEHICLE'
-    ''');
+      JOIN assets a ON (ae.asset_id = a.id AND a.company_id = ?)
+      WHERE ae.company_id = ? AND a.asset_type = 'VEHICLE'
+    ''', [compId, compId]);
     final allVMaintRes = await db.rawQuery('''
       SELECT COALESCE(SUM(am.cost), 0.0) as total
       FROM asset_maintenance am
-      JOIN assets a ON am.asset_id = a.id
-      WHERE a.asset_type = 'VEHICLE'
-    ''');
+      JOIN assets a ON (am.asset_id = a.id AND a.company_id = ?)
+      WHERE am.company_id = ? AND a.asset_type = 'VEHICLE'
+    ''', [compId, compId]);
     final double totalVehicleExpenses = ((allVExpRes.first['total'] as num?)?.toDouble() ?? 0.0) +
                                         ((allVMaintRes.first['total'] as num?)?.toDouble() ?? 0.0);
 
@@ -4568,22 +6222,25 @@ class ApiService {
     final allMExpRes = await db.rawQuery('''
       SELECT COALESCE(SUM(ae.amount), 0.0) as total
       FROM asset_expenses ae
-      JOIN assets a ON ae.asset_id = a.id
-      WHERE a.asset_type = 'MACHINE'
-    ''');
+      JOIN assets a ON (ae.asset_id = a.id AND a.company_id = ?)
+      WHERE ae.company_id = ? AND a.asset_type = 'MACHINE'
+    ''', [compId, compId]);
     final allMMaintRes = await db.rawQuery('''
       SELECT COALESCE(SUM(am.cost), 0.0) as total
       FROM asset_maintenance am
-      JOIN assets a ON am.asset_id = a.id
-      WHERE a.asset_type = 'MACHINE'
-    ''');
+      JOIN assets a ON (am.asset_id = a.id AND a.company_id = ?)
+      WHERE am.company_id = ? AND a.asset_type = 'MACHINE'
+    ''', [compId, compId]);
     final double totalMachineExpenses = ((allMExpRes.first['total'] as num?)?.toDouble() ?? 0.0) +
                                         ((allMMaintRes.first['total'] as num?)?.toDouble() ?? 0.0);
 
     final double totalAssetExpenses = totalVehicleExpenses + totalMachineExpenses;
 
     // Upcoming maintenance count
-    final upRes = await db.rawQuery("SELECT COUNT(*) as count FROM asset_maintenance WHERE status != 'Completed'");
+    final upRes = await db.rawQuery(
+      "SELECT COUNT(*) as count FROM asset_maintenance WHERE company_id = ? AND status != 'Completed'",
+      [compId],
+    );
     final int upcomingCount = (upRes.first['count'] as num?)?.toInt() ?? 0;
 
     return {
@@ -5080,22 +6737,26 @@ class ApiService {
 
   Future<List<Map<String, dynamic>>> getVehicleAssetsList() async {
     final db = await _db.database;
+    final compId = await _getCompanyId();
     return await db.rawQuery('''
       SELECT a.id, a.name, v.vehicle_number, v.vehicle_type, a.status
       FROM assets a
-      JOIN vehicles v ON v.asset_id = a.id
+      JOIN vehicles v ON (v.asset_id = a.id AND v.company_id = ?)
+      WHERE a.company_id = ?
       ORDER BY v.vehicle_number ASC
-    ''');
+    ''', [compId, compId]);
   }
 
   Future<List<Map<String, dynamic>>> getMachineAssetsList() async {
     final db = await _db.database;
+    final compId = await _getCompanyId();
     return await db.rawQuery('''
       SELECT a.id, a.name, m.asset_number, m.asset_type, a.status
       FROM assets a
-      JOIN machines m ON m.asset_id = a.id
+      JOIN factory_assets m ON (m.asset_id = a.id AND m.company_id = ?)
+      WHERE a.company_id = ?
       ORDER BY m.asset_number ASC
-    ''');
+    ''', [compId, compId]);
   }
 
   // ===========================================================================
@@ -5109,8 +6770,9 @@ class ApiService {
     bool activeOnly = false,
   }) async {
     final db = await _db.database;
-    final conditions = <String>[];
-    final args = <dynamic>[];
+    final compId = await _getCompanyId();
+    final conditions = <String>['company_id = ?'];
+    final args = <dynamic>[compId];
     if (assetType != null) {
       conditions.add('asset_type = ?');
       args.add(assetType.toUpperCase());
@@ -5126,21 +6788,21 @@ class ApiService {
     if (activeOnly) {
       conditions.add("status = 'Active'");
     }
-    final where = conditions.isEmpty ? '' : 'WHERE ${conditions.join(' AND ')}';
-    return await db.rawQuery('SELECT * FROM spare_part_categories $where ORDER BY name ASC');
+    final where = 'WHERE ${conditions.join(' AND ')}';
+    return await db.rawQuery('SELECT * FROM spare_part_categories $where ORDER BY name ASC', args);
   }
 
   Future<bool> addSparePartCategory(Map<String, dynamic> data) async {
     final db = await _db.database;
-    // Prevent duplicates
+    final compId = await _getCompanyId();
     final name = (data['name'] ?? '').toString().trim();
     final assetType = (data['asset_type'] ?? '').toString().toUpperCase();
     final vehicleType = data['vehicle_type']?.toString() ?? '';
     final machineType = data['asset_type']?.toString() ?? '';
 
     final existing = await db.rawQuery(
-      "SELECT id FROM spare_part_categories WHERE LOWER(name)=LOWER(?) AND asset_type=? AND LOWER(COALESCE(vehicle_type,''))=LOWER(?) AND LOWER(COALESCE(asset_type,''))=LOWER(?) AND status='Active'",
-      [name, assetType, vehicleType, machineType],
+      "SELECT id FROM spare_part_categories WHERE company_id = ? AND LOWER(name)=LOWER(?) AND asset_type=? AND LOWER(COALESCE(vehicle_type,''))=LOWER(?) AND LOWER(COALESCE(asset_type,''))=LOWER(?) AND status='Active'",
+      [compId, name, assetType, vehicleType, machineType],
     );
     if (existing.isNotEmpty) {
       throw Exception('A category with this name already exists for this type.');
@@ -5148,6 +6810,7 @@ class ApiService {
     final now = DateTime.now().toIso8601String();
     await db.insert('spare_part_categories', {
       ...data,
+      'company_id': compId,
       'name': name,
       'asset_type': assetType,
       'status': data['status'] ?? 'Active',
@@ -5206,14 +6869,15 @@ class ApiService {
 
   Future<List<Map<String, dynamic>>> getSparePartsByCategoryId(int categoryId, {bool activeOnly = true}) async {
     final db = await _db.database;
+    final compId = await _getCompanyId();
     final statusFilter = activeOnly ? "AND sp.status = 'Active'" : '';
     return await db.rawQuery('''
       SELECT sp.*, spc.name as category_name
       FROM spare_parts sp
-      JOIN spare_part_categories spc ON spc.id = sp.category_id
-      WHERE sp.category_id = ? $statusFilter
+      JOIN spare_part_categories spc ON (spc.id = sp.category_id AND spc.company_id = ?)
+      WHERE sp.category_id = ? AND sp.company_id = ? $statusFilter
       ORDER BY sp.name ASC
-    ''', [categoryId]);
+    ''', [compId, categoryId, compId]);
   }
 
   Future<List<Map<String, dynamic>>> getSpareParts({
@@ -5224,8 +6888,9 @@ class ApiService {
     bool activeOnly = false,
   }) async {
     final db = await _db.database;
-    final conditions = <String>[];
-    final args = <dynamic>[];
+    final compId = await _getCompanyId();
+    final conditions = <String>['sp.company_id = ?'];
+    final args = <dynamic>[compId];
     if (assetType != null) {
       conditions.add('sp.asset_type = ?');
       args.add(assetType.toUpperCase());
@@ -5237,24 +6902,25 @@ class ApiService {
     if (activeOnly) {
       conditions.add("sp.status = 'Active'");
     }
-    final where = conditions.isEmpty ? '' : 'WHERE ${conditions.join(' AND ')}';
+    final where = 'WHERE ${conditions.join(' AND ')}';
     return await db.rawQuery('''
       SELECT sp.*, spc.name as category_name
       FROM spare_parts sp
-      JOIN spare_part_categories spc ON spc.id = sp.category_id
+      JOIN spare_part_categories spc ON (spc.id = sp.category_id AND spc.company_id = ?)
       $where
       ORDER BY spc.name ASC, sp.name ASC
-    ''', args);
+    ''', [compId, ...args]);
   }
 
   Future<bool> addSparePart(Map<String, dynamic> data) async {
     final db = await _db.database;
+    final compId = await _getCompanyId();
     final name = (data['name'] ?? '').toString().trim();
     final categoryId = data['category_id'];
 
     final existing = await db.rawQuery(
-      "SELECT id FROM spare_parts WHERE LOWER(name)=LOWER(?) AND category_id=? AND status='Active'",
-      [name, categoryId],
+      "SELECT id FROM spare_parts WHERE company_id = ? AND LOWER(name)=LOWER(?) AND category_id=? AND status='Active'",
+      [compId, name, categoryId],
     );
     if (existing.isNotEmpty) {
       throw Exception('A spare part with this name already exists in this category.');
@@ -5262,6 +6928,7 @@ class ApiService {
     final now = DateTime.now().toIso8601String();
     await db.insert('spare_parts', {
       ...data,
+      'company_id': compId,
       'name': name,
       'status': data['status'] ?? 'Active',
       'created_at': now,

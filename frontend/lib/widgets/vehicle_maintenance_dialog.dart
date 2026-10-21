@@ -87,7 +87,7 @@ class _VehicleMaintenanceDialogState extends State<VehicleMaintenanceDialog> {
             widget.initialData!['maintenance_date'].toString(),
           ) ??
           DateTime.now();
-      _paid = (widget.initialData!['paid_amount'] ?? 0.0) as double;
+      _paid = (widget.initialData!['paid_amount'] as num?)?.toDouble() ?? 0.0;
       if (_paymentAccounts.contains(widget.initialData!['payment_account'])) {
         _paymentAccount = widget.initialData!['payment_account'];
       }
@@ -109,7 +109,7 @@ class _VehicleMaintenanceDialogState extends State<VehicleMaintenanceDialog> {
             'type': p['type'],
             'particular': p['particular'],
             'description': p['description'],
-            'amount': (p['amount'] ?? 0.0) as double,
+            'amount': (p['amount'] as num?)?.toDouble() ?? 0.0,
           });
         }
       }
@@ -138,7 +138,7 @@ class _VehicleMaintenanceDialogState extends State<VehicleMaintenanceDialog> {
   double get _totalAmount {
     double total = 0.0;
     for (var p in _particulars) {
-      total += (p['amount'] ?? 0.0) as double;
+      total += (p['amount'] as num?)?.toDouble() ?? 0.0;
     }
     return total;
   }

@@ -82,6 +82,7 @@ class AccountBase(BaseModel):
     opening_balance: Optional[float] = None
     current_balance: Optional[float] = None
     active: Optional[int] = None
+    extra_data: Optional[str] = None
     created_at: Optional[str] = None
     updated_at: Optional[str] = None
 
@@ -284,6 +285,7 @@ class VehicleBase(BaseModel):
     vehicle_type: Optional[str] = None
     current_km: Optional[float] = None
     driver: Optional[str] = None
+    fuel_type: Optional[str] = None
     insurance_expiry: Optional[str] = None
     fc_expiry: Optional[str] = None
     pollution_expiry: Optional[str] = None
@@ -362,6 +364,10 @@ class AssetExpenseBase(BaseModel):
     quantity: Optional[float] = None
     unit_price: Optional[float] = None
     notes: Optional[str] = None
+    paid_amount: Optional[float] = None
+    pending_amount: Optional[float] = None
+    payment_status: Optional[str] = None
+    payment_account: Optional[str] = None
     created_at: Optional[str] = None
     updated_at: Optional[str] = None
 

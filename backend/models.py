@@ -1,21 +1,136 @@
-from sqlalchemy import Column, Integer, String, Float, ForeignKey, DateTime, Boolean, Text
+from sqlalchemy import Column, Integer, String, Float, ForeignKey, DateTime, Boolean, Text, UniqueConstraint
 from sqlalchemy.orm import relationship
 from database import Base
 import datetime
 
 
+class Organisation(Base):
+    __tablename__ = "organisations"
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(255), unique=True, index=True)
+    code = Column(String(50), unique=True, index=True)
+    status = Column(String(50), default="Active")  # Active, Suspended, Inactive
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
+
+    companies = relationship("Company", back_populates="organisation")
+
+
 class Company(Base):
     __tablename__ = "companies"
     id = Column(Integer, primary_key=True, index=True)
+    organisation_id = Column(Integer, ForeignKey("organisations.id"), nullable=True)
     name = Column(String(255), unique=True, index=True)
+    code = Column(String(50), unique=True, index=True, nullable=True)
+    db_name = Column(String(128), unique=True, nullable=True)
+    db_host = Column(String(255), nullable=True)
+    db_port = Column(Integer, default=3306)
+    db_user = Column(String(128), nullable=True)
+    db_password_encrypted = Column(Text, nullable=True)
+    status = Column(String(50), default="Provisioning")  # Provisioning, Active, Provisioning-Failed, Suspended, Inactive
+    schema_version = Column(String(50), default="1.0.0")
+    provisioning_error = Column(Text, nullable=True)
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
+
+    organisation = relationship("Organisation", back_populates="companies")
+
+
+class Role(Base):
+    __tablename__ = "roles"
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(100), nullable=False)
+    code = Column(String(50), unique=True, index=True, nullable=False)
+    scope = Column(String(50), default="company", index=True)  # system, organisation, company
+    organisation_id = Column(Integer, ForeignKey("organisations.id", ondelete="CASCADE"), nullable=True)
+    company_id = Column(Integer, ForeignKey("companies.id", ondelete="CASCADE"), nullable=True)
+    description = Column(String(255), nullable=True)
+    status = Column(String(50), default="Active")  # Active, Inactive
+    is_system_role = Column(Boolean, default=False)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
+
+    permissions = relationship("RolePermission", back_populates="role_rel", cascade="all, delete-orphan")
+
+
+class OrganisationUser(Base):
+    __tablename__ = "organisation_users"
+    __table_args__ = (
+        UniqueConstraint("organisation_id", "user_id", name="uq_org_user"),
+    )
+    id = Column(Integer, primary_key=True, index=True)
+    organisation_id = Column(Integer, ForeignKey("organisations.id"))
+    user_id = Column(Integer, ForeignKey("users.id"))
+    role = Column(String(50), default="OrgMember")  # OrgAdmin, OrgMember
+    role_id = Column(Integer, ForeignKey("roles.id"), nullable=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+
+    role_rel = relationship("Role")
+
 
 class CompanyUser(Base):
     __tablename__ = "company_users"
+    __table_args__ = (
+        UniqueConstraint("company_id", "user_id", name="uq_company_users_comp_user"),
+    )
     id = Column(Integer, primary_key=True, index=True)
     company_id = Column(Integer, ForeignKey("companies.id"))
     user_id = Column(Integer, ForeignKey("users.id"))
-    role = Column(String(255), default="User") # Admin, Manager, User
+    role = Column(String(50), default="User")  # backward compatibility
+    role_id = Column(Integer, ForeignKey("roles.id"), nullable=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+
+    role_rel = relationship("Role")
+
+
+class Permission(Base):
+    __tablename__ = "permissions"
+    id = Column(Integer, primary_key=True, index=True)
+    module = Column(String(50), index=True)  # sales, purchases, hr, inventory, assets, ledger, config, users, company, organisation
+    action = Column(String(50), index=True)  # create, read, update, delete, approve, export, manage
+    description = Column(String(255), nullable=True)
+
+
+class RolePermission(Base):
+    __tablename__ = "role_permissions"
+    __table_args__ = (
+        UniqueConstraint("role_id", "permission_id", name="uq_role_perm_role_permission"),
+    )
+    id = Column(Integer, primary_key=True, index=True)
+    role_name = Column(String(50), index=True, nullable=True)
+    role_id = Column(Integer, ForeignKey("roles.id", ondelete="CASCADE"), nullable=True)
+    permission_id = Column(Integer, ForeignKey("permissions.id"))
+
+    role_rel = relationship("Role", back_populates="permissions")
+    permission = relationship("Permission")
+
+
+class UserCompanyPermission(Base):
+    __tablename__ = "user_company_permissions"
+    __table_args__ = (
+        UniqueConstraint("company_id", "user_id", "permission_id", name="uq_ucp_comp_user_perm"),
+    )
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"))
+    user_id = Column(Integer, ForeignKey("users.id"))
+    permission_id = Column(Integer, ForeignKey("permissions.id"))
+    is_granted = Column(Boolean, default=True)
+
+
+class AuditLog(Base):
+    __tablename__ = "audit_logs"
+    id = Column(Integer, primary_key=True, index=True)
+    organisation_id = Column(Integer, nullable=True, index=True)
+    company_id = Column(Integer, nullable=True, index=True)
+    user_id = Column(Integer, nullable=True, index=True)
+    username = Column(String(100), nullable=True)
+    action = Column(String(100))
+    entity_type = Column(String(100), nullable=True)
+    entity_id = Column(String(100), nullable=True)
+    details = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, index=True)
+
+
 class User(Base):
     __tablename__ = "users"
     company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
@@ -26,6 +141,9 @@ class User(Base):
     designation = Column(String(255), nullable=True)
     phone = Column(String(255), nullable=True)
     role = Column(String(255), default="User") # Admin, Manager, User
+    is_global_admin = Column(Boolean, default=False)
+    status = Column(String(50), default="Active")
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
 
 class CompanyProfile(Base):
     __tablename__ = "company_profile"
@@ -69,10 +187,11 @@ class UnitConfig(Base):
 
 class ProductType(Base):
     __tablename__ = "product_types"
+    __table_args__ = (UniqueConstraint('company_id', 'name', name='uq_product_type_company_name'),)
     company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
     offline_id = Column(String(255), nullable=True, index=True)
     id = Column(Integer, primary_key=True, index=True)
-    name = Column(String(255), unique=True, index=True)
+    name = Column(String(255), index=True)
 
 class RatioConfig(Base):
     __tablename__ = "ratio_configs"
@@ -135,10 +254,11 @@ class RawMaterialPurchase(Base):
 
 class Product(Base):
     __tablename__ = "products"
+    __table_args__ = (UniqueConstraint('company_id', 'name', name='uq_product_company_name'),)
     company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
     offline_id = Column(String(255), nullable=True, index=True)
     id = Column(Integer, primary_key=True, index=True)
-    name = Column(String(255), unique=True)
+    name = Column(String(255), index=True)
     type_id = Column(Integer, ForeignKey("product_types.id"), nullable=True)
     primary_unit = Column(String(255))
     secondary_unit = Column(String(255), nullable=True)
@@ -251,6 +371,8 @@ class Attendance(Base):
 class AppConfiguration(Base):
     __tablename__ = "app_configurations"
     company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
+    organisation_id = Column(Integer, ForeignKey("organisations.id"), nullable=True)
+    scope = Column(String(50), default="company", index=True) # global, organisation, company
     offline_id = Column(String(255), nullable=True, index=True)
     id = Column(Integer, primary_key=True, index=True)
     category = Column(String(255), index=True) # e.g. "Wage Type", "Vehicle Type"
@@ -298,10 +420,11 @@ class Payroll(Base):
 
 class Account(Base):
     __tablename__ = "accounts"
+    __table_args__ = (UniqueConstraint('company_id', 'name', name='uq_account_company_name'),)
     company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
     offline_id = Column(String(255), nullable=True, index=True)
     id = Column(Integer, primary_key=True, index=True)
-    name = Column(String(255), unique=True, nullable=False)
+    name = Column(String(255), nullable=False, index=True)
     type = Column(String(255), default='Cash')
     opening_balance = Column(Float, default=0.0)
     current_balance = Column(Float, default=0.0)
@@ -353,45 +476,6 @@ class InventoryLedger(Base):
 
 
 # --- Additional Master Models ---
-class AssetExpensePart(Base):
-    __tablename__ = 'asset_expense_parts'
-    company_id = Column(Integer, ForeignKey('companies.id'))
-    id = Column(Integer, primary_key=True, index=True)
-    expense_id = Column(Integer)
-    category = Column(String(255))
-    spare_part = Column(String(255))
-    custom_part_name = Column(String(255))
-    unit = Column(String(255))
-    quantity = Column(Float)
-    unit_price = Column(Float)
-    total_cost = Column(Float)
-    created_at = Column(String(255))
-
-class AssetMaintenancePart(Base):
-    __tablename__ = 'asset_maintenance_parts'
-    company_id = Column(Integer, ForeignKey('companies.id'))
-    id = Column(Integer, primary_key=True, index=True)
-    maintenance_id = Column(Integer)
-    category = Column(String(255))
-    spare_part = Column(String(255))
-    custom_part_name = Column(String(255))
-    unit = Column(String(255))
-    quantity = Column(Float)
-    unit_price = Column(Float)
-    total_cost = Column(Float)
-    created_at = Column(String(255))
-
-class AssetDocument(Base):
-    __tablename__ = 'asset_documents'
-    company_id = Column(Integer, ForeignKey('companies.id'))
-    id = Column(Integer, primary_key=True, index=True)
-    asset_id = Column(Integer)
-    document_type = Column(String(255))
-    file_path = Column(String(255))
-    file_name = Column(String(255))
-    description = Column(String(255))
-    upload_date = Column(String(255))
-    created_at = Column(String(255))
 
 class JobType(Base):
     __tablename__ = 'job_types'
@@ -510,7 +594,7 @@ class VehicleDocument(Base):
     __tablename__ = 'vehicle_documents'
     company_id = Column(Integer, ForeignKey('companies.id'))
     id = Column(Integer, primary_key=True, index=True)
-    vehicle_id = Column(Integer)
+    vehicle_id = Column(Integer, ForeignKey('vehicles.id'))
     document_type = Column(String(255))
     provider = Column(String(255))
     document_number = Column(String(255))
@@ -526,7 +610,7 @@ class VehicleMaintenanceRecord(Base):
     __tablename__ = 'vehicle_maintenance_records'
     company_id = Column(Integer, ForeignKey('companies.id'))
     id = Column(Integer, primary_key=True, index=True)
-    vehicle_id = Column(Integer)
+    vehicle_id = Column(Integer, ForeignKey('vehicles.id'))
     maintenance_date = Column(String(255))
     total_amount = Column(Float)
     paid_amount = Column(Float)
@@ -540,7 +624,7 @@ class VehicleMaintenanceParticular(Base):
     __tablename__ = 'vehicle_maintenance_particulars'
     company_id = Column(Integer, ForeignKey('companies.id'))
     id = Column(Integer, primary_key=True, index=True)
-    maintenance_id = Column(Integer)
+    maintenance_id = Column(Integer, ForeignKey('vehicle_maintenance_records.id'))
     type = Column(String(255))
     particular = Column(String(255))
     description = Column(String(255))
@@ -582,16 +666,19 @@ class Vehicle(Base):
     vehicle_type = Column(String(255))
     current_km = Column(Float)
     driver = Column(String(255))
+    assigned_driver_id = Column(Integer, nullable=True)
+    fuel_type = Column(String(255), nullable=True)
     insurance_expiry = Column(String(255))
     fc_expiry = Column(String(255))
     pollution_expiry = Column(String(255))
+    status = Column(String(255), default='Active')
     notes = Column(String(255))
 
 class FactoryMaintenanceRecord(Base):
     __tablename__ = 'factory_maintenance_records'
     company_id = Column(Integer, ForeignKey('companies.id'))
     id = Column(Integer, primary_key=True, index=True)
-    factory_asset_id = Column(Integer)
+    factory_asset_id = Column(Integer, ForeignKey('factory_assets.id'))
     maintenance_date = Column(String(255))
     payment_account = Column(String(255))
     payment_account_type = Column(String(255))
@@ -605,7 +692,7 @@ class FactoryMaintenanceParticular(Base):
     __tablename__ = 'factory_maintenance_particulars'
     company_id = Column(Integer, ForeignKey('companies.id'))
     id = Column(Integer, primary_key=True, index=True)
-    record_id = Column(Integer)
+    record_id = Column(Integer, ForeignKey('factory_maintenance_records.id'))
     type = Column(String(255))
     particular = Column(String(255))
     unit = Column(String(255))
@@ -618,20 +705,24 @@ class FactoryAsset(Base):
     id = Column(Integer, primary_key=True, index=True)
     asset_id = Column(Integer)
     asset_number = Column(String(255))
+    category = Column(String(255), nullable=True)
+    name = Column(String(255), nullable=True)
     asset_type = Column(String(255))
     particulars = Column(String(255))
     serial_number = Column(String(255))
     installation_date = Column(String(255))
     current_hours = Column(Float)
+    status = Column(String(255), default='Active')
     notes = Column(String(255))
 
 class AssetExpense(Base):
     __tablename__ = 'asset_expenses'
     company_id = Column(Integer, ForeignKey('companies.id'))
     id = Column(Integer, primary_key=True, index=True)
-    asset_id = Column(Integer)
+    asset_id = Column(Integer, ForeignKey('assets.id'))
     expense_date = Column(String(255))
     expense_type = Column(String(255))
+    expense_category = Column(String(255), nullable=True)
     description = Column(String(255))
     parts_cost = Column(Float)
     labour_cost = Column(Float)
@@ -648,19 +739,39 @@ class AssetExpense(Base):
     quantity = Column(Float)
     unit_price = Column(Float)
     notes = Column(String(255))
+    paid_amount = Column(Float, default=0.0)
+    pending_amount = Column(Float, default=0.0)
+    payment_status = Column(String(255), default='Paid')
+    payment_account = Column(String(255), nullable=True)
     created_at = Column(String(255))
     updated_at = Column(String(255))
+
+class AssetExpensePart(Base):
+    __tablename__ = 'asset_expense_parts'
+    company_id = Column(Integer, ForeignKey('companies.id'))
+    id = Column(Integer, primary_key=True, index=True)
+    expense_id = Column(Integer, ForeignKey('asset_expenses.id'))
+    category = Column(String(255))
+    spare_part = Column(String(255))
+    custom_part_name = Column(String(255))
+    unit = Column(String(50))
+    quantity = Column(Float)
+    unit_price = Column(Float)
+    total_cost = Column(Float)
+    created_at = Column(String(255))
 
 class AssetMaintenance(Base):
     __tablename__ = 'asset_maintenance'
     company_id = Column(Integer, ForeignKey('companies.id'))
     id = Column(Integer, primary_key=True, index=True)
-    asset_id = Column(Integer)
+    asset_id = Column(Integer, ForeignKey('assets.id'))
     maintenance_date = Column(String(255))
     maintenance_type = Column(String(255))
     description = Column(String(255))
     parts_cost = Column(Float)
     labour_cost = Column(Float)
+    other_charges = Column(Float, default=0.0)
+    discount = Column(Float, default=0.0)
     cost = Column(Float)
     vendor = Column(String(255))
     bill_number = Column(String(255))
@@ -679,6 +790,32 @@ class AssetMaintenance(Base):
     unpaid_amount = Column(Float, default=0.0)
     payment_account = Column(String(255))
     payment_account_type = Column(String(255))
+    created_at = Column(String(255))
+
+class AssetMaintenancePart(Base):
+    __tablename__ = 'asset_maintenance_parts'
+    company_id = Column(Integer, ForeignKey('companies.id'))
+    id = Column(Integer, primary_key=True, index=True)
+    maintenance_id = Column(Integer, ForeignKey('asset_maintenance.id'))
+    category = Column(String(255))
+    spare_part = Column(String(255))
+    custom_part_name = Column(String(255))
+    unit = Column(String(50))
+    quantity = Column(Float)
+    unit_price = Column(Float)
+    total_cost = Column(Float)
+    created_at = Column(String(255))
+
+class AssetDocument(Base):
+    __tablename__ = 'asset_documents'
+    company_id = Column(Integer, ForeignKey('companies.id'))
+    id = Column(Integer, primary_key=True, index=True)
+    asset_id = Column(Integer, ForeignKey('assets.id'))
+    document_type = Column(String(255))
+    file_path = Column(String(255))
+    file_name = Column(String(255))
+    description = Column(String(255))
+    upload_date = Column(String(255))
     created_at = Column(String(255))
     updated_at = Column(String(255))
 
@@ -753,7 +890,7 @@ class ExpenseAttachment(Base):
     __tablename__ = 'expense_attachments'
     company_id = Column(Integer, ForeignKey('companies.id'))
     id = Column(Integer, primary_key=True, index=True)
-    expense_id = Column(Integer)
+    expense_id = Column(Integer, ForeignKey('expenses.id'))
     file_name = Column(String(255))
     file_path = Column(String(255))
     file_type = Column(String(255))

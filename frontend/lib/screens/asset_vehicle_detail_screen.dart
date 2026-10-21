@@ -163,7 +163,7 @@ class _AssetVehicleDetailScreenState extends State<AssetVehicleDetailScreen>
       );
     }
 
-    final vNum = _vehicle!['vehicle_number'] ?? 'Vehicle';
+    final vNum = (_vehicle!['vehicle_number'] ?? 'Vehicle').toString().toUpperCase();
     final vName = _vehicle!['vehicle_name']?.toString().trim() ?? '';
     final displayName = vName.isNotEmpty ? '$vNum ($vName)' : vNum;
     final model = '${_vehicle!['company'] ?? ''} ${_vehicle!['model'] ?? ''}'
@@ -393,7 +393,7 @@ class _AssetVehicleDetailScreenState extends State<AssetVehicleDetailScreen>
                             ? v['vehicle_name']
                             : '-',
                       ),
-                      _infoItem('Vehicle Number', v['vehicle_number'] ?? '-'),
+                      _infoItem('Vehicle Number', (v['vehicle_number'] ?? '-').toString().toUpperCase()),
                       _infoItem('Vehicle Type', v['vehicle_type'] ?? '-'),
                       _infoItem('Make', v['company'] ?? '-'),
                       _infoItem('Model', v['model'] ?? '-'),

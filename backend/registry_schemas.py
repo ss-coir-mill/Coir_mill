@@ -1,0 +1,215 @@
+from pydantic import BaseModel, Field
+from typing import Optional, List, Dict, Any, Union
+from datetime import datetime
+
+# ==========================================
+# Organisation Schemas
+# ==========================================
+
+class OrganisationBase(BaseModel):
+    name: str = Field(..., min_length=2, max_length=255)
+    code: str = Field(..., min_length=2, max_length=50)
+
+class OrganisationCreate(OrganisationBase):
+    pass
+
+class OrganisationUpdate(BaseModel):
+    name: Optional[str] = None
+    status: Optional[str] = None
+
+class OrganisationOut(OrganisationBase):
+    id: int
+    status: str
+    created_at: Optional[Union[datetime, str]] = None
+    updated_at: Optional[Union[datetime, str]] = None
+
+    class Config:
+        from_attributes = True
+
+
+# ==========================================
+# Company Schemas
+# ==========================================
+
+class CompanyBase(BaseModel):
+    name: str = Field(..., min_length=2, max_length=255)
+    code: Optional[str] = Field(None, min_length=2, max_length=50)
+
+class CompanyCreate(CompanyBase):
+    organisation_id: int
+    db_name: Optional[str] = None
+    db_host: Optional[str] = None
+    db_port: Optional[int] = 3306
+    db_user: Optional[str] = None
+    db_password: Optional[str] = None
+
+class CompanyUpdate(BaseModel):
+    name: Optional[str] = None
+    status: Optional[str] = None
+
+class CompanyOut(CompanyBase):
+    id: int
+    organisation_id: Optional[int] = None
+    db_name: Optional[str] = None
+    status: str
+    schema_version: Optional[str] = "1.0.0"
+    provisioning_error: Optional[str] = None
+    created_at: Optional[Union[datetime, str]] = None
+    updated_at: Optional[Union[datetime, str]] = None
+
+    class Config:
+        from_attributes = True
+
+class CompanyDetailOut(CompanyOut):
+    role: Optional[str] = None
+    permissions: List[str] = []
+
+
+# ==========================================
+# RBAC & Membership Schemas
+# ==========================================
+
+class PermissionOut(BaseModel):
+    id: int
+    module: str
+    action: str
+    description: Optional[str] = None
+
+    class Config:
+        from_attributes = True
+
+class RoleBase(BaseModel):
+    name: str = Field(..., min_length=2, max_length=100)
+    code: str = Field(..., min_length=2, max_length=50)
+    scope: str = Field(default="company")  # system, organisation, company
+    organisation_id: Optional[int] = None
+    company_id: Optional[int] = None
+    description: Optional[str] = None
+    status: str = Field(default="Active")
+
+class RoleCreate(RoleBase):
+    permission_ids: Optional[List[int]] = []
+
+class RoleUpdate(BaseModel):
+    name: Optional[str] = None
+    description: Optional[str] = None
+    status: Optional[str] = None
+    scope: Optional[str] = None
+    permission_ids: Optional[List[int]] = None
+
+class RoleOut(RoleBase):
+    id: int
+    is_system_role: bool = False
+    created_at: Optional[Union[datetime, str]] = None
+    updated_at: Optional[Union[datetime, str]] = None
+    permissions: List[PermissionOut] = []
+
+    class Config:
+        from_attributes = True
+
+class RolePermissionsUpdate(BaseModel):
+    permission_ids: List[int]
+
+class CompanyUserCreate(BaseModel):
+    user_id: int
+    role: Optional[str] = None
+    role_id: Optional[int] = None
+
+class CompanyUserUpdate(BaseModel):
+    role: Optional[str] = None
+    role_id: Optional[int] = None
+
+class CompanyUserOut(BaseModel):
+    id: int
+    company_id: int
+    user_id: int
+    username: Optional[str] = None
+    role: Optional[str] = None
+    role_id: Optional[int] = None
+    created_at: Optional[Union[datetime, str]] = None
+
+    class Config:
+        from_attributes = True
+
+class UserCompanyPermissionOverride(BaseModel):
+    permission_id: int
+    is_granted: bool
+
+class UserCompanyPermissionOverridesUpdate(BaseModel):
+    overrides: List[UserCompanyPermissionOverride]
+
+class OrganisationUserCreate(BaseModel):
+    user_id: int
+    role: Optional[str] = "OrgMember"
+    role_id: Optional[int] = None
+
+class OrganisationUserOut(BaseModel):
+    id: int
+    organisation_id: int
+    user_id: int
+    username: Optional[str] = None
+    role: Optional[str] = None
+    role_id: Optional[int] = None
+    created_at: Optional[Union[datetime, str]] = None
+
+    class Config:
+        from_attributes = True
+
+class UserProfileOut(BaseModel):
+    id: int
+    username: str
+    designation: Optional[str] = None
+    phone: Optional[str] = None
+    role: str
+    is_global_admin: bool = False
+    organisations: List[OrganisationOut] = []
+    companies: List[CompanyDetailOut] = []
+
+    class Config:
+        from_attributes = True
+
+class ConfigItemBase(BaseModel):
+    category: str
+    name: str
+    scope: str = "company"  # global, organisation, company
+    organisation_id: Optional[int] = None
+    company_id: Optional[int] = None
+    status: str = "Active"
+    sort_order: Optional[int] = 0
+    description: Optional[str] = None
+    extra_data: Optional[str] = None
+
+class ConfigItemCreate(ConfigItemBase):
+    pass
+
+class ConfigItemUpdate(BaseModel):
+    name: Optional[str] = None
+    category: Optional[str] = None
+    status: Optional[str] = None
+    sort_order: Optional[int] = None
+    description: Optional[str] = None
+    extra_data: Optional[str] = None
+    scope: Optional[str] = None
+
+class ConfigItemOut(ConfigItemBase):
+    id: int
+    created_at: Optional[Union[datetime, str]] = None
+    updated_at: Optional[Union[datetime, str]] = None
+
+    class Config:
+        from_attributes = True
+
+class AuditLogOut(BaseModel):
+    id: int
+    organisation_id: Optional[int] = None
+    company_id: Optional[int] = None
+    user_id: Optional[int] = None
+    username: Optional[str] = None
+    action: str
+    entity_type: Optional[str] = None
+    entity_id: Optional[str] = None
+    details: Optional[str] = None
+    created_at: Optional[Union[datetime, str]] = None
+
+    class Config:
+        from_attributes = True

@@ -26,7 +26,15 @@ class _ProductScreenState extends State<ProductScreen> {
   Future<void> _loadProducts() async {
     final api = Provider.of<ApiService>(context, listen: false);
     final products = await api.getProducts();
-    final types = await api.getProductTypes();
+    var types = await api.getProductTypes();
+    
+    // Ensure Raw Material and Finished Good types always exist
+    final hasRaw = types.any((t) => (t['name'] ?? '').toString().toLowerCase().contains('raw'));
+    if (!hasRaw) {
+      await api.addProductType({'name': 'Raw Material'});
+      types = await api.getProductTypes();
+    }
+
     final uomConfigs = await api.getAppConfigurations(category: 'Unit of Measurement', status: 'Active');
     
     List<String> units = ['None'];
@@ -64,6 +72,9 @@ class _ProductScreenState extends State<ProductScreen> {
     int? selectedType = isEdit
         ? product['type_id']
         : (_types.isNotEmpty ? _types.first['id'] : null);
+    if (selectedType != null && !_types.any((t) => t['id'] == selectedType)) {
+      selectedType = _types.isNotEmpty ? _types.first['id'] as int? : null;
+    }
     String selectedPrimary =
         (isEdit && _unitTypes.contains(product['primary_unit']))
         ? product['primary_unit']
@@ -94,18 +105,58 @@ class _ProductScreenState extends State<ProductScreen> {
                   ),
                 ),
                 const SizedBox(height: 12),
-                DropdownButtonFormField<int>(
-                  value: selectedType,
-                  decoration: const InputDecoration(labelText: "Product Type"),
-                  items: _types
-                      .map(
-                        (t) => DropdownMenuItem<int>(
-                          value: t['id'],
-                          child: Text(t['name']),
-                        ),
-                      )
-                      .toList(),
-                  onChanged: (v) => setDialogState(() => selectedType = v),
+                Row(
+                  children: [
+                    Expanded(
+                      child: DropdownButtonFormField<int>(
+                        value: selectedType,
+                        decoration: const InputDecoration(labelText: "Product Type"),
+                        items: _types
+                            .map(
+                              (t) => DropdownMenuItem<int>(
+                                value: t['id'],
+                                child: Text(t['name']),
+                              ),
+                            )
+                            .toList(),
+                        onChanged: (v) => setDialogState(() => selectedType = v),
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.add_circle, color: Colors.blue),
+                      tooltip: "Add New Product Type",
+                      onPressed: () async {
+                        final typeCtrl = TextEditingController();
+                        final added = await showDialog<String>(
+                          context: context,
+                          builder: (c) => AlertDialog(
+                            title: const Text("New Product Type"),
+                            content: TextField(
+                              controller: typeCtrl,
+                              decoration: const InputDecoration(labelText: "Type Name (e.g. Raw Material)"),
+                            ),
+                            actions: [
+                              TextButton(onPressed: () => Navigator.pop(c), child: const Text("Cancel")),
+                              ElevatedButton(
+                                onPressed: () => Navigator.pop(c, typeCtrl.text.trim()),
+                                child: const Text("Add"),
+                              ),
+                            ],
+                          ),
+                        );
+                        if (added != null && added.isNotEmpty) {
+                          final api = Provider.of<ApiService>(context, listen: false);
+                          await api.addProductType({'name': added});
+                          final newTypes = await api.getProductTypes();
+                          setDialogState(() {
+                            _types = newTypes;
+                            final match = _types.firstWhere((t) => t['name'] == added, orElse: () => null);
+                            if (match != null) selectedType = match['id'];
+                          });
+                        }
+                      },
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 12),
                 DropdownButtonFormField<String>(

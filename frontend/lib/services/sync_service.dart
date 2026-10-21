@@ -117,18 +117,25 @@ class SyncService {
 
     // Periodic heartbeat to ensure cloud database connection is alive and data stays refreshed
     _heartbeatTimer = Timer.periodic(const Duration(seconds: 45), (_) async {
-      final healthy = await DatabaseHelper().pingCloudDatabase();
-      if (healthy) {
-        syncStatus.value = SyncStatus.success;
-        syncStatusMessage.value = 'Connected to Cloud Database';
-      } else {
-        syncStatus.value = SyncStatus.error;
-        syncStatusMessage.value = 'Cloud Database Connection Error';
+      try {
+        final healthy = await DatabaseHelper().pingCloudDatabase();
+        if (healthy) {
+          syncStatus.value = SyncStatus.success;
+          syncStatusMessage.value = 'Connected to Cloud Database';
+        } else {
+          syncStatus.value = SyncStatus.error;
+          syncStatusMessage.value = 'Cloud Database Connection Error';
+        }
+      } catch (e) {
+        debugPrint('[CloudSync] Heartbeat ping caught: $e');
       }
     });
 
-    // Initial ping on startup
-    DatabaseHelper().pingCloudDatabase();
+    // Initial ping on startup (catch any early socket exceptions)
+    DatabaseHelper().pingCloudDatabase().catchError((e) {
+      debugPrint('[CloudSync] Initial ping caught: $e');
+      return false;
+    });
   }
 
   static void stopAutoSync() {

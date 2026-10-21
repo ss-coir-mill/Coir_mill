@@ -2,6 +2,8 @@ from fastapi import APIRouter, Depends, HTTPException, Body
 from sqlalchemy.orm import Session
 from sqlalchemy import text, inspect
 import models, auth, database
+from tenant_db_manager import get_tenant_db
+from rbac import require_permission
 
 router = APIRouter(prefix="/sync", tags=["sync"])
 
@@ -61,7 +63,7 @@ def get_supported_tables():
 @router.get("/stats")
 def get_sync_stats(
     company_id: int = Depends(auth.get_current_company_id),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     """Returns row counts for each syncable table for the current company."""
     inspector = inspect(db.bind)
@@ -78,12 +80,24 @@ def get_sync_stats(
         stats[table_name] = count
     return stats
 
+@router.post("/push-table")
+def push_table_batch(
+    payload: dict = Body(...),
+    company_id: int = Depends(auth.get_current_company_id),
+    db: Session = Depends(get_tenant_db)
+):
+    table_name = payload.get("table_name")
+    if not table_name:
+        raise HTTPException(status_code=400, detail="Missing 'table_name' in payload")
+    records = payload.get("records", [])
+    return push_table_records(table_name=table_name, records=records, company_id=company_id, db=db)
+
 @router.post("/push/{table_name}")
 def push_table_records(
     table_name: str,
     records: list[dict] = Body(...),
     company_id: int = Depends(auth.get_current_company_id),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     if table_name not in SYNC_TABLES:
         raise HTTPException(status_code=400, detail=f"Table '{table_name}' is not supported for synchronization")
@@ -100,8 +114,12 @@ def push_table_records(
     count = 0
     try:
         # Disable foreign key checks during batch ingestion
-        db.execute(text("SET FOREIGN_KEY_CHECKS = 0;"))
+        try:
+            db.execute(text("SET FOREIGN_KEY_CHECKS = 0;"))
+        except Exception:
+            pass
         
+        id_mappings = {}
         for rec in records:
             data = {k: v for k, v in rec.items() if k in valid_cols}
             
@@ -112,8 +130,14 @@ def push_table_records(
                 data["offline_id"] = str(offline_id)
             if has_company_id:
                 data["company_id"] = company_id
+
+            # Attendance invariant: When status is Absent, permission hours and worked hours must be 0
+            if table_name == "attendances" and str(data.get("status", "")).strip().lower() == "absent":
+                data["permission_hours"] = 0.0
+                data["permission_reason"] = ""
+                data["hours_worked"] = 0.0
                 
-            # Check if record already exists by offline_id or id
+            # Check if record already exists by (company_id, offline_id) or id
             existing = None
             if has_offline_id and data.get("offline_id"):
                 query = f"SELECT id FROM `{table_name}` WHERE " + (f"company_id = :comp AND " if has_company_id else "") + "offline_id = :off LIMIT 1"
@@ -148,6 +172,46 @@ def push_table_records(
                     emp_row = db.execute(text(emp_q), emp_p).fetchone()
                     if emp_row:
                         existing = emp_row[0]
+                elif table_name == "gst_invoices" and data.get("invoice_no"):
+                    gst_q = f"SELECT id FROM `gst_invoices` WHERE " + (f"company_id = :comp AND " if has_company_id else "") + "invoice_no = :inv_no LIMIT 1"
+                    gst_p = {"inv_no": data["invoice_no"]}
+                    if has_company_id:
+                        gst_p["comp"] = company_id
+                    gst_row = db.execute(text(gst_q), gst_p).fetchone()
+                    if gst_row:
+                        existing = gst_row[0]
+                elif table_name == "vendors" and data.get("name"):
+                    v_q = f"SELECT id FROM `vendors` WHERE " + (f"company_id = :comp AND " if has_company_id else "") + "name = :name LIMIT 1"
+                    v_p = {"name": data["name"]}
+                    if has_company_id:
+                        v_p["comp"] = company_id
+                    v_row = db.execute(text(v_q), v_p).fetchone()
+                    if v_row:
+                        existing = v_row[0]
+                elif table_name == "transactions" and data.get("source_module") and data.get("source_record_id") and data.get("source_transaction_type"):
+                    tx_q = f"SELECT id FROM `transactions` WHERE " + (f"company_id = :comp AND " if has_company_id else "") + "source_module = :sm AND source_record_id = :srid AND source_transaction_type = :stt LIMIT 1"
+                    tx_p = {"sm": data["source_module"], "srid": data["source_record_id"], "stt": data["source_transaction_type"]}
+                    if has_company_id:
+                        tx_p["comp"] = company_id
+                    tx_row = db.execute(text(tx_q), tx_p).fetchone()
+                    if tx_row:
+                        existing = tx_row[0]
+                elif table_name == "raw_material_purchases" and data.get("vendor_id") and data.get("date") and data.get("cost"):
+                    rmp_q = f"SELECT id FROM `raw_material_purchases` WHERE " + (f"company_id = :comp AND " if has_company_id else "") + "vendor_id = :vid AND cost = :cost AND DATE(date) = :dt LIMIT 1"
+                    rmp_p = {"vid": data["vendor_id"], "cost": data["cost"], "dt": str(data["date"])[:10]}
+                    if has_company_id:
+                        rmp_p["comp"] = company_id
+                    rmp_row = db.execute(text(rmp_q), rmp_p).fetchone()
+                    if rmp_row:
+                        existing = rmp_row[0]
+                elif table_name == "vehicle_documents" and data.get("vehicle_id") and data.get("document_type") and data.get("document_number"):
+                    vd_q = f"SELECT id FROM `vehicle_documents` WHERE " + (f"company_id = :comp AND " if has_company_id else "") + "vehicle_id = :vid AND document_type = :dt AND document_number = :dn LIMIT 1"
+                    vd_p = {"vid": data["vehicle_id"], "dt": data["document_type"], "dn": data["document_number"]}
+                    if has_company_id:
+                        vd_p["comp"] = company_id
+                    vd_row = db.execute(text(vd_q), vd_p).fetchone()
+                    if vd_row:
+                        existing = vd_row[0]
                 elif table_name == "app_configurations" and data.get("category") and data.get("name"):
                     cfg_q = f"SELECT id FROM `app_configurations` WHERE " + (f"company_id = :comp AND " if has_company_id else "") + "category = :cat AND name = :name LIMIT 1"
                     cfg_p = {"cat": data["category"], "name": data["name"]}
@@ -189,11 +253,11 @@ def push_table_records(
                     if uc_row:
                         existing = uc_row[0]
 
+            server_id = existing
             if existing:
-                # Update existing record
+                # Update existing record idempotently
                 update_data = {k: v for k, v in data.items() if k != "id"}
                 if table_name == "accounts" and not update_data.get("extra_data"):
-                    # Avoid wiping existing cloud bank details if client sends null/empty extra_data
                     update_data.pop("extra_data", None)
                 if update_data:
                     set_clauses = [f"`{k}` = :{k}" for k in update_data.keys()]
@@ -204,7 +268,6 @@ def push_table_records(
                 # Insert fresh record
                 insert_data = dict(data)
                 if "id" in insert_data:
-                    # If this ID already exists, drop ID to allow MySQL auto-increment
                     id_exists = db.execute(text(f"SELECT id FROM `{table_name}` WHERE id = :id LIMIT 1"), {"id": insert_data["id"]}).fetchone()
                     if id_exists:
                         del insert_data["id"]
@@ -212,7 +275,23 @@ def push_table_records(
                 cols = [f"`{k}`" for k in insert_data.keys()]
                 placeholders = [f":{k}" for k in insert_data.keys()]
                 sql = f"INSERT INTO `{table_name}` ({', '.join(cols)}) VALUES ({', '.join(placeholders)})"
-                db.execute(text(sql), insert_data)
+                result = db.execute(text(sql), insert_data)
+                
+                # Fetch inserted canonical ID
+                if has_offline_id and insert_data.get("offline_id"):
+                    fetch_q = f"SELECT id FROM `{table_name}` WHERE " + (f"company_id = :comp AND " if has_company_id else "") + "offline_id = :off LIMIT 1"
+                    fetch_p = {"off": insert_data["offline_id"]}
+                    if has_company_id:
+                        fetch_p["comp"] = company_id
+                    ins_row = db.execute(text(fetch_q), fetch_p).fetchone()
+                    if ins_row:
+                        server_id = ins_row[0]
+                elif "id" in insert_data:
+                    server_id = insert_data["id"]
+
+            key = str(data.get("offline_id") or client_id or count)
+            if server_id:
+                id_mappings[key] = server_id
 
             count += 1
 
@@ -227,14 +306,14 @@ def push_table_records(
         except Exception:
             pass
 
-    return {"status": "ok", "table": table_name, "processed": count}
+    return {"status": "ok", "table": table_name, "processed": count, "id_mappings": id_mappings}
 
 @router.post("/delete/{table_name}")
 def delete_table_records(
     table_name: str,
     deletions: list[dict] = Body(...),
     company_id: int = Depends(auth.get_current_company_id),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     if table_name not in SYNC_TABLES:
         raise HTTPException(status_code=400, detail=f"Table '{table_name}' is not supported for synchronization")
@@ -306,7 +385,7 @@ def delete_table_records(
 def pull_table_records(
     table_name: str,
     company_id: int = Depends(auth.get_current_company_id),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     if table_name not in SYNC_TABLES:
         raise HTTPException(status_code=400, detail=f"Table '{table_name}' is not supported for synchronization")
@@ -335,9 +414,13 @@ def pull_table_records(
 @router.post("/wipe-user-data")
 def wipe_user_data(
     company_id: int = Depends(auth.get_current_company_id),
-    db: Session = Depends(database.get_db)
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(get_tenant_db)
 ):
     """Safely wipes all transactional and user-entered records while preserving app configurations, company profiles, and system metadata."""
+    if current_user.role not in ("SuperAdmin", "Admin") and not current_user.is_global_admin:
+        raise HTTPException(status_code=403, detail="Only administrative users are authorized to perform data wipe operations.")
+
     USER_DATA_TABLES = [
         'attendances',
         'wage_records',

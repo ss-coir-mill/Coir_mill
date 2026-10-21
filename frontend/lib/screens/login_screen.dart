@@ -3,7 +3,9 @@ import 'package:provider/provider.dart';
 import 'package:http/http.dart' as http;
 import '../services/api_service.dart';
 import '../services/sync_service.dart';
+import '../providers/company_provider.dart';
 import 'dashboard_screen.dart';
+import 'company_select_screen.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({Key? key}) : super(key: key);
@@ -17,21 +19,68 @@ class _LoginScreenState extends State<LoginScreen> {
   final _passwordController = TextEditingController();
   bool _isLoading = false;
 
+  @override
+  void dispose() {
+    _usernameController.dispose();
+    _passwordController.dispose();
+    super.dispose();
+  }
+
   Future<void> _login() async {
+    if (!mounted) return;
     setState(() => _isLoading = true);
     final apiService = Provider.of<ApiService>(context, listen: false);
     final error = await apiService.login(
       _usernameController.text.trim(),
       _passwordController.text,
     );
+    if (!mounted) return;
     setState(() => _isLoading = false);
 
-    if (error == null && mounted) {
-      SyncService.triggerAutoSync(debounceSeconds: 1);
-      Navigator.pushReplacement(
-        context,
-        MaterialPageRoute(builder: (context) => DashboardScreen()),
-      );
+    if (error == null) {
+      final companyProvider = Provider.of<CompanyProvider>(context, listen: false);
+      try {
+        final profile = await apiService.fetchUserProfile();
+        if (!mounted) return;
+        if (profile != null) {
+          final orgs = (profile['organisations'] as List<dynamic>?) ?? [];
+          final companies = (profile['companies'] as List<dynamic>?) ?? [];
+          companyProvider.setAvailableEntities(
+            orgs: orgs,
+            companies: companies,
+            userRole: profile['role']?.toString(),
+            isGlobalAdmin: profile['is_global_admin'] == true,
+          );
+
+          if (companies.length == 1 &&
+              (companies.first['status'] == 'Active' || companies.first['status'] == null)) {
+            await companyProvider.setActiveCompany(
+              apiService,
+              Map<String, dynamic>.from(companies.first as Map),
+            );
+            if (mounted) {
+              SyncService.triggerAutoSync(debounceSeconds: 1);
+              Navigator.pushReplacement(
+                context,
+                MaterialPageRoute(builder: (context) => const DashboardScreen()),
+              );
+              return;
+            }
+          }
+        }
+      } catch (e) {
+        debugPrint("[LoginScreen] Error resolving company profile: $e");
+      }
+
+      if (mounted) {
+        SyncService.triggerAutoSync(debounceSeconds: 1);
+        Navigator.pushReplacement(
+          context,
+          MaterialPageRoute(
+            builder: (context) => const CompanySelectScreen(isFirstLogin: true),
+          ),
+        );
+      }
     } else if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(

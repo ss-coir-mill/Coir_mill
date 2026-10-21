@@ -13,6 +13,7 @@ import 'vehicle_management_screen.dart';
 import 'factory_management_screen.dart';
 import 'asset_management_screen.dart';
 import 'daily_ledger_screen.dart';
+import '../providers/company_provider.dart';
 
 class DashboardScreen extends StatelessWidget {
   const DashboardScreen({super.key});
@@ -23,7 +24,10 @@ class DashboardScreen extends StatelessWidget {
       title: "Dashboard",
       body: LayoutBuilder(
         builder: (context, constraints) {
-          final isWide = constraints.maxWidth > 900;
+          final width = constraints.maxWidth;
+          final int crossAxisCount = width > 900 ? 3 : (width > 600 ? 3 : 2);
+          final double childAspectRatio = width > 900 ? 1.4 : (width > 600 ? 1.25 : 1.05);
+
           return SingleChildScrollView(
             padding: const EdgeInsets.all(16.0),
             child: Column(
@@ -32,12 +36,12 @@ class DashboardScreen extends StatelessWidget {
                 _buildSyncDatabaseBanner(context),
                 const SizedBox(height: 14),
                 GridView.count(
-                  crossAxisCount: isWide ? 3 : 2,
+                  crossAxisCount: crossAxisCount,
                   shrinkWrap: true,
                   physics: const NeverScrollableScrollPhysics(),
                   crossAxisSpacing: 12,
                   mainAxisSpacing: 12,
-                  childAspectRatio: isWide ? 1.35 : 1.15,
+                  childAspectRatio: childAspectRatio,
                   children: [
                     _buildCard(
                       context,
@@ -45,6 +49,7 @@ class DashboardScreen extends StatelessWidget {
                       Icons.people,
                       const HrEmployeesScreen(),
                       subtitle: "Staff, attendance & payroll",
+                      requiredModule: "hr",
                     ),
                     _buildCard(
                       context,
@@ -52,6 +57,7 @@ class DashboardScreen extends StatelessWidget {
                       Icons.inventory,
                       const InventoryScreen(),
                       subtitle: "Raw materials & stock",
+                      requiredModule: "inventory",
                     ),
                     _buildCard(
                       context,
@@ -59,6 +65,7 @@ class DashboardScreen extends StatelessWidget {
                       Icons.point_of_sale,
                       const BillingScreen(),
                       subtitle: "Sales, GST invoices & purchases",
+                      requiredModule: "sales",
                     ),
 
                     _buildCard(
@@ -67,6 +74,7 @@ class DashboardScreen extends StatelessWidget {
                       Icons.precision_manufacturing,
                       const AssetManagementScreen(),
                       subtitle: "Vehicles, machinery & maintenance",
+                      requiredModule: "assets",
                     ),
                     _buildCard(
                       context,
@@ -74,6 +82,7 @@ class DashboardScreen extends StatelessWidget {
                       Icons.account_balance_wallet,
                       const DailyLedgerScreen(),
                       subtitle: "Central transactions",
+                      requiredModule: "ledger",
                     ),
                     _buildCard(
                       context,
@@ -81,6 +90,7 @@ class DashboardScreen extends StatelessWidget {
                       Icons.settings,
                       const ConfigScreen(),
                       subtitle: "Company profile & configuration",
+                      requiredModule: "config",
                     ),
                   ],
                 ),
@@ -153,8 +163,10 @@ class DashboardScreen extends StatelessWidget {
                       statusLabel,
                       style: const TextStyle(
                         fontWeight: FontWeight.bold,
-                        fontSize: 13,
+                        fontSize: 12.5,
                       ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                     ),
                     const SizedBox(height: 2),
                     ValueListenableBuilder<DateTime?>(
@@ -164,8 +176,10 @@ class DashboardScreen extends StatelessWidget {
                             ? DateFormat('hh:mm a, dd MMM').format(lastSync)
                             : 'Live';
                         return Text(
-                          "Direct Cloud Database | Live ($timeStr)",
+                          "Direct Cloud Database • $timeStr",
                           style: TextStyle(fontSize: 11, color: Colors.grey.shade700),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                         );
                       },
                     ),
@@ -194,10 +208,10 @@ class DashboardScreen extends StatelessWidget {
                           );
                         }
                       },
-                icon: const Icon(Icons.refresh, size: 16),
-                label: const Text("Refresh", style: TextStyle(fontSize: 12)),
+                icon: const Icon(Icons.refresh, size: 15),
+                label: const Text("Sync", style: TextStyle(fontSize: 11.5)),
                 style: FilledButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                   minimumSize: Size.zero,
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 ),
@@ -215,50 +229,104 @@ class DashboardScreen extends StatelessWidget {
     IconData icon,
     Widget targetScreen, {
     String? subtitle,
+    String? requiredModule,
   }) {
+    final theme = Theme.of(context);
+    final company = Provider.of<CompanyProvider>(context);
+    final bool hasAccess = requiredModule == null ||
+        company.isCompanyAdmin ||
+        company.hasPermission(requiredModule, 'read');
+
     return Card(
-      elevation: 4,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      elevation: 2,
+      shadowColor: Colors.black12,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(
+          color: hasAccess ? Colors.grey.shade200 : Colors.red.shade100,
+          width: 1,
+        ),
+      ),
       child: InkWell(
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(14),
         onTap: () {
+          if (!hasAccess) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text("Access Denied: You do not have permission to view $title."),
+                backgroundColor: Colors.red,
+              ),
+            );
+            return;
+          }
           Navigator.push(
             context,
             MaterialPageRoute(builder: (context) => targetScreen),
           );
         },
-        child: Padding(
-          padding: const EdgeInsets.all(12.0),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                icon,
-                size: 40,
-                color: Theme.of(context).colorScheme.primary,
-              ),
-              const SizedBox(height: 8),
-              Text(
-                title,
-                style: Theme.of(
-                  context,
-                ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold),
-                textAlign: TextAlign.center,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-              ),
-              if (subtitle != null) ...[
-                const SizedBox(height: 2),
+        child: Opacity(
+          opacity: hasAccess ? 1.0 : 0.6,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8.0, vertical: 10.0),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(9),
+                      decoration: BoxDecoration(
+                        color: hasAccess
+                            ? theme.colorScheme.primary.withOpacity(0.08)
+                            : Colors.grey.shade200,
+                        shape: BoxShape.circle,
+                      ),
+                      child: Icon(
+                        icon,
+                        size: 26,
+                        color: hasAccess ? theme.colorScheme.primary : Colors.grey,
+                      ),
+                    ),
+                    if (!hasAccess)
+                      const Positioned(
+                        right: 0,
+                        bottom: 0,
+                        child: CircleAvatar(
+                          radius: 8,
+                          backgroundColor: Colors.red,
+                          child: Icon(Icons.lock, size: 10, color: Colors.white),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 8),
                 Text(
-                  subtitle,
-                  style: TextStyle(fontSize: 10, color: Colors.grey.shade600),
+                  title,
+                  style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 13,
+                    color: hasAccess ? Colors.black87 : Colors.grey.shade700,
+                  ),
                   textAlign: TextAlign.center,
-                  maxLines: 2,
+                  maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
+                if (subtitle != null) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    hasAccess ? subtitle : "Restricted Access",
+                    style: TextStyle(
+                      fontSize: 10,
+                      color: hasAccess ? Colors.grey.shade600 : Colors.red.shade400,
+                    ),
+                    textAlign: TextAlign.center,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
               ],
-            ],
+            ),
           ),
         ),
       ),

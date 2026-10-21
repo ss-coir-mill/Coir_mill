@@ -10,6 +10,7 @@ import '../services/api_service.dart';
 import '../templates/gst_invoice_template.dart';
 import '../services/pdf_invoice_service.dart';
 import '../services/calculation_service.dart';
+import '../services/database_helper.dart';
 import 'package:path/path.dart' as p;
 
 class InvoicesTab extends StatelessWidget {
@@ -137,6 +138,15 @@ class _GstInvoiceListTabState extends State<GstInvoiceListTab> {
       padding: const EdgeInsets.all(8),
       itemBuilder: (_, i) {
         final inv = _invoices[i];
+        final grandTot = (inv['grand_total'] as num?)?.toDouble() ?? 0.0;
+        final pAmt = (inv['paid_amount'] as num?)?.toDouble() ?? 0.0;
+        final bAmt = (inv['balance_amount'] as num?)?.toDouble() ?? (grandTot - pAmt).clamp(0.0, double.infinity);
+        String invStatus = inv['status']?.toString() ?? 'Unpaid';
+        if (bAmt <= 0.01 && grandTot > 0) {
+          invStatus = 'Paid';
+        } else if (pAmt > 0.01 && (invStatus == 'Unpaid' || invStatus == 'Draft')) {
+          invStatus = 'Partial';
+        }
         return Card(
           child: ListTile(
             leading: CircleAvatar(
@@ -148,7 +158,7 @@ class _GstInvoiceListTabState extends State<GstInvoiceListTab> {
               style: const TextStyle(fontWeight: FontWeight.bold),
             ),
             subtitle: Text(
-              '${inv['customer_name'] ?? 'Unknown'} • ${inv['date'] ?? ''}${inv['payment_account'] != null && inv['payment_account'].toString().isNotEmpty ? '\nA/C: ${inv['payment_account']}' : ''}${inv['status'] != null ? ' • ${inv['status']}' : ''}',
+              '${inv['customer_name'] ?? 'Unknown'} • ${inv['date'] ?? ''}${inv['payment_account'] != null && inv['payment_account'].toString().isNotEmpty ? '\nA/C: ${inv['payment_account']}' : ''} • $invStatus${bAmt > 0.01 ? ' (Bal: ₹${bAmt.toStringAsFixed(2)})' : ''}',
             ),
             isThreeLine: true,
             trailing: Row(
@@ -307,6 +317,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
   final _remarksCtrl = TextEditingController();
   final _bankCtrl = TextEditingController();
   final _paidAmountCtrl = TextEditingController(text: '0');
+  final _balanceAmountCtrl = TextEditingController(text: '0');
   List<Map<String, dynamic>> _paymentAccounts = [];
   List<Map<String, dynamic>> _paymentAccountTypes = [];
   String? _selectedPaymentAccount;
@@ -396,7 +407,11 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
             _selectedPaymentAccount = found['name']?.toString();
           }
         }
-        _paidAmountCtrl.text = (inv['paid_amount'] ?? 0).toString();
+        final pAmt = (inv['paid_amount'] as num?)?.toDouble() ?? 0.0;
+        _paidAmountCtrl.text = pAmt > 0 ? pAmt.toString() : '0';
+        final grandTotVal = (inv['grand_total'] as num?)?.toDouble() ?? 0.0;
+        final bAmt = (inv['balance_amount'] as num?)?.toDouble() ?? (grandTotVal - pAmt).clamp(0.0, double.infinity);
+        _balanceAmountCtrl.text = bAmt > 0 ? bAmt.toStringAsFixed(2) : '0';
         _declarationCtrl.text = inv['declaration'] ?? '';
         _status = inv['status'] ?? 'Draft';
 
@@ -532,7 +547,8 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
     _lrCtrl.text = data['lr_no'] ?? '';
     _transporterCtrl.text = data['transporter'] ?? '';
     _freightCtrl.text = (data['freight_charges'] ?? 0.0).toString();
-    _paidAmountCtrl.text = (data['paid_amount'] ?? 0).toString();
+    final pAmt = (data['paid_amount'] as num?)?.toDouble() ?? 0.0;
+    _paidAmountCtrl.text = pAmt > 0 ? pAmt.toString() : '0';
     if (data['payment_account'] != null && data['payment_account'].toString().isNotEmpty) {
       _selectedPaymentAccount = data['payment_account'].toString();
     }
@@ -758,15 +774,16 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
 
       final paidAmt = double.tryParse(_paidAmountCtrl.text) ?? 0.0;
       final grandTot = gstResult['grand_total'] ?? 0.0;
-      final balAmt = (grandTot - paidAmt) > 0 ? (grandTot - paidAmt) : 0.0;
+      final balAmt = double.tryParse(_balanceAmountCtrl.text) ??
+          ((grandTot - paidAmt) > 0 ? (grandTot - paidAmt) : 0.0);
 
       String computedStatus;
-      if (paidAmt >= grandTot && grandTot > 0) {
+      if (balAmt <= 0.01 || (grandTot > 0 && paidAmt >= grandTot - 0.01)) {
         computedStatus = 'Paid';
-      } else if (paidAmt > 0) {
+      } else if (paidAmt > 0.01) {
         computedStatus = 'Partial';
       } else {
-        computedStatus = (_status.isNotEmpty && _status != 'Paid' && _status != 'Partial') ? _status : 'Draft';
+        computedStatus = 'Unpaid';
       }
 
       final invData = {
@@ -863,6 +880,21 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
         );
       }
 
+      final effectiveSaleId = _saleId ?? invData['sale_id'];
+      if (effectiveSaleId != null) {
+        try {
+          final db = await DatabaseHelper().database;
+          await db.update('invoices', {
+            'paid_amount': paidAmt,
+            'payment_status': computedStatus,
+            if (_selectedPaymentAccount != null) 'payment_account': _selectedPaymentAccount,
+            'payment_date': DateTime.now().toIso8601String(),
+          }, where: 'id = ?', whereArgs: [effectiveSaleId]);
+        } catch (e) {
+          debugPrint('Error syncing GST invoice payment to sale: $e');
+        }
+      }
+
       if (widget.onSaved != null) {
         widget.onSaved!();
       }
@@ -902,6 +934,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
     String? hint,
     bool required = false,
     bool readOnly = false,
+    ValueChanged<String>? onChanged,
   }) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
@@ -922,7 +955,10 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
         validator: required
             ? (v) => v == null || v.isEmpty ? 'Required' : null
             : null,
-        onChanged: (_) => setState(() {}),
+        onChanged: (v) {
+          if (onChanged != null) onChanged(v);
+          setState(() {});
+        },
       ),
     );
   }
@@ -1443,21 +1479,26 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                             _paidAmountCtrl,
                             'Paid Amount ₹',
                             keyboard: TextInputType.number,
+                            onChanged: (v) {
+                              final p = double.tryParse(v) ?? 0.0;
+                              final tot = gstResult['grand_total'] ?? 0.0;
+                              final b = (tot - p).clamp(0.0, double.infinity);
+                              _balanceAmountCtrl.text = b.toStringAsFixed(2);
+                            },
                           ),
                         ),
                         const SizedBox(width: 10),
                         Expanded(
-                          child: InputDecorator(
-                            decoration: const InputDecoration(
-                              labelText: 'Balance',
-                              border: OutlineInputBorder(),
-                              isDense: true,
-                              contentPadding: EdgeInsets.all(10),
-                            ),
-                            child: Text(
-                              '₹${(gstResult['grand_total']! - (double.tryParse(_paidAmountCtrl.text) ?? 0)).toStringAsFixed(2)}',
-                              style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.red),
-                            ),
+                          child: _field(
+                            _balanceAmountCtrl,
+                            'Balance Amount ₹',
+                            keyboard: TextInputType.number,
+                            onChanged: (v) {
+                              final b = double.tryParse(v) ?? 0.0;
+                              final tot = gstResult['grand_total'] ?? 0.0;
+                              final p = (tot - b).clamp(0.0, double.infinity);
+                              _paidAmountCtrl.text = p.toStringAsFixed(2);
+                            },
                           ),
                         ),
                       ],

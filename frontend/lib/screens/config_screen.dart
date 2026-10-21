@@ -9,9 +9,16 @@ import '../services/sync_service.dart';
 import '../widgets/custom_scaffold.dart';
 import 'package:image_picker/image_picker.dart';
 import '../providers/company_provider.dart';
+import '../services/database_helper.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'payment_account_screen.dart';
 import 'product_screen.dart';
+import 'access_specifier_screen.dart';
+import 'company_select_screen.dart';
+import 'admin/organization_management_screen.dart';
+import 'admin/company_management_screen.dart';
+import 'admin/role_management_screen.dart';
+import 'admin/audit_log_screen.dart';
 
 class ConfigScreen extends StatelessWidget {
   const ConfigScreen({super.key});
@@ -93,8 +100,50 @@ class ConfigScreen extends StatelessWidget {
             Icons.settings_system_daydream,
             [
               _buildConfigItem(
-                'Company Profile',
-                Icons.business,
+                'Organization Management',
+                Icons.apartment,
+                () => Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const OrganizationManagementScreen()),
+                ),
+              ),
+              _buildConfigItem(
+                'Company Management',
+                Icons.domain,
+                () => Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const CompanyManagementScreen()),
+                ),
+              ),
+              _buildConfigItem(
+                'Role & Permission Matrix',
+                Icons.security,
+                () => Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const RoleManagementScreen()),
+                ),
+              ),
+              _buildConfigItem(
+                'Access Specifier & User Roles',
+                Icons.admin_panel_settings,
+                () => _push(context, 'Access Specifier', const AccessSpecifierScreen()),
+              ),
+              _buildConfigItem(
+                'System Users',
+                Icons.manage_accounts,
+                () => _push(context, 'System Users', const SystemUsersTab()),
+              ),
+              _buildConfigItem(
+                'Audit Trail & Logs',
+                Icons.history_edu,
+                () => Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const AuditLogScreen()),
+                ),
+              ),
+              _buildConfigItem(
+                'Company Profile (Active Company)',
+                Icons.storefront,
                 () => _push(
                   context,
                   'Company Profile',
@@ -102,9 +151,12 @@ class ConfigScreen extends StatelessWidget {
                 ),
               ),
               _buildConfigItem(
-                'System Users',
-                Icons.manage_accounts,
-                () => _push(context, 'System Users', const SystemUsersTab()),
+                'Switch Company',
+                Icons.swap_horiz,
+                () => Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const CompanySelectScreen(isFirstLogin: false)),
+                ),
               ),
               _buildConfigItem(
                 'Display Prefs',
@@ -625,6 +677,80 @@ class _CompanyProfileTabState extends State<CompanyProfileTab> {
         key: _formKey,
         child: Column(
           children: [
+            Card(
+              color: Colors.teal.shade50,
+              elevation: 0,
+              margin: const EdgeInsets.only(bottom: 16),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+                side: BorderSide(color: Colors.teal.shade200),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 12,
+                  runSpacing: 8,
+                  children: [
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.apartment, color: Colors.teal, size: 28),
+                        const SizedBox(width: 12),
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              "Organization Details",
+                              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                            ),
+                            Text(
+                              "Active Company: ${company.companyName} (${company.currentCompanyCode ?? ''})",
+                              style: TextStyle(fontSize: 11, color: Colors.grey.shade800),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        ElevatedButton.icon(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: Colors.teal,
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                          ),
+                          icon: const Icon(Icons.add, size: 16),
+                          label: const Text("Add Company", style: TextStyle(fontSize: 11)),
+                          onPressed: () {
+                            CompanySelectScreen.showAddCompanyDialog(context);
+                          },
+                        ),
+                        const SizedBox(width: 8),
+                        OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: Colors.teal.shade800,
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                          ),
+                          icon: const Icon(Icons.swap_horiz, size: 16),
+                          label: const Text("Switch", style: TextStyle(fontSize: 11)),
+                          onPressed: () {
+                            Navigator.push(
+                              context,
+                              MaterialPageRoute(
+                                builder: (_) => const CompanySelectScreen(isFirstLogin: false),
+                              ),
+                            );
+                          },
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
             GestureDetector(
               onTap: _pickAndUploadLogo,
               child: CircleAvatar(
@@ -647,11 +773,11 @@ class _CompanyProfileTabState extends State<CompanyProfileTab> {
             const SizedBox(height: 16),
             TextFormField(
               controller: _nameCtrl,
-              decoration: const InputDecoration(labelText: 'Company Name'),
+              decoration: const InputDecoration(labelText: 'Organisation / Company Name'),
             ),
             TextFormField(
               controller: _ownerCtrl,
-              decoration: const InputDecoration(labelText: 'Owner Name'),
+              decoration: const InputDecoration(labelText: 'Owner / Administrator Name'),
             ),
             TextFormField(
               controller: _phoneCtrl,
@@ -671,8 +797,30 @@ class _CompanyProfileTabState extends State<CompanyProfileTab> {
             ),
             const SizedBox(height: 20),
             ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                minimumSize: const Size(double.infinity, 44),
+                backgroundColor: Colors.teal,
+                foregroundColor: Colors.white,
+              ),
               onPressed: _saveProfile,
               child: const Text('Save Profile'),
+            ),
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(
+                minimumSize: const Size(double.infinity, 44),
+                foregroundColor: Colors.teal,
+              ),
+              icon: const Icon(Icons.add_business),
+              label: const Text("Manage Companies & Add New Company"),
+              onPressed: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => const CompanySelectScreen(isFirstLogin: false),
+                  ),
+                );
+              },
             ),
           ],
         ),
@@ -743,7 +891,7 @@ class _SystemUsersTabState extends State<SystemUsersTab> {
                 ),
                 DropdownButtonFormField<String>(
                   value: roleValue,
-                  items: ['Admin', 'Manager', 'User']
+                  items: _standardRoles
                       .map((r) => DropdownMenuItem(value: r, child: Text(r)))
                       .toList(),
                   onChanged: (v) => roleValue = v!,
@@ -816,7 +964,7 @@ class _SystemUsersTabState extends State<SystemUsersTab> {
     final phoneCtrl = TextEditingController(text: user['phone'] ?? '');
     final desigCtrl = TextEditingController(text: user['designation'] ?? '');
     String roleValue = user['role'] ?? 'User';
-    if (!['Admin', 'Manager', 'User'].contains(roleValue)) roleValue = 'User';
+    if (!_standardRoles.contains(roleValue)) roleValue = 'User';
 
     showDialog(
       context: context,
@@ -833,7 +981,7 @@ class _SystemUsersTabState extends State<SystemUsersTab> {
                 ),
                 TextField(
                   controller: passCtrl,
-                  decoration: const InputDecoration(labelText: 'Password'),
+                  decoration: const InputDecoration(labelText: 'Password (leave blank to keep unchanged)'),
                   obscureText: true,
                 ),
                 TextField(
@@ -846,7 +994,7 @@ class _SystemUsersTabState extends State<SystemUsersTab> {
                 ),
                 DropdownButtonFormField<String>(
                   value: roleValue,
-                  items: ['Admin', 'Manager', 'User']
+                  items: _standardRoles
                       .map((r) => DropdownMenuItem(value: r, child: Text(r)))
                       .toList(),
                   onChanged: (v) => roleValue = v!,
@@ -951,6 +1099,50 @@ class _SystemUsersTabState extends State<SystemUsersTab> {
     }
   }
 
+  static const List<String> _standardRoles = [
+    'SuperAdmin',
+    'OrgAdmin',
+    'CompanyAdmin',
+    'Admin',
+    'Manager',
+    'Accountant',
+    'SalesUser',
+    'PurchaseUser',
+    'HRUser',
+    'Staff',
+    'ReadOnly',
+    'User',
+  ];
+
+  Future<void> _toggleUserStatus(Map<String, dynamic> user) async {
+    final currentStatus = user['status']?.toString() ?? 'Active';
+    final newStatus = currentStatus == 'Active' ? 'Inactive' : 'Active';
+    final userId = user['id'] is int ? user['id'] as int : int.parse(user['id'].toString());
+
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('${newStatus == 'Active' ? 'Activate' : 'Deactivate'} User?'),
+        content: Text('Are you sure you want to set status of "${user['username']}" to $newStatus?'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: newStatus == 'Active' ? Colors.green : Colors.red),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(newStatus, style: const TextStyle(color: Colors.white)),
+          ),
+        ],
+      ),
+    );
+
+    if (confirm == true) {
+      setState(() => _isLoading = true);
+      final api = Provider.of<ApiService>(context, listen: false);
+      await api.updateUserStatus(userId, newStatus);
+      await _loadUsers();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_isLoading) return const Center(child: CircularProgressIndicator());
@@ -978,18 +1170,57 @@ class _SystemUsersTabState extends State<SystemUsersTab> {
                     final user = _users[idx];
                     final rawName = user['username']?.toString() ?? 'User';
                     final initial = rawName.isNotEmpty ? rawName[0].toUpperCase() : 'U';
+                    final status = user['status']?.toString() ?? 'Active';
+                    final isActive = status.toLowerCase() == 'active';
+
                     return ListTile(
                       leading: CircleAvatar(
-                        child: Text(initial),
+                        backgroundColor: isActive ? Colors.teal.shade50 : Colors.grey.shade200,
+                        child: Text(initial, style: TextStyle(color: isActive ? Colors.teal : Colors.grey)),
                       ),
-                      title: Text(rawName),
+                      title: Row(
+                        children: [
+                          Text(rawName, style: const TextStyle(fontWeight: FontWeight.bold)),
+                          const SizedBox(width: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: isActive ? Colors.green.shade50 : Colors.red.shade50,
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(color: isActive ? Colors.green.shade200 : Colors.red.shade200),
+                            ),
+                            child: Text(
+                              status.toUpperCase(),
+                              style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: isActive ? Colors.green.shade800 : Colors.red.shade800),
+                            ),
+                          ),
+                        ],
+                      ),
                       subtitle: Text(
-                        '${user['designation'] ?? ''} - ${user['role'] ?? 'User'}',
+                        '${user['designation'] ?? 'Staff'} • Role: ${user['role'] ?? 'User'}',
                       ),
                       trailing: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Text(user['phone'] ?? ''),
+                          IconButton(
+                            icon: Icon(
+                              isActive ? Icons.toggle_on : Icons.toggle_off,
+                              size: 28,
+                              color: isActive ? Colors.green : Colors.grey,
+                            ),
+                            tooltip: isActive ? 'Deactivate User' : 'Activate User',
+                            onPressed: () => _toggleUserStatus(user),
+                          ),
+                          IconButton(
+                            icon: const Icon(Icons.security, color: Colors.teal),
+                            tooltip: 'Access Specifier & Permissions',
+                            onPressed: () {
+                              Navigator.push(
+                                context,
+                                MaterialPageRoute(builder: (_) => const AccessSpecifierScreen()),
+                              );
+                            },
+                          ),
                           IconButton(
                             icon: const Icon(Icons.edit, color: Colors.blue),
                             onPressed: () => _showEditDialog(user),
@@ -1783,22 +2014,41 @@ class _CloudSyncTabState extends State<CloudSyncTab> {
   bool _testSuccess = false;
   Map<String, dynamic> _cloudStats = {};
   bool _loadingStats = false;
+  String _activeDbName = CloudDatabaseConfig.defaultDatabase;
+  String _activeHost = CloudDatabaseConfig.defaultHost;
+  int _activePort = CloudDatabaseConfig.defaultPort;
 
   @override
   void initState() {
     super.initState();
+    _loadDbConfig();
     _fetchCloudStats();
+  }
+
+  Future<void> _loadDbConfig() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (mounted) {
+        setState(() {
+          _activeDbName = prefs.getString('cloud_mysql_db') ?? CloudDatabaseConfig.defaultDatabase;
+          _activeHost = prefs.getString('cloud_mysql_host') ?? CloudDatabaseConfig.defaultHost;
+          _activePort = prefs.getInt('cloud_mysql_port') ?? CloudDatabaseConfig.defaultPort;
+        });
+      }
+    } catch (_) {}
   }
 
   Future<void> _fetchCloudStats() async {
     setState(() => _loadingStats = true);
     final api = Provider.of<ApiService>(context, listen: false);
+    final companyProvider = Provider.of<CompanyProvider>(context, listen: false);
+    final compId = companyProvider.currentCompanyId ?? 1;
     try {
       final token = await api.loadToken().then((_) => api.token);
       final uri = Uri.parse('${api.baseUrl}/sync/stats');
       final res = await http.get(uri, headers: {
         'Authorization': 'Bearer $token',
-        'X-Company-ID': '1',
+        'X-Company-ID': compId.toString(),
       }).timeout(const Duration(seconds: 15));
 
       if (res.statusCode == 200) {
@@ -1914,6 +2164,9 @@ class _CloudSyncTabState extends State<CloudSyncTab> {
   @override
   Widget build(BuildContext context) {
     final api = Provider.of<ApiService>(context);
+    final companyProvider = Provider.of<CompanyProvider>(context);
+    final compName = companyProvider.companyName;
+    final compId = companyProvider.currentCompanyId ?? 1;
 
     return ListView(
       padding: const EdgeInsets.all(16),
@@ -1946,11 +2199,13 @@ class _CloudSyncTabState extends State<CloudSyncTab> {
                 ),
                 const Divider(),
                 const SizedBox(height: 6),
+                _buildInfoRow("Active Company", "$compName (ID: $compId)"),
+                const SizedBox(height: 6),
                 _buildInfoRow("Backend Gateway", api.baseUrl),
                 const SizedBox(height: 6),
-                _buildInfoRow("Target Database", "Hostinger MySQL (u528000132_ssms_db)"),
+                _buildInfoRow("Target Database", _activeDbName),
                 const SizedBox(height: 6),
-                _buildInfoRow("Database Host", "193.203.184.96:3306"),
+                _buildInfoRow("Database Host", "$_activeHost:$_activePort"),
                 const SizedBox(height: 12),
                 Row(
                   children: [

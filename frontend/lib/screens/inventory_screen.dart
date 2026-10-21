@@ -65,6 +65,100 @@ class _StockTabState extends State<StockTab> {
     }
   }
 
+  Future<void> _showAdjustStockDialog(Map<String, dynamic> product) async {
+    final primaryUnit = product['primary_unit'] ?? 'Primary';
+    final currentStock = (product['stock_primary'] as num? ?? 0.0).toDouble();
+    final stockCtrl = TextEditingController(text: currentStock.toStringAsFixed(2));
+    final reasonCtrl = TextEditingController(text: 'Physical Stock Reconciliation');
+
+    final result = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Adjust Stock: ${product['name']}'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: currentStock < 0 ? Colors.red.shade50 : Colors.blue.shade50,
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Row(
+                  children: [
+                    Icon(currentStock < 0 ? Icons.warning_amber : Icons.info_outline,
+                        color: currentStock < 0 ? Colors.red.shade800 : Colors.blue.shade800, size: 20),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Current Stock: ${currentStock.toStringAsFixed(2)} $primaryUnit',
+                        style: TextStyle(
+                          color: currentStock < 0 ? Colors.red.shade900 : Colors.blue.shade900,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+              TextField(
+                controller: stockCtrl,
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                decoration: InputDecoration(
+                  labelText: 'New Stock ($primaryUnit)',
+                  border: const OutlineInputBorder(),
+                  helperText: 'Enter physical warehouse stock count',
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: reasonCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Reason for Adjustment',
+                  border: OutlineInputBorder(),
+                  helperText: 'e.g. Opening Balance, Physical Count Reconciliation',
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.blue,
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('Save Stock'),
+          ),
+        ],
+      ),
+    );
+
+    if (result == true && mounted) {
+      final newStock = double.tryParse(stockCtrl.text.trim());
+      if (newStock != null) {
+        final api = Provider.of<ApiService>(context, listen: false);
+        await api.adjustStock(product['id'], newStock, reasonCtrl.text.trim());
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Stock updated for ${product['name']} to $newStock $primaryUnit'),
+            backgroundColor: Colors.green,
+          ),
+        );
+        _loadData();
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_isLoading) return const Center(child: CircularProgressIndicator());
@@ -102,15 +196,30 @@ class _StockTabState extends State<StockTab> {
           final double pStock = (p['stock_primary'] ?? 0.0).toDouble();
           final double sStock = pStock / (p['conversion_factor'] ?? 1.0);
           final String sUnit = p['secondary_unit'] ?? '';
+          final bool isNegative = pStock < 0;
 
           return Card(
             margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+            elevation: isNegative ? 2 : 1,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(8),
+              side: isNegative ? BorderSide(color: Colors.red.shade300, width: 1.2) : BorderSide.none,
+            ),
             child: ListTile(
-              leading: const Icon(Icons.category, color: Colors.blue),
+              leading: Icon(
+                isNegative ? Icons.warning : Icons.category,
+                color: isNegative ? Colors.red : Colors.blue,
+              ),
               title: Text(
                 p['name'],
                 style: const TextStyle(fontWeight: FontWeight.bold),
               ),
+              subtitle: isNegative
+                  ? Text(
+                      'Negative stock: requires purchase or stock adjustment',
+                      style: TextStyle(color: Colors.red.shade700, fontSize: 11),
+                    )
+                  : null,
               trailing: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -122,36 +231,44 @@ class _StockTabState extends State<StockTab> {
                       if (_defaultUnit == 'Secondary' && sUnit.isNotEmpty) ...[
                         Text(
                           "${sStock.toStringAsFixed(2)} $sUnit",
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 14,
                             fontWeight: FontWeight.bold,
+                            color: isNegative ? Colors.red.shade800 : null,
                           ),
                         ),
                         Text(
                           "$pStock ${p['primary_unit']}",
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 11,
-                            color: Colors.grey,
+                            color: isNegative ? Colors.red.shade600 : Colors.grey,
                           ),
                         ),
                       ] else ...[
                         Text(
                           "$pStock ${p['primary_unit']}",
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 14,
                             fontWeight: FontWeight.bold,
+                            color: isNegative ? Colors.red.shade800 : null,
                           ),
                         ),
                         if (sUnit.isNotEmpty)
                           Text(
                             "${sStock.toStringAsFixed(2)} $sUnit",
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 11,
-                              color: Colors.grey,
+                              color: isNegative ? Colors.red.shade600 : Colors.grey,
                             ),
                           ),
                       ],
                     ],
+                  ),
+                  const SizedBox(width: 6),
+                  IconButton(
+                    icon: const Icon(Icons.tune, color: Colors.blueGrey),
+                    tooltip: 'Adjust Stock / Reconcile',
+                    onPressed: () => _showAdjustStockDialog(p),
                   ),
                 ],
               ),

@@ -199,20 +199,23 @@ class _SalesListTabState extends State<SalesListTab> {
   bool _isRawMaterial(dynamic prod) {
     if (prod == null) return false;
     final typeName = (prod['type_name'] ?? prod['product_type']?['name'] ?? '').toString().toLowerCase().trim();
-    if (typeName.contains('raw') || typeName.contains('material')) return true;
+    if (typeName.contains('finished') || typeName.contains('finish') || typeName.contains('byproduct') || typeName.contains('waste')) {
+      return false;
+    }
+    if (typeName.contains('raw') || typeName.contains('material') || typeName == 'rm') return true;
     final typeId = prod['type_id'] ?? prod['product_type']?['id'];
-    if (typeId == 1 || typeId == '1') return true;
+    if (typeId == 2 || typeId == '2') return true;
     final name = (prod['name'] ?? '').toString().toLowerCase();
-    if (name.contains('husk')) return true;
+    if (name.contains('raw husk') || name.contains('raw coconut') || name.contains('coconut husk')) return true;
     return false;
   }
 
-  bool _hasGstInvoice(dynamic inv) {
+  Map<String, dynamic>? _getLinkedGst(dynamic inv) {
+    if (inv == null) return null;
     final int? saleId = inv['id'];
     if (saleId != null) {
-      if (_gstInvoices.any((gi) => gi['sale_id'] == saleId)) {
-        return true;
-      }
+      final matches = _gstInvoices.where((gi) => gi['sale_id'] == saleId);
+      if (matches.isNotEmpty) return matches.first;
     }
     // Fallback for legacy GST invoices created before sale_id was stored:
     final clientId = inv['client_id'];
@@ -247,12 +250,14 @@ class _SalesListTabState extends State<SalesListTab> {
         final grandTotal = (gi['grand_total'] as num?)?.toDouble() ?? 0.0;
         if ((subtotal - invTotal).abs() < 1.0 ||
             (grandTotal - invTotal).abs() < 1.0) {
-          return true;
+          return gi;
         }
       }
     }
-    return false;
+    return null;
   }
+
+  bool _hasGstInvoice(dynamic inv) => _getLinkedGst(inv) != null;
 
   void _showDetails(dynamic invoice) {
     final client = _clients.firstWhere(
@@ -263,6 +268,41 @@ class _SalesListTabState extends State<SalesListTab> {
     final dt = dtStr.isNotEmpty
         ? DateTime.parse(dtStr).toLocal()
         : DateTime.now();
+
+    final linkedGst = _getLinkedGst(invoice);
+    double detTotal = (invoice['total_amount'] ?? 0).toDouble();
+    double detPaid = (invoice['paid_amount'] ?? 0).toDouble();
+    double detDisc = (invoice['discount'] ?? 0).toDouble();
+    double detBal = CalculationService.calculatePendingBalance(
+      totalAmount: detTotal,
+      paidAmount: detPaid,
+      discount: detDisc,
+    );
+    String detStatus = invoice['payment_status'] ?? 'Unpaid';
+
+    if (linkedGst != null) {
+      final gstGrand = (linkedGst['grand_total'] as num?)?.toDouble() ?? 0.0;
+      final gstPaid = (linkedGst['paid_amount'] as num?)?.toDouble() ?? 0.0;
+      final gstBal = (linkedGst['balance_amount'] as num?)?.toDouble() ??
+          (gstGrand - gstPaid).clamp(0.0, double.infinity);
+      detBal = gstBal;
+      detPaid = gstPaid;
+      if (gstGrand > 0) detTotal = gstGrand;
+      detStatus = linkedGst['status']?.toString() ?? 'Unpaid';
+      if (detBal <= 0.01 && gstGrand > 0) {
+        detStatus = 'Paid';
+      } else if (detPaid > 0.01) {
+        detStatus = 'Partial';
+      } else {
+        detStatus = 'Unpaid';
+      }
+    } else {
+      if (detBal <= 0.01 && detTotal > 0) {
+        detStatus = 'Paid';
+      } else if (detPaid > 0.01 && (detStatus == 'Unpaid' || detStatus.isEmpty)) {
+        detStatus = 'Partial';
+      }
+    }
 
     showDialog(
       context: context,
@@ -288,14 +328,11 @@ class _SalesListTabState extends State<SalesListTab> {
                     color: Colors.blue,
                   ),
                 ),
-                _infoRow("Total Amount", "₹${invoice['total_amount']}"),
-                _infoRow("Paid Amount", "₹${invoice['paid_amount'] ?? 0.0}"),
-                _infoRow("Discount", "₹${invoice['discount'] ?? 0.0}"),
-                _infoRow(
-                  "Balance",
-                  "₹${CalculationService.calculatePendingBalance(totalAmount: (invoice['total_amount'] ?? 0).toDouble(), paidAmount: (invoice['paid_amount'] ?? 0).toDouble(), discount: (invoice['discount'] ?? 0).toDouble())}",
-                ),
-                _infoRow("Status", invoice['payment_status'] ?? 'Unpaid'),
+                _infoRow("Total Amount", "₹$detTotal"),
+                _infoRow("Paid Amount", "₹$detPaid"),
+                _infoRow("Discount", "₹$detDisc"),
+                _infoRow("Balance", "₹${detBal.toStringAsFixed(2)}"),
+                _infoRow("Status", detStatus),
                 if (invoice['payment_date'] != null)
                   _infoRow(
                     "Payment Date",
@@ -475,14 +512,18 @@ class _SalesListTabState extends State<SalesListTab> {
                     DropdownButtonFormField<int>(
                       value: selectedClientId,
                       decoration: const InputDecoration(labelText: "Client"),
-                      items: _clients
-                          .map(
-                            (c) => DropdownMenuItem<int>(
-                              value: c['id'],
-                              child: Text(c['company_name']),
-                            ),
-                          )
-                          .toList(),
+                      items: () {
+                        final list = List<dynamic>.from(_clients);
+                        if (selectedClientId != null && !list.any((c) => c['id'] == selectedClientId)) {
+                          selectedClientId = list.isNotEmpty ? list.first['id'] as int? : null;
+                        }
+                        return list.map(
+                          (c) => DropdownMenuItem<int>(
+                            value: c['id'] as int,
+                            child: Text(c['company_name']?.toString() ?? 'Client #${c['id']}'),
+                          ),
+                        ).toList();
+                      }(),
                       onChanged: (v) =>
                           setDialogState(() => selectedClientId = v),
                     ),
@@ -638,15 +679,28 @@ class _SalesListTabState extends State<SalesListTab> {
                                   contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 10),
                                 ),
                                 hint: const Text("Select Product"),
-                                items: _products
-                                    .where((prod) => !_isRawMaterial(prod) || prod['id'] == it['product_id'])
-                                    .map(
-                                      (prod) => DropdownMenuItem<int>(
-                                        value: prod['id'],
-                                        child: Text(prod['name'], overflow: TextOverflow.ellipsis),
-                                      ),
-                                    )
-                                    .toList(),
+                                items: () {
+                                  final list = _products
+                                      .where((prod) => !_isRawMaterial(prod) || prod['id'] == it['product_id'])
+                                      .toList();
+                                  if (it['product_id'] != null && !list.any((p) => p['id'] == it['product_id'])) {
+                                    final found = _products.cast<Map<String, dynamic>?>().firstWhere(
+                                      (p) => p?['id'] == it['product_id'],
+                                      orElse: () => null,
+                                    );
+                                    if (found != null) {
+                                      list.add(found);
+                                    } else {
+                                      it['product_id'] = list.isNotEmpty ? list.first['id'] as int? : null;
+                                    }
+                                  }
+                                  return list.map(
+                                    (prod) => DropdownMenuItem<int>(
+                                      value: prod['id'] as int,
+                                      child: Text(prod['name']?.toString() ?? 'Product #${prod['id']}', overflow: TextOverflow.ellipsis),
+                                    ),
+                                  ).toList();
+                                }(),
                                 onChanged: (v) => setDialogState(() {
                                   it['product_id'] = v;
                                   Map<String, dynamic>? prod;
@@ -925,6 +979,14 @@ class _SalesListTabState extends State<SalesListTab> {
                       'date': selectedDate.toIso8601String(),
                     };
 
+                    if (isEdit) {
+                      if (invoice['paid_amount'] != null) data['paid_amount'] = invoice['paid_amount'];
+                      if (invoice['discount'] != null) data['discount'] = invoice['discount'];
+                      if (invoice['payment_status'] != null) data['payment_status'] = invoice['payment_status'];
+                      if (invoice['payment_date'] != null) data['payment_date'] = invoice['payment_date'];
+                      if (invoice['payment_account'] != null) data['payment_account'] = invoice['payment_account'];
+                    }
+
                     int? savedInvId;
                     if (isEdit) {
                       final ok = await api.updateInvoice(invoice['id'], data);
@@ -989,11 +1051,17 @@ class _SalesListTabState extends State<SalesListTab> {
     final double total = (inv['total_amount'] ?? 0).toDouble();
     final double initialPaid = (inv['paid_amount'] ?? 0).toDouble();
     final double initialDiscount = (inv['discount'] ?? 0).toDouble();
+    final double initialBal = CalculationService.calculatePendingBalance(
+      totalAmount: total,
+      paidAmount: initialPaid,
+      discount: initialDiscount,
+    );
 
-    final paidCtrl = TextEditingController(text: initialPaid.toString());
-    final discCtrl = TextEditingController(text: initialDiscount.toString());
+    final paidCtrl = TextEditingController(text: initialPaid > 0 ? initialPaid.toString() : '0');
+    final discCtrl = TextEditingController(text: initialDiscount > 0 ? initialDiscount.toString() : '0');
+    final balCtrl = TextEditingController(text: initialBal.toStringAsFixed(2));
     DateTime selectedPayDate = inv['payment_date'] != null
-        ? DateTime.parse(inv['payment_date'])
+        ? (DateTime.tryParse(inv['payment_date']) ?? DateTime.now())
         : DateTime.now();
 
     final pAccountNames = _paymentAccounts
@@ -1015,7 +1083,8 @@ class _SalesListTabState extends State<SalesListTab> {
         builder: (context, setDialogState) {
           double p = double.tryParse(paidCtrl.text) ?? 0;
           double d = double.tryParse(discCtrl.text) ?? 0;
-          double bal = CalculationService.calculatePendingBalance(totalAmount: total, paidAmount: p, discount: d);
+          double bal = double.tryParse(balCtrl.text) ??
+              CalculationService.calculatePendingBalance(totalAmount: total, paidAmount: p, discount: d);
 
           return AlertDialog(
             title: const Text("Manage Payment"),
@@ -1032,13 +1101,39 @@ class _SalesListTabState extends State<SalesListTab> {
                   controller: paidCtrl,
                   decoration: const InputDecoration(labelText: "Paid Amount"),
                   keyboardType: TextInputType.number,
-                  onChanged: (v) => setDialogState(() {}),
+                  onChanged: (v) {
+                    double newP = double.tryParse(v) ?? 0;
+                    double currentD = double.tryParse(discCtrl.text) ?? 0;
+                    double newBal = CalculationService.calculatePendingBalance(totalAmount: total, paidAmount: newP, discount: currentD);
+                    balCtrl.text = newBal.toStringAsFixed(2);
+                    setDialogState(() {});
+                  },
                 ),
+                const SizedBox(height: 8),
                 TextField(
                   controller: discCtrl,
                   decoration: const InputDecoration(labelText: "Discount"),
                   keyboardType: TextInputType.number,
-                  onChanged: (v) => setDialogState(() {}),
+                  onChanged: (v) {
+                    double currentP = double.tryParse(paidCtrl.text) ?? 0;
+                    double newD = double.tryParse(v) ?? 0;
+                    double newBal = CalculationService.calculatePendingBalance(totalAmount: total, paidAmount: currentP, discount: newD);
+                    balCtrl.text = newBal.toStringAsFixed(2);
+                    setDialogState(() {});
+                  },
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: balCtrl,
+                  decoration: const InputDecoration(labelText: "Balance Amount"),
+                  keyboardType: TextInputType.number,
+                  onChanged: (v) {
+                    double newB = double.tryParse(v) ?? 0;
+                    double currentD = double.tryParse(discCtrl.text) ?? 0;
+                    double newP = (total - currentD - newB).clamp(0.0, double.infinity);
+                    paidCtrl.text = newP.toStringAsFixed(2);
+                    setDialogState(() {});
+                  },
                 ),
                 const SizedBox(height: 12),
                 DropdownButtonFormField<String>(
@@ -1101,7 +1196,24 @@ class _SalesListTabState extends State<SalesListTab> {
                     Text(
                       "₹${bal.toStringAsFixed(2)}",
                       style: TextStyle(
-                        color: bal <= 0 ? Colors.green : Colors.red,
+                        color: bal <= 0.01 ? Colors.green : Colors.red,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text(
+                      "Status: ",
+                      style: TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                    Text(
+                      bal <= 0.01 ? "Paid" : (p > 0.01 ? "Partial" : "Unpaid"),
+                      style: TextStyle(
+                        color: bal <= 0.01 ? Colors.green : (p > 0.01 ? Colors.orange : Colors.red),
                         fontWeight: FontWeight.bold,
                       ),
                     ),
@@ -1122,10 +1234,12 @@ class _SalesListTabState extends State<SalesListTab> {
 
                   double finalPaid = double.tryParse(paidCtrl.text) ?? 0;
                   double finalDisc = double.tryParse(discCtrl.text) ?? 0;
+                  double finalBal = double.tryParse(balCtrl.text) ??
+                      CalculationService.calculatePendingBalance(totalAmount: total, paidAmount: finalPaid, discount: finalDisc);
                   String status = "Unpaid";
-                  if (finalPaid + finalDisc >= total) {
+                  if (finalBal <= 0.01 || (total > 0 && finalPaid + finalDisc >= total - 0.01)) {
                     status = "Paid";
-                  } else if (finalPaid > 0) {
+                  } else if (finalPaid > 0.01) {
                     status = "Partial";
                   }
 
@@ -1503,52 +1617,99 @@ class _SalesListTabState extends State<SalesListTab> {
                       ),
                       Expanded(
                         flex: 2,
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              "₹${inv['total_amount']}",
-                              style: const TextStyle(
-                                fontWeight: FontWeight.bold,
-                                color: Colors.green,
-                                fontSize: 11,
-                              ),
-                            ),
-                            if ((inv['paid_amount'] ?? 0) > 0)
-                              Text(
-                                "Paid: ₹${inv['paid_amount']}",
-                                style: const TextStyle(
-                                  fontSize: 9,
-                                  color: Colors.blueGrey,
+                        child: Builder(
+                          builder: (context) {
+                            final linkedGst = _getLinkedGst(inv);
+                            final invPaid = (inv['paid_amount'] ?? 0).toDouble();
+                            final gstPaid = (linkedGst?['paid_amount'] as num?)?.toDouble() ?? 0.0;
+                            final displayPaid = gstPaid > 0 ? gstPaid : invPaid;
+                            return Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  "₹${inv['total_amount']}",
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    color: Colors.green,
+                                    fontSize: 11,
+                                  ),
                                 ),
-                              ),
-                          ],
+                                if (displayPaid > 0)
+                                  Text(
+                                    "Paid: ₹${displayPaid.toStringAsFixed(2).replaceAll(RegExp(r'\.00$'), '')}",
+                                    style: const TextStyle(
+                                      fontSize: 9,
+                                      color: Colors.blueGrey,
+                                    ),
+                                  ),
+                              ],
+                            );
+                          },
                         ),
                       ),
                       Expanded(
                         flex: 2,
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              inv['payment_status'] ?? 'Unpaid',
-                              style: TextStyle(
-                                fontSize: 10,
-                                color: _getStatusColor(
-                                  inv['payment_status'] ?? 'Unpaid',
+                        child: Builder(
+                          builder: (context) {
+                            final linkedGst = _getLinkedGst(inv);
+                            double balAmt;
+                            double paidAmt;
+                            String displayStatus;
+
+                            if (linkedGst != null) {
+                              final gstGrand = (linkedGst['grand_total'] as num?)?.toDouble() ?? 0.0;
+                              final gstPaid = (linkedGst['paid_amount'] as num?)?.toDouble() ?? 0.0;
+                              final gstBal = (linkedGst['balance_amount'] as num?)?.toDouble() ??
+                                  (gstGrand - gstPaid).clamp(0.0, double.infinity);
+                              balAmt = gstBal;
+                              paidAmt = gstPaid;
+                              displayStatus = linkedGst['status']?.toString() ?? 'Unpaid';
+                              if (balAmt <= 0.01 && gstGrand > 0) {
+                                displayStatus = 'Paid';
+                              } else if (paidAmt > 0.01) {
+                                displayStatus = 'Partial';
+                              } else {
+                                displayStatus = 'Unpaid';
+                              }
+                            } else {
+                              final totalAmt = (inv['total_amount'] ?? 0).toDouble();
+                              final invPaid = (inv['paid_amount'] ?? 0).toDouble();
+                              final discAmt = (inv['discount'] ?? 0).toDouble();
+                              balAmt = CalculationService.calculatePendingBalance(
+                                totalAmount: totalAmt,
+                                paidAmount: invPaid,
+                                discount: discAmt,
+                              );
+                              paidAmt = invPaid;
+                              displayStatus = inv['payment_status'] ?? 'Unpaid';
+                              if (balAmt <= 0.01 && totalAmt > 0) {
+                                displayStatus = 'Paid';
+                              } else if (paidAmt > 0.01 && (displayStatus == 'Unpaid' || displayStatus.isEmpty)) {
+                                displayStatus = 'Partial';
+                              }
+                            }
+                            return Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  displayStatus,
+                                  style: TextStyle(
+                                    fontSize: 10,
+                                    color: _getStatusColor(displayStatus),
+                                    fontWeight: FontWeight.bold,
+                                  ),
                                 ),
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                            if ((inv['payment_status'] ?? 'Unpaid') != 'Paid')
-                              Text(
-                                "Bal: ₹${CalculationService.calculatePendingBalance(totalAmount: (inv['total_amount'] ?? 0).toDouble(), paidAmount: (inv['paid_amount'] ?? 0).toDouble(), discount: (inv['discount'] ?? 0).toDouble())}",
-                                style: const TextStyle(
-                                  fontSize: 9,
-                                  color: Colors.red,
-                                ),
-                              ),
-                          ],
+                                if (displayStatus != 'Paid')
+                                  Text(
+                                    "Bal: ₹${balAmt.toStringAsFixed(2)}",
+                                    style: const TextStyle(
+                                      fontSize: 9,
+                                      color: Colors.red,
+                                    ),
+                                  ),
+                              ],
+                            );
+                          },
                         ),
                       ),
                       Expanded(
@@ -1826,9 +1987,29 @@ class _SalesInvoicesTabState extends State<SalesInvoicesTab> {
                 // â”€â”€â”€ Invoice Details â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
                 const SizedBox(height: 6),
                 _detailRow('Date', datePart),
-                if ((inv['payment_status'] ?? '').toString().isNotEmpty)
-                  _detailRow(
-                      'Payment Status', inv['payment_status'].toString()),
+                Builder(
+                  builder: (context) {
+                    final tabPaid = gstInv != null && gstInv['paid_amount'] != null
+                        ? ((gstInv['paid_amount'] as num).toDouble())
+                        : ((inv['paid_amount'] as num?)?.toDouble() ?? 0.0);
+                    final tabDisc = ((inv['discount'] as num?)?.toDouble() ?? 0.0);
+                    final gstBal = gstInv != null && gstInv['balance_amount'] != null
+                        ? ((gstInv['balance_amount'] as num).toDouble())
+                        : null;
+                    final tabBal = gstBal ?? CalculationService.calculatePendingBalance(
+                      totalAmount: totals['grand_total']!,
+                      paidAmount: tabPaid,
+                      discount: tabDisc,
+                    );
+                    String tabStatus = gstInv?['status']?.toString() ?? inv['payment_status']?.toString() ?? 'Unpaid';
+                    if (tabBal <= 0.01 && totals['grand_total']! > 0) {
+                      tabStatus = 'Paid';
+                    } else if (tabPaid > 0.01) {
+                      tabStatus = 'Partial';
+                    }
+                    return _detailRow('Payment Status', tabStatus);
+                  },
+                ),
                 if (gstInv?['due_date'] != null &&
                     gstInv!['due_date'].toString().isNotEmpty)
                   _detailRow('Due Date', gstInv['due_date'].toString()),
@@ -1994,23 +2175,34 @@ class _SalesInvoicesTabState extends State<SalesInvoicesTab> {
                         ],
                       ),
                       const SizedBox(height: 6),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Text(
-                            'Paid: â‚¹${((inv['paid_amount'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2)}',
-                            style: const TextStyle(
-                                fontSize: 12, color: Colors.blueGrey),
-                          ),
-                          Text(
-                            'Balance: â‚¹${CalculationService.calculatePendingBalance(totalAmount: totals['grand_total']!, paidAmount: (inv['paid_amount'] as num?)?.toDouble() ?? 0.0, discount: (inv['discount'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2)}',
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.bold,
-                              color: Colors.red.shade700,
-                            ),
-                          ),
-                        ],
+                      Builder(
+                        builder: (context) {
+                          final tabPaid = ((inv['paid_amount'] as num?)?.toDouble() ?? 0.0);
+                          final tabDisc = ((inv['discount'] as num?)?.toDouble() ?? 0.0);
+                          final tabBal = CalculationService.calculatePendingBalance(
+                            totalAmount: totals['grand_total']!,
+                            paidAmount: tabPaid,
+                            discount: tabDisc,
+                          );
+                          return Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Text(
+                                'Paid: ₹${tabPaid.toStringAsFixed(2)}',
+                                style: const TextStyle(
+                                    fontSize: 12, color: Colors.blueGrey),
+                              ),
+                              Text(
+                                'Balance: ₹${tabBal.toStringAsFixed(2)}',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.bold,
+                                  color: tabBal <= 0.01 ? Colors.green.shade700 : Colors.red.shade700,
+                                ),
+                              ),
+                            ],
+                          );
+                        },
                       ),
                     ],
                   ),

@@ -89,7 +89,7 @@ class _FactoryAssetMaintenanceDialogState
             widget.initialData!['maintenance_date'].toString(),
           ) ??
           DateTime.now();
-      _paid = (widget.initialData!['total_amount'] ?? 0.0) as double;
+      _paid = (widget.initialData!['total_amount'] as num?)?.toDouble() ?? 0.0;
       if (_paymentAccounts.contains(widget.initialData!['payment_account'])) {
         _paymentAccount = widget.initialData!['payment_account'];
       }
@@ -120,7 +120,7 @@ class _FactoryAssetMaintenanceDialogState
   double get _totalAmount {
     double total = 0.0;
     for (var p in _particulars) {
-      total += (p['amount'] ?? 0.0) as double;
+      total += (p['amount'] as num?)?.toDouble() ?? 0.0;
     }
     total += double.tryParse(_otherAmountCtrl.text) ?? 0.0;
     return total;

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../services/api_service.dart';
+import '../services/sync_service.dart';
 import '../widgets/custom_scaffold.dart';
 import '../widgets/asset_dialogs.dart';
 import '../widgets/factory_asset_maintenance_dialog.dart';
@@ -69,11 +70,19 @@ class _FactoryManagementScreenState extends State<FactoryManagementScreen>
         _loadData();
       }
     });
+    SyncService.dataChangeNotifier.addListener(_onDataChanged);
     _loadData();
+  }
+
+  void _onDataChanged() {
+    if (mounted) {
+      _loadData();
+    }
   }
 
   @override
   void dispose() {
+    SyncService.dataChangeNotifier.removeListener(_onDataChanged);
     _tabController.dispose();
     super.dispose();
   }

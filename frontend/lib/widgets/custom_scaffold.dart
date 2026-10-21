@@ -11,6 +11,9 @@ import '../screens/inventory_screen.dart';
 import '../screens/billing_screen.dart';
 import '../screens/login_screen.dart';
 import '../screens/asset_management_screen.dart';
+import '../screens/company_select_screen.dart';
+import '../screens/access_specifier_screen.dart';
+import '../screens/daily_ledger_screen.dart';
 
 class CustomScaffold extends StatefulWidget {
   final Widget body;
@@ -198,7 +201,8 @@ class _CustomScaffoldState extends State<CustomScaffold> {
         bottom: widget.bottom,
       ),
       drawer: Drawer(
-        child: Column(
+        child: ListView(
+          padding: EdgeInsets.zero,
           children: [
             DrawerHeader(
               decoration: BoxDecoration(color: Theme.of(context).primaryColor),
@@ -208,7 +212,7 @@ class _CustomScaffoldState extends State<CustomScaffold> {
                   children: [
                     if (logoPath != null && logoPath.isNotEmpty)
                       CircleAvatar(
-                        radius: 48,
+                        radius: 36,
                         backgroundImage: logoPath.startsWith('http')
                             ? NetworkImage(logoPath) as ImageProvider
                             : FileImage(File(logoPath)),
@@ -219,8 +223,25 @@ class _CustomScaffoldState extends State<CustomScaffold> {
                       company.companyName,
                       style: const TextStyle(
                         color: Colors.white,
-                        fontSize: 20,
+                        fontSize: 18,
                         fontWeight: FontWeight.bold,
+                      ),
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 4),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.2),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Text(
+                        company.currentRole ?? "User",
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w500,
+                        ),
                       ),
                     ),
                   ],
@@ -228,40 +249,92 @@ class _CustomScaffoldState extends State<CustomScaffold> {
               ),
             ),
             _buildDrawerItem(
+              icon: Icons.swap_horiz,
+              label: "Switch Company",
+              color: Colors.teal,
+              onTap: () {
+                Navigator.pop(context);
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (context) => const CompanySelectScreen(isFirstLogin: false),
+                  ),
+                );
+              },
+            ),
+            if (company.canAddCompany)
+              _buildDrawerItem(
+                icon: Icons.add_business,
+                label: "Add New Company",
+                color: Colors.teal.shade700,
+                onTap: () {
+                  Navigator.pop(context);
+                  CompanySelectScreen.showAddCompanyDialog(context);
+                },
+              ),
+            if (company.isCompanyAdmin || company.isSuperAdmin)
+              _buildDrawerItem(
+                icon: Icons.admin_panel_settings,
+                label: "Access Specifier & Roles",
+                color: Colors.blueGrey,
+                onTap: () {
+                  Navigator.pop(context);
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (context) => const AccessSpecifierScreen(),
+                    ),
+                  );
+                },
+              ),
+            const Divider(),
+            _buildDrawerItem(
               icon: Icons.dashboard,
               label: "Dashboard",
               onTap: () => _navigate(context, const DashboardScreen()),
             ),
-            _buildDrawerItem(
-              icon: Icons.inventory,
-              label: "Inventory Status",
-              onTap: () => _navigate(context, const InventoryScreen()),
-            ),
-            _buildDrawerItem(
-              icon: Icons.point_of_sale,
-              label: "Billing & Operations",
-              onTap: () => _navigate(context, const BillingScreen()),
-            ),
-            _buildDrawerItem(
-              icon: Icons.people,
-              label: "HR & Employees",
-              onTap: () => _navigate(context, const HrEmployeesScreen()),
-            ),
-
-
-            _buildDrawerItem(
-              icon: Icons.precision_manufacturing,
-              label: "Asset Management",
-              onTap: () => _navigate(
-                context,
-                const AssetManagementScreen(),
+            if (company.hasPermission('inventory', 'read'))
+              _buildDrawerItem(
+                icon: Icons.inventory,
+                label: "Inventory Status",
+                onTap: () => _navigate(context, const InventoryScreen()),
               ),
-            ),
-            _buildDrawerItem(
-              icon: Icons.settings,
-              label: "Settings & Config",
-              onTap: () => _navigate(context, const ConfigScreen()),
-            ),
+            if (company.hasPermission('sales', 'read') || company.hasPermission('billing', 'read'))
+              _buildDrawerItem(
+                icon: Icons.point_of_sale,
+                label: "Billing & Operations",
+                onTap: () => _navigate(context, const BillingScreen()),
+              ),
+            if (company.hasPermission('hr', 'read'))
+              _buildDrawerItem(
+                icon: Icons.people,
+                label: "HR & Employees",
+                onTap: () => _navigate(context, const HrEmployeesScreen()),
+              ),
+            if (company.hasPermission('assets', 'read'))
+              _buildDrawerItem(
+                icon: Icons.precision_manufacturing,
+                label: "Asset Management",
+                onTap: () => _navigate(
+                  context,
+                  const AssetManagementScreen(),
+                ),
+              ),
+            if (company.hasPermission('ledger', 'read'))
+              _buildDrawerItem(
+                icon: Icons.account_balance_wallet,
+                label: "Daily Ledger",
+                onTap: () => _navigate(
+                  context,
+                  const DailyLedgerScreen(),
+                ),
+              ),
+            if (company.hasPermission('config', 'read') || company.isCompanyAdmin)
+              _buildDrawerItem(
+                icon: Icons.settings,
+                label: "Settings & Config",
+                onTap: () => _navigate(context, const ConfigScreen()),
+              ),
             const Divider(),
             _buildDrawerItem(
               icon: Icons.logout,
@@ -272,15 +345,23 @@ class _CustomScaffoldState extends State<CustomScaffold> {
           ],
         ),
       ),
-      body: Container(
-        decoration: const BoxDecoration(
-          image: DecorationImage(
-            image: AssetImage("assets/images/background.png"),
-            fit: BoxFit.cover,
-            colorFilter: ColorFilter.mode(Colors.white54, BlendMode.lighten),
+      body: Stack(
+        fit: StackFit.expand,
+        children: [
+          Container(
+            color: Theme.of(context).scaffoldBackgroundColor,
           ),
-        ),
-        child: widget.body,
+          Image.asset(
+            "assets/images/background.png",
+            fit: BoxFit.cover,
+            width: double.infinity,
+            height: double.infinity,
+            color: Colors.white.withValues(alpha: 0.65),
+            colorBlendMode: BlendMode.lighten,
+            errorBuilder: (context, error, stackTrace) => const SizedBox.shrink(),
+          ),
+          widget.body,
+        ],
       ),
       bottomNavigationBar: BottomAppBar(
         height: 62,

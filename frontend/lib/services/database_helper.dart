@@ -40,6 +40,109 @@ class DatabaseHelper {
   static bool _initialized = false;
   static Completer<void>? _initCompleter;
 
+  static const Set<String> knownTenantTables = {
+    'accounts', 'app_configurations', 'asset_documents', 'asset_expense_parts',
+    'asset_expenses', 'asset_maintenance', 'asset_maintenance_parts', 'assets',
+    'attendances', 'audit_logs', 'clients', 'company_profile', 'company_users',
+    'employees', 'expense_attachments', 'expense_cost_fields', 'expense_cost_items',
+    'expense_types', 'expenses', 'factory_assets', 'factory_maintenance_particulars',
+    'factory_maintenance_records', 'gst_customers', 'gst_invoice_items', 'gst_invoices',
+    'inventory_ledger', 'invoice_items', 'invoices', 'job_types', 'job_work_entries',
+    'payrolls', 'product_entries', 'product_types', 'products', 'ratio_configs',
+    'raw_material_purchases', 'spare_part_categories', 'spare_parts', 'transactions',
+    'unit_configs', 'user_company_permissions', 'vehicle_documents',
+    'vehicle_maintenance_documents', 'vehicle_maintenance_particulars',
+    'vehicle_maintenance_records', 'vehicles', 'vendors', 'wage_records',
+  };
+
+  static MySQLConnectionPool? get currentPool => _pool;
+  static bool get isInitialized => _initialized && _pool != null;
+  static Future<void> ensureInitialized() => _ensureInitialized();
+
+  static DateTime _lastResetTime = DateTime.fromMillisecondsSinceEpoch(0);
+  static bool _isResetting = false;
+
+  /// Explicitly switches the database pool to a dedicated per-company database (or resets connection)
+  static Future<void> switchCompanyDatabase({
+    required String dbName,
+    String? host,
+    int? port,
+    String? user,
+    String? pass,
+  }) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('cloud_mysql_db', dbName);
+      if (host != null && host.isNotEmpty) await prefs.setString('cloud_mysql_host', host);
+      if (port != null && port > 0) await prefs.setInt('cloud_mysql_port', port);
+      if (user != null && user.isNotEmpty) await prefs.setString('cloud_mysql_user', user);
+      if (pass != null && pass.isNotEmpty) await prefs.setString('cloud_mysql_pass', pass);
+    } catch (_) {}
+
+    _lastResetTime = DateTime.fromMillisecondsSinceEpoch(0); // bypass debounce
+    final oldPool = _pool;
+    _pool = null;
+    _initialized = false;
+    _initCompleter = null;
+    _tableColumnsCache.clear();
+    try {
+      if (oldPool != null) {
+        await oldPool.close();
+      }
+    } catch (_) {}
+  }
+
+  /// Safely closes and resets the connection pool so fresh sockets can be spawned (debounced)
+  static Future<void> resetPool() async {
+    final now = DateTime.now();
+    // Debounce resets within 2 seconds to avoid cascading resets when multiple sockets drop at once
+    if (now.difference(_lastResetTime).inMilliseconds < 2000) {
+      return;
+    }
+    _lastResetTime = now;
+    if (_isResetting) return;
+    _isResetting = true;
+
+    final oldPool = _pool;
+    _pool = null;
+    _initialized = false;
+    _initCompleter = null;
+
+    try {
+      if (oldPool != null) {
+        try {
+          await oldPool.close();
+        } catch (_) {}
+      }
+    } finally {
+      _isResetting = false;
+    }
+  }
+
+  /// Determines whether an exception is related to socket/TCP disconnects or server timeouts
+  static bool isConnectionOrSocketError(dynamic e) {
+    if (e == null) return false;
+    if (e is SocketException || e is HttpException) return true;
+    final s = e.toString().toLowerCase();
+    return s.contains('socketexception') ||
+        s.contains('connection reset') ||
+        s.contains('connection refused') ||
+        s.contains('broken pipe') ||
+        s.contains('errno = 104') ||
+        s.contains('errno = 32') ||
+        s.contains('errno = 111') ||
+        s.contains('errno = 110') ||
+        s.contains('connection closed') ||
+        s.contains('connection is closed') ||
+        s.contains('cannot connect') ||
+        s.contains('can not connect') ||
+        s.contains('status is not fresh') ||
+        s.contains('bad state') ||
+        s.contains('closed socket') ||
+        s.contains('handshake') ||
+        s.contains('timed out');
+  }
+
   /// Returns the CloudDatabaseExecutor interface (compatible with legacy db methods)
   Future<CloudDatabaseExecutor> get database async {
     await _ensureInitialized();
@@ -102,28 +205,31 @@ class DatabaseHelper {
         userName: user,
         password: pass,
         databaseName: dbName,
-        maxConnections: 10,
+        maxConnections: 3,
         secure: false,
+        timeoutMs: 10000,
       );
 
       // 3. Introspect all table columns from MySQL information_schema once
-      try {
-        final res = await _pool!.execute(
-          'SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = :db',
-          {'db': dbName},
-        );
-        for (final r in res.rows) {
-          final tbl = r.assoc()['table_name']?.toString().toLowerCase();
-          final col = r.assoc()['column_name']?.toString().toLowerCase();
-          if (tbl != null && col != null) {
-            _tableColumnsCache.putIfAbsent(tbl, () => <String>{}).add(col);
+      if (_tableColumnsCache.isEmpty) {
+        try {
+          final res = await _pool!.execute(
+            'SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = :db',
+            {'db': dbName},
+          );
+          for (final r in res.rows) {
+            final tbl = r.assoc()['table_name']?.toString().toLowerCase();
+            final col = r.assoc()['column_name']?.toString().toLowerCase();
+            if (tbl != null && col != null) {
+              _tableColumnsCache.putIfAbsent(tbl, () => <String>{}).add(col);
+            }
           }
+          debugPrint(
+            '[DatabaseHelper] Cloud DB introspected: ${_tableColumnsCache.keys.length} tables cached.',
+          );
+        } catch (e) {
+          debugPrint('[DatabaseHelper] Note loading schema columns: $e');
         }
-        debugPrint(
-          '[DatabaseHelper] Cloud DB introspected: ${_tableColumnsCache.keys.length} tables cached.',
-        );
-      } catch (e) {
-        debugPrint('[DatabaseHelper] Note loading schema columns: $e');
       }
 
       _initialized = true;
@@ -141,11 +247,16 @@ class DatabaseHelper {
   /// Ping the Cloud MySQL database to verify live connectivity
   Future<bool> pingCloudDatabase() async {
     try {
-      await _ensureInitialized();
-      final res = await _pool?.execute('SELECT 1 as ping');
-      return res != null && res.rows.isNotEmpty;
+      await ensureInitialized();
+      final p = _pool;
+      if (p == null) return false;
+      final res = await p.execute('SELECT 1 as ping');
+      return res.rows.isNotEmpty;
     } catch (e) {
       debugPrint('[DatabaseHelper] Cloud DB ping error: $e');
+      if (isConnectionOrSocketError(e)) {
+        await resetPool();
+      }
       return false;
     }
   }
@@ -171,6 +282,33 @@ class DatabaseHelper {
   }
 
   // ── Helper methods matching legacy DatabaseHelper API ───────────────────────
+
+  Future<List<Map<String, dynamic>>> query(
+    String table, {
+    bool? distinct,
+    List<String>? columns,
+    String? where,
+    List<Object?>? whereArgs,
+    String? groupBy,
+    String? having,
+    String? orderBy,
+    int? limit,
+    int? offset,
+  }) async {
+    final db = await database;
+    return await db.query(
+      table,
+      distinct: distinct,
+      columns: columns,
+      where: where,
+      whereArgs: whereArgs,
+      groupBy: groupBy,
+      having: having,
+      orderBy: orderBy,
+      limit: limit,
+      offset: offset,
+    );
+  }
 
   Future<List<Map<String, dynamic>>> queryAll(String table) async {
     final db = await database;
@@ -211,7 +349,12 @@ class DatabaseHelper {
         'Payment Account',
         'Maintenance Type',
         'Expense Type',
+        'Unit of Measurement',
         'Unit Type',
+        'Vehicle Type',
+        'Machine Type',
+        'Customer Group',
+        'Vendor Group',
       ];
       for (final cat in categories) {
         final existing = await executor.query(
@@ -235,12 +378,14 @@ class DatabaseHelper {
     } catch (_) {}
   }
 
-  static List<String> _getDefaultsForCategory(String category) {
+  static List<String> getDefaultsForCategory(String category) {
     switch (category) {
       case 'Wage Type':
         return ['Monthly', 'Daily', 'Per Unit', 'Hourly'];
       case 'Payment Account':
         return ['Petty Cash', 'Cash', 'Bank Account'];
+      case 'Payment Account Type':
+        return ['Cash', 'Bank Account', 'Petty Cash', 'Current Account', 'Savings Account'];
       case 'Maintenance Type':
         return [
           'Preventive Maintenance',
@@ -250,12 +395,38 @@ class DatabaseHelper {
         ];
       case 'Expense Type':
         return ['Spare Part', 'Service', 'Repair', 'Fuel', 'Lubricant', 'Other'];
+      case 'Unit of Measurement':
+        return ['KG', 'Bags', 'Pieces', 'Bundles', 'Loads', 'Tons', 'Meters'];
       case 'Unit Type':
         return ['KGs', 'Bags', 'Pieces', 'Bundles', 'Loads'];
+      case 'Vehicle Type':
+        return ['Lorry', 'Tractor', 'Van', 'Pickup', 'Auto', 'Forklift', 'Tipper'];
+      case 'Vehicle Expense Type':
+        return ['Diesel', 'Driver Bata', 'Toll', 'Oil & Lubricant', 'Tyre', 'Tax & Permit', 'Insurance', 'FC & Fitness', 'Service', 'Repair', 'Other'];
+      case 'Vehicle Maintenance Type':
+        return ['Preventive Maintenance', 'Breakdown Maintenance', 'Periodic Service', 'Inspection', 'Oil Change', 'Tyre Alignment'];
+      case 'Vehicle Document Type':
+        return ['RC Book', 'Insurance', 'FC Certificate', 'Pollution Certificate', 'Road Tax', 'National Permit', 'State Permit'];
+      case 'Machine Type':
+        return ['Decorticator', 'Baling Press', 'Conveyor', 'Crusher', 'Sieving Machine', 'Auto Feeder', 'Generator'];
+      case 'Machine Expense Type':
+        return ['Electricity', 'Grease & Oil', 'Spare Part', 'Operator Bata', 'Service Labor', 'Belt Replacement', 'Other'];
+      case 'Machine Maintenance Type':
+        return ['Preventive Maintenance', 'Breakdown Maintenance', 'Weekly Greasing', 'Blade Sharpening', 'Motor Overhaul'];
+      case 'Machine Document Type':
+        return ['Invoice', 'Warranty Card', 'AMC Contract', 'Service Manual', 'Test Certificate'];
+      case 'System Settings':
+        return ['Standard Working Hours/Day', 'Working Days/Month'];
+      case 'Customer Group':
+        return ['Wholesale', 'Retail', 'Interstate', 'Export', 'Corporate'];
+      case 'Vendor Group':
+        return ['Raw Material', 'Spare Parts', 'Transporter', 'Service Provider', 'Packaging'];
       default:
         return [];
     }
   }
+
+  static List<String> _getDefaultsForCategory(String category) => getDefaultsForCategory(category);
 }
 
 /// Executor class that translates query/insert/update/delete/transaction directly to MySQL Cloud queries
@@ -276,10 +447,38 @@ class CloudDatabaseExecutor {
     String sql,
     Map<String, dynamic> params,
   ) async {
-    if (conn != null) {
-      return await conn!.execute(sql, params);
-    } else {
-      return await pool!.execute(sql, params);
+    int attempts = 0;
+    const int maxAttempts = 3;
+
+    while (true) {
+      attempts++;
+      try {
+        if (conn != null) {
+          return await conn!.execute(sql, params);
+        } else {
+          var activePool = DatabaseHelper.currentPool ?? pool;
+          if (activePool == null || !DatabaseHelper.isInitialized) {
+            await DatabaseHelper.ensureInitialized();
+            activePool = DatabaseHelper.currentPool ?? pool;
+          }
+          if (activePool == null) {
+            throw StateError('Cloud MySQL connection pool is not available.');
+          }
+          return await activePool.execute(sql, params);
+        }
+      } catch (e) {
+        final isConnErr = DatabaseHelper.isConnectionOrSocketError(e);
+        if (conn == null && isConnErr && attempts < maxAttempts) {
+          debugPrint(
+            '[DatabaseHelper] Cloud DB connection error ($e). Reconnecting pool (attempt $attempts/$maxAttempts)...',
+          );
+          await DatabaseHelper.resetPool();
+          await DatabaseHelper.ensureInitialized();
+          await Future.delayed(Duration(milliseconds: 200 * attempts));
+          continue;
+        }
+        rethrow;
+      }
     }
   }
 
@@ -347,23 +546,29 @@ class CloudDatabaseExecutor {
 
     // Multi-tenant check: if table has company_id, enforce it if not explicitly in where
     final cols = tableColumns[table.toLowerCase()];
-    if (cols != null && cols.contains('company_id')) {
+    final isTenantTable = (cols != null && cols.contains('company_id')) ||
+        DatabaseHelper.knownTenantTables.contains(table.toLowerCase());
+    if (isTenantTable &&
+        table != 'companies' &&
+        table != 'organisations' &&
+        table != 'permissions' &&
+        table != 'role_permissions') {
       final hasExplicitCompany =
           where != null && where.toLowerCase().contains('company_id');
-      if (!hasExplicitCompany && table != 'companies' && table != 'company_profile') {
-        whereParts.add('(company_id = :comp_id OR company_id IS NULL)');
+      if (!hasExplicitCompany) {
+        whereParts.add('company_id = :comp_id');
         params['comp_id'] = companyId;
       }
     }
 
     if (where != null && where.trim().isNotEmpty) {
       whereParts.add(
-        _convertPositionalToNamed(where, whereArgs, params, prefix: 'w'),
+        '(${_convertPositionalToNamed(where, whereArgs, params, prefix: 'w')})',
       );
     }
 
     if (whereParts.isNotEmpty) {
-      sql += ' WHERE ' + whereParts.join(' AND ');
+      sql += ' WHERE ${whereParts.join(' AND ')}';
     }
 
     if (groupBy != null && groupBy.isNotEmpty) {
@@ -410,7 +615,9 @@ class CloudDatabaseExecutor {
     }
 
     // Auto-populate company_id if table supports it
-    if (cols != null && cols.contains('company_id') && !data.containsKey('company_id')) {
+    final isTenant = (cols != null && cols.contains('company_id')) ||
+        DatabaseHelper.knownTenantTables.contains(table.toLowerCase());
+    if (isTenant && !data.containsKey('company_id')) {
       data['company_id'] = companyId;
     }
 
@@ -430,7 +637,11 @@ class CloudDatabaseExecutor {
 
     final res = await _executeSql(sql, params);
     SyncService.notifyDataChanged();
-    return res.lastInsertID.toInt();
+    final lastId = res.lastInsertID.toInt();
+    if (lastId == 0 && data.containsKey('id') && data['id'] is num && (data['id'] as num) > 0) {
+      return (data['id'] as num).toInt();
+    }
+    return lastId;
   }
 
   /// Executes UPDATE directly in MySQL cloud database table
@@ -462,9 +673,31 @@ class CloudDatabaseExecutor {
     }
 
     String sql = 'UPDATE `$table` SET ${setList.join(', ')}';
+    final whereParts = <String>[];
+
+    // Multi-tenant enforcement for updates
+    final isTenantTable = (cols != null && cols.contains('company_id')) ||
+        DatabaseHelper.knownTenantTables.contains(table.toLowerCase());
+    if (isTenantTable &&
+        table != 'companies' &&
+        table != 'organisations' &&
+        table != 'permissions' &&
+        table != 'role_permissions') {
+      final hasExplicitCompany =
+          where != null && where.toLowerCase().contains('company_id');
+      if (!hasExplicitCompany) {
+        whereParts.add('company_id = :comp_id');
+        params['comp_id'] = companyId;
+      }
+    }
+
     if (where != null && where.trim().isNotEmpty) {
-      sql += ' WHERE ' +
-          _convertPositionalToNamed(where, whereArgs, params, prefix: 'w');
+      whereParts.add(
+        '(${_convertPositionalToNamed(where, whereArgs, params, prefix: 'w')})',
+      );
+    }
+    if (whereParts.isNotEmpty) {
+      sql += ' WHERE ${whereParts.join(' AND ')}';
     }
 
     final res = await _executeSql(sql, params);
@@ -480,9 +713,31 @@ class CloudDatabaseExecutor {
   }) async {
     final params = <String, dynamic>{};
     String sql = 'DELETE FROM `$table`';
+    final whereParts = <String>[];
+
+    final cols = tableColumns[table.toLowerCase()];
+    final isTenantTable = (cols != null && cols.contains('company_id')) ||
+        DatabaseHelper.knownTenantTables.contains(table.toLowerCase());
+    if (isTenantTable &&
+        table != 'companies' &&
+        table != 'organisations' &&
+        table != 'permissions' &&
+        table != 'role_permissions') {
+      final hasExplicitCompany =
+          where != null && where.toLowerCase().contains('company_id');
+      if (!hasExplicitCompany) {
+        whereParts.add('company_id = :comp_id');
+        params['comp_id'] = companyId;
+      }
+    }
+
     if (where != null && where.trim().isNotEmpty) {
-      sql += ' WHERE ' +
-          _convertPositionalToNamed(where, whereArgs, params, prefix: 'd');
+      whereParts.add(
+        '(${_convertPositionalToNamed(where, whereArgs, params, prefix: 'd')})',
+      );
+    }
+    if (whereParts.isNotEmpty) {
+      sql += ' WHERE ${whereParts.join(' AND ')}';
     }
 
     final res = await _executeSql(sql, params);
@@ -556,14 +811,37 @@ class CloudDatabaseExecutor {
       return await action(this);
     }
 
-    final p = pool ?? DatabaseHelper._pool!;
-    return await p.transactional((txConn) async {
-      final txn = CloudDatabaseExecutor._(
-        conn: txConn,
-        tableColumns: tableColumns,
-        companyId: companyId,
-      );
-      return await action(txn);
-    });
+    int attempts = 0;
+    const int maxAttempts = 2;
+
+    while (true) {
+      attempts++;
+      try {
+        if (DatabaseHelper.currentPool == null || !DatabaseHelper.isInitialized) {
+          await DatabaseHelper.ensureInitialized();
+        }
+        final p = DatabaseHelper.currentPool ?? pool ?? DatabaseHelper._pool!;
+        return await p.transactional((txConn) async {
+          final txn = CloudDatabaseExecutor._(
+            conn: txConn,
+            tableColumns: tableColumns,
+            companyId: companyId,
+          );
+          return await action(txn);
+        });
+      } catch (e) {
+        if (DatabaseHelper.isConnectionOrSocketError(e)) {
+          debugPrint('[DatabaseHelper] Transaction failed due to connection reset: $e');
+          await DatabaseHelper.resetPool();
+          if (attempts < maxAttempts) {
+            debugPrint('[DatabaseHelper] Retrying transaction (attempt $attempts/$maxAttempts)...');
+            await DatabaseHelper.ensureInitialized();
+            await Future.delayed(Duration(milliseconds: 250 * attempts));
+            continue;
+          }
+        }
+        rethrow;
+      }
+    }
   }
 }

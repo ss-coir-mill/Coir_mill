@@ -1,0 +1,315 @@
+import datetime
+from typing import List, Optional
+from fastapi import APIRouter, Depends, HTTPException, status, Query
+from sqlalchemy.orm import Session
+import models
+import auth
+import registry_schemas as schemas
+from tenant_db_manager import get_registry_db
+from audit_service import AuditService
+
+router = APIRouter(prefix="/roles", tags=["roles & permissions"])
+
+@router.get("", response_model=List[schemas.RoleOut])
+def list_roles(
+    scope: Optional[str] = Query(None, description="Filter by scope: system, organisation, company"),
+    company_id: Optional[int] = Query(None, description="Filter roles available to specific company"),
+    current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db)
+):
+    """Lists roles with optional scope or company filtering."""
+    query = reg_db.query(models.Role)
+    if scope:
+        query = query.filter(models.Role.scope == scope)
+    if company_id:
+        query = query.filter(
+            (models.Role.scope == "system") |
+            (models.Role.company_id == company_id) |
+            (models.Role.company_id.is_(None))
+        )
+    
+    roles = query.order_by(models.Role.id.asc()).all()
+    
+    # Preload permissions for each role
+    out = []
+    for r in roles:
+        r_perms = (
+            reg_db.query(models.Permission)
+            .join(models.RolePermission, models.RolePermission.permission_id == models.Permission.id)
+            .filter(models.RolePermission.role_id == r.id)
+            .all()
+        )
+        ro = schemas.RoleOut(
+            id=r.id,
+            name=r.name,
+            code=r.code,
+            scope=r.scope,
+            organisation_id=r.organisation_id,
+            company_id=r.company_id,
+            description=r.description,
+            status=r.status,
+            is_system_role=bool(r.is_system_role),
+            created_at=r.created_at,
+            updated_at=r.updated_at,
+            permissions=[schemas.PermissionOut.from_orm(p) for p in r_perms]
+        )
+        out.append(ro)
+    return out
+
+@router.post("", response_model=schemas.RoleOut, status_code=status.HTTP_201_CREATED)
+def create_role(
+    role_in: schemas.RoleCreate,
+    current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db)
+):
+    """Creates a custom role and assigns its initial permissions."""
+    # Check uniqueness of code
+    clean_code = role_in.code.strip().lower().replace(" ", "_")
+    existing = reg_db.query(models.Role).filter(
+        (models.Role.code == clean_code) | (models.Role.name == role_in.name.strip())
+    ).first()
+    if existing:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"A role with code '{clean_code}' or name '{role_in.name}' already exists."
+        )
+
+    now = datetime.datetime.now(datetime.timezone.utc)
+    new_role = models.Role(
+        name=role_in.name.strip(),
+        code=clean_code,
+        scope=role_in.scope or "company",
+        organisation_id=role_in.organisation_id,
+        company_id=role_in.company_id,
+        description=role_in.description,
+        status=role_in.status or "Active",
+        is_system_role=False,
+        created_at=now,
+        updated_at=now
+    )
+    reg_db.add(new_role)
+    reg_db.commit()
+    reg_db.refresh(new_role)
+
+    # Assign permissions
+    assigned_perms = []
+    if role_in.permission_ids:
+        valid_perms = reg_db.query(models.Permission).filter(models.Permission.id.in_(role_in.permission_ids)).all()
+        for p in valid_perms:
+            rp = models.RolePermission(
+                role_name=new_role.name,
+                role_id=new_role.id,
+                permission_id=p.id
+            )
+            reg_db.add(rp)
+            assigned_perms.append(p)
+        reg_db.commit()
+
+    AuditService.log(
+        db=reg_db,
+        action="CREATE_ROLE",
+        entity_type="role",
+        entity_id=str(new_role.id),
+        company_id=new_role.company_id,
+        organisation_id=new_role.organisation_id,
+        user_id=current_user.id,
+        username=current_user.username,
+        details={"name": new_role.name, "code": new_role.code, "scope": new_role.scope, "permissions_count": len(assigned_perms)}
+    )
+
+    return schemas.RoleOut(
+        id=new_role.id,
+        name=new_role.name,
+        code=new_role.code,
+        scope=new_role.scope,
+        organisation_id=new_role.organisation_id,
+        company_id=new_role.company_id,
+        description=new_role.description,
+        status=new_role.status,
+        is_system_role=bool(new_role.is_system_role),
+        created_at=new_role.created_at,
+        updated_at=new_role.updated_at,
+        permissions=[schemas.PermissionOut.from_orm(p) for p in assigned_perms]
+    )
+
+@router.get("/{role_id}", response_model=schemas.RoleOut)
+def get_role(
+    role_id: int,
+    current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db)
+):
+    role = reg_db.query(models.Role).filter(models.Role.id == role_id).first()
+    if not role:
+        raise HTTPException(status_code=404, detail="Role not found.")
+    
+    r_perms = (
+        reg_db.query(models.Permission)
+        .join(models.RolePermission, models.RolePermission.permission_id == models.Permission.id)
+        .filter(models.RolePermission.role_id == role.id)
+        .all()
+    )
+    return schemas.RoleOut(
+        id=role.id,
+        name=role.name,
+        code=role.code,
+        scope=role.scope,
+        organisation_id=role.organisation_id,
+        company_id=role.company_id,
+        description=role.description,
+        status=role.status,
+        is_system_role=bool(role.is_system_role),
+        created_at=role.created_at,
+        updated_at=role.updated_at,
+        permissions=[schemas.PermissionOut.from_orm(p) for p in r_perms]
+    )
+
+@router.put("/{role_id}", response_model=schemas.RoleOut)
+def update_role(
+    role_id: int,
+    role_update: schemas.RoleUpdate,
+    current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db)
+):
+    role = reg_db.query(models.Role).filter(models.Role.id == role_id).first()
+    if not role:
+        raise HTTPException(status_code=404, detail="Role not found.")
+
+    if role.is_system_role and role_update.status == "Inactive":
+        raise HTTPException(status_code=400, detail="Built-in system roles cannot be deactivated.")
+
+    old_name = role.name
+    if role_update.name is not None and not role.is_system_role:
+        role.name = role_update.name.strip()
+    if role_update.description is not None:
+        role.description = role_update.description.strip()
+    if role_update.status is not None:
+        role.status = role_update.status
+    if role_update.scope is not None and not role.is_system_role:
+        role.scope = role_update.scope
+
+    role.updated_at = datetime.datetime.now(datetime.timezone.utc)
+
+    # Update permissions if explicitly supplied
+    if role_update.permission_ids is not None:
+        # Delete existing permissions for this role
+        reg_db.query(models.RolePermission).filter(models.RolePermission.role_id == role.id).delete()
+        valid_perms = reg_db.query(models.Permission).filter(models.Permission.id.in_(role_update.permission_ids)).all()
+        for p in valid_perms:
+            rp = models.RolePermission(
+                role_name=role.name,
+                role_id=role.id,
+                permission_id=p.id
+            )
+            reg_db.add(rp)
+
+    reg_db.commit()
+    reg_db.refresh(role)
+
+    r_perms = (
+        reg_db.query(models.Permission)
+        .join(models.RolePermission, models.RolePermission.permission_id == models.Permission.id)
+        .filter(models.RolePermission.role_id == role.id)
+        .all()
+    )
+
+    AuditService.log(
+        db=reg_db,
+        action="UPDATE_ROLE",
+        entity_type="role",
+        entity_id=str(role.id),
+        company_id=role.company_id,
+        organisation_id=role.organisation_id,
+        user_id=current_user.id,
+        username=current_user.username,
+        details={"name": role.name, "status": role.status, "permissions_count": len(r_perms)}
+    )
+
+    return schemas.RoleOut(
+        id=role.id,
+        name=role.name,
+        code=role.code,
+        scope=role.scope,
+        organisation_id=role.organisation_id,
+        company_id=role.company_id,
+        description=role.description,
+        status=role.status,
+        is_system_role=bool(role.is_system_role),
+        created_at=role.created_at,
+        updated_at=role.updated_at,
+        permissions=[schemas.PermissionOut.from_orm(p) for p in r_perms]
+    )
+
+@router.delete("/{role_id}")
+def delete_role(
+    role_id: int,
+    current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db)
+):
+    role = reg_db.query(models.Role).filter(models.Role.id == role_id).first()
+    if not role:
+        raise HTTPException(status_code=404, detail="Role not found.")
+    if role.is_system_role:
+        raise HTTPException(status_code=400, detail="Cannot delete built-in system role.")
+
+    # Check if assigned to any company users
+    assigned_count = reg_db.query(models.CompanyUser).filter(models.CompanyUser.role_id == role.id).count()
+    if assigned_count > 0:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Cannot delete role '{role.name}' because it is assigned to {assigned_count} active user memberships."
+        )
+
+    # Deactivate or delete
+    role_name = role.name
+    reg_db.query(models.RolePermission).filter(models.RolePermission.role_id == role.id).delete()
+    reg_db.delete(role)
+    reg_db.commit()
+
+    AuditService.log(
+        db=reg_db,
+        action="DELETE_ROLE",
+        entity_type="role",
+        entity_id=str(role_id),
+        user_id=current_user.id,
+        username=current_user.username,
+        details={"deleted_role_name": role_name}
+    )
+
+    return {"status": "success", "message": f"Role '{role_name}' deleted."}
+
+@router.put("/{role_id}/permissions")
+def update_role_permissions(
+    role_id: int,
+    data: schemas.RolePermissionsUpdate,
+    current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db)
+):
+    """Sets the explicit permission IDs for a role."""
+    role = reg_db.query(models.Role).filter(models.Role.id == role_id).first()
+    if not role:
+        raise HTTPException(status_code=404, detail="Role not found.")
+
+    reg_db.query(models.RolePermission).filter(models.RolePermission.role_id == role.id).delete()
+    valid_perms = reg_db.query(models.Permission).filter(models.Permission.id.in_(data.permission_ids)).all()
+    for p in valid_perms:
+        rp = models.RolePermission(
+            role_name=role.name,
+            role_id=role.id,
+            permission_id=p.id
+        )
+        reg_db.add(rp)
+    reg_db.commit()
+
+    AuditService.log(
+        db=reg_db,
+        action="UPDATE_ROLE_PERMISSIONS",
+        entity_type="role",
+        entity_id=str(role.id),
+        company_id=role.company_id,
+        organisation_id=role.organisation_id,
+        user_id=current_user.id,
+        username=current_user.username,
+        details={"role_name": role.name, "assigned_permissions": [p.id for p in valid_perms]}
+    )
+
+    return {"status": "success", "role_id": role.id, "permission_count": len(valid_perms)}

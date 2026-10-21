@@ -5,6 +5,8 @@ from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 import database, auth
+from tenant_db_manager import get_tenant_db
+from rbac import require_permission
 
 router = APIRouter(prefix="/documents", tags=["documents"])
 
@@ -18,7 +20,7 @@ MAX_FILE_SIZE = 15 * 1024 * 1024  # 15 MB limit
 async def upload_document(
     file: UploadFile = File(...),
     company_id: int = Depends(auth.get_current_company_id),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     """
     Authenticated document upload.
@@ -78,7 +80,7 @@ async def upload_document(
 def download_document(
     filename: str,
     company_id: int = Depends(auth.get_current_company_id),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     """
     Secure document download ensuring company data isolation.
@@ -86,9 +88,14 @@ def download_document(
     safe_filename = os.path.basename(filename)
     
     # 1. Primary path under company-specific directory
-    company_path = os.path.join("uploads", "documents", f"company_{company_id}", safe_filename)
-    if os.path.isfile(company_path):
-        return FileResponse(company_path, filename=safe_filename)
+    company_paths = [
+        os.path.join("uploads", "documents", f"company_{company_id}", safe_filename),
+        os.path.join("uploads", f"company_{company_id}", safe_filename),
+        os.path.join("uploads", str(company_id), safe_filename),
+    ]
+    for cp in company_paths:
+        if os.path.isfile(cp):
+            return FileResponse(cp, filename=safe_filename)
 
     # 2. Legacy fallback locations if allowed
     general_doc_path = os.path.join("uploads", "documents", safe_filename)
@@ -105,7 +112,7 @@ def download_document(
 def delete_document(
     filename: str,
     company_id: int = Depends(auth.get_current_company_id),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(get_tenant_db)
 ):
     """
     Deletes document belonging to current company.

@@ -20,8 +20,8 @@ class InvoiceService {
     final prefix = 'INV/$yymm/';
 
     final result = await db.rawQuery(
-      "SELECT invoice_no FROM gst_invoices WHERE invoice_no LIKE ?",
-      ['$prefix%'],
+      "SELECT invoice_no FROM gst_invoices WHERE (company_id = ?) AND invoice_no LIKE ?",
+      [db.companyId, '$prefix%'],
     );
 
     int maxSeq = 0;
@@ -294,12 +294,14 @@ class InvoiceService {
   Future<List<Map<String, dynamic>>> getGstInvoices() async {
     final db = await _db.database;
     await _ensureSaleIdColumn(db);
+    final compId = db.companyId;
     final invoices = await db.rawQuery('''
       SELECT gi.*, gc.name_board as customer_name
       FROM gst_invoices gi
-      LEFT JOIN gst_customers gc ON gi.customer_id = gc.id
+      LEFT JOIN gst_customers gc ON (gi.customer_id = gc.id AND gc.company_id = ?)
+      WHERE gi.company_id = ?
       ORDER BY gi.id DESC
-    ''');
+    ''', [compId, compId]);
     final List<Map<String, dynamic>> result = [];
     for (var m in invoices) {
       final inv = Map<String, dynamic>.from(m);
@@ -385,6 +387,9 @@ class InvoiceService {
       }
     }
 
+    final compId = db.companyId;
+    invoiceData['company_id'] = compId;
+
     int invoiceId = -1;
     await db.transaction((txn) async {
       invoiceId = await txn.insert('gst_invoices', invoiceData);
@@ -392,12 +397,14 @@ class InvoiceService {
         await txn.insert('gst_invoice_items', {
           ...items[i],
           'invoice_id': invoiceId,
+          'company_id': compId,
           's_no': i + 1,
         });
       }
     });
     // --- Ledger & Payment Account Integration ---
     await _syncGstInvoiceToLedger(invoiceId, invoiceData);
+    await _syncToSalesInvoice(invoiceData);
 
     gstInvoiceUpdateNotifier.value++;
     SyncService.triggerAutoSync(debounceSeconds: 2);
@@ -411,6 +418,8 @@ class InvoiceService {
   }) async {
     final db = await _db.database;
     await _ensureSaleIdColumn(db);
+    final compId = db.companyId;
+    invoiceData['company_id'] = compId;
     await db.transaction((txn) async {
       await txn.update(
         'gst_invoices',
@@ -427,6 +436,7 @@ class InvoiceService {
         await txn.insert('gst_invoice_items', {
           ...items[i],
           'invoice_id': id,
+          'company_id': compId,
           's_no': i + 1,
         });
       }
@@ -434,9 +444,74 @@ class InvoiceService {
 
     // --- Ledger & Payment Account Integration ---
     await _syncGstInvoiceToLedger(id, invoiceData);
+    await _syncToSalesInvoice(invoiceData);
 
     gstInvoiceUpdateNotifier.value++;
     SyncService.triggerAutoSync(debounceSeconds: 2);
+  }
+
+  Future<void> _syncToSalesInvoice(Map<String, dynamic> invoiceData) async {
+    try {
+      final db = await _db.database;
+      int? saleId = invoiceData['sale_id'] as int?;
+
+      // If saleId is null, search by customer and total amount to link with matching sales order
+      if (saleId == null) {
+        final custId = invoiceData['customer_id'];
+        final grandTot = (invoiceData['grand_total'] as num?)?.toDouble() ??
+            double.tryParse(invoiceData['grand_total']?.toString() ?? '0') ?? 0.0;
+        final subTot = (invoiceData['subtotal'] as num?)?.toDouble() ??
+            double.tryParse(invoiceData['subtotal']?.toString() ?? '0') ?? 0.0;
+
+        List<Map<String, dynamic>> candidates = [];
+        if (custId != null) {
+          candidates = await db.query('invoices', where: 'client_id = ?', whereArgs: [custId], orderBy: 'id DESC');
+        }
+        if (candidates.isEmpty) {
+          candidates = await db.query('invoices', orderBy: 'id DESC', limit: 50);
+        }
+        for (final cand in candidates) {
+          final tot = (cand['total_amount'] as num?)?.toDouble() ?? 0.0;
+          if ((tot - grandTot).abs() < 1.0 || (tot - subTot).abs() < 1.0) {
+            saleId = cand['id'] as int?;
+            invoiceData['sale_id'] = saleId;
+            if (invoiceData['id'] != null) {
+              await db.update('gst_invoices', {'sale_id': saleId}, where: 'id = ?', whereArgs: [invoiceData['id']]);
+            }
+            break;
+          }
+        }
+      }
+
+      if (saleId == null) return;
+
+      final paidAmt = (invoiceData['paid_amount'] as num?)?.toDouble() ??
+          double.tryParse(invoiceData['paid_amount']?.toString() ?? '0') ?? 0.0;
+      final grandTot = (invoiceData['grand_total'] as num?)?.toDouble() ??
+          double.tryParse(invoiceData['grand_total']?.toString() ?? '0') ?? 0.0;
+      final balAmt = (invoiceData['balance_amount'] as num?)?.toDouble() ??
+          double.tryParse(invoiceData['balance_amount']?.toString() ?? '0') ??
+          ((grandTot - paidAmt) > 0 ? (grandTot - paidAmt) : 0.0);
+
+      String status = 'Unpaid';
+      if (balAmt <= 0.01 || (grandTot > 0 && paidAmt >= grandTot - 0.01)) {
+        status = 'Paid';
+      } else if (paidAmt > 0.01) {
+        status = 'Partial';
+      }
+
+      final updateMap = <String, dynamic>{
+        'paid_amount': paidAmt,
+        'payment_status': status,
+        'payment_date': DateTime.now().toIso8601String(),
+      };
+      if (invoiceData['payment_account'] != null && invoiceData['payment_account'].toString().isNotEmpty) {
+        updateMap['payment_account'] = invoiceData['payment_account'];
+      }
+      await db.update('invoices', updateMap, where: 'id = ?', whereArgs: [saleId]);
+    } catch (e) {
+      debugPrint('Error syncing GST invoice to sales order: $e');
+    }
   }
 
   Future<void> _syncGstInvoiceToLedger(int invoiceId, Map<String, dynamic> invoiceData) async {

@@ -73,6 +73,7 @@ class Account(Base):
     opening_balance = Column(Float)
     current_balance = Column(Float)
     active = Column(Integer)
+    extra_data = Column(String)
     created_at = Column(String)
     updated_at = Column(String)
 
@@ -239,9 +240,12 @@ class Vehicle(Base):
     vehicle_type = Column(String)
     current_km = Column(Float)
     driver = Column(String)
+    assigned_driver_id = Column(Integer, nullable=True)
+    fuel_type = Column(String, nullable=True)
     insurance_expiry = Column(String)
     fc_expiry = Column(String)
     pollution_expiry = Column(String)
+    status = Column(String, default='Active')
     notes = Column(String)
 
 class FactoryMaintenanceRecord(Base):
@@ -275,11 +279,14 @@ class FactoryAsset(Base):
     id = Column(Integer, primary_key=True, index=True)
     asset_id = Column(Integer)
     asset_number = Column(String)
+    category = Column(String, nullable=True)
+    name = Column(String, nullable=True)
     asset_type = Column(String)
     particulars = Column(String)
     serial_number = Column(String)
     installation_date = Column(String)
     current_hours = Column(Float)
+    status = Column(String, default='Active')
     notes = Column(String)
 
 class AssetExpense(Base):
@@ -289,6 +296,7 @@ class AssetExpense(Base):
     asset_id = Column(Integer)
     expense_date = Column(String)
     expense_type = Column(String)
+    expense_category = Column(String, nullable=True)
     description = Column(String)
     parts_cost = Column(Float)
     labour_cost = Column(Float)
@@ -305,6 +313,10 @@ class AssetExpense(Base):
     quantity = Column(Float)
     unit_price = Column(Float)
     notes = Column(String)
+    paid_amount = Column(Float, default=0.0)
+    pending_amount = Column(Float, default=0.0)
+    payment_status = Column(String, default='Paid')
+    payment_account = Column(String, nullable=True)
     created_at = Column(String)
     updated_at = Column(String)
 
@@ -318,6 +330,8 @@ class AssetMaintenance(Base):
     description = Column(String)
     parts_cost = Column(Float)
     labour_cost = Column(Float)
+    other_charges = Column(Float, default=0.0)
+    discount = Column(Float, default=0.0)
     cost = Column(Float)
     vendor = Column(String)
     bill_number = Column(String)

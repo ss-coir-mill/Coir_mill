@@ -1770,7 +1770,7 @@ class PdfInvoiceService {
                     children: [
                       pw.Container(width: 130, height: 1, color: PdfColors.grey500),
                       pw.SizedBox(height: 4),
-                      pw.Text('Authorized Plant / Fleet Manager', style: const pw.TextStyle(fontSize: 8.5, fontWeight: pw.FontWeight.bold)),
+                      pw.Text('Authorized Plant / Fleet Manager', style: pw.TextStyle(fontSize: 8.5, fontWeight: pw.FontWeight.bold)),
                     ],
                   ),
                 ],

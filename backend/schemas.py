@@ -1,5 +1,5 @@
 from pydantic import BaseModel
-from typing import Optional, List
+from typing import Optional, List, Union, Any
 from datetime import datetime
 
 class UserBase(BaseModel):
@@ -386,12 +386,13 @@ class AccountBase(BaseModel):
     opening_balance: float = 0.0
     current_balance: float = 0.0
     active: int = 1
+    extra_data: Optional[str] = None
 
 class Account(AccountBase):
     id: int
-    company_id: int
-    created_at: Optional[datetime] = None
-    updated_at: Optional[datetime] = None
+    company_id: Optional[int] = None
+    created_at: Optional[Union[datetime, str]] = None
+    updated_at: Optional[Union[datetime, str]] = None
 
     class Config:
         from_attributes = True

@@ -94,7 +94,7 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
     double totalCredit = 0;
     
     for (var txn in _transactions) {
-      final amount = (txn['amount'] ?? 0.0) as double;
+      final amount = (txn['amount'] as num?)?.toDouble() ?? 0.0;
       if (txn['txn_type'] == 'Debit') totalDebit += amount;
       if (txn['txn_type'] == 'Credit') totalCredit += amount;
     }
@@ -318,7 +318,7 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
       }
     }
     
-    final amount = (txn['amount'] ?? 0.0) as double;
+    final amount = (txn['amount'] as num?)?.toDouble() ?? 0.0;
     final isDebit = txn['txn_type'] == 'Debit';
     final account = txn['payment_account'] ?? 'Cash';
     
@@ -361,61 +361,23 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
               ],
             ),
             const Divider(),
-            if (account == 'Petty Cash')
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      isDebit 
-                        ? 'From Petty Cash to $counterparty'
-                        : 'From $counterparty to Petty Cash',
-                      style: const TextStyle(color: Colors.black87, fontWeight: FontWeight.w500),
-                    ),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    isDebit 
+                      ? 'From $account to $counterparty'
+                      : 'From $counterparty to $account',
+                    style: const TextStyle(color: Colors.black87, fontWeight: FontWeight.w500),
                   ),
-                  const Text(' | ', style: TextStyle(color: Colors.grey)),
-                  Text(
-                    isDebit ? '- ${amount.toStringAsFixed(2)}' : '+ ${amount.toStringAsFixed(2)}', 
-                    style: TextStyle(color: isDebit ? Colors.red : Colors.green, fontWeight: FontWeight.bold),
-                  ),
-                ],
-              )
-            else ...[
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      isDebit 
-                        ? 'From $account to Petty Cash'
-                        : 'From $counterparty to Petty Cash',
-                      style: const TextStyle(color: Colors.black87, fontWeight: FontWeight.w500),
-                    ),
-                  ),
-                  const Text(' --- ', style: TextStyle(color: Colors.grey)),
-                  Text(
-                    isDebit ? '- ${amount.toStringAsFixed(2)}' : '+ ${amount.toStringAsFixed(2)}', 
-                    style: TextStyle(color: isDebit ? Colors.red : Colors.green, fontWeight: FontWeight.bold),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      isDebit 
-                        ? 'From Petty Cash to $counterparty'
-                        : 'From Petty Cash to $account',
-                      style: const TextStyle(color: Colors.black87, fontWeight: FontWeight.w500),
-                    ),
-                  ),
-                  const Text(' --- ', style: TextStyle(color: Colors.grey)),
-                  Text(
-                    isDebit ? '- ${amount.toStringAsFixed(2)}' : '+ ${amount.toStringAsFixed(2)}', 
-                    style: TextStyle(color: isDebit ? Colors.red : Colors.green, fontWeight: FontWeight.bold),
-                  ),
-                ],
-              ),
-            ],
+                ),
+                const Text(' | ', style: TextStyle(color: Colors.grey)),
+                Text(
+                  isDebit ? '- ${amount.toStringAsFixed(2)}' : '+ ${amount.toStringAsFixed(2)}', 
+                  style: TextStyle(color: isDebit ? Colors.red : Colors.green, fontWeight: FontWeight.bold),
+                ),
+              ],
+            ),
           ],
         ),
       ),
@@ -610,6 +572,9 @@ class _TransactionDialogState extends State<TransactionDialog> {
   String? _category;
   
   final _amountCtrl = TextEditingController();
+  final _paidAmountCtrl = TextEditingController();
+  final _foodHeadcountCtrl = TextEditingController(text: '1');
+  final _foodRateCtrl = TextEditingController();
   final _descCtrl = TextEditingController();
   
   // Dynamic relation lists
@@ -634,10 +599,34 @@ class _TransactionDialogState extends State<TransactionDialog> {
   final _apiService = ApiService();
   final _txnService = TransactionService();
 
+  bool get _isWorkerFood => _category == 'Worker Food / Tea / Snacks';
+
+  void _updateFoodTotal() {
+    if (_isWorkerFood) {
+      final headcount = int.tryParse(_foodHeadcountCtrl.text.trim()) ?? 0;
+      final rate = double.tryParse(_foodRateCtrl.text.trim()) ?? 0.0;
+      final total = headcount > 0 && rate >= 0 ? (headcount * rate) : 0.0;
+      if (total > 0 || headcount > 0) {
+        _amountCtrl.text = total.toStringAsFixed(2);
+        _paidAmountCtrl.text = total.toStringAsFixed(2);
+      }
+    }
+  }
+
+  void _onAmountChanged() {
+    if (!_isWorkerFood && _paidAmountCtrl.text.isEmpty) {
+      _paidAmountCtrl.text = _amountCtrl.text;
+    }
+    _updateProjectedBalance();
+  }
+
   @override
   void initState() {
     super.initState();
-    _amountCtrl.addListener(_updateProjectedBalance);
+    _amountCtrl.addListener(_onAmountChanged);
+    _paidAmountCtrl.addListener(_updateProjectedBalance);
+    _foodHeadcountCtrl.addListener(_updateFoodTotal);
+    _foodRateCtrl.addListener(_updateFoodTotal);
     _loadRelations();
     _initAccounts();
 
@@ -654,14 +643,21 @@ class _TransactionDialogState extends State<TransactionDialog> {
       if (!_moduleCategories.containsKey(_module)) _module = 'General';
       _category = txn['category'] ?? _moduleCategories[_module]?.first ?? 'Other';
       _amountCtrl.text = txn['amount']?.toString() ?? '';
+      _paidAmountCtrl.text = txn['paid_amount']?.toString() ?? txn['amount']?.toString() ?? '';
       _descCtrl.text = txn['description'] ?? '';
     }
   }
 
   @override
   void dispose() {
-    _amountCtrl.removeListener(_updateProjectedBalance);
+    _amountCtrl.removeListener(_onAmountChanged);
+    _paidAmountCtrl.removeListener(_updateProjectedBalance);
+    _foodHeadcountCtrl.removeListener(_updateFoodTotal);
+    _foodRateCtrl.removeListener(_updateFoodTotal);
     _amountCtrl.dispose();
+    _paidAmountCtrl.dispose();
+    _foodHeadcountCtrl.dispose();
+    _foodRateCtrl.dispose();
     _descCtrl.dispose();
     _qtyCtrl.dispose();
     super.dispose();
@@ -723,7 +719,8 @@ class _TransactionDialogState extends State<TransactionDialog> {
   }
 
   void _updateProjectedBalance() {
-    final enteredAmount = double.tryParse(_amountCtrl.text.trim()) ?? 0.0;
+    final enteredTotal = double.tryParse(_amountCtrl.text.trim()) ?? 0.0;
+    final enteredPaid = double.tryParse(_paidAmountCtrl.text.trim()) ?? enteredTotal;
     double baseBal = _selectedAccountBalance;
 
     // In edit mode: if this is the original account, back out the original transaction first
@@ -744,9 +741,9 @@ class _TransactionDialogState extends State<TransactionDialog> {
     }
 
     if (_type == 'Debit') {
-      _projectedBalance = baseBal - enteredAmount;
+      _projectedBalance = baseBal - enteredPaid;
     } else {
-      _projectedBalance = baseBal + enteredAmount;
+      _projectedBalance = baseBal + enteredPaid;
     }
 
     if (mounted) setState(() {});
@@ -776,13 +773,13 @@ class _TransactionDialogState extends State<TransactionDialog> {
   }
 
   final Map<String, List<String>> _moduleCategories = {
-    'General': ['Office Expense', 'Travel', 'Miscellaneous', 'Other'],
+    'General': ['Office Expense', 'Travel', 'Worker Food / Tea / Snacks', 'Miscellaneous', 'Other'],
     'Purchase': ['Raw Material', 'Product', 'Spare', 'Other'],
     'Sales': ['Product Sales', 'Service Income', 'Other'],
     'HR & Payroll': ['Salary', 'Advance', 'Other'],
     'Vehicle': ['Maintenance', 'Fuel', 'Insurance', 'Tax', 'Other'],
-    'Factory Machine': ['Maintenance', 'Repair', 'Service', 'Other'],
-    'Asset': ['Maintenance', 'Repair', 'Other']
+    'Factory Machine': ['Maintenance', 'Repair', 'Service', 'Worker Food / Tea / Snacks', 'Other'],
+    'Asset': ['Maintenance', 'Repair', 'Worker Food / Tea / Snacks', 'Other']
   };
 
   void _save() async {
@@ -794,6 +791,16 @@ class _TransactionDialogState extends State<TransactionDialog> {
     final amount = double.tryParse(_amountCtrl.text.trim()) ?? 0.0;
     if (amount <= 0) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please enter a valid amount greater than 0')));
+      return;
+    }
+
+    final paidAmount = double.tryParse(_paidAmountCtrl.text.trim()) ?? amount;
+    if (paidAmount < 0) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Paid amount cannot be negative')));
+      return;
+    }
+    if (paidAmount > amount) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Paid amount cannot exceed total amount')));
       return;
     }
     
@@ -808,16 +815,45 @@ class _TransactionDialogState extends State<TransactionDialog> {
           txnType: _type,
           module: _module,
           category: _category ?? 'General',
-          amount: amount,
+          amount: paidAmount,
           paymentAccount: _account ?? '',
           description: _descCtrl.text.trim(),
         );
         if (mounted) Navigator.pop(context, true);
         return;
       }
+
+      // Shared Worker Food Record with Factory Asset / Expense Management
+      if (_isWorkerFood) {
+        final headcount = int.tryParse(_foodHeadcountCtrl.text.trim()) ?? 1;
+        final rate = double.tryParse(_foodRateCtrl.text.trim()) ?? (headcount > 0 ? (amount / headcount) : amount);
+        final pending = (amount - paidAmount) > 0 ? (amount - paidAmount) : 0.0;
+
+        await _apiService.addAssetExpense({
+          'asset_id': _selectedAssetId,
+          'expense_date': dateStr,
+          'expense_type': 'Worker Food / Tea / Snacks',
+          'description': _descCtrl.text.trim().isNotEmpty
+              ? _descCtrl.text.trim()
+              : 'Worker Food / Refreshments ($headcount persons @ ₹$rate)',
+          'amount': amount,
+          'total_amount': amount,
+          'paid_amount': paidAmount,
+          'pending_amount': pending,
+          'payment_status': paidAmount >= amount && amount > 0
+              ? 'Paid'
+              : (paidAmount > 0 ? 'Partially Paid' : 'Unpaid'),
+          'payment_account': _account,
+          'payment_method': _selectedAccountType,
+          'quantity': headcount,
+          'unit_price': rate,
+        });
+        if (mounted) Navigator.pop(context, true);
+        return;
+      }
       
       if (_module == 'HR & Payroll' && _category == 'Advance' && _selectedEmployeeId != null) {
-        await _apiService.addEmployeeAdvance(_selectedEmployeeId!, amount, "${dateStr}T00:00:00.000", paymentAccount: _account ?? 'Cash', paymentAccountType: _type);
+        await _apiService.addEmployeeAdvance(_selectedEmployeeId!, paidAmount, "${dateStr}T00:00:00.000", paymentAccount: _account ?? 'Cash', paymentAccountType: _type);
         if (mounted) Navigator.pop(context, true);
         return;
       }
@@ -830,7 +866,7 @@ class _TransactionDialogState extends State<TransactionDialog> {
           'quantity_primary': qty,
           'price_per_unit': amount / qty,
           'amount': amount,
-          'paid_amount': amount,
+          'paid_amount': paidAmount,
           'payment_account': _account,
           'date': dateStr,
         });
@@ -843,7 +879,7 @@ class _TransactionDialogState extends State<TransactionDialog> {
         await _apiService.addInvoice({
           'client_id': _selectedClientId,
           'total_amount': amount,
-          'paid_amount': amount,
+          'paid_amount': paidAmount,
           'payment_account': _account,
           'date': dateStr,
           'items': [
@@ -867,7 +903,7 @@ class _TransactionDialogState extends State<TransactionDialog> {
             'maintenance_date': dateStr,
             'maintenance_type': _category,
             'total_amount': amount,
-            'paid_amount': amount,
+            'paid_amount': paidAmount,
             'payment_account': _account,
             'payment_account_type': _type,
           },
@@ -884,7 +920,7 @@ class _TransactionDialogState extends State<TransactionDialog> {
             'maintenance_date': dateStr,
             'maintenance_type': _category,
             'total_amount': amount,
-            'paid_amount': amount,
+            'paid_amount': paidAmount,
             'other_description': _descCtrl.text.isEmpty ? 'Daily Ledger Entry' : _descCtrl.text,
             'payment_account': _account,
             'payment_account_type': _type,
@@ -895,14 +931,14 @@ class _TransactionDialogState extends State<TransactionDialog> {
         return;
       }
 
-      // Default generic save
+      // Default generic save: deducts only actual paid amount!
       await _txnService.saveTransaction(
         accountId: _selectedAccountId,
         txnDate: dateStr,
         txnType: _type,
         module: _module,
         category: _category ?? 'General',
-        amount: amount,
+        amount: paidAmount,
         paymentAccount: _account ?? 'Cash',
         description: _descCtrl.text.trim(),
       );
@@ -1106,18 +1142,94 @@ class _TransactionDialogState extends State<TransactionDialog> {
                 validator: (v) => v == null ? 'Please select a payment account' : null,
               ),
               const SizedBox(height: 12),
+              // Worker Food Headcount & Rate inputs when category is Worker Food
+              if (_isWorkerFood) ...[
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  margin: const EdgeInsets.only(bottom: 12),
+                  decoration: BoxDecoration(
+                    color: Colors.amber.shade50,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: Colors.amber.shade300),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(Icons.restaurant_menu, size: 16, color: Colors.amber.shade900),
+                          const SizedBox(width: 6),
+                          Text(
+                            'Worker Food Calculation',
+                            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.amber.shade900),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextFormField(
+                              controller: _foodHeadcountCtrl,
+                              keyboardType: TextInputType.number,
+                              decoration: const InputDecoration(
+                                labelText: 'Headcount *',
+                                border: OutlineInputBorder(),
+                                isDense: true,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: TextFormField(
+                              controller: _foodRateCtrl,
+                              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                              decoration: const InputDecoration(
+                                labelText: 'Rate / Person (₹) *',
+                                prefixText: '₹ ',
+                                border: OutlineInputBorder(),
+                                isDense: true,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
               TextFormField(
                 controller: _amountCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Amount (₹)',
-                  border: OutlineInputBorder(),
-                  prefixIcon: Icon(Icons.currency_rupee),
+                readOnly: _isWorkerFood,
+                decoration: InputDecoration(
+                  labelText: _isWorkerFood ? 'Total Amount (₹) [Auto calculated]' : 'Amount (₹) *',
+                  border: const OutlineInputBorder(),
+                  prefixIcon: const Icon(Icons.currency_rupee),
+                  fillColor: _isWorkerFood ? Colors.grey.shade100 : null,
+                  filled: _isWorkerFood,
                 ),
                 keyboardType: const TextInputType.numberWithOptions(decimal: true),
                 validator: (v) {
                   if (v == null || v.trim().isEmpty) return 'Amount is required';
                   final val = double.tryParse(v.trim());
                   if (val == null || val <= 0) return 'Enter a valid amount > 0';
+                  return null;
+                },
+              ),
+              const SizedBox(height: 8),
+              TextFormField(
+                controller: _paidAmountCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Paid Amount (₹) *',
+                  border: OutlineInputBorder(),
+                  prefixIcon: Icon(Icons.payments_outlined),
+                ),
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                validator: (v) {
+                  final p = double.tryParse(v?.trim() ?? '');
+                  if (p == null || p < 0) return 'Paid amount must be >= 0';
+                  final total = double.tryParse(_amountCtrl.text.trim()) ?? 0.0;
+                  if (p > total) return 'Cannot exceed Total Amount';
                   return null;
                 },
               ),

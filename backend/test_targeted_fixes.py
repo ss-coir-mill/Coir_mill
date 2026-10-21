@@ -240,6 +240,182 @@ class TargetedFixesTestCase(unittest.TestCase):
         projected_after_edit = base_bal - new_debit_amt
         self.assertEqual(projected_after_edit, 35000.0)
 
+    # ---------------------------------------------------------
+    # MASTER PROMPT TESTS: Vehicle, Asset, Expense & Maintenance
+    # ---------------------------------------------------------
+    def test_vehicle_eight_fields_and_fuel_type(self):
+        """Test Vehicle model supports fuel_type and 8 core fields without breaking DB."""
+        veh = models.Vehicle(
+            company_id=self.company.id,
+            vehicle_name="Ashok Leyland Lorry",
+            vehicle_number="TN38AB1234",
+            vehicle_type="Lorry / Truck / Heavy Commercial Vehicle",
+            fuel_type="Diesel",
+            insurance_expiry="2027-01-15",
+            fc_expiry="2027-03-20",
+            pollution_expiry="2026-12-31",
+            assigned_driver_id=None,
+        )
+        self.db.add(veh)
+        self.db.commit()
+        self.db.refresh(veh)
+
+        self.assertIsNotNone(veh.id)
+        self.assertEqual(veh.vehicle_name, "Ashok Leyland Lorry")
+        self.assertEqual(veh.vehicle_number, "TN38AB1234")
+        self.assertEqual(veh.fuel_type, "Diesel")
+        self.assertEqual(veh.insurance_expiry, "2027-01-15")
+        self.assertEqual(veh.fc_expiry, "2027-03-20")
+        self.assertEqual(veh.pollution_expiry, "2026-12-31")
+
+    def test_factory_asset_three_fields_and_schema_compatibility(self):
+        """Test Factory Asset persists category, asset_type, and name while preserving schema."""
+        fa = models.FactoryAsset(
+            company_id=self.company.id,
+            category="Plant & Machinery",
+            asset_type="Defibering Unit",
+            name="Primary Defibering Machine 1",
+            asset_number="FA-DEF-001"
+        )
+        self.db.add(fa)
+        self.db.commit()
+        self.db.refresh(fa)
+
+        self.assertIsNotNone(fa.id)
+        self.assertEqual(fa.category, "Plant & Machinery")
+        self.assertEqual(fa.asset_type, "Defibering Unit")
+        self.assertEqual(fa.name, "Primary Defibering Machine 1")
+
+    def test_asset_expense_general_expense_and_partial_payment(self):
+        """Test Factory Expense with null asset_id (General Expense) and partial payment."""
+        # General Factory Expense: asset_id = None
+        expense = models.AssetExpense(
+            company_id=self.company.id,
+            asset_id=None,
+            expense_category="Worker Food / Tea / Snacks",
+            expense_date="2026-10-19",
+            description="Daily morning tea and snacks for 25 workers",
+            amount=1500.0,
+            paid_amount=1000.0,
+            pending_amount=500.0,
+            payment_status="Partial",
+            payment_account="Petty Cash"
+        )
+        self.db.add(expense)
+        self.db.commit()
+        self.db.refresh(expense)
+
+        self.assertIsNotNone(expense.id)
+        self.assertIsNone(expense.asset_id)
+        self.assertEqual(expense.expense_category, "Worker Food / Tea / Snacks")
+        self.assertEqual(expense.amount, 1500.0)
+        self.assertEqual(expense.paid_amount, 1000.0)
+        self.assertEqual(expense.pending_amount, 500.0)
+        self.assertEqual(expense.payment_status, "Partial")
+        self.assertEqual(expense.payment_account, "Petty Cash")
+
+        # Zero paid expense
+        unpaid_expense = models.AssetExpense(
+            company_id=self.company.id,
+            asset_id=None,
+            expense_category="Electricity / Utility",
+            expense_date="2026-10-19",
+            description="EB Bill Oct",
+            amount=8500.0,
+            paid_amount=0.0,
+            pending_amount=8500.0,
+            payment_status="Unpaid",
+            payment_account="SBI Current Account"
+        )
+        self.db.add(unpaid_expense)
+        self.db.commit()
+        self.db.refresh(unpaid_expense)
+
+        self.assertEqual(unpaid_expense.paid_amount, 0.0)
+        self.assertEqual(unpaid_expense.pending_amount, 8500.0)
+        self.assertEqual(unpaid_expense.payment_status, "Unpaid")
+
+    def test_asset_maintenance_prediscount_and_payment_tracking(self):
+        """Test Asset Maintenance pre-discount calculation, discount, net total, and paid amount."""
+        parts_cost = 3500.0
+        labour_cost = 1200.0
+        other_charges = 300.0
+        pre_discount_total = parts_cost + labour_cost + other_charges
+        discount = 500.0
+        net_total = pre_discount_total - discount  # 4500.0
+        paid_amount = 2500.0
+        unpaid_amount = net_total - paid_amount    # 2000.0
+
+        self.assertEqual(pre_discount_total, 5000.0)
+        self.assertEqual(net_total, 4500.0)
+        self.assertEqual(unpaid_amount, 2000.0)
+
+        maint = models.AssetMaintenance(
+            company_id=self.company.id,
+            asset_id=None,
+            maintenance_type="Preventive Maintenance",
+            maintenance_date="2026-10-19",
+            description="Monthly motor servicing & bearing greasing",
+            parts_cost=parts_cost,
+            labour_cost=labour_cost,
+            other_charges=other_charges,
+            discount=discount,
+            cost=net_total,
+            paid_amount=paid_amount,
+            unpaid_amount=unpaid_amount,
+            payment_account="SBI Current Account",
+            payment_account_type="Bank",
+            status="In Progress"
+        )
+        self.db.add(maint)
+        self.db.commit()
+        self.db.refresh(maint)
+
+        self.assertIsNotNone(maint.id)
+        self.assertEqual(maint.parts_cost, 3500.0)
+        self.assertEqual(maint.labour_cost, 1200.0)
+        self.assertEqual(maint.other_charges, 300.0)
+        self.assertEqual(maint.discount, 500.0)
+        self.assertEqual(maint.cost, 4500.0)
+        self.assertEqual(maint.paid_amount, 2500.0)
+        self.assertEqual(maint.unpaid_amount, 2000.0)
+        self.assertEqual(maint.payment_account, "SBI Current Account")
+
+    def test_sync_push_asset_expense_and_vehicle(self):
+        """Test syncing vehicles and asset expenses via /sync/push endpoints."""
+        veh_records = [
+            {
+                "vehicle_name": "Tractor 2",
+                "vehicle_number": "TN38CD5678",
+                "vehicle_type": "Others",
+                "fuel_type": "Diesel",
+                "insurance_expiry": "2027-05-10",
+                "fc_expiry": "2027-05-10",
+                "pollution_expiry": "2026-11-20",
+                "offline_id": "veh_test_99"
+            }
+        ]
+        res_v = self.client.post("/sync/push/vehicles", json=veh_records, headers=self.headers)
+        self.assertEqual(res_v.status_code, 200)
+
+        expense_records = [
+            {
+                "asset_id": None,
+                "expense_category": "Worker Food / Tea / Snacks",
+                "expense_date": "2026-10-19",
+                "description": "Tea and snacks sync test",
+                "amount": 750.0,
+                "paid_amount": 750.0,
+                "pending_amount": 0.0,
+                "payment_status": "Paid",
+                "payment_account": "Petty Cash",
+                "offline_id": "exp_food_sync_1"
+            }
+        ]
+        res_e = self.client.post("/sync/push/asset_expenses", json=expense_records, headers=self.headers)
+        self.assertEqual(res_e.status_code, 200)
+
 
 if __name__ == "__main__":
     unittest.main()
+

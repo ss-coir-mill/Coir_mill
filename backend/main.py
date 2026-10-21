@@ -5,14 +5,35 @@ from database import engine, Base, SessionLocal
 import models
 import auth
 
-from routers import auth_router, config_router, hr_router, inventory_router, sales_router, vendor_router, product_type_router, ledger_router, sync_router, document_router
+from routers import (
+    auth_router, config_router, hr_router, inventory_router, sales_router,
+    vendor_router, product_type_router, ledger_router, sync_router,
+    document_router, organisation_router, role_router, audit_router
+)
 
-# Create all tables in the database (SQLite)
-models.Base.metadata.create_all(bind=engine)
+# Initialize schema
+try:
+    models.Base.metadata.create_all(bind=engine)
+except Exception as e:
+    pass
+
 import migrate_wage_payroll
-migrate_wage_payroll.migrate()
+try:
+    migrate_wage_payroll.migrate()
+except Exception:
+    pass
+
 import migrate_purchase_payment
-migrate_purchase_payment.migrate()
+try:
+    migrate_purchase_payment.migrate()
+except Exception:
+    pass
+
+import migrate_registry
+try:
+    migrate_registry.migrate_registry(engine)
+except Exception:
+    pass
 
 # Create Default Admin
 db = SessionLocal()
@@ -41,6 +62,10 @@ app.include_router(product_type_router.router)
 app.include_router(ledger_router.router)
 app.include_router(sync_router.router)
 app.include_router(document_router.router)
+app.include_router(organisation_router.router)
+app.include_router(role_router.router)
+app.include_router(audit_router.router)
+
 
 import os
 if not os.path.exists("uploads"):

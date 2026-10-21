@@ -192,11 +192,14 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
   bool _isRawMaterial(dynamic prod) {
     if (prod == null) return false;
     final typeName = (prod['type_name'] ?? prod['product_type']?['name'] ?? '').toString().toLowerCase().trim();
-    if (typeName.contains('raw') || typeName.contains('material')) return true;
+    if (typeName.contains('finished') || typeName.contains('finish') || typeName.contains('byproduct') || typeName.contains('waste')) {
+      return false;
+    }
+    if (typeName.contains('raw') || typeName.contains('material') || typeName == 'rm') return true;
     final typeId = prod['type_id'] ?? prod['product_type']?['id'];
-    if (typeId == 1 || typeId == '1') return true;
+    if (typeId == 2 || typeId == '2') return true;
     final name = (prod['name'] ?? '').toString().toLowerCase();
-    if (name.contains('husk')) return true;
+    if (name.contains('raw husk') || name.contains('raw coconut') || name.contains('coconut husk')) return true;
     return false;
   }
 
@@ -530,7 +533,7 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
                         (p['conversion_factor'] ?? 1.0)))
                 .toString();
       } else {
-        initialQty = item['quantity_primary'].toString();
+        initialQty = item['quantity_primary']?.toString();
       }
     }
     final qtyCtrl = TextEditingController(text: initialQty ?? '');
@@ -538,10 +541,10 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
       text: isEdit ? (item['price_per_unit']?.toString() ?? '') : '',
     );
     final costCtrl = TextEditingController(
-      text: isEdit ? item['cost'].toString() : '',
+      text: isEdit ? (item['cost']?.toString() ?? '') : '',
     );
     String selectedUnit = (isEdit && item['unit_type'] != null)
-        ? item['unit_type']
+        ? item['unit_type'].toString()
         : 'Primary';
     int? selectedEmpId = isEdit
         ? item['handled_by_employee_id']
@@ -550,14 +553,48 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
         ? item['vendor_id']
         : (_vendors.isNotEmpty ? _vendors.first['id'] : null);
     DateTime selectedDateTime = isEdit
-        ? DateTime.parse(item['date'])
+        ? (DateTime.tryParse(item['date']?.toString() ?? '') ?? DateTime.now())
         : DateTime.now();
 
-    void calculateTotal(StateSetter setDialogState) {
-      double qty = double.tryParse(qtyCtrl.text) ?? 0;
-      double ppu = double.tryParse(ppuCtrl.text) ?? 0;
+    // Raw material candidates ONLY
+    final candidateMaterials = _products.where((p) => _isRawMaterial(p)).toList();
+    if (isEdit && selectedProductId != null) {
+      final editProd = _products.cast<Map<String, dynamic>?>().firstWhere(
+        (p) => p?['id'] == selectedProductId,
+        orElse: () => null,
+      );
+      if (editProd != null && !candidateMaterials.any((p) => p['id'] == editProd['id'])) {
+        candidateMaterials.insert(0, editProd);
+      }
+    }
+
+    if (selectedProductId == null && candidateMaterials.isNotEmpty) {
+      selectedProductId = candidateMaterials.first['id'] as int?;
+    }
+
+    // Determine initial selected unit
+    final initProd = _products.cast<Map<String, dynamic>?>().firstWhere(
+      (p) => p?['id'] == selectedProductId,
+      orElse: () => null,
+    );
+    if (!isEdit || selectedUnit == 'Primary') {
+      final pu = initProd?['primary_unit']?.toString().trim();
+      selectedUnit = (pu != null && pu.isNotEmpty) ? pu : 'Primary';
+    }
+
+    void calculateTotal() {
+      final double qty = double.tryParse(qtyCtrl.text.replaceAll(',', '').trim()) ?? 0.0;
+      final double ppu = double.tryParse(ppuCtrl.text.replaceAll(',', '').trim()) ?? 0.0;
       if (qty > 0 && ppu > 0) {
-        setDialogState(() => costCtrl.text = (qty * ppu).toStringAsFixed(2));
+        costCtrl.text = (qty * ppu).toStringAsFixed(2);
+      }
+    }
+
+    void calculatePricePerUnit() {
+      final double qty = double.tryParse(qtyCtrl.text.replaceAll(',', '').trim()) ?? 0.0;
+      final double cost = double.tryParse(costCtrl.text.replaceAll(',', '').trim()) ?? 0.0;
+      if (qty > 0 && cost > 0) {
+        ppuCtrl.text = (cost / qty).toStringAsFixed(2);
       }
     }
 
@@ -566,229 +603,268 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
     await showDialog(
       context: context,
       builder: (dialogCtx) => StatefulBuilder(
-        builder: (innerCtx, setDialogState) => AlertDialog(
-          title: Text(isEdit ? 'Edit Purchase' : 'New Purchase'),
-          content: SingleChildScrollView(
-            child: Form(
-              key: formKey,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  DropdownButtonFormField<int>(
-                    value: selectedProductId,
-                    decoration: const InputDecoration(labelText: 'Material'),
-                    items: _products
-                        .where((p) => _isRawMaterial(p) || p['id'] == selectedProductId)
-                        .map(
-                          (p) => DropdownMenuItem<int>(
-                            value: p['id'],
-                            child: Text(p['name']),
-                          ),
-                        )
-                        .toList(),
-                    onChanged: (v) => setDialogState(() {
-                      selectedProductId = v;
-                      if (v != null) {
-                        final p = _products.firstWhere((p) => p['id'] == v);
-                        final pu = p['primary_unit'];
-                        selectedUnit = (pu != null && pu.toString().trim().isNotEmpty) ? pu.toString() : 'Primary';
-                      }
-                    }),
-                    validator: (v) => v == null ? 'Required' : null,
-                  ),
-                  const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextFormField(
-                          controller: qtyCtrl,
-                          keyboardType: TextInputType.number,
-                          decoration: const InputDecoration(
-                            labelText: 'Quantity',
-                          ),
-                          onChanged: (_) => calculateTotal(setDialogState),
-                          validator: (v) => (double.tryParse(v ?? '') ?? 0) <= 0
-                              ? 'Required'
-                              : null,
+        builder: (innerCtx, setDialogState) {
+          // Guard selectedProductId
+          if (selectedProductId != null && !candidateMaterials.any((p) => p['id'] == selectedProductId)) {
+            selectedProductId = candidateMaterials.isNotEmpty ? candidateMaterials.first['id'] as int? : null;
+          }
+
+          // Compute available units for selected product
+          final currentProduct = _products.cast<Map<String, dynamic>?>().firstWhere(
+            (p) => p?['id'] == selectedProductId,
+            orElse: () => null,
+          );
+          final List<String> availableUnits = [];
+          if (currentProduct != null) {
+            final pu = currentProduct['primary_unit']?.toString().trim();
+            if (pu != null && pu.isNotEmpty) availableUnits.add(pu);
+            final su = currentProduct['secondary_unit']?.toString().trim();
+            if (su != null && su.isNotEmpty && su.toLowerCase() != 'none' && !availableUnits.contains(su)) {
+              availableUnits.add(su);
+            }
+          }
+          if (availableUnits.isEmpty) {
+            availableUnits.add('Primary');
+          }
+
+          if (!availableUnits.contains(selectedUnit)) {
+            selectedUnit = availableUnits.first;
+          }
+
+          // Guard selectedVendorId
+          if (selectedVendorId != null && !_vendors.any((v) => v['id'] == selectedVendorId)) {
+            selectedVendorId = _vendors.isNotEmpty ? _vendors.first['id'] as int? : null;
+          }
+
+          // Guard selectedEmpId
+          if (selectedEmpId != null && !_employees.any((e) => e['id'] == selectedEmpId)) {
+            selectedEmpId = _employees.isNotEmpty ? _employees.first['id'] as int? : null;
+          }
+
+          return AlertDialog(
+            title: Text(isEdit ? 'Edit Purchase' : 'New Purchase'),
+            content: SingleChildScrollView(
+              child: Form(
+                key: formKey,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    DropdownButtonFormField<int>(
+                      value: selectedProductId,
+                      decoration: const InputDecoration(labelText: 'Material *'),
+                      items: candidateMaterials.map(
+                        (p) => DropdownMenuItem<int>(
+                          value: p['id'] as int,
+                          child: Text(p['name']?.toString() ?? 'Product #${p['id']}'),
                         ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: DropdownButtonFormField<String>(
-                          value: selectedUnit,
-                          decoration: const InputDecoration(labelText: 'Unit'),
-                          items:
-                              () {
-                                    if (selectedProductId == null)
-                                      return <String>['Primary'];
-                                    final p = _products
-                                        .cast<Map<String, dynamic>?>()
-                                        .firstWhere(
-                                          (p) => p?['id'] == selectedProductId,
-                                          orElse: () => null,
-                                        );
-                                    if (p == null) return <String>['Primary'];
-                                    final list = <String>{};
-                                    final pu = p['primary_unit'];
-                                    list.add((pu != null && pu.toString().trim().isNotEmpty) ? pu.toString() : 'Primary');
-                                    final su = p['secondary_unit'];
-                                    if (su != null && su.toString().trim().isNotEmpty) {
-                                      list.add(su.toString());
-                                    }
-                                    return list.toList();
-                                  }()
-                                  .map(
-                                    (u) => DropdownMenuItem(
-                                      value: u,
-                                      child: Text(u),
-                                    ),
-                                  )
-                                  .toList(),
-                          onChanged: (v) =>
-                              setDialogState(() => selectedUnit = v!),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextFormField(
-                          controller: ppuCtrl,
-                          keyboardType: TextInputType.number,
-                          decoration: const InputDecoration(
-                            labelText: 'Price / Unit',
-                          ),
-                          onChanged: (_) => calculateTotal(setDialogState),
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: TextFormField(
-                          controller: costCtrl,
-                          decoration: const InputDecoration(
-                            labelText: 'Total (₹)',
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  DropdownButtonFormField<int>(
-                    value: selectedVendorId,
-                    decoration: const InputDecoration(labelText: 'Vendor'),
-                    items: _vendors
-                        .map(
-                          (v) => DropdownMenuItem<int>(
-                            value: v['id'],
-                            child: Text(v['name']),
-                          ),
-                        )
-                        .toList(),
-                    onChanged: (v) =>
-                        setDialogState(() => selectedVendorId = v),
-                    validator: (v) => v == null ? 'Required' : null,
-                  ),
-                  const SizedBox(height: 12),
-                  DropdownButtonFormField<int>(
-                    value: selectedEmpId,
-                    decoration: const InputDecoration(labelText: 'Handled By'),
-                    items: _employees
-                        .map(
-                          (e) => DropdownMenuItem<int>(
-                            value: e['id'],
-                            child: Text(e['name']),
-                          ),
-                        )
-                        .toList(),
-                    onChanged: (v) => setDialogState(() => selectedEmpId = v),
-                    validator: (v) => v == null ? 'Required' : null,
-                  ),
-                  const SizedBox(height: 12),
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text("Date"),
-                    subtitle: Text(
-                      "${selectedDateTime.day}/${selectedDateTime.month}/${selectedDateTime.year}",
+                      ).toList(),
+                      onChanged: (v) => setDialogState(() {
+                        selectedProductId = v;
+                        if (v != null) {
+                          final chosen = _products.cast<Map<String, dynamic>?>().firstWhere(
+                            (p) => p?['id'] == v,
+                            orElse: () => null,
+                          );
+                          final pu = chosen?['primary_unit']?.toString().trim();
+                          selectedUnit = (pu != null && pu.isNotEmpty) ? pu : 'Primary';
+                        }
+                      }),
+                      validator: (v) => v == null ? 'Please select a material' : null,
                     ),
-                    trailing: const Icon(Icons.calendar_today),
-                    onTap: () async {
-                      final d = await showDatePicker(
-                        context: context,
-                        initialDate: selectedDateTime,
-                        firstDate: DateTime(2020),
-                        lastDate: DateTime(2030),
-                      );
-                      if (d != null) setDialogState(() => selectedDateTime = d);
-                    },
-                  ),
-                ],
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextFormField(
+                            controller: qtyCtrl,
+                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                            decoration: const InputDecoration(
+                              labelText: 'Quantity *',
+                            ),
+                            onChanged: (_) => calculateTotal(),
+                            validator: (v) {
+                              final val = double.tryParse((v ?? '').replaceAll(',', '').trim()) ?? 0;
+                              return val <= 0 ? 'Enter quantity' : null;
+                            },
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: DropdownButtonFormField<String>(
+                            value: selectedUnit,
+                            decoration: const InputDecoration(labelText: 'Unit'),
+                            items: availableUnits.map(
+                              (u) => DropdownMenuItem<String>(value: u, child: Text(u)),
+                            ).toList(),
+                            onChanged: (v) => setDialogState(() {
+                              if (v != null) selectedUnit = v;
+                            }),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextFormField(
+                            controller: ppuCtrl,
+                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                            decoration: const InputDecoration(
+                              labelText: 'Price / Unit (₹)',
+                            ),
+                            onChanged: (_) => calculateTotal(),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: TextFormField(
+                            controller: costCtrl,
+                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                            decoration: const InputDecoration(
+                              labelText: 'Total (₹) *',
+                            ),
+                            onChanged: (_) => calculatePricePerUnit(),
+                            validator: (v) {
+                              final val = double.tryParse((v ?? '').replaceAll(',', '').trim()) ?? 0;
+                              return val <= 0 ? 'Enter total' : null;
+                            },
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<int>(
+                      value: selectedVendorId,
+                      decoration: const InputDecoration(labelText: 'Vendor *'),
+                      items: _vendors.map(
+                        (v) => DropdownMenuItem<int>(
+                          value: v['id'] as int,
+                          child: Text(v['name']?.toString() ?? 'Vendor #${v['id']}'),
+                        ),
+                      ).toList(),
+                      onChanged: (v) => setDialogState(() => selectedVendorId = v),
+                      validator: (v) => v == null ? 'Please select a vendor' : null,
+                    ),
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<int>(
+                      value: selectedEmpId,
+                      decoration: const InputDecoration(labelText: 'Handled By *'),
+                      items: _employees.map(
+                        (e) => DropdownMenuItem<int>(
+                          value: e['id'] as int,
+                          child: Text(e['name']?.toString() ?? 'Employee #${e['id']}'),
+                        ),
+                      ).toList(),
+                      onChanged: (v) => setDialogState(() => selectedEmpId = v),
+                      validator: (v) => v == null ? 'Please select an employee' : null,
+                    ),
+                    const SizedBox(height: 12),
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text("Date"),
+                      subtitle: Text(
+                        "${selectedDateTime.day}/${selectedDateTime.month}/${selectedDateTime.year}",
+                      ),
+                      trailing: const Icon(Icons.calendar_today),
+                      onTap: () async {
+                        final d = await showDatePicker(
+                          context: context,
+                          initialDate: selectedDateTime,
+                          firstDate: DateTime(2020),
+                          lastDate: DateTime(2030),
+                        );
+                        if (d != null) setDialogState(() => selectedDateTime = d);
+                      },
+                    ),
+                  ],
+                ),
               ),
             ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('Cancel'),
-            ),
-            ElevatedButton(
-              onPressed: () async {
-                if (!formKey.currentState!.validate()) return;
-                setDialogState(() => _isLoading = true);
-                
-                try {
-                  final api = Provider.of<ApiService>(context, listen: false);
-                final p = _products.firstWhere(
-                  (p) => p['id'] == selectedProductId,
-                );
-                double enteredQty = double.tryParse(qtyCtrl.text) ?? 0;
-                double primaryQty = enteredQty;
-                double? secondaryQty;
-                if (selectedUnit == p['secondary_unit']) {
-                  secondaryQty = enteredQty;
-                  primaryQty = enteredQty * (p['conversion_factor'] ?? 1.0);
-                } else {
-                  primaryQty = enteredQty;
-                  if (p['secondary_unit'] != null)
-                    secondaryQty = enteredQty / (p['conversion_factor'] ?? 1.0);
-                }
-                final data = {
-                  'product_id': selectedProductId,
-                  'quantity_primary': primaryQty,
-                  'quantity_secondary': secondaryQty,
-                  'unit_type': selectedUnit,
-                  'price_per_unit': double.tryParse(ppuCtrl.text) ?? 0,
-                  'handled_by_employee_id': selectedEmpId,
-                  'vendor_id': selectedVendorId,
-                  'cost': double.tryParse(costCtrl.text) ?? 0,
-                  'date': selectedDateTime.toIso8601String(),
-                };
-                if (isEdit)
-                  await api.updateRawMaterial(item['id'], data);
-                else
-                  await api.addRawMaterial(data);
-                  
-                if (context.mounted) Navigator.pop(dialogCtx);
-                } catch (e) {
-                  if (mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-                      content: Text('Error: $e'),
-                      backgroundColor: Colors.red,
-                      duration: const Duration(seconds: 10),
-                    ));
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton(
+                onPressed: () async {
+                  if (!formKey.currentState!.validate()) return;
+                  setDialogState(() => _isLoading = true);
+
+                  try {
+                    final api = Provider.of<ApiService>(context, listen: false);
+                    final prodObj = _products.cast<Map<String, dynamic>?>().firstWhere(
+                      (p) => p?['id'] == selectedProductId,
+                      orElse: () => null,
+                    );
+                    if (prodObj == null) {
+                      throw Exception('Please select a valid material');
+                    }
+
+                    final double enteredQty = double.tryParse(qtyCtrl.text.replaceAll(',', '').trim()) ?? 0.0;
+                    final double convFactor = (prodObj['conversion_factor'] as num?)?.toDouble() ?? 1.0;
+                    final double safeConv = convFactor > 0 ? convFactor : 1.0;
+                    final String secUnit = prodObj['secondary_unit']?.toString().trim() ?? '';
+
+                    double primaryQty = enteredQty;
+                    double? secondaryQty;
+                    if (secUnit.isNotEmpty && selectedUnit == secUnit) {
+                      secondaryQty = enteredQty;
+                      primaryQty = enteredQty * safeConv;
+                    } else {
+                      primaryQty = enteredQty;
+                      if (secUnit.isNotEmpty) {
+                        secondaryQty = enteredQty / safeConv;
+                      }
+                    }
+
+                    double ppu = double.tryParse(ppuCtrl.text.replaceAll(',', '').trim()) ?? 0.0;
+                    double cost = double.tryParse(costCtrl.text.replaceAll(',', '').trim()) ?? 0.0;
+                    if (cost <= 0 && ppu > 0 && enteredQty > 0) {
+                      cost = enteredQty * ppu;
+                    } else if (ppu <= 0 && cost > 0 && enteredQty > 0) {
+                      ppu = cost / enteredQty;
+                    }
+
+                    final data = <String, dynamic>{
+                      'product_id': selectedProductId,
+                      'quantity_primary': primaryQty,
+                      'quantity_secondary': secondaryQty,
+                      'unit_type': selectedUnit,
+                      'price_per_unit': ppu,
+                      'handled_by_employee_id': selectedEmpId,
+                      'vendor_id': selectedVendorId,
+                      'cost': cost,
+                      'date': selectedDateTime.toIso8601String(),
+                    };
+
+                    if (isEdit) {
+                      await api.updateRawMaterial(item['id'], data);
+                    } else {
+                      await api.addRawMaterial(data);
+                    }
+
+                    if (context.mounted) Navigator.pop(dialogCtx);
+                    _loadData();
+                  } catch (e) {
+                    if (mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                        content: Text('Error: $e'),
+                        backgroundColor: Colors.red,
+                        duration: const Duration(seconds: 10),
+                      ));
+                    }
+                  } finally {
+                    if (mounted) {
+                      setDialogState(() => _isLoading = false);
+                    }
                   }
-                } finally {
-                  if (mounted) {
-                    setDialogState(() => _isLoading = false);
-                  }
-                  _loadData();
-                }
-              },
-              child: Text(isEdit ? 'Update' : 'Save'),
-            ),
-          ],
-        ),
+                },
+                child: Text(isEdit ? 'Update' : 'Save'),
+              ),
+            ],
+          );
+        },
       ),
     );
   }

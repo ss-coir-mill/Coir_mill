@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:path/path.dart' as p;
@@ -7,6 +8,7 @@ import '../services/api_service.dart';
 import '../services/spare_parts_catalog.dart';
 import 'vehicle_document_dialog.dart';
 import '../services/calculation_service.dart';
+import '../services/transaction_service.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 1. ADD / EDIT VEHICLE DIALOG
@@ -24,24 +26,26 @@ class AddEditVehicleDialog extends StatefulWidget {
 class _AddEditVehicleDialogState extends State<AddEditVehicleDialog> {
   final _formKey = GlobalKey<FormState>();
 
-  late TextEditingController _vNumCtrl;
   late TextEditingController _vNameCtrl;
-  late TextEditingController _companyCtrl;
-  late TextEditingController _modelCtrl;
-  late TextEditingController _purchaseCostCtrl;
-  late TextEditingController _currentKmCtrl;
+  late TextEditingController _vNumCtrl;
   late TextEditingController _driverCtrl;
-  late TextEditingController _locationCtrl;
   late TextEditingController _notesCtrl;
 
   String _vehicleType = 'Lorry';
+  String? _fuelType;
+  String? _selectedDriver;
   String _status = 'Active';
-  DateTime? _purchaseDate;
+  DateTime? _insuranceExpiry;
+  DateTime? _fcExpiry;
+  DateTime? _pucExpiry;
+
   bool _isSaving = false;
   List<Map<String, dynamic>> _pendingDocuments = [];
+  List<Map<String, dynamic>> _employeeList = [];
 
   List<String> _vehicleTypes = [];
-  List<String> _statusOptions = [];
+  List<String> _fuelTypes = [];
+  final List<String> _statusOptions = ['Active', 'In Maintenance', 'Inactive'];
 
   @override
   void initState() {
@@ -56,43 +60,76 @@ class _AddEditVehicleDialogState extends State<AddEditVehicleDialog> {
       'Mini Truck',
       'Other',
     ]);
-    _statusOptions = api.getConfigList('Status Option', [
-      'Active',
-      'In Maintenance',
-      'Inactive',
+    _fuelTypes = api.getConfigList('Fuel Type', [
+      'Diesel',
+      'Petrol',
+      'Electric',
+      'CNG',
+      'Other',
     ]);
-    if (!_vehicleTypes.contains(_vehicleType))
+
+    if (!_vehicleTypes.contains(_vehicleType)) {
       _vehicleType = _vehicleTypes.first;
-    if (!_statusOptions.contains(_status)) _status = _statusOptions.first;
+    }
+
     final d = widget.initialData ?? {};
-    _vNumCtrl = TextEditingController(text: d['vehicle_number'] ?? '');
-    _vNameCtrl = TextEditingController(text: d['vehicle_name'] ?? '');
-    _companyCtrl = TextEditingController(text: d['company'] ?? '');
-    _modelCtrl = TextEditingController(text: d['model'] ?? '');
-    _purchaseCostCtrl = TextEditingController(
-      text: d['purchase_cost'] != null ? d['purchase_cost'].toString() : '',
+    _vNumCtrl = TextEditingController(
+      text: (d['vehicle_number'] ?? d['reg_no'] ?? '').toString().toUpperCase(),
     );
-    _currentKmCtrl = TextEditingController(
-      text: d['current_km'] != null ? d['current_km'].toString() : '0',
+    _vNameCtrl = TextEditingController(
+      text: d['vehicle_name'] ?? d['name'] ?? '',
     );
-    _driverCtrl = TextEditingController(text: d['driver'] ?? '');
-    _locationCtrl = TextEditingController(text: d['location'] ?? '');
+    final initialDriver = d['driver']?.toString().trim() ?? '';
+    _driverCtrl = TextEditingController(text: initialDriver);
+    if (initialDriver.isNotEmpty) {
+      _selectedDriver = initialDriver;
+    }
+
     _notesCtrl = TextEditingController(
       text: d['notes'] ?? d['vehicle_notes'] ?? '',
     );
 
-    if (d['vehicle_type'] != null &&
-        _vehicleTypes.contains(d['vehicle_type'])) {
-      _vehicleType = d['vehicle_type'];
-    }
-    if (d['status'] != null && _statusOptions.contains(d['status'])) {
-      _status = d['status'];
+    final rawStatus = (d['status'] ?? 'Active').toString().trim();
+    if (rawStatus.toLowerCase() == 'in maintenance') {
+      _status = 'In Maintenance';
+    } else if (rawStatus.toLowerCase() == 'inactive') {
+      _status = 'Inactive';
+    } else {
+      _status = 'Active';
     }
 
-    _purchaseDate = _parseDate(d['purchase_date']);
+    if (d['vehicle_type'] != null && _vehicleTypes.contains(d['vehicle_type'])) {
+      _vehicleType = d['vehicle_type'];
+    }
+
+    if (d['fuel_type'] != null && d['fuel_type'].toString().trim().isNotEmpty) {
+      _fuelType = d['fuel_type'].toString().trim();
+      if (!_fuelTypes.contains(_fuelType)) {
+        _fuelTypes.add(_fuelType!);
+      }
+    }
+
+    _insuranceExpiry = _parseDate(d['insurance_expiry']);
+    _fcExpiry = _parseDate(d['fc_expiry']);
+    _pucExpiry = _parseDate(d['pollution_expiry'] ?? d['puc_expiry']);
+
     if (d['documents'] != null) {
       _pendingDocuments = List<Map<String, dynamic>>.from(d['documents']);
     }
+
+    _loadEmployees();
+  }
+
+  Future<void> _loadEmployees() async {
+    try {
+      final api = Provider.of<ApiService>(context, listen: false);
+      final emps = await api.getEmployees();
+      if (mounted) {
+        setState(() {
+          _employeeList = emps.map((e) => Map<String, dynamic>.from(e)).toList();
+        });
+      }
+    } catch (_) {}
   }
 
   DateTime? _parseDate(dynamic val) {
@@ -104,38 +141,11 @@ class _AddEditVehicleDialogState extends State<AddEditVehicleDialog> {
     }
   }
 
-  String _formatDate(DateTime? dt) {
-    if (dt == null) return '';
-    return '${dt.day.toString().padLeft(2, '0')}-${dt.month.toString().padLeft(2, '0')}-${dt.year}';
-  }
-
-  Future<void> _pickDate(
-    BuildContext context,
-    DateTime? current,
-    Function(DateTime) onPicked,
-  ) async {
-    final now = DateTime.now();
-    final picked = await showDatePicker(
-      context: context,
-      initialDate: current ?? now,
-      firstDate: DateTime(2000),
-      lastDate: DateTime(2040),
-    );
-    if (picked != null) {
-      setState(() => onPicked(picked));
-    }
-  }
-
   @override
   void dispose() {
     _vNumCtrl.dispose();
     _vNameCtrl.dispose();
-    _companyCtrl.dispose();
-    _modelCtrl.dispose();
-    _purchaseCostCtrl.dispose();
-    _currentKmCtrl.dispose();
     _driverCtrl.dispose();
-    _locationCtrl.dispose();
     _notesCtrl.dispose();
     super.dispose();
   }
@@ -146,21 +156,27 @@ class _AddEditVehicleDialogState extends State<AddEditVehicleDialog> {
 
     try {
       final api = Provider.of<ApiService>(context, listen: false);
+      final driverValue = (_selectedDriver != null && _selectedDriver!.isNotEmpty)
+          ? _selectedDriver!
+          : _driverCtrl.text.trim();
+
       final payload = {
         'vehicle_number': _vNumCtrl.text.trim().toUpperCase(),
         'vehicle_name': _vNameCtrl.text.trim(),
         'vehicle_type': _vehicleType,
-        'company': _companyCtrl.text.trim(),
-        'model': _modelCtrl.text.trim(),
-        'purchase_date': _purchaseDate != null
-            ? _purchaseDate!.toIso8601String().split('T')[0]
-            : '',
-        'purchase_cost': double.tryParse(_purchaseCostCtrl.text.trim()) ?? 0.0,
-        'current_km': double.tryParse(_currentKmCtrl.text.trim()) ?? 0.0,
+        'driver': driverValue,
+        'fuel_type': _fuelType ?? '',
+        'insurance_expiry': _insuranceExpiry != null
+            ? _insuranceExpiry!.toIso8601String().split('T')[0]
+            : (widget.initialData?['insurance_expiry'] ?? ''),
+        'fc_expiry': _fcExpiry != null
+            ? _fcExpiry!.toIso8601String().split('T')[0]
+            : (widget.initialData?['fc_expiry'] ?? ''),
+        'pollution_expiry': _pucExpiry != null
+            ? _pucExpiry!.toIso8601String().split('T')[0]
+            : (widget.initialData?['pollution_expiry'] ?? widget.initialData?['puc_expiry'] ?? ''),
         'status': _status,
         'notes': _notesCtrl.text.trim(),
-        'driver': _driverCtrl.text.trim(),
-        'location': _locationCtrl.text.trim(),
         'documents': _pendingDocuments,
       };
 
@@ -210,7 +226,7 @@ class _AddEditVehicleDialogState extends State<AddEditVehicleDialog> {
     return Dialog(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 650, maxHeight: 720),
+        constraints: const BoxConstraints(maxWidth: 540, maxHeight: 600),
         child: Padding(
           padding: const EdgeInsets.all(20),
           child: Column(
@@ -248,26 +264,50 @@ class _AddEditVehicleDialogState extends State<AddEditVehicleDialog> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        // Basic Details Section
                         const Text(
-                          'Basic Information',
+                          'Vehicle Details',
                           style: TextStyle(
                             fontWeight: FontWeight.bold,
                             fontSize: 13,
                             color: Colors.teal,
                           ),
                         ),
-                        const SizedBox(height: 10),
+                        const SizedBox(height: 12),
+                        // 1. Vehicle Name & 2. Registration Number
                         Row(
                           children: [
                             Expanded(
                               flex: 3,
                               child: TextFormField(
-                                controller: _vNumCtrl,
-                                textCapitalization:
-                                    TextCapitalization.characters,
+                                controller: _vNameCtrl,
                                 decoration: const InputDecoration(
-                                  labelText: 'Vehicle Number *',
+                                  labelText: 'Vehicle Name *',
+                                  hintText: 'e.g. Mill Lorry 1, Delivery Van',
+                                  prefixIcon: Icon(Icons.label_outline, size: 20),
+                                  border: OutlineInputBorder(),
+                                  isDense: true,
+                                ),
+                                validator: (v) =>
+                                    (v == null || v.trim().isEmpty)
+                                        ? 'Vehicle Name is required'
+                                        : null,
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              flex: 3,
+                              child: TextFormField(
+                                controller: _vNumCtrl,
+                                textCapitalization: TextCapitalization.characters,
+                                inputFormatters: [
+                                  TextInputFormatter.withFunction(
+                                    (oldValue, newValue) => newValue.copyWith(
+                                      text: newValue.text.toUpperCase(),
+                                    ),
+                                  ),
+                                ],
+                                decoration: const InputDecoration(
+                                  labelText: 'Registration Number *',
                                   hintText: 'e.g. TN 30 AB 1234',
                                   prefixIcon: Icon(Icons.pin, size: 20),
                                   border: OutlineInputBorder(),
@@ -275,18 +315,24 @@ class _AddEditVehicleDialogState extends State<AddEditVehicleDialog> {
                                 ),
                                 validator: (v) =>
                                     (v == null || v.trim().isEmpty)
-                                    ? 'Required'
-                                    : null,
+                                        ? 'Registration Number is required'
+                                        : null,
                               ),
                             ),
-                            const SizedBox(width: 12),
+                          ],
+                        ),
+                        const SizedBox(height: 14),
+
+                        // 3. Vehicle Type & 4. Driver
+                        Row(
+                          children: [
                             Expanded(
-                              flex: 2,
                               child: DropdownButtonFormField<String>(
                                 isExpanded: true,
-                                initialValue: _vehicleType,
+                                value: _vehicleType,
                                 decoration: const InputDecoration(
-                                  labelText: 'Vehicle Type',
+                                  labelText: 'Vehicle Type *',
+                                  prefixIcon: Icon(Icons.category_outlined, size: 20),
                                   border: OutlineInputBorder(),
                                   isDense: true,
                                 ),
@@ -301,140 +347,93 @@ class _AddEditVehicleDialogState extends State<AddEditVehicleDialog> {
                                 onChanged: (val) => setState(
                                   () => _vehicleType = val ?? 'Lorry',
                                 ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 12),
-                        // Vehicle Name field
-                        TextFormField(
-                          controller: _vNameCtrl,
-                          decoration: const InputDecoration(
-                            labelText: 'Vehicle Name',
-                            hintText: 'e.g. Mill Lorry 1, Delivery Van',
-                            prefixIcon: Icon(Icons.label_outline, size: 20),
-                            border: OutlineInputBorder(),
-                            isDense: true,
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: TextFormField(
-                                controller: _companyCtrl,
-                                decoration: const InputDecoration(
-                                  labelText: 'Make',
-                                  hintText: 'e.g. Tata, Mahindra',
-                                  border: OutlineInputBorder(),
-                                  isDense: true,
-                                ),
+                                validator: (v) => (v == null || v.isEmpty)
+                                    ? 'Vehicle Type is required'
+                                    : null,
                               ),
                             ),
                             const SizedBox(width: 12),
                             Expanded(
-                              child: TextFormField(
-                                controller: _modelCtrl,
+                              child: DropdownButtonFormField<String>(
+                                isExpanded: true,
+                                value: (_selectedDriver != null &&
+                                        _employeeList.any((e) =>
+                                            (e['name'] ?? '').toString() == _selectedDriver))
+                                    ? _selectedDriver
+                                    : null,
                                 decoration: const InputDecoration(
-                                  labelText: 'Model',
-                                  hintText: 'e.g. 407, Bolero',
+                                  labelText: 'Driver',
+                                  hintText: 'Select assigned driver/employee',
+                                  prefixIcon: Icon(Icons.person_outline, size: 20),
                                   border: OutlineInputBorder(),
                                   isDense: true,
                                 ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 12),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: TextFormField(
-                                controller: _currentKmCtrl,
-                                keyboardType: TextInputType.number,
-                                decoration: const InputDecoration(
-                                  labelText: 'Current KM',
-                                  prefixIcon: Icon(Icons.speed, size: 20),
-                                  border: OutlineInputBorder(),
-                                  isDense: true,
-                                ),
-                                validator: (v) {
-                                  if (v != null &&
-                                      v.trim().isNotEmpty &&
-                                      (double.tryParse(v.trim()) ?? -1) < 0) {
-                                    return 'Cannot be negative';
-                                  }
-                                  return null;
+                                items: [
+                                  const DropdownMenuItem<String>(
+                                    value: '',
+                                    child: Text('None / Unassigned', style: TextStyle(color: Colors.grey)),
+                                  ),
+                                  ..._employeeList.map((e) {
+                                    final empName = (e['name'] ?? '').toString();
+                                    final role = (e['designation'] ?? e['role'] ?? '').toString();
+                                    final label = role.isNotEmpty ? '$empName ($role)' : empName;
+                                    return DropdownMenuItem<String>(
+                                      value: empName,
+                                      child: Text(label),
+                                    );
+                                  }),
+                                ],
+                                onChanged: (val) {
+                                  setState(() {
+                                    _selectedDriver = (val == null || val.isEmpty) ? null : val;
+                                    if (_selectedDriver != null) {
+                                      _driverCtrl.text = _selectedDriver!;
+                                    }
+                                  });
                                 },
                               ),
                             ),
                           ],
                         ),
-                        const SizedBox(height: 12),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: TextFormField(
-                                controller: _purchaseCostCtrl,
-                                keyboardType: TextInputType.number,
-                                decoration: const InputDecoration(
-                                  labelText: 'Purchase Price (₹)',
-                                  prefixText: '₹ ',
-                                  border: OutlineInputBorder(),
-                                  isDense: true,
-                                ),
-                                validator: (v) {
-                                  if (v != null &&
-                                      v.trim().isNotEmpty &&
-                                      (double.tryParse(v.trim()) ?? -1) < 0) {
-                                    return 'Cannot be negative';
-                                  }
-                                  return null;
-                                },
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: InkWell(
-                                onTap: () => _pickDate(
-                                  context,
-                                  _purchaseDate,
-                                  (dt) => _purchaseDate = dt,
-                                ),
-                                child: InputDecorator(
-                                  decoration: const InputDecoration(
-                                    labelText: 'Purchase Date',
-                                    suffixIcon: Icon(
-                                      Icons.calendar_today,
-                                      size: 18,
-                                    ),
-                                    border: OutlineInputBorder(),
-                                    isDense: true,
-                                  ),
-                                  child: Text(
-                                    _purchaseDate != null
-                                        ? _formatDate(_purchaseDate)
-                                        : 'DD-MM-YYYY',
-                                    style: TextStyle(
-                                      color: _purchaseDate != null
-                                          ? Colors.black87
-                                          : Colors.grey,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 12),
+                        const SizedBox(height: 14),
+
+                        // 5. Fuel Type & 6. Status
                         Row(
                           children: [
                             Expanded(
                               child: DropdownButtonFormField<String>(
                                 isExpanded: true,
-                                initialValue: _status,
+                                value: _fuelType,
                                 decoration: const InputDecoration(
-                                  labelText: 'Status',
+                                  labelText: 'Fuel Type',
+                                  hintText: 'e.g. Diesel, Petrol, Electric',
+                                  prefixIcon: Icon(Icons.local_gas_station_outlined, size: 20),
+                                  border: OutlineInputBorder(),
+                                  isDense: true,
+                                ),
+                                items: [
+                                  const DropdownMenuItem<String>(
+                                    value: null,
+                                    child: Text('Not Specified', style: TextStyle(color: Colors.grey)),
+                                  ),
+                                  ..._fuelTypes.map(
+                                    (f) => DropdownMenuItem(
+                                      value: f,
+                                      child: Text(f),
+                                    ),
+                                  ),
+                                ],
+                                onChanged: (val) => setState(() => _fuelType = val),
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: DropdownButtonFormField<String>(
+                                isExpanded: true,
+                                value: _status,
+                                decoration: const InputDecoration(
+                                  labelText: 'Status *',
+                                  prefixIcon: Icon(Icons.info_outline, size: 20),
                                   border: OutlineInputBorder(),
                                   isDense: true,
                                 ),
@@ -446,262 +445,221 @@ class _AddEditVehicleDialogState extends State<AddEditVehicleDialog> {
                                       ),
                                     )
                                     .toList(),
-                                onChanged: (val) =>
-                                    setState(() => _status = val ?? 'Active'),
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 12),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: TextFormField(
-                                controller: _driverCtrl,
-                                decoration: const InputDecoration(
-                                  labelText: 'Driver / In-charge',
-                                  hintText: 'e.g. Ramesh',
-                                  prefixIcon: Icon(Icons.person_outline, size: 20),
-                                  border: OutlineInputBorder(),
-                                  isDense: true,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: TextFormField(
-                                controller: _locationCtrl,
-                                decoration: const InputDecoration(
-                                  labelText: 'Location / Base',
-                                  hintText: 'e.g. Yard 1, Factory A',
-                                  prefixIcon: Icon(Icons.location_on_outlined, size: 20),
-                                  border: OutlineInputBorder(),
-                                  isDense: true,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-
-                        const SizedBox(height: 18),
-                        ...[
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              const Text(
-                                'Documents & Expiries',
-                                style: TextStyle(
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 13,
-                                  color: Colors.teal,
-                                ),
-                              ),
-                              TextButton.icon(
-                                onPressed: () async {
-                                  final vId =
-                                      widget.initialData?['id'] ??
-                                      widget.initialData?['vehicle_id'];
-                                  final res = await showDialog(
-                                    context: context,
-                                    builder: (_) =>
-                                        VehicleDocumentDialog(vehicleId: vId),
-                                  );
-                                  if (res is Map<String, dynamic>) {
-                                    setState(() => _pendingDocuments.add(res));
-                                  }
+                                onChanged: (val) {
+                                  if (val != null) setState(() => _status = val);
                                 },
-                                icon: const Icon(Icons.add, size: 16),
-                                label: const Text(
-                                  'Add Document',
-                                  style: TextStyle(fontSize: 12),
-                                ),
-                                style: TextButton.styleFrom(
-                                  padding: EdgeInsets.zero,
-                                  minimumSize: const Size(0, 0),
-                                  tapTargetSize:
-                                      MaterialTapTargetSize.shrinkWrap,
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 8),
-                          if (_pendingDocuments.isNotEmpty)
-                            ...(_pendingDocuments.map((doc) {
-                              final expiryStr =
-                                  doc['expiry_date']?.toString() ?? '';
-                              final now = DateTime.now();
-                              final isExpiring =
-                                  expiryStr.isNotEmpty &&
-                                  DateTime.tryParse(expiryStr) != null &&
-                                  DateTime.tryParse(
-                                        expiryStr,
-                                      )!.difference(now).inDays <=
-                                      30;
-                              return Padding(
-                                padding: const EdgeInsets.only(bottom: 4),
-                                child: Row(
-                                  children: [
-                                    Icon(
-                                      isExpiring
-                                          ? Icons.warning
-                                          : Icons.file_present,
-                                      size: 14,
-                                      color: isExpiring
-                                          ? Colors.red
-                                          : Colors.grey,
-                                    ),
-                                    const SizedBox(width: 6),
-                                    Expanded(
-                                      child: Text(
-                                        "${doc['document_type']} - ${doc['provider'] ?? 'N/A'}",
-                                        style: TextStyle(fontSize: 12),
-                                      ),
-                                    ),
-                                    if (expiryStr.isNotEmpty)
-                                      Text(
-                                        "Exp: $expiryStr",
-                                        style: TextStyle(
-                                          fontSize: 12,
-                                          color: isExpiring
-                                              ? Colors.red
-                                              : Colors.grey.shade700,
-                                        ),
-                                      ),
-                                    const SizedBox(width: 8),
-                                    if (doc['file_path'] != null) ...[
-                                      InkWell(
-                                        onTap: () async {
-                                          final rawPath = doc['file_path']?.toString();
-                                          if (rawPath != null && rawPath.isNotEmpty) {
-                                            final api = Provider.of<ApiService>(context, listen: false);
-                                            final resolved = await api.resolveOrDownloadDocument(rawPath);
-                                            if (resolved != null && resolved.isNotEmpty) {
-                                              OpenFile.open(resolved);
-                                            }
-                                          }
-                                        },
-                                        child: const Icon(
-                                          Icons.visibility,
-                                          size: 14,
-                                          color: Colors.green,
-                                        ),
-                                      ),
-                                      const SizedBox(width: 8),
-                                    ],
-                                    InkWell(
-                                      onTap: () async {
-                                        final vId =
-                                            widget.initialData?['id'] ??
-                                            widget.initialData?['vehicle_id'];
-                                        final res = await showDialog(
-                                          context: context,
-                                          builder: (_) => VehicleDocumentDialog(
-                                            vehicleId: vId,
-                                            initialData:
-                                                Map<String, dynamic>.from(doc),
-                                          ),
-                                        );
-                                        if (res is Map<String, dynamic>) {
-                                          setState(() {
-                                            final idx = _pendingDocuments
-                                                .indexOf(doc);
-                                            if (idx != -1) {
-                                              _pendingDocuments[idx] = res;
-                                            } else if (doc['id'] != null) {
-                                              // Try to match by ID if object reference changed
-                                              final i = _pendingDocuments
-                                                  .indexWhere(
-                                                    (d) => d['id'] == doc['id'],
-                                                  );
-                                              if (i != -1)
-                                                _pendingDocuments[i] = res;
-                                            }
-                                          });
-                                        }
-                                      },
-                                      child: const Icon(
-                                        Icons.edit,
-                                        size: 14,
-                                        color: Colors.blue,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    InkWell(
-                                      onTap: () async {
-                                        final confirm = await showDialog<bool>(
-                                          context: context,
-                                          builder: (ctx) => AlertDialog(
-                                            title: const Text(
-                                              'Delete Document',
-                                            ),
-                                            content: const Text(
-                                              'Are you sure you want to delete this document?',
-                                            ),
-                                            actions: [
-                                              TextButton(
-                                                onPressed: () =>
-                                                    Navigator.pop(ctx, false),
-                                                child: const Text('Cancel'),
-                                              ),
-                                              TextButton(
-                                                onPressed: () =>
-                                                    Navigator.pop(ctx, true),
-                                                child: const Text(
-                                                  'Delete',
-                                                  style: TextStyle(
-                                                    color: Colors.red,
-                                                  ),
-                                                ),
-                                              ),
-                                            ],
-                                          ),
-                                        );
-                                        if (confirm == true) {
-                                          if (doc['id'] != null) {
-                                            final api = Provider.of<ApiService>(
-                                              context,
-                                              listen: false,
-                                            );
-                                            await api.deleteVehicleDocument(
-                                              doc['id'],
-                                            );
-                                          }
-                                          setState(
-                                            () => _pendingDocuments.remove(doc),
-                                          );
-                                        }
-                                      },
-                                      child: const Icon(
-                                        Icons.delete,
-                                        size: 14,
-                                        color: Colors.red,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              );
-                            }))
-                          else
-                            const Text(
-                              'No documents added yet.',
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: Colors.grey,
-                                fontStyle: FontStyle.italic,
                               ),
                             ),
-                        ],
-
+                          ],
+                        ),
                         const SizedBox(height: 14),
+
+                        // 7. Additional Notes
                         TextFormField(
                           controller: _notesCtrl,
                           maxLines: 2,
                           decoration: const InputDecoration(
                             labelText: 'Additional Notes',
-                            hintText: 'Tyre changes, special remarks...',
+                            hintText: 'Enter any additional details or remarks...',
+                            prefixIcon: Icon(Icons.note_alt_outlined, size: 20),
                             border: OutlineInputBorder(),
+                            isDense: true,
                           ),
                         ),
+                        const SizedBox(height: 16),
+
+                        // Document Attachments Section
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            const Text(
+                              'Vehicle Documents',
+                              style: TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 13,
+                                color: Colors.teal,
+                              ),
+                            ),
+                            TextButton.icon(
+                              onPressed: () async {
+                                final vId =
+                                    widget.initialData?['id'] ??
+                                    widget.initialData?['vehicle_id'];
+                                final res = await showDialog(
+                                  context: context,
+                                  builder: (_) =>
+                                      VehicleDocumentDialog(vehicleId: vId),
+                                );
+                                if (res is Map<String, dynamic>) {
+                                  setState(() => _pendingDocuments.add(res));
+                                }
+                              },
+                              icon: const Icon(Icons.add, size: 16),
+                              label: const Text(
+                                'Add Document',
+                                style: TextStyle(fontSize: 12),
+                              ),
+                              style: TextButton.styleFrom(
+                                padding: EdgeInsets.zero,
+                                minimumSize: const Size(0, 0),
+                                tapTargetSize:
+                                    MaterialTapTargetSize.shrinkWrap,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        if (_pendingDocuments.isNotEmpty)
+                          ...(_pendingDocuments.map((doc) {
+                            final expiryStr =
+                                doc['expiry_date']?.toString() ?? '';
+                            final now = DateTime.now();
+                            final isExpiring =
+                                expiryStr.isNotEmpty &&
+                                DateTime.tryParse(expiryStr) != null &&
+                                DateTime.tryParse(expiryStr)!
+                                        .difference(now)
+                                        .inDays <=
+                                    30;
+                            return Padding(
+                              padding: const EdgeInsets.only(bottom: 4),
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    isExpiring
+                                        ? Icons.warning
+                                        : Icons.file_present,
+                                    size: 14,
+                                    color: isExpiring
+                                        ? Colors.red
+                                        : Colors.grey,
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Expanded(
+                                    child: Text(
+                                      "${doc['document_type']} - ${doc['provider'] ?? 'N/A'}",
+                                      style: const TextStyle(fontSize: 12),
+                                    ),
+                                  ),
+                                  if (expiryStr.isNotEmpty)
+                                    Text(
+                                      "Exp: $expiryStr",
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color: isExpiring
+                                            ? Colors.red
+                                            : Colors.grey.shade700,
+                                      ),
+                                    ),
+                                  const SizedBox(width: 8),
+                                  if (doc['file_path'] != null) ...[
+                                    InkWell(
+                                      onTap: () async {
+                                        final rawPath = doc['file_path']?.toString();
+                                        if (rawPath != null && rawPath.isNotEmpty) {
+                                          final api = Provider.of<ApiService>(context, listen: false);
+                                          final resolved = await api.resolveOrDownloadDocument(rawPath);
+                                          if (resolved != null && resolved.isNotEmpty) {
+                                            OpenFile.open(resolved);
+                                          }
+                                        }
+                                      },
+                                      child: const Icon(
+                                        Icons.visibility,
+                                        size: 14,
+                                        color: Colors.green,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                  ],
+                                  InkWell(
+                                    onTap: () async {
+                                      final vId =
+                                          widget.initialData?['id'] ??
+                                          widget.initialData?['vehicle_id'];
+                                      final res = await showDialog(
+                                        context: context,
+                                        builder: (_) => VehicleDocumentDialog(
+                                          vehicleId: vId,
+                                          initialData:
+                                              Map<String, dynamic>.from(doc),
+                                        ),
+                                      );
+                                      if (res is Map<String, dynamic>) {
+                                        setState(() {
+                                          final idx = _pendingDocuments.indexOf(doc);
+                                          if (idx != -1) {
+                                            _pendingDocuments[idx] = res;
+                                          } else if (doc['id'] != null) {
+                                            final i = _pendingDocuments.indexWhere(
+                                              (d) => d['id'] == doc['id'],
+                                            );
+                                            if (i != -1) _pendingDocuments[i] = res;
+                                          }
+                                        });
+                                      }
+                                    },
+                                    child: const Icon(
+                                      Icons.edit,
+                                      size: 14,
+                                      color: Colors.blue,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  InkWell(
+                                    onTap: () async {
+                                      final confirm = await showDialog<bool>(
+                                        context: context,
+                                        builder: (ctx) => AlertDialog(
+                                          title: const Text('Delete Document'),
+                                          content: const Text(
+                                            'Are you sure you want to delete this document?',
+                                          ),
+                                          actions: [
+                                            TextButton(
+                                              onPressed: () => Navigator.pop(ctx, false),
+                                              child: const Text('Cancel'),
+                                            ),
+                                            TextButton(
+                                              onPressed: () => Navigator.pop(ctx, true),
+                                              child: const Text(
+                                                'Delete',
+                                                style: TextStyle(color: Colors.red),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      );
+                                      if (confirm == true) {
+                                        if (doc['id'] != null) {
+                                          final api = Provider.of<ApiService>(
+                                            context,
+                                            listen: false,
+                                          );
+                                          await api.deleteVehicleDocument(doc['id']);
+                                        }
+                                        setState(() => _pendingDocuments.remove(doc));
+                                      }
+                                    },
+                                    child: const Icon(
+                                      Icons.delete,
+                                      size: 14,
+                                      color: Colors.red,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            );
+                          }))
+                        else
+                          const Text(
+                            'No documents added yet.',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: Colors.grey,
+                              fontStyle: FontStyle.italic,
+                            ),
+                          ),
                       ],
                     ),
                   ),
@@ -761,146 +719,131 @@ class _AddEditFactoryAssetDialogState extends State<AddEditFactoryAssetDialog> {
   final _formKey = GlobalKey<FormState>();
 
   late TextEditingController _nameCtrl;
-  late TextEditingController _mNumCtrl;
-  late TextEditingController _companyCtrl;
-  late TextEditingController _modelCtrl;
-  late TextEditingController _serialCtrl;
-  late TextEditingController _purchaseCostCtrl;
-  late TextEditingController _operatingHoursCtrl;
-  late TextEditingController _locationCtrl;
   late TextEditingController _notesCtrl;
-
-  String _assetType = 'Defibering Machine';
+  String _assetCategory = 'Machinery';
+  String _assetType = 'General Asset';
   String _status = 'Active';
-  DateTime? _purchaseDate;
-  DateTime? _installationDate;
   bool _isSaving = false;
 
-  List<String> _assetTypes = [];
-  List<String> _statusOptions = [];
+  List<String> _categoryOptions = [];
+  List<String> _typeOptions = [];
+  final List<String> _statusOptions = ['Active', 'In Maintenance', 'Inactive'];
 
   @override
   void initState() {
     super.initState();
     final api = Provider.of<ApiService>(context, listen: false);
-    _assetTypes = api.getConfigList('Factory Asset Type', [
-      'Machinery',
-      'Electronics',
-      'Others',
-    ]);
-    _statusOptions = api.getConfigList('Status Option', [
-      'Active',
-      'In Maintenance',
-      'Inactive',
-    ]);
-    if (!_assetTypes.contains(_assetType))
-      _assetType = _assetTypes.first;
-
-    _loadParticulars();
-    if (!_statusOptions.contains(_status)) _status = _statusOptions.first;
     final d = widget.initialData ?? {};
+
     _nameCtrl = TextEditingController(
       text: d['name'] ?? d['factory_asset_name'] ?? '',
     );
-    _mNumCtrl = TextEditingController(text: d['asset_number'] ?? '');
-    _companyCtrl = TextEditingController(text: d['company'] ?? '');
-    _modelCtrl = TextEditingController(text: d['model'] ?? '');
-    _serialCtrl = TextEditingController(text: d['serial_number'] ?? '');
-    _purchaseCostCtrl = TextEditingController(
-      text: d['purchase_cost'] != null ? d['purchase_cost'].toString() : '',
-    );
-    _operatingHoursCtrl = TextEditingController(
-      text: d['current_hours'] != null ? d['current_hours'].toString() : '0',
-    );
-    _locationCtrl = TextEditingController(text: d['location'] ?? '');
     _notesCtrl = TextEditingController(
       text: d['notes'] ?? d['machine_notes'] ?? '',
     );
-    _selectedParticular = d['particulars'];
 
-    if (d['asset_type'] != null &&
-        _assetTypes.contains(d['asset_type'])) {
-      _assetType = d['asset_type'];
-    }
-    if (d['status'] != null && _statusOptions.contains(d['status'])) {
-      _status = d['status'];
+    final rawStatus = (d['status'] ?? 'Active').toString().trim();
+    if (rawStatus.toLowerCase() == 'in maintenance') {
+      _status = 'In Maintenance';
+    } else if (rawStatus.toLowerCase() == 'inactive') {
+      _status = 'Inactive';
+    } else {
+      _status = 'Active';
     }
 
-    _purchaseDate = _parseDate(d['purchase_date']);
-    _installationDate = _parseDate(d['installation_date']);
+    final rawCats = api.getConfigList('Asset Category', [
+      'Machinery',
+      'Electrical Equipment',
+      'Tools',
+      'Pipes & Fittings',
+      'Lighting',
+      'Factory Equipment',
+      'Others',
+    ]);
+    
+    // Also include categories from Factory Asset Type if not already present
+    final legacyTypes = api.getConfigList('Factory Asset Type', ['Machinery', 'Electronics', 'Others']);
+    
+    // Unify "Other" and "Others" into a single "Others"
+    final Set<String> uniqueCats = {};
+    for (final cat in [...rawCats, ...legacyTypes]) {
+      final trimmed = cat.trim();
+      if (trimmed.isEmpty) continue;
+      if (trimmed.toLowerCase() == 'other' || trimmed.toLowerCase() == 'others') {
+        uniqueCats.add('Others');
+      } else {
+        uniqueCats.add(trimmed);
+      }
+    }
+    _categoryOptions = uniqueCats.toList();
+
+    var initialCat = d['asset_type']?.toString().trim();
+    if (initialCat != null && initialCat.isNotEmpty) {
+      if (initialCat.toLowerCase() == 'other' || initialCat.toLowerCase() == 'others') {
+        initialCat = 'Others';
+      }
+      if (!_categoryOptions.contains(initialCat)) {
+        _categoryOptions.add(initialCat);
+      }
+      _assetCategory = initialCat;
+    } else if (_categoryOptions.isNotEmpty) {
+      _assetCategory = _categoryOptions.first;
+    }
+
+    _loadTypeOptions();
+
+    var initialType = d['particulars']?.toString().trim();
+    if (initialType != null && initialType.isNotEmpty) {
+      if (initialType.toLowerCase() == 'other' || initialType.toLowerCase() == 'others') {
+        initialType = 'Others';
+      }
+      if (!_typeOptions.contains(initialType)) {
+        _typeOptions.add(initialType);
+      }
+      _assetType = initialType;
+    } else if (_typeOptions.isNotEmpty) {
+      _assetType = _typeOptions.first;
+    }
   }
 
-  List<String> _particularsList = [];
-  String? _selectedParticular;
-
-  void _loadParticulars() {
+  void _loadTypeOptions() {
     final api = Provider.of<ApiService>(context, listen: false);
-    String lookupKey = 'Factory Asset Particular ${_assetType}';
-    _particularsList = api.getConfigList(lookupKey, []);
-    if (_particularsList.isEmpty) {
-      if (_assetType == 'Machinery')
-        _particularsList = [
-          'Spinning Machine 1',
-          'Spinning Machine 2',
-          'Fiber Extractor',
-          '16 ft Screener',
-          'Pith Screener',
-        ];
-      if (_assetType == 'Electronics')
-        _particularsList = ['TV', 'Internet', 'Camera'];
-      if (_assetType == 'Others')
-        _particularsList = ['Pipeline', 'wiring', 'construction', 'compound'];
+    _typeOptions = api.getConfigList('Factory Asset Particular $_assetCategory', []);
+    if (_typeOptions.isEmpty) {
+      if (_assetCategory == 'Machinery') {
+        _typeOptions = ['Spinning Machine 1', 'Spinning Machine 2', 'Fiber Extractor', '16 ft Screener', 'Pith Screener', 'Conveyor', 'Baler', 'General Machinery'];
+      } else if (_assetCategory == 'Electrical Equipment' || _assetCategory == 'Electronics') {
+        _typeOptions = ['Motor', 'Starter Panel', 'Main Switchboard', 'Capacitor Bank', 'Lighting System', 'Camera', 'General Electrical'];
+      } else if (_assetCategory == 'Pipes & Fittings') {
+        _typeOptions = ['Water Pipeline', 'Air Pressure Pipeline', 'Submersible Pump', 'Control Valves', 'General Piping'];
+      } else if (_assetCategory == 'Tools') {
+        _typeOptions = ['Welding Set', 'Drill Press', 'Angle Grinder', 'Hand Tools', 'General Tools'];
+      } else {
+        _typeOptions = api.getConfigList('Factory Asset Type', ['Processing Machine', 'Conveyor', 'Baler', 'Motor', 'Pump', 'General Asset', 'Others']);
+      }
     }
-    if (_selectedParticular != null &&
-        !_particularsList.contains(_selectedParticular)) {
-      _selectedParticular = null;
+    
+    // Unify any Other/Others in type options as well
+    final Set<String> uniqueTypes = {};
+    for (final t in _typeOptions) {
+      final trimmed = t.trim();
+      if (trimmed.isEmpty) continue;
+      if (trimmed.toLowerCase() == 'other' || trimmed.toLowerCase() == 'others') {
+        uniqueTypes.add('Others');
+      } else {
+        uniqueTypes.add(trimmed);
+      }
     }
-    if (_selectedParticular == null && _particularsList.isNotEmpty) {
-      _selectedParticular = _particularsList.first;
-    }
-  }
+    _typeOptions = uniqueTypes.toList();
 
-  DateTime? _parseDate(dynamic val) {
-    if (val == null || val.toString().trim().isEmpty) return null;
-    try {
-      return DateTime.parse(val.toString());
-    } catch (_) {
-      return null;
-    }
-  }
-
-  String _formatDate(DateTime? dt) {
-    if (dt == null) return '';
-    return '${dt.day.toString().padLeft(2, '0')}-${dt.month.toString().padLeft(2, '0')}-${dt.year}';
-  }
-
-  Future<void> _pickDate(
-    BuildContext context,
-    DateTime? current,
-    Function(DateTime) onPicked,
-  ) async {
-    final now = DateTime.now();
-    final picked = await showDatePicker(
-      context: context,
-      initialDate: current ?? now,
-      firstDate: DateTime(2000),
-      lastDate: DateTime(2040),
-    );
-    if (picked != null) {
-      setState(() => onPicked(picked));
+    if (!_typeOptions.contains(_assetType)) {
+      _assetType = _typeOptions.isNotEmpty ? _typeOptions.first : 'General Asset';
     }
   }
 
   @override
   void dispose() {
     _nameCtrl.dispose();
-    _mNumCtrl.dispose();
-    _companyCtrl.dispose();
-    _modelCtrl.dispose();
-    _serialCtrl.dispose();
-    _purchaseCostCtrl.dispose();
-    _operatingHoursCtrl.dispose();
-    _locationCtrl.dispose();
     _notesCtrl.dispose();
     super.dispose();
   }
@@ -911,34 +854,28 @@ class _AddEditFactoryAssetDialogState extends State<AddEditFactoryAssetDialog> {
 
     try {
       final api = Provider.of<ApiService>(context, listen: false);
+      final d = widget.initialData ?? {};
       final payload = {
         'factory_asset_name': _nameCtrl.text.trim(),
-        'asset_number': _mNumCtrl.text.trim(),
-        'asset_type': _assetType,
-        'particulars': _selectedParticular,
-        'company': _companyCtrl.text.trim(),
-        'model': _modelCtrl.text.trim(),
-        'serial_number': _serialCtrl.text.trim(),
-        'purchase_date': _purchaseDate != null
-            ? _purchaseDate!.toIso8601String().split('T')[0]
-            : '',
-        'purchase_cost': double.tryParse(_purchaseCostCtrl.text.trim()) ?? 0.0,
-        'installation_date': _installationDate != null
-            ? _installationDate!.toIso8601String().split('T')[0]
-            : '',
-        'current_hours':
-            double.tryParse(_operatingHoursCtrl.text.trim()) ?? 0.0,
+        'asset_number': d['asset_number'] ?? 'AST-${DateTime.now().millisecondsSinceEpoch % 100000}',
+        'asset_type': _assetCategory,
+        'particulars': _assetType,
+        'company': d['company'] ?? '',
+        'model': d['model'] ?? '',
+        'serial_number': d['serial_number'] ?? '',
+        'purchase_date': d['purchase_date'] ?? '',
+        'purchase_cost': d['purchase_cost'] ?? 0.0,
+        'installation_date': d['installation_date'] ?? '',
+        'current_hours': d['current_hours'] ?? 0.0,
         'status': _status,
-        'location': _locationCtrl.text.trim(),
+        'location': d['location'] ?? '',
         'notes': _notesCtrl.text.trim(),
       };
 
-      if (widget.initialData != null &&
-          widget.initialData!['factory_asset_id'] != null) {
-        await api.updateFactoryAsset(widget.initialData!['factory_asset_id'], payload);
-      } else if (widget.initialData != null &&
-          widget.initialData!['id'] != null) {
-        await api.updateFactoryAsset(widget.initialData!['id'], payload);
+      if (d['factory_asset_id'] != null) {
+        await api.updateFactoryAsset(d['factory_asset_id'] as int, payload);
+      } else if (d['id'] != null) {
+        await api.updateFactoryAsset(d['id'] as int, payload);
       } else {
         await api.addFactoryAsset(payload);
       }
@@ -950,8 +887,8 @@ class _AddEditFactoryAssetDialogState extends State<AddEditFactoryAssetDialog> {
           SnackBar(
             content: Text(
               widget.initialData != null
-                  ? 'Asset updated successfully!'
-                  : 'Asset added successfully!',
+                  ? 'Factory Asset updated successfully!'
+                  : 'Factory Asset added successfully!',
             ),
             backgroundColor: Colors.teal.shade700,
           ),
@@ -979,7 +916,7 @@ class _AddEditFactoryAssetDialogState extends State<AddEditFactoryAssetDialog> {
     return Dialog(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 650, maxHeight: 720),
+        constraints: const BoxConstraints(maxWidth: 520, maxHeight: 580),
         child: Padding(
           padding: const EdgeInsets.all(20),
           child: Column(
@@ -1017,196 +954,123 @@ class _AddEditFactoryAssetDialogState extends State<AddEditFactoryAssetDialog> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Text(
-                          'Factory Asset Details',
-                          style: TextStyle(
-                            fontWeight: FontWeight.bold,
-                            fontSize: 13,
-                            color: Colors.teal,
+                        const SizedBox(height: 8),
+                        // 1. Asset Category (Required)
+                        DropdownButtonFormField<String>(
+                          value: _categoryOptions.contains(_assetCategory)
+                              ? _assetCategory
+                              : (_categoryOptions.isNotEmpty
+                                    ? _categoryOptions.first
+                                    : null),
+                          isExpanded: true,
+                          decoration: const InputDecoration(
+                            labelText: 'Asset Category *',
+                            border: OutlineInputBorder(),
+                            isDense: true,
+                            prefixIcon: Icon(Icons.category_outlined, size: 20),
                           ),
-                        ),
-                        const SizedBox(height: 10),
-                        Row(
-                          children: [
-                            Expanded(
-                              flex: 3,
-                              child: TextFormField(
-                                controller: _nameCtrl,
-                                decoration: const InputDecoration(
-                                  labelText: 'Asset Name *',
-                                  hintText: 'e.g. Defibering Unit 1',
-                                  border: OutlineInputBorder(),
-                                  isDense: true,
+                          items: _categoryOptions
+                              .map(
+                                (c) => DropdownMenuItem(
+                                  value: c,
+                                  child: Text(c),
                                 ),
-                                validator: (v) =>
-                                    (v == null || v.trim().isEmpty)
-                                    ? 'Required'
-                                    : null,
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              flex: 2,
-                              child: TextFormField(
-                                controller: _mNumCtrl,
-                                decoration: const InputDecoration(
-                                  labelText: 'Asset Number *',
-                                  hintText: 'e.g. MC-001',
-                                  border: OutlineInputBorder(),
-                                  isDense: true,
-                                ),
-                                validator: (v) =>
-                                    (v == null || v.trim().isEmpty)
-                                    ? 'Required'
-                                    : null,
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 12),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: DropdownButtonFormField<String>(
-                                isExpanded: true,
-                                initialValue: _assetType,
-                                decoration: const InputDecoration(
-                                  labelText: 'Asset Type',
-                                  border: OutlineInputBorder(),
-                                  isDense: true,
-                                ),
-                                items: _assetTypes
-                                    .map(
-                                      (t) => DropdownMenuItem(
-                                        value: t,
-                                        child: Text(t),
-                                      ),
-                                    )
-                                    .toList(),
-                                onChanged: (val) {
-                                  setState(() {
-                                    _assetType = val ?? 'Defibering Machine';
-                                    _loadParticulars(); // Reload particulars when asset type changes
-                                  });
-                                },
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 12),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: TextFormField(
-                                controller: _purchaseCostCtrl,
-                                keyboardType: TextInputType.number,
-                                decoration: const InputDecoration(
-                                  labelText: 'Purchase Price (₹)',
-                                  prefixText: '₹ ',
-                                  border: OutlineInputBorder(),
-                                  isDense: true,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: DropdownButtonFormField<String>(
-                                isExpanded: true,
-                                initialValue: _status,
-                                decoration: const InputDecoration(
-                                  labelText: 'Status',
-                                  border: OutlineInputBorder(),
-                                  isDense: true,
-                                ),
-                                items: _statusOptions
-                                    .map(
-                                      (s) => DropdownMenuItem(
-                                        value: s,
-                                        child: Text(s),
-                                      ),
-                                    )
-                                    .toList(),
-                                onChanged: (val) =>
-                                    setState(() => _status = val ?? 'Active'),
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 12),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: InkWell(
-                                onTap: () => _pickDate(
-                                  context,
-                                  _purchaseDate,
-                                  (dt) => _purchaseDate = dt,
-                                ),
-                                child: InputDecorator(
-                                  decoration: const InputDecoration(
-                                    labelText: 'Purchase Date',
-                                    suffixIcon: Icon(
-                                      Icons.calendar_today,
-                                      size: 18,
-                                    ),
-                                    border: OutlineInputBorder(),
-                                    isDense: true,
-                                  ),
-                                  child: Text(
-                                    _purchaseDate != null
-                                        ? _formatDate(_purchaseDate)
-                                        : 'DD-MM-YYYY',
-                                    style: TextStyle(
-                                      color: _purchaseDate != null
-                                          ? Colors.black87
-                                          : Colors.grey,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: InkWell(
-                                onTap: () => _pickDate(
-                                  context,
-                                  _installationDate,
-                                  (dt) => _installationDate = dt,
-                                ),
-                                child: InputDecorator(
-                                  decoration: const InputDecoration(
-                                    labelText: 'Installation Date',
-                                    suffixIcon: Icon(
-                                      Icons.calendar_today,
-                                      size: 18,
-                                    ),
-                                    border: OutlineInputBorder(),
-                                    isDense: true,
-                                  ),
-                                  child: Text(
-                                    _installationDate != null
-                                        ? _formatDate(_installationDate)
-                                        : 'DD-MM-YYYY',
-                                    style: TextStyle(
-                                      color: _installationDate != null
-                                          ? Colors.black87
-                                          : Colors.grey,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ],
+                              )
+                              .toList(),
+                          onChanged: (val) {
+                            if (val != null) {
+                              setState(() {
+                                _assetCategory = val;
+                                _loadTypeOptions();
+                              });
+                            }
+                          },
+                          validator: (v) =>
+                              v == null || v.isEmpty ? 'Asset Category is required' : null,
                         ),
                         const SizedBox(height: 14),
+
+                        // 2. Asset Type (Required)
+                        DropdownButtonFormField<String>(
+                          value: _typeOptions.contains(_assetType)
+                              ? _assetType
+                              : (_typeOptions.isNotEmpty ? _typeOptions.first : null),
+                          isExpanded: true,
+                          decoration: const InputDecoration(
+                            labelText: 'Asset Type *',
+                            border: OutlineInputBorder(),
+                            isDense: true,
+                            prefixIcon: Icon(Icons.construction_outlined, size: 20),
+                          ),
+                          items: _typeOptions
+                              .map(
+                                (t) => DropdownMenuItem(
+                                  value: t,
+                                  child: Text(t),
+                                ),
+                              )
+                              .toList(),
+                          onChanged: (val) {
+                            if (val != null) {
+                              setState(() => _assetType = val);
+                            }
+                          },
+                          validator: (v) =>
+                              v == null || v.isEmpty ? 'Asset Type is required' : null,
+                        ),
+                        const SizedBox(height: 14),
+
+                        // 3. Asset Name (Required)
+                        TextFormField(
+                          controller: _nameCtrl,
+                          decoration: const InputDecoration(
+                            labelText: 'Asset Name *',
+                            hintText:
+                                'e.g. Defibering Machine 1, High-Pressure Pump',
+                            border: OutlineInputBorder(),
+                            isDense: true,
+                            prefixIcon: Icon(Icons.label_outline, size: 20),
+                          ),
+                          validator: (v) =>
+                              v == null || v.trim().isEmpty ? 'Asset Name is required' : null,
+                        ),
+                        const SizedBox(height: 14),
+
+                        // 4. Status (Required)
+                        DropdownButtonFormField<String>(
+                          value: _status,
+                          isExpanded: true,
+                          decoration: const InputDecoration(
+                            labelText: 'Status *',
+                            border: OutlineInputBorder(),
+                            isDense: true,
+                            prefixIcon: Icon(Icons.info_outline, size: 20),
+                          ),
+                          items: _statusOptions
+                              .map(
+                                (s) => DropdownMenuItem(
+                                  value: s,
+                                  child: Text(s),
+                                ),
+                              )
+                              .toList(),
+                          onChanged: (val) {
+                            if (val != null) setState(() => _status = val);
+                          },
+                        ),
+                        const SizedBox(height: 14),
+
+                        // 5. Additional Notes
                         TextFormField(
                           controller: _notesCtrl,
                           maxLines: 2,
                           decoration: const InputDecoration(
-                            labelText: 'Specifications & Notes',
+                            labelText: 'Additional Notes',
                             hintText:
-                                'Motor HP, warranty details, bearing size...',
+                                'Enter any additional details, remarks or specifications...',
                             border: OutlineInputBorder(),
+                            isDense: true,
+                            prefixIcon: Icon(Icons.note_alt_outlined, size: 20),
                           ),
                         ),
                       ],
@@ -1300,6 +1164,12 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
   late TextEditingController _paidAmountCtrl;
   late TextEditingController _pendingAmountCtrl;
   late TextEditingController _customPartCtrl;
+  late TextEditingController _headcountCtrl;
+  late TextEditingController _rateCtrl;
+
+  final TransactionService _txnService = TransactionService();
+  List<Map<String, dynamic>> _accountsList = [];
+  String? _selectedPaymentAccount;
 
   String _unit = 'Piece';
   String _expenseType = 'Spare Parts';
@@ -1321,6 +1191,39 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
   List<String> _machineExpenseTypes = [];
 
   List<String> _paymentMethods = [];
+
+  bool get _isWorkerFood {
+    final lower = _expenseType.toLowerCase();
+    return lower.contains('food') || lower.contains('tea') || lower.contains('snack');
+  }
+
+  void _updateWorkerFoodTotal() {
+    if (_isWorkerFood) {
+      final qty = int.tryParse(_headcountCtrl.text.trim()) ?? 0;
+      final rate = double.tryParse(_rateCtrl.text.trim()) ?? 0.0;
+      final total = qty > 0 && rate >= 0 ? (qty * rate) : 0.0;
+      if (total > 0 || qty > 0) {
+        _totalCostCtrl.text = total.toStringAsFixed(2);
+      }
+      final paid = double.tryParse(_paidAmountCtrl.text.trim()) ?? 0.0;
+      final pending = total - paid;
+      _pendingAmountCtrl.text = pending > 0 ? pending.toStringAsFixed(2) : '0.00';
+    }
+  }
+
+  Future<void> _loadPaymentAccounts() async {
+    try {
+      final list = await _txnService.getAccountsWithBalances();
+      if (mounted) {
+        setState(() {
+          _accountsList = list;
+          if (_selectedPaymentAccount == null && list.isNotEmpty) {
+            _selectedPaymentAccount = list.first['name']?.toString();
+          }
+        });
+      }
+    } catch (_) {}
+  }
 
   @override
   void initState() {
@@ -1348,8 +1251,14 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
     _machineExpenseTypes = api.getConfigList('Factory Asset Expense Type', [
       'Service',
       'Repair',
+      'Worker Food / Tea / Snacks',
+      'Electricity',
+      'Consumables',
       'Other',
     ]);
+    if (!_machineExpenseTypes.contains('Worker Food / Tea / Snacks')) {
+      _machineExpenseTypes.insert(2, 'Worker Food / Tea / Snacks');
+    }
     _paymentMethods = api.getConfigList('Payment Account Type', [
       'Cash',
       'Bank Transfer',
@@ -1393,7 +1302,7 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
       text: (d['tax_amount'] ?? 0.0) > 0 ? d['tax_amount'].toString() : '',
     );
     _totalCostCtrl = TextEditingController(
-      text: (d['total_amount'] ?? 0.0) > 0 ? d['total_amount'].toString() : '',
+      text: (d['total_amount'] ?? d['amount'] ?? 0.0) > 0 ? (d['total_amount'] ?? d['amount']).toString() : '',
     );
     _paidAmountCtrl = TextEditingController(
       text: (d['paid_amount'] ?? 0.0) > 0 ? d['paid_amount'].toString() : '',
@@ -1403,6 +1312,19 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
           ? d['pending_amount'].toString()
           : '',
     );
+
+    _headcountCtrl = TextEditingController(
+      text: d['quantity'] != null && (d['quantity'] as num) > 0
+          ? (d['quantity'] as num).toInt().toString()
+          : '1',
+    );
+    _rateCtrl = TextEditingController(
+      text: d['unit_price'] != null && (d['unit_price'] as num) > 0
+          ? d['unit_price'].toString()
+          : '',
+    );
+
+    _selectedPaymentAccount = d['payment_account']?.toString() ?? d['payment_method']?.toString();
 
     _vendorCtrl = TextEditingController(text: d['vendor'] ?? '');
     _billNumCtrl = TextEditingController(text: d['bill_number'] ?? '');
@@ -1414,6 +1336,9 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
 
     if (d['expense_type'] != null) {
       _expenseType = d['expense_type'];
+      if (!_machineExpenseTypes.contains(_expenseType)) {
+        _machineExpenseTypes.add(_expenseType);
+      }
     }
     if (d['payment_method'] != null &&
         _paymentMethods.contains(d['payment_method'])) {
@@ -1433,9 +1358,12 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
     _discountCtrl.addListener(_updateTotalCost);
     _taxCtrl.addListener(_updateTotalCost);
     _paidAmountCtrl.addListener(_updateTotalCost);
+    _headcountCtrl.addListener(_updateWorkerFoodTotal);
+    _rateCtrl.addListener(_updateWorkerFoodTotal);
 
     _loadAssets();
     _loadDbCategories();
+    _loadPaymentAccounts();
   }
 
   Future<void> _loadDbCategories() async {
@@ -1647,6 +1575,8 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
     _discountCtrl.removeListener(_updateTotalCost);
     _taxCtrl.removeListener(_updateTotalCost);
     _paidAmountCtrl.removeListener(_updateTotalCost);
+    _headcountCtrl.removeListener(_updateWorkerFoodTotal);
+    _rateCtrl.removeListener(_updateWorkerFoodTotal);
 
     _descCtrl.dispose();
     _baseCostCtrl.dispose();
@@ -1660,6 +1590,8 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
     _totalCostCtrl.dispose();
     _paidAmountCtrl.dispose();
     _pendingAmountCtrl.dispose();
+    _headcountCtrl.dispose();
+    _rateCtrl.dispose();
     _vendorCtrl.dispose();
     _billNumCtrl.dispose();
     _notesCtrl.dispose();
@@ -1724,11 +1656,29 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
 
   Future<void> _save() async {
     if (!_formKey.currentState!.validate()) return;
-    if (_selectedAssetId == null) {
+    final isVehicle = _selectedAssetType == 'VEHICLE';
+    if (isVehicle && _selectedAssetId == null) {
       ScaffoldMessenger.of(
         context,
-      ).showSnackBar(const SnackBar(content: Text('Please select an asset!')));
+      ).showSnackBar(const SnackBar(content: Text('Please select a vehicle!')));
       return;
+    }
+
+    if (_isWorkerFood) {
+      final headcount = int.tryParse(_headcountCtrl.text.trim()) ?? 0;
+      final rate = double.tryParse(_rateCtrl.text.trim()) ?? -1.0;
+      if (headcount <= 0) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Headcount must be a positive whole number (> 0)!')),
+        );
+        return;
+      }
+      if (rate < 0) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Rate per person cannot be negative!')),
+        );
+        return;
+      }
     }
 
     if (_expenseType == 'Spare Parts') {
@@ -1772,12 +1722,27 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
     }
 
     final double amount = double.tryParse(_totalCostCtrl.text.trim()) ?? 0.0;
-    if (amount <= 0) {
+    if (amount < 0) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Amount must be greater than 0!')),
+        const SnackBar(content: Text('Total Amount cannot be negative!')),
       );
       return;
     }
+
+    final double paidAmount = double.tryParse(_paidAmountCtrl.text.trim()) ?? 0.0;
+    if (paidAmount < 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Paid Amount cannot be negative!')),
+      );
+      return;
+    }
+    if (paidAmount > amount) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Paid Amount cannot exceed Total Amount!')),
+      );
+      return;
+    }
+    final double pendingAmount = (amount - paidAmount) > 0 ? (amount - paidAmount) : 0.0;
 
     setState(() => _isSaving = true);
     try {
@@ -1817,7 +1782,11 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
         'parts': _expenseType == 'Spare Parts' ? partsPayload : [],
         'expense_date': _expenseDate.toIso8601String().split('T')[0],
         'expense_type': _expenseType,
-        'description': description,
+        'description': description.isNotEmpty
+            ? description
+            : (_isWorkerFood
+                ? 'Worker Food / Refreshments (${_headcountCtrl.text.trim()} persons @ ₹${_rateCtrl.text.trim()})'
+                : 'Factory Expense - $_expenseType'),
         'base_cost': double.tryParse(_baseCostCtrl.text.trim()) ?? 0.0,
         'labour_cost': double.tryParse(_labourCostCtrl.text.trim()) ?? 0.0,
         'service_charges':
@@ -1828,24 +1797,21 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
         'other_details': _otherDetailsCtrl.text.trim(),
         'discount': double.tryParse(_discountCtrl.text.trim()) ?? 0.0,
         'tax_amount': double.tryParse(_taxCtrl.text.trim()) ?? 0.0,
-        'total_amount': double.tryParse(_totalCostCtrl.text.trim()) ?? 0.0,
-        'paid_amount': double.tryParse(_paidAmountCtrl.text.trim()) ?? 0.0,
-        'pending_amount':
-            double.tryParse(_pendingAmountCtrl.text.trim()) ?? 0.0,
-        'payment_status':
-            (double.tryParse(_paidAmountCtrl.text.trim()) ?? 0.0) >=
-                    (double.tryParse(_totalCostCtrl.text.trim()) ?? 0.0) &&
-                (double.tryParse(_totalCostCtrl.text.trim()) ?? 0.0) > 0
+        'total_amount': amount,
+        'paid_amount': paidAmount,
+        'pending_amount': pendingAmount,
+        'payment_status': paidAmount >= amount && amount > 0
             ? 'Paid'
-            : ((double.tryParse(_paidAmountCtrl.text.trim()) ?? 0.0) > 0
-                  ? 'Partially Paid'
-                  : 'Unpaid'),
+            : (paidAmount > 0 ? 'Partially Paid' : 'Unpaid'),
         'amount': amount,
         'vendor': _vendorCtrl.text.trim(),
         'bill_number': _billNumCtrl.text.trim(),
+        'payment_account': _selectedPaymentAccount ?? _paymentMethod,
         'payment_method': _paymentMethod,
         'bill_photo_path': _billPhotoPath,
         'notes': _notesCtrl.text.trim(),
+        'quantity': _isWorkerFood ? (int.tryParse(_headcountCtrl.text.trim()) ?? 1) : null,
+        'unit_price': _isWorkerFood ? (double.tryParse(_rateCtrl.text.trim()) ?? 0.0) : null,
       };
 
       if (widget.initialData == null) {
@@ -1950,35 +1916,45 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
                       children: [
                         // Asset Selector
                         if (widget.preselectedAssetId == null) ...[
-                          DropdownButtonFormField<int>(
+                          DropdownButtonFormField<int?>(
                             isExpanded: true,
                             value: _selectedAssetId,
-                            decoration: const InputDecoration(
-                              labelText: 'Select Asset *',
-                              border: OutlineInputBorder(),
+                            decoration: InputDecoration(
+                              labelText: isVehicle ? 'Select Vehicle *' : 'Related Asset (Optional)',
+                              hintText: isVehicle ? 'Choose vehicle' : 'None / General Factory Expense',
+                              border: const OutlineInputBorder(),
                               isDense: true,
                             ),
-                            items: _assets.map((a) {
-                              final typeIcon = a['asset_type'] == 'VEHICLE'
-                                  ? '🚚 '
-                                  : '⚙️ ';
-                              final label =
-                                  '$typeIcon${a['identifier'] ?? a['name']} (${a['company'] ?? ''})';
-                              return DropdownMenuItem<int>(
-                                value: a['id'] as int,
-                                child: Text(label),
-                              );
-                            }).toList(),
+                            items: [
+                              if (!isVehicle)
+                                const DropdownMenuItem<int?>(
+                                  value: null,
+                                  child: Text('None / General Factory Expense (No Asset)'),
+                                ),
+                              ..._assets.map((a) {
+                                final typeIcon = a['asset_type'] == 'VEHICLE'
+                                    ? '🚚 '
+                                    : '⚙️ ';
+                                final label =
+                                    '$typeIcon${a['identifier'] ?? a['name']} (${a['company'] ?? ''})';
+                                return DropdownMenuItem<int?>(
+                                  value: a['id'] as int,
+                                  child: Text(label),
+                                );
+                              }),
+                            ],
                             onChanged: (val) {
                               setState(() {
                                 _selectedAssetId = val;
-                                final a = _assets.firstWhere(
-                                  (x) => x['id'] == val,
-                                  orElse: () => <String, dynamic>{},
-                                );
-                                if (a.isNotEmpty) {
-                                  _selectedAssetType = a['asset_type'];
-                                  _syncAssetDetailType(a);
+                                if (val != null) {
+                                  final a = _assets.firstWhere(
+                                    (x) => x['id'] == val,
+                                    orElse: () => <String, dynamic>{},
+                                  );
+                                  if (a.isNotEmpty) {
+                                    _selectedAssetType = a['asset_type'];
+                                    _syncAssetDetailType(a);
+                                  }
                                 }
                               });
                             },
@@ -2420,167 +2396,264 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
                             ),
                           ),
                         ],
-                        // Standard Non-Spare-Part Expense Breakdown
+                        // Worker Food Calculation Card
+                        if (_isWorkerFood) ...[
+                          Container(
+                            padding: const EdgeInsets.all(14),
+                            margin: const EdgeInsets.only(bottom: 14),
+                            decoration: BoxDecoration(
+                              color: Colors.amber.shade50,
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(color: Colors.amber.shade300),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Icon(
+                                      Icons.restaurant_menu,
+                                      size: 18,
+                                      color: Colors.amber.shade900,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Text(
+                                      'Worker Food / Refreshment Details',
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 14,
+                                        color: Colors.amber.shade900,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 12),
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: TextFormField(
+                                        controller: _headcountCtrl,
+                                        keyboardType: TextInputType.number,
+                                        decoration: const InputDecoration(
+                                          labelText: 'Quantity (Headcount) *',
+                                          hintText: 'e.g. 15',
+                                          border: OutlineInputBorder(),
+                                          isDense: true,
+                                          prefixIcon: Icon(Icons.people, size: 18),
+                                        ),
+                                        validator: (v) {
+                                          if (!_isWorkerFood) return null;
+                                          final n = int.tryParse(v?.trim() ?? '');
+                                          if (n == null || n <= 0) {
+                                            return 'Must be positive integer';
+                                          }
+                                          return null;
+                                        },
+                                      ),
+                                    ),
+                                    const SizedBox(width: 12),
+                                    Expanded(
+                                      child: TextFormField(
+                                        controller: _rateCtrl,
+                                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                        decoration: const InputDecoration(
+                                          labelText: 'Rate per Person (₹) *',
+                                          hintText: 'e.g. 40',
+                                          prefixText: '₹ ',
+                                          border: OutlineInputBorder(),
+                                          isDense: true,
+                                        ),
+                                        validator: (v) {
+                                          if (!_isWorkerFood) return null;
+                                          final n = double.tryParse(v?.trim() ?? '');
+                                          if (n == null || n < 0) {
+                                            return 'Cannot be negative';
+                                          }
+                                          return null;
+                                        },
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 8),
+                                Text(
+                                  'Formula: Total (₹) = Headcount × Rate per Person',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: Colors.amber.shade900,
+                                    fontStyle: FontStyle.italic,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+
+                        // Description (Optional)
                         TextFormField(
                           controller: _descCtrl,
                           decoration: const InputDecoration(
-                            labelText: 'Description / Work Details *',
+                            labelText: 'Description (Optional)',
                             hintText:
-                                'e.g. Engine Overhaul, Oil Filter replacement',
+                                'e.g. Morning tea & snacks, routine upkeep, service notes',
                             border: OutlineInputBorder(),
                             isDense: true,
-                          ),
-                          validator: (v) => (v == null || v.trim().isEmpty)
-                              ? 'Required'
-                              : null,
-                        ),
-                        const SizedBox(height: 12),
-                        Container(
-                          padding: const EdgeInsets.all(12),
-                          decoration: BoxDecoration(
-                            color: Colors.grey.shade50,
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(color: Colors.grey.shade300),
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              const Text(
-                                'Cost Breakdown',
-                                style: TextStyle(
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.bold,
-                                  color: Colors.teal,
-                                ),
-                              ),
-                              const SizedBox(height: 12),
-                              TextFormField(
-                                controller: _baseCostCtrl,
-                                keyboardType: TextInputType.number,
-                                decoration: const InputDecoration(
-                                  labelText: 'Base Cost / Material Cost (₹)',
-                                  prefixText: '₹ ',
-                                  border: OutlineInputBorder(),
-                                  isDense: true,
-                                ),
-                              ),
-                              const SizedBox(height: 10),
-                              TextFormField(
-                                controller: _labourCostCtrl,
-                                keyboardType: TextInputType.number,
-                                decoration: const InputDecoration(
-                                  labelText: 'Labour Cost (₹)',
-                                  prefixText: '₹ ',
-                                  border: OutlineInputBorder(),
-                                  isDense: true,
-                                ),
-                              ),
-                              const SizedBox(height: 10),
-                              TextFormField(
-                                controller: _serviceChargesCtrl,
-                                keyboardType: TextInputType.number,
-                                decoration: const InputDecoration(
-                                  labelText: 'Service Charges (₹)',
-                                  prefixText: '₹ ',
-                                  border: OutlineInputBorder(),
-                                  isDense: true,
-                                ),
-                              ),
-                              const SizedBox(height: 10),
-                              TextFormField(
-                                controller: _transportationCostCtrl,
-                                keyboardType: TextInputType.number,
-                                decoration: const InputDecoration(
-                                  labelText: 'Transportation / Delivery (₹)',
-                                  prefixText: '₹ ',
-                                  border: OutlineInputBorder(),
-                                  isDense: true,
-                                ),
-                              ),
-                              const SizedBox(height: 10),
-                              TextFormField(
-                                controller: _otherChargesCtrl,
-                                keyboardType: TextInputType.number,
-                                decoration: const InputDecoration(
-                                  labelText: 'Other Charges (₹)',
-                                  prefixText: '₹ ',
-                                  border: OutlineInputBorder(),
-                                  isDense: true,
-                                ),
-                              ),
-                              const SizedBox(height: 10),
-                              TextFormField(
-                                controller: _otherDetailsCtrl,
-                                maxLines: 2,
-                                decoration: const InputDecoration(
-                                  labelText: 'Other Details',
-                                  hintText: 'Additional cost information...',
-                                  border: OutlineInputBorder(),
-                                  isDense: true,
-                                ),
-                              ),
-                              const SizedBox(height: 10),
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child: TextFormField(
-                                      controller: _discountCtrl,
-                                      keyboardType: TextInputType.number,
-                                      decoration: const InputDecoration(
-                                        labelText: 'Discount (₹)',
-                                        prefixText: '₹ ',
-                                        border: OutlineInputBorder(),
-                                        isDense: true,
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 10),
-                                  Expanded(
-                                    child: TextFormField(
-                                      controller: _taxCtrl,
-                                      keyboardType: TextInputType.number,
-                                      decoration: const InputDecoration(
-                                        labelText: 'Tax / GST (₹)',
-                                        prefixText: '₹ ',
-                                        border: OutlineInputBorder(),
-                                        isDense: true,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 16),
-                              const Divider(),
-                              const SizedBox(height: 16),
-                            ],
                           ),
                         ),
                         const SizedBox(height: 12),
 
+                        // Standard Non-Spare-Part Cost Breakdown (Hidden for Worker Food)
+                        if (!_isWorkerFood && _expenseType != 'Spare Parts') ...[
+                          Container(
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: Colors.grey.shade50,
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(color: Colors.grey.shade300),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text(
+                                  'Cost Breakdown (Optional)',
+                                  style: TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.bold,
+                                    color: Colors.teal,
+                                  ),
+                                ),
+                                const SizedBox(height: 12),
+                                TextFormField(
+                                  controller: _baseCostCtrl,
+                                  keyboardType: TextInputType.number,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Base Cost / Material Cost (₹)',
+                                    prefixText: '₹ ',
+                                    border: OutlineInputBorder(),
+                                    isDense: true,
+                                  ),
+                                ),
+                                const SizedBox(height: 10),
+                                TextFormField(
+                                  controller: _labourCostCtrl,
+                                  keyboardType: TextInputType.number,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Labour Cost (₹)',
+                                    prefixText: '₹ ',
+                                    border: OutlineInputBorder(),
+                                    isDense: true,
+                                  ),
+                                ),
+                                const SizedBox(height: 10),
+                                TextFormField(
+                                  controller: _serviceChargesCtrl,
+                                  keyboardType: TextInputType.number,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Service Charges (₹)',
+                                    prefixText: '₹ ',
+                                    border: OutlineInputBorder(),
+                                    isDense: true,
+                                  ),
+                                ),
+                                const SizedBox(height: 10),
+                                TextFormField(
+                                  controller: _transportationCostCtrl,
+                                  keyboardType: TextInputType.number,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Transportation / Delivery (₹)',
+                                    prefixText: '₹ ',
+                                    border: OutlineInputBorder(),
+                                    isDense: true,
+                                  ),
+                                ),
+                                const SizedBox(height: 10),
+                                TextFormField(
+                                  controller: _otherChargesCtrl,
+                                  keyboardType: TextInputType.number,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Other Charges (₹)',
+                                    prefixText: '₹ ',
+                                    border: OutlineInputBorder(),
+                                    isDense: true,
+                                  ),
+                                ),
+                                const SizedBox(height: 10),
+                                TextFormField(
+                                  controller: _otherDetailsCtrl,
+                                  maxLines: 2,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Other Details',
+                                    hintText: 'Additional cost information...',
+                                    border: OutlineInputBorder(),
+                                    isDense: true,
+                                  ),
+                                ),
+                                const SizedBox(height: 10),
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: TextFormField(
+                                        controller: _discountCtrl,
+                                        keyboardType: TextInputType.number,
+                                        decoration: const InputDecoration(
+                                          labelText: 'Discount (₹)',
+                                          prefixText: '₹ ',
+                                          border: OutlineInputBorder(),
+                                          isDense: true,
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: TextFormField(
+                                        controller: _taxCtrl,
+                                        keyboardType: TextInputType.number,
+                                        decoration: const InputDecoration(
+                                          labelText: 'Tax / GST (₹)',
+                                          prefixText: '₹ ',
+                                          border: OutlineInputBorder(),
+                                          isDense: true,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 16),
+                                const Divider(),
+                                const SizedBox(height: 16),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                        ],
+
                         // Total Cost Display
                         TextFormField(
                           controller: _totalCostCtrl,
-                          readOnly: true,
-                          keyboardType: TextInputType.number,
+                          readOnly: _expenseType == 'Spare Parts' || _isWorkerFood,
+                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
                           decoration: InputDecoration(
-                            labelText: 'Total Cost (₹)',
+                            labelText: 'Total Cost (₹) *',
                             prefixText: '₹ ',
                             border: const OutlineInputBorder(),
                             isDense: true,
-                            fillColor: Colors.grey.shade100,
-                            filled: true,
+                            fillColor: (_expenseType == 'Spare Parts' || _isWorkerFood)
+                                ? Colors.grey.shade100
+                                : null,
+                            filled: (_expenseType == 'Spare Parts' || _isWorkerFood),
                           ),
                           style: TextStyle(
                             fontWeight: FontWeight.bold,
                             fontSize: 16,
                             color: Colors.teal.shade900,
                           ),
-                          validator: (v) =>
-                              (v == null ||
-                                  double.tryParse(v) == null ||
-                                  double.parse(v) <= 0)
-                              ? 'Enter valid positive amount'
-                              : null,
+                          validator: (v) {
+                            final val = double.tryParse(v ?? '');
+                            if (val == null || val < 0) {
+                              return 'Enter valid amount (>= 0)';
+                            }
+                            return null;
+                          },
                         ),
                         const SizedBox(height: 10),
                         Row(
@@ -2588,13 +2661,20 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
                             Expanded(
                               child: TextFormField(
                                 controller: _paidAmountCtrl,
-                                keyboardType: TextInputType.number,
+                                keyboardType: const TextInputType.numberWithOptions(decimal: true),
                                 decoration: const InputDecoration(
-                                  labelText: 'Paid Amount (₹)',
+                                  labelText: 'Paid Amount (₹) *',
                                   prefixText: '₹ ',
                                   border: OutlineInputBorder(),
                                   isDense: true,
                                 ),
+                                validator: (v) {
+                                  final p = double.tryParse(v ?? '');
+                                  if (p == null || p < 0) return 'Must be >= 0';
+                                  final total = double.tryParse(_totalCostCtrl.text.trim()) ?? 0.0;
+                                  if (p > total) return 'Cannot exceed Total';
+                                  return null;
+                                },
                               ),
                             ),
                             const SizedBox(width: 10),
@@ -2604,7 +2684,7 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
                                 readOnly: true,
                                 keyboardType: TextInputType.number,
                                 decoration: InputDecoration(
-                                  labelText: 'Pending Amount (₹)',
+                                  labelText: 'Pending / Outstanding (₹)',
                                   prefixText: '₹ ',
                                   border: const OutlineInputBorder(),
                                   isDense: true,
@@ -2629,7 +2709,7 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
                                 controller: _vendorCtrl,
                                 decoration: const InputDecoration(
                                   labelText: 'Vendor / Supplier',
-                                  hintText: 'e.g. ABC Auto Spares',
+                                  hintText: 'e.g. ABC Auto Spares / General Store',
                                   border: OutlineInputBorder(),
                                   isDense: true,
                                 ),
@@ -2651,15 +2731,45 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
                         ),
                         const SizedBox(height: 12),
 
-                        // Payment Account Type & Photo Upload
+                        // Payment Account & Payment Type
                         Row(
                           children: [
                             Expanded(
                               child: DropdownButtonFormField<String>(
                                 isExpanded: true,
+                                value: _accountsList.any((a) => a['name']?.toString() == _selectedPaymentAccount)
+                                    ? _selectedPaymentAccount
+                                    : (_accountsList.isNotEmpty ? _accountsList.first['name']?.toString() : null),
+                                decoration: const InputDecoration(
+                                  labelText: 'Payment Account *',
+                                  border: OutlineInputBorder(),
+                                  isDense: true,
+                                  prefixIcon: Icon(Icons.account_balance_wallet_outlined, size: 18),
+                                ),
+                                items: _accountsList.map((acc) {
+                                  final name = acc['name']?.toString() ?? 'Cash';
+                                  final type = acc['type']?.toString() ?? 'Cash';
+                                  final bal = (acc['current_balance'] as num?)?.toDouble() ?? 0.0;
+                                  return DropdownMenuItem<String>(
+                                    value: name,
+                                    child: Text(
+                                      '$name ($type) - ₹${bal.toStringAsFixed(2)}',
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(fontSize: 12),
+                                    ),
+                                  );
+                                }).toList(),
+                                onChanged: (val) => setState(() => _selectedPaymentAccount = val),
+                                validator: (v) => v == null ? 'Select account' : null,
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: DropdownButtonFormField<String>(
+                                isExpanded: true,
                                 value: _paymentMethod,
                                 decoration: const InputDecoration(
-                                  labelText: 'Payment Account Type',
+                                  labelText: 'Payment Type *',
                                   border: OutlineInputBorder(),
                                   isDense: true,
                                 ),
@@ -2676,7 +2786,13 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
                                 ),
                               ),
                             ),
-                            const SizedBox(width: 12),
+                          ],
+                        ),
+                        const SizedBox(height: 12),
+
+                        // Upload Bill / Receipt Button
+                        Row(
+                          children: [
                             Expanded(
                               child: OutlinedButton.icon(
                                 onPressed: _pickReceiptPhoto,
@@ -2691,7 +2807,7 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
                                 label: Text(
                                   _billPhotoPath != null
                                       ? p.basename(_billPhotoPath!)
-                                      : 'Upload Bill Photo',
+                                      : 'Upload Bill / Receipt Photo',
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
                                     fontSize: 12,
@@ -2848,12 +2964,22 @@ class _AddEditAssetMaintenanceDialogState
   late TextEditingController _descCtrl;
   late TextEditingController _partsCostCtrl;
   late TextEditingController _labourCostCtrl;
+  late TextEditingController _otherChargesCtrl;
+  late TextEditingController _discountCtrl;
   late TextEditingController _costCtrl;
+  late TextEditingController _paidAmountCtrl;
+  late TextEditingController _pendingAmountCtrl;
   late TextEditingController _nextKmCtrl;
   late TextEditingController _nextHoursCtrl;
   late TextEditingController _notesCtrl;
   late TextEditingController _vendorCtrl;
   late TextEditingController _billNumCtrl;
+
+  String _paymentType = 'Cash';
+  String? _selectedPaymentAccount;
+  List<Map<String, dynamic>> _accountsList = [];
+  List<String> _paymentMethods = [];
+  final TransactionService _txnService = TransactionService();
 
   DateTime _maintDate = DateTime.now();
   DateTime? _nextDueDate;
@@ -2903,6 +3029,13 @@ class _AddEditAssetMaintenanceDialogState
       'Overdue',
       'Completed',
     ]);
+    _paymentMethods = api.getConfigList('Payment Account Type', [
+      'Cash',
+      'Bank Transfer',
+      'UPI',
+      'Cheque',
+      'Other',
+    ]);
 
     final d = widget.initialData ?? {};
     _selectedAssetId = widget.preselectedAssetId ?? d['asset_id'];
@@ -2924,9 +3057,33 @@ class _AddEditAssetMaintenanceDialogState
           ? d['labour_cost'].toString()
           : '',
     );
+    _otherChargesCtrl = TextEditingController(
+      text: d['other_charges'] != null && (d['other_charges'] as num) > 0
+          ? d['other_charges'].toString()
+          : '',
+    );
+    _discountCtrl = TextEditingController(
+      text: d['discount'] != null && (d['discount'] as num) > 0
+          ? d['discount'].toString()
+          : '',
+    );
     _costCtrl = TextEditingController(
       text: d['cost'] != null ? d['cost'].toString() : '0',
     );
+    _paidAmountCtrl = TextEditingController(
+      text: (d['paid_amount'] != null && (d['paid_amount'] as num) > 0)
+          ? d['paid_amount'].toString()
+          : (d['cost'] != null ? d['cost'].toString() : ''),
+    );
+    _pendingAmountCtrl = TextEditingController(
+      text: (d['unpaid_amount'] ?? d['pending_amount'] != null && ((d['unpaid_amount'] ?? d['pending_amount']) as num) > 0)
+          ? (d['unpaid_amount'] ?? d['pending_amount']).toString()
+          : '',
+    );
+    _paymentType = d['payment_account_type'] ?? 'Cash';
+    if (!_paymentMethods.contains(_paymentType)) _paymentType = _paymentMethods.first;
+    _selectedPaymentAccount = d['payment_account']?.toString();
+
     _nextKmCtrl = TextEditingController(
       text: d['next_due_km'] != null && d['next_due_km'] > 0
           ? d['next_due_km'].toString()
@@ -2960,9 +3117,28 @@ class _AddEditAssetMaintenanceDialogState
 
     _partsCostCtrl.addListener(_updateTotalCost);
     _labourCostCtrl.addListener(_updateTotalCost);
+    _otherChargesCtrl.addListener(_updateTotalCost);
+    _discountCtrl.addListener(_updateTotalCost);
+    _costCtrl.addListener(_onCostOrPaidChanged);
+    _paidAmountCtrl.addListener(_onCostOrPaidChanged);
 
     _loadAssetsAndParts();
     _loadDbCategoriesMaint();
+    _loadPaymentAccounts();
+  }
+
+  Future<void> _loadPaymentAccounts() async {
+    try {
+      final list = await _txnService.getAccountsWithBalances();
+      if (mounted) {
+        setState(() {
+          _accountsList = list;
+          if (_selectedPaymentAccount == null && list.isNotEmpty) {
+            _selectedPaymentAccount = list.first['name']?.toString();
+          }
+        });
+      }
+    } catch (_) {}
   }
 
   Future<void> _loadDbCategoriesMaint() async {
@@ -3041,21 +3217,30 @@ class _AddEditAssetMaintenanceDialogState
         totalParts += r.total;
       }
       _partsCostCtrl.text = totalParts.toStringAsFixed(2);
-      final labour = double.tryParse(_labourCostCtrl.text.trim()) ?? 0.0;
-      _costCtrl.text = (totalParts + labour).toStringAsFixed(2);
-    } else {
-      _updateTotalCost();
     }
+    _updateTotalCost();
   }
 
   void _updateTotalCost() {
-    if (_partsRows.isEmpty) {
-      final parts = double.tryParse(_partsCostCtrl.text.trim()) ?? 0.0;
-      final labour = double.tryParse(_labourCostCtrl.text.trim()) ?? 0.0;
-      if (parts > 0 || labour > 0) {
-        _costCtrl.text = (parts + labour).toStringAsFixed(2);
-      }
+    final parts = double.tryParse(_partsCostCtrl.text.trim()) ?? 0.0;
+    final labour = double.tryParse(_labourCostCtrl.text.trim()) ?? 0.0;
+    final other = double.tryParse(_otherChargesCtrl.text.trim()) ?? 0.0;
+    final discount = double.tryParse(_discountCtrl.text.trim()) ?? 0.0;
+
+    final preDiscountTotal = parts + labour + other;
+    final netTotal = (preDiscountTotal - discount) > 0 ? (preDiscountTotal - discount) : 0.0;
+
+    if (parts > 0 || labour > 0 || other > 0 || discount > 0) {
+      _costCtrl.text = netTotal.toStringAsFixed(2);
     }
+    _onCostOrPaidChanged();
+  }
+
+  void _onCostOrPaidChanged() {
+    final total = double.tryParse(_costCtrl.text.trim()) ?? 0.0;
+    final paid = double.tryParse(_paidAmountCtrl.text.trim()) ?? total;
+    final pending = (total - paid) > 0 ? (total - paid) : 0.0;
+    _pendingAmountCtrl.text = pending.toStringAsFixed(2);
   }
 
   Future<void> _loadAssetsAndParts() async {
@@ -3205,6 +3390,10 @@ class _AddEditAssetMaintenanceDialogState
   void dispose() {
     _partsCostCtrl.removeListener(_updateTotalCost);
     _labourCostCtrl.removeListener(_updateTotalCost);
+    _otherChargesCtrl.removeListener(_updateTotalCost);
+    _discountCtrl.removeListener(_updateTotalCost);
+    _costCtrl.removeListener(_onCostOrPaidChanged);
+    _paidAmountCtrl.removeListener(_onCostOrPaidChanged);
     for (var r in _partsRows) {
       r.dispose();
     }
@@ -3212,7 +3401,11 @@ class _AddEditAssetMaintenanceDialogState
     _descCtrl.dispose();
     _partsCostCtrl.dispose();
     _labourCostCtrl.dispose();
+    _otherChargesCtrl.dispose();
+    _discountCtrl.dispose();
     _costCtrl.dispose();
+    _paidAmountCtrl.dispose();
+    _pendingAmountCtrl.dispose();
     _nextKmCtrl.dispose();
     _nextHoursCtrl.dispose();
     _notesCtrl.dispose();
@@ -3282,6 +3475,19 @@ class _AddEditAssetMaintenanceDialogState
       }
     }
 
+    final parts = double.tryParse(_partsCostCtrl.text.trim()) ?? 0.0;
+    final labour = double.tryParse(_labourCostCtrl.text.trim()) ?? 0.0;
+    final other = double.tryParse(_otherChargesCtrl.text.trim()) ?? 0.0;
+    final discount = double.tryParse(_discountCtrl.text.trim()) ?? 0.0;
+    final preDiscountTotal = parts + labour + other;
+
+    if (preDiscountTotal > 0 && discount > preDiscountTotal) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Discount cannot exceed pre-discount total (Parts + Labour + Other)!')),
+      );
+      return;
+    }
+
     final double totalCost = double.tryParse(_costCtrl.text.trim()) ?? 0.0;
     if (totalCost < 0) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -3289,6 +3495,21 @@ class _AddEditAssetMaintenanceDialogState
       );
       return;
     }
+
+    final double paidAmount = double.tryParse(_paidAmountCtrl.text.trim()) ?? totalCost;
+    if (paidAmount < 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Paid Amount cannot be negative!')),
+      );
+      return;
+    }
+    if (paidAmount > totalCost) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Paid Amount cannot exceed Total Cost!')),
+      );
+      return;
+    }
+    final double outstanding = (totalCost - paidAmount) > 0 ? (totalCost - paidAmount) : 0.0;
 
     setState(() => _isSaving = true);
     try {
@@ -3316,9 +3537,17 @@ class _AddEditAssetMaintenanceDialogState
         'maintenance_date': _maintDate.toIso8601String().split('T')[0],
         'maintenance_type': _typeCtrl.text.trim(),
         'description': _descCtrl.text.trim(),
-        'parts_cost': double.tryParse(_partsCostCtrl.text.trim()) ?? 0.0,
-        'labour_cost': double.tryParse(_labourCostCtrl.text.trim()) ?? 0.0,
+        'parts_cost': parts,
+        'labour_cost': labour,
+        'other_charges': other,
+        'discount': discount,
         'cost': totalCost,
+        'total_amount': totalCost,
+        'paid_amount': paidAmount,
+        'unpaid_amount': outstanding,
+        'pending_amount': outstanding,
+        'payment_account': _selectedPaymentAccount ?? 'Cash',
+        'payment_account_type': _paymentType,
         'vendor': _vendorCtrl.text.trim(),
         'bill_number': _billNumCtrl.text.trim(),
         'invoice_photo_path': _invoicePhotoPath,
@@ -3952,7 +4181,7 @@ class _AddEditAssetMaintenanceDialogState
                         ),
                         const SizedBox(height: 14),
 
-                        // Cost Breakdown
+                        // Cost Breakdown (10-Field Spec)
                         Container(
                           padding: const EdgeInsets.all(12),
                           decoration: BoxDecoration(
@@ -3963,22 +4192,35 @@ class _AddEditAssetMaintenanceDialogState
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              const Text(
-                                'Cost Summary',
-                                style: TextStyle(
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 13,
-                                  color: Colors.teal,
-                                ),
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                children: [
+                                  const Text(
+                                    'Cost Summary & Calculations',
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 13,
+                                      color: Colors.teal,
+                                    ),
+                                  ),
+                                  Text(
+                                    'Pre-discount: ₹${((double.tryParse(_partsCostCtrl.text.trim()) ?? 0.0) + (double.tryParse(_labourCostCtrl.text.trim()) ?? 0.0) + (double.tryParse(_otherChargesCtrl.text.trim()) ?? 0.0)).toStringAsFixed(2)}',
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w600,
+                                      color: Colors.teal.shade800,
+                                    ),
+                                  ),
+                                ],
                               ),
-                              const SizedBox(height: 8),
+                              const SizedBox(height: 10),
                               Row(
                                 children: [
                                   Expanded(
                                     child: TextFormField(
                                       controller: _partsCostCtrl,
                                       readOnly: _partsRows.isNotEmpty,
-                                      keyboardType: TextInputType.number,
+                                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
                                       decoration: InputDecoration(
                                         labelText: _partsRows.isNotEmpty
                                             ? 'Parts Cost (Auto calculated)'
@@ -3993,43 +4235,176 @@ class _AddEditAssetMaintenanceDialogState
                                   Expanded(
                                     child: TextFormField(
                                       controller: _labourCostCtrl,
-                                      keyboardType: TextInputType.number,
+                                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
                                       decoration: const InputDecoration(
                                         labelText: 'Labour Cost (₹)',
                                         prefixText: '₹ ',
                                         border: OutlineInputBorder(),
                                         isDense: true,
                                       ),
-                                      onChanged: (_) => _recalcPartsTotal(),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 10),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: TextFormField(
+                                      controller: _otherChargesCtrl,
+                                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                      decoration: const InputDecoration(
+                                        labelText: 'Other Charges (₹)',
+                                        prefixText: '₹ ',
+                                        border: OutlineInputBorder(),
+                                        isDense: true,
+                                      ),
                                     ),
                                   ),
                                   const SizedBox(width: 10),
                                   Expanded(
                                     child: TextFormField(
-                                      controller: _costCtrl,
-                                      readOnly: _partsRows.isNotEmpty,
-                                      keyboardType: TextInputType.number,
+                                      controller: _discountCtrl,
+                                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
                                       decoration: const InputDecoration(
-                                        labelText: 'Total Cost (₹) *',
+                                        labelText: 'Discount (₹)',
                                         prefixText: '₹ ',
                                         border: OutlineInputBorder(),
                                         isDense: true,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 10),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: TextFormField(
+                                      controller: _costCtrl,
+                                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                      decoration: InputDecoration(
+                                        labelText: 'Total Amount (₹) *',
+                                        prefixText: '₹ ',
+                                        border: const OutlineInputBorder(),
+                                        isDense: true,
+                                        fillColor: Colors.grey.shade100,
+                                        filled: true,
                                       ),
                                       style: TextStyle(
                                         fontWeight: FontWeight.bold,
                                         color: Colors.teal.shade900,
                                       ),
-                                      validator: (v) =>
-                                          (v != null &&
-                                              (double.tryParse(v) ?? -1) < 0)
-                                          ? 'Cannot be negative'
-                                          : null,
+                                      validator: (v) {
+                                        final val = double.tryParse(v ?? '');
+                                        if (val == null || val < 0) return 'Cannot be negative';
+                                        return null;
+                                      },
+                                    ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: TextFormField(
+                                      controller: _paidAmountCtrl,
+                                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                      decoration: const InputDecoration(
+                                        labelText: 'Paid / Cash (₹) *',
+                                        prefixText: '₹ ',
+                                        border: OutlineInputBorder(),
+                                        isDense: true,
+                                      ),
+                                      validator: (v) {
+                                        final p = double.tryParse(v ?? '');
+                                        if (p == null || p < 0) return 'Must be >= 0';
+                                        final total = double.tryParse(_costCtrl.text.trim()) ?? 0.0;
+                                        if (p > total) return 'Cannot exceed Total';
+                                        return null;
+                                      },
+                                    ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: TextFormField(
+                                      controller: _pendingAmountCtrl,
+                                      readOnly: true,
+                                      keyboardType: TextInputType.number,
+                                      decoration: InputDecoration(
+                                        labelText: 'Outstanding (₹)',
+                                        prefixText: '₹ ',
+                                        border: const OutlineInputBorder(),
+                                        isDense: true,
+                                        fillColor: Colors.red.shade50,
+                                        filled: true,
+                                      ),
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        color: Colors.red.shade900,
+                                      ),
                                     ),
                                   ),
                                 ],
                               ),
                             ],
                           ),
+                        ),
+                        const SizedBox(height: 14),
+
+                        // Payment Account & Payment Type
+                        Row(
+                          children: [
+                            Expanded(
+                              child: DropdownButtonFormField<String>(
+                                isExpanded: true,
+                                value: _accountsList.any((a) => a['name']?.toString() == _selectedPaymentAccount)
+                                    ? _selectedPaymentAccount
+                                    : (_accountsList.isNotEmpty ? _accountsList.first['name']?.toString() : null),
+                                decoration: const InputDecoration(
+                                  labelText: 'Payment Account *',
+                                  border: OutlineInputBorder(),
+                                  isDense: true,
+                                  prefixIcon: Icon(Icons.account_balance_wallet_outlined, size: 18),
+                                ),
+                                items: _accountsList.map((acc) {
+                                  final name = acc['name']?.toString() ?? 'Cash';
+                                  final type = acc['type']?.toString() ?? 'Cash';
+                                  final bal = (acc['current_balance'] as num?)?.toDouble() ?? 0.0;
+                                  return DropdownMenuItem<String>(
+                                    value: name,
+                                    child: Text(
+                                      '$name ($type) - ₹${bal.toStringAsFixed(2)}',
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(fontSize: 12),
+                                    ),
+                                  );
+                                }).toList(),
+                                onChanged: (val) => setState(() => _selectedPaymentAccount = val),
+                                validator: (v) => v == null ? 'Select account' : null,
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: DropdownButtonFormField<String>(
+                                isExpanded: true,
+                                value: _paymentType,
+                                decoration: const InputDecoration(
+                                  labelText: 'Payment Type *',
+                                  border: OutlineInputBorder(),
+                                  isDense: true,
+                                ),
+                                items: _paymentMethods
+                                    .map(
+                                      (m) => DropdownMenuItem(
+                                        value: m,
+                                        child: Text(m),
+                                      ),
+                                    )
+                                    .toList(),
+                                onChanged: (val) => setState(
+                                  () => _paymentType = val ?? 'Cash',
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                         const SizedBox(height: 14),
 

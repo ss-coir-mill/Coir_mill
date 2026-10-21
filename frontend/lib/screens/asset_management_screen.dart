@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../services/api_service.dart';
+import '../services/sync_service.dart';
 import '../widgets/custom_scaffold.dart';
 import 'vehicle_management_screen.dart';
 import 'factory_management_screen.dart';
@@ -39,11 +40,27 @@ class _AssetManagementScreenState extends State<AssetManagementScreen>
       vsync: this,
       initialIndex: initialIndex,
     );
+    _tabController.addListener(_onTabChanged);
+    SyncService.dataChangeNotifier.addListener(_onDataChanged);
     _loadSummary();
+  }
+
+  void _onTabChanged() {
+    if (!_tabController.indexIsChanging && _tabController.index == 0) {
+      _loadSummary();
+    }
+  }
+
+  void _onDataChanged() {
+    if (mounted) {
+      _loadSummary();
+    }
   }
 
   @override
   void dispose() {
+    _tabController.removeListener(_onTabChanged);
+    SyncService.dataChangeNotifier.removeListener(_onDataChanged);
     _tabController.dispose();
     super.dispose();
   }
@@ -72,7 +89,7 @@ class _AssetManagementScreenState extends State<AssetManagementScreen>
               if (diff <= 30) {
                 alerts.add({
                   'vehicle_id': v['id'],
-                  'vehicle_number': v['vehicle_number'] ?? 'Vehicle #${v['id']}',
+                  'vehicle_number': (v['vehicle_number'] ?? 'Vehicle #${v['id']}').toString().toUpperCase(),
                   'document_type': doc['document_type'] ?? 'Compliance Doc',
                   'expiry_date': expStr,
                   'days_left': diff,
@@ -137,8 +154,8 @@ class _AssetManagementScreenState extends State<AssetManagementScreen>
             elevation: 2,
             child: TabBar(
               controller: _tabController,
-              isScrollable: true,
-              tabAlignment: TabAlignment.start,
+              isScrollable: false,
+              indicatorSize: TabBarIndicatorSize.tab,
               labelColor: Theme.of(context).colorScheme.primary,
               unselectedLabelColor: Colors.grey,
               indicatorColor: Theme.of(context).colorScheme.primary,
@@ -618,7 +635,7 @@ class _AssetManagementScreenState extends State<AssetManagementScreen>
                         ),
                       ),
                       title: Text(
-                        "${alert['vehicle_number']} • ${alert['document_type']}",
+                        "${alert['vehicle_number']?.toString().toUpperCase()} • ${alert['document_type']}",
                         style: const TextStyle(fontWeight: FontWeight.bold),
                       ),
                       subtitle: Text(

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:open_file/open_file.dart';
 import '../services/api_service.dart';
+import '../services/sync_service.dart';
 import '../services/pdf_invoice_service.dart';
 import '../widgets/custom_scaffold.dart';
 import '../widgets/asset_dialogs.dart';
@@ -147,7 +148,7 @@ class _VehicleManagementScreenState extends State<VehicleManagementScreen>
               ?.toString();
       if (idStr != null && idStr.isNotEmpty) {
         final name = v['vehicle_name']?.toString().trim() ?? '';
-        final number = v['vehicle_number']?.toString() ?? '';
+        final number = (v['vehicle_number']?.toString() ?? '').toUpperCase();
         map[idStr] = name.isNotEmpty ? "$number ($name)" : number;
       }
     }
@@ -165,11 +166,19 @@ class _VehicleManagementScreenState extends State<VehicleManagementScreen>
     final now = DateTime.now();
     _reportStartDate = DateTime(now.year, now.month, 1);
     _reportEndDate = DateTime(now.year, now.month + 1, 0);
+    SyncService.dataChangeNotifier.addListener(_onDataChanged);
     _loadAllData();
+  }
+
+  void _onDataChanged() {
+    if (mounted) {
+      _loadAllData();
+    }
   }
 
   @override
   void dispose() {
+    SyncService.dataChangeNotifier.removeListener(_onDataChanged);
     _tabController.dispose();
     super.dispose();
   }
@@ -531,7 +540,7 @@ class _VehicleManagementScreenState extends State<VehicleManagementScreen>
                                         children: [
                                           Expanded(
                                             child: Text(
-                                              "${v['vehicle_number']}",
+                                              "${(v['vehicle_number'] ?? '').toString().toUpperCase()}",
                                               style: const TextStyle(
                                                 fontWeight: FontWeight.bold,
                                                 fontSize: 16,
@@ -868,7 +877,7 @@ class _VehicleManagementScreenState extends State<VehicleManagementScreen>
       builder: (ctx) => AlertDialog(
         title: const Text("Delete Vehicle"),
         content: Text(
-          "Are you sure you want to delete vehicle ${v['vehicle_number']}?\nAll associated expenses, maintenance, and documents will be deleted.",
+          "Are you sure you want to delete vehicle ${(v['vehicle_number'] ?? '').toString().toUpperCase()}?\nAll associated expenses, maintenance, and documents will be deleted.",
         ),
         actions: [
           TextButton(
@@ -1037,7 +1046,7 @@ class _VehicleManagementScreenState extends State<VehicleManagementScreen>
                           child: Icon(Icons.build, color: Colors.white),
                         ),
                         title: Text(
-                          "${m['vehicle_number']} - ${m['maintenance_date']}",
+                          "${(m['vehicle_number'] ?? '').toString().toUpperCase()} - ${m['maintenance_date']}",
                         ),
                         subtitle: Text(
                           "Total: ₹${m['total_amount']} | Paid: ₹${m['paid_amount']} | Unpaid: ₹${m['unpaid_amount']}\nAccount: ${m['payment_account'] ?? '-'} (${m['payment_account_type'] ?? '-'})",

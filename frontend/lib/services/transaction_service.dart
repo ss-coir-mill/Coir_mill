@@ -52,6 +52,7 @@ class TransactionService {
         resolvedAccountId = accQuery.first['id'] as int;
       } else {
         resolvedAccountId = await db.insert('accounts', {
+          'company_id': db.companyId,
           'name': paymentAccount,
           'type': paymentAccount.toLowerCase().contains('bank') ? 'Bank' : 'Cash',
           'is_dirty': 1,
@@ -84,6 +85,7 @@ class TransactionService {
     }
 
     final data = {
+      'company_id': db.companyId,
       'txn_date': txnDate,
       'txn_type': txnType,
       'module': module,
@@ -166,31 +168,32 @@ class TransactionService {
     String? txnType,
   }) async {
     final db = await _db.database;
-    String where = '1=1';
-    List<dynamic> whereArgs = [];
+    final compId = db.companyId;
+    String where = 't.company_id = ?';
+    List<dynamic> whereArgs = [compId];
 
     if (fromDate != null && fromDate.isNotEmpty) {
-      where += ' AND txn_date >= ?';
+      where += ' AND t.txn_date >= ?';
       whereArgs.add(fromDate);
     }
     if (toDate != null && toDate.isNotEmpty) {
-      where += ' AND txn_date <= ?';
+      where += ' AND t.txn_date <= ?';
       whereArgs.add(toDate);
     }
     if (paymentAccount != null && paymentAccount.isNotEmpty) {
-      where += ' AND payment_account = ?';
+      where += ' AND t.payment_account = ?';
       whereArgs.add(paymentAccount);
     }
     if (module != null && module.isNotEmpty) {
       if (module == 'Factory Machine') {
-        where += " AND module IN ('Factory Machine', 'Machine', 'Factory', 'Asset')";
+        where += " AND t.module IN ('Factory Machine', 'Machine', 'Factory', 'Asset')";
       } else {
-        where += ' AND module = ?';
+        where += ' AND t.module = ?';
         whereArgs.add(module);
       }
     }
     if (txnType != null && txnType.isNotEmpty) {
-      where += ' AND txn_type = ?';
+      where += ' AND t.txn_type = ?';
       whereArgs.add(txnType);
     }
 
@@ -203,16 +206,17 @@ class TransactionService {
                  SELECT COALESCE(SUM(CASE WHEN t2.txn_type = 'Credit' THEN t2.amount ELSE -t2.amount END), 0)
                  FROM transactions t2 
                  WHERE t2.payment_account = t.payment_account 
+                   AND t2.company_id = ?
                    AND (t2.txn_date < t.txn_date OR (t2.txn_date = t.txn_date AND t2.id <= t.id))
                )
              ) AS balance_after
       FROM transactions t
-      LEFT JOIN accounts a ON a.name = t.payment_account
+      LEFT JOIN accounts a ON (a.name = t.payment_account AND a.company_id = ?)
       WHERE $where
       ORDER BY t.txn_date DESC, t.id DESC
     ''';
 
-    return await db.rawQuery(queryStr, whereArgs);
+    return await db.rawQuery(queryStr, [compId, compId, ...whereArgs]);
   }
 
   // Delete transaction
@@ -241,15 +245,18 @@ class TransactionService {
     final acc = accounts.first;
     final openingBalance = (acc['opening_balance'] as num?)?.toDouble() ?? 0.0;
     
-    // Sum all transactions
-    final txns = await db.query('transactions', where: 'account_id = ? OR payment_account = ?', whereArgs: [acc['id'], accountName]);
+    // Sum all transactions for this payment account
+    final txns = await db.query('transactions', where: 'payment_account = ?', whereArgs: [accountName]);
     double totalCredit = 0.0;
     double totalDebit = 0.0;
     
     for (var txn in txns) {
       final amt = (txn['amount'] as num?)?.toDouble() ?? 0.0;
-      if (txn['txn_type'] == 'Credit') totalCredit += amt;
-      else if (txn['txn_type'] == 'Debit') totalDebit += amt;
+      if (txn['txn_type'] == 'Credit') {
+        totalCredit += amt;
+      } else if (txn['txn_type'] == 'Debit') {
+        totalDebit += amt;
+      }
     }
     
     final newBalance = openingBalance + totalCredit - totalDebit;

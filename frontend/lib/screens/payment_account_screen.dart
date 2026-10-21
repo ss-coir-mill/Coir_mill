@@ -67,9 +67,15 @@ class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
     final accNumberCtrl = TextEditingController(text: extraData['account_number']);
     final ifscCtrl = TextEditingController(text: extraData['ifsc']);
     final branchCtrl = TextEditingController(text: extraData['branch']);
-    final openingBalanceCtrl = TextEditingController(text: (extraData['opening_balance'] ?? 0.0).toString());
+    final double initialOpeningBal = (extraData['opening_balance'] as num?)?.toDouble() ??
+        (item?['opening_balance'] as num?)?.toDouble() ??
+        0.0;
+    final openingBalanceCtrl = TextEditingController(text: initialOpeningBal.toStringAsFixed(2));
     
-    String accType = extraData['account_type'] ?? 'Petty Cash';
+    String accType = extraData['account_type'] ??
+        (item?['name']?.toString().toLowerCase().contains('cash') == true
+            ? 'Petty Cash'
+            : 'Current');
 
     final res = await showDialog<bool>(
       context: context,
@@ -304,6 +310,10 @@ class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
                           } catch (e) {}
                         }
 
+                        final openBal = (item['opening_balance'] as num?)?.toDouble() ??
+                            (extraData['opening_balance'] as num?)?.toDouble() ??
+                            0.0;
+
                         final accType = extraData['account_type'] ?? (item['name'].toString().toLowerCase().contains('cash') ? 'Petty Cash' : 'Bank');
                         final isBank = accType != 'Petty Cash' && accType != 'Cash';
                         final bankStr = extraData['bank_name']?.toString().trim() ?? '';
@@ -431,17 +441,41 @@ class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
                                 Row(
                                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                                   children: [
-                                    Text(
-                                      'Current Balance:',
-                                      style: TextStyle(fontSize: 13, color: Colors.grey.shade700),
+                                    Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          'Opening Balance:',
+                                          style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          '₹${openBal.toStringAsFixed(2)}',
+                                          style: TextStyle(
+                                            fontWeight: FontWeight.w600,
+                                            fontSize: 14,
+                                            color: Colors.blueGrey.shade800,
+                                          ),
+                                        ),
+                                      ],
                                     ),
-                                    Text(
-                                      '₹${currentBal.toStringAsFixed(2)}',
-                                      style: TextStyle(
-                                        fontWeight: FontWeight.bold,
-                                        fontSize: 15,
-                                        color: currentBal >= 0 ? Colors.green.shade800 : Colors.red.shade800,
-                                      ),
+                                    Column(
+                                      crossAxisAlignment: CrossAxisAlignment.end,
+                                      children: [
+                                        Text(
+                                          'Current Balance:',
+                                          style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          '₹${currentBal.toStringAsFixed(2)}',
+                                          style: TextStyle(
+                                            fontWeight: FontWeight.bold,
+                                            fontSize: 15,
+                                            color: currentBal >= 0 ? Colors.green.shade800 : Colors.red.shade800,
+                                          ),
+                                        ),
+                                      ],
                                     ),
                                   ],
                                 ),
