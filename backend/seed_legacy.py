@@ -22,19 +22,14 @@ def seed_legacy_company():
         # Ensure all users belong to the legacy company
         users = db.query(models.User).all()
         for user in users:
-            membership = db.query(models.CompanyUser).filter(
-                models.CompanyUser.user_id == user.id,
-                models.CompanyUser.company_id == legacy_company.id
-            ).first()
-            if not membership:
+            if not user.company_id:
                 print(f"Assigning user {user.username} to Legacy Company...")
-                new_membership = models.CompanyUser(user_id=user.id, company_id=legacy_company.id, role=user.role or "Admin")
-                db.add(new_membership)
+                user.company_id = legacy_company.id
         
         # Assign ALL orphaned business records to the Legacy Company
         for mapper in models.Base.registry.mappers:
             model_class = mapper.class_
-            if hasattr(model_class, 'company_id') and model_class != models.CompanyUser and model_class != models.Company:
+            if hasattr(model_class, 'company_id') and model_class != models.Company:
                 orphans = db.query(model_class).filter(model_class.company_id == None).all()
                 if orphans:
                     print(f"Assigning {len(orphans)} orphaned {model_class.__name__} records to Legacy Company...")

@@ -28,13 +28,14 @@ def get_current_user_profile(
     with effective roles and permissions.
     """
     # 1. Retrieve user's organisations
-    org_memberships = reg_db.query(models.OrganisationUser).filter(
-        models.OrganisationUser.user_id == current_user.id
-    ).all()
-    org_ids = [m.organisation_id for m in org_memberships]
-    organisations = reg_db.query(models.Organisation).filter(
-        models.Organisation.id.in_(org_ids)
-    ).all() if org_ids else []
+    if current_user.is_global_admin or current_user.role in ("SuperAdmin", "Admin", "Owner"):
+        organisations = reg_db.query(models.Organisation).all()
+    else:
+        user_comp = reg_db.query(models.Company).filter(models.Company.id == current_user.company_id).first() if current_user.company_id else None
+        if user_comp and user_comp.organisation_id:
+            organisations = reg_db.query(models.Organisation).filter(models.Organisation.id == user_comp.organisation_id).all()
+        else:
+            organisations = []
 
     # 2. Retrieve accessible companies
     company_details: List[schemas.CompanyDetailOut] = []
@@ -84,32 +85,6 @@ def get_current_user_profile(
                 permissions=perms
             ))
 
-    # Direct company memberships from CompanyUser (compatibility)
-    direct_comps = reg_db.query(models.CompanyUser, models.Company).join(
-        models.Company, models.CompanyUser.company_id == models.Company.id
-    ).filter(
-        models.CompanyUser.user_id == current_user.id
-    ).all()
-
-    for cu, comp in direct_comps:
-        if comp.id not in seen_comp_ids:
-            seen_comp_ids.add(comp.id)
-            perms = list(RBACService.get_user_effective_permissions(reg_db, current_user.id, comp.id))
-            cd = schemas.CompanyDetailOut(
-                id=comp.id,
-                organisation_id=comp.organisation_id,
-                name=comp.name,
-                code=comp.code,
-                db_name=comp.db_name,
-                status=comp.status,
-                schema_version=comp.schema_version,
-                provisioning_error=comp.provisioning_error,
-                created_at=comp.created_at,
-                updated_at=comp.updated_at,
-                role=cu.role,
-                permissions=perms
-            )
-            company_details.append(cd)
 
 
     return schemas.UserProfileOut(
@@ -136,12 +111,10 @@ def list_organisations(
     if current_user.is_global_admin or current_user.role in ("SuperAdmin", "Admin", "Owner"):
         return reg_db.query(models.Organisation).all()
     
-    org_ids = [
-        m.organisation_id for m in reg_db.query(models.OrganisationUser).filter(
-            models.OrganisationUser.user_id == current_user.id
-        ).all()
-    ]
-    return reg_db.query(models.Organisation).filter(models.Organisation.id.in_(org_ids)).all()
+    user_comp = reg_db.query(models.Company).filter(models.Company.id == current_user.company_id).first() if current_user.company_id else None
+    if user_comp and user_comp.organisation_id:
+        return reg_db.query(models.Organisation).filter(models.Organisation.id == user_comp.organisation_id).all()
+    return []
 
 
 @router.post("/organisations", response_model=schemas.OrganisationOut, status_code=status.HTTP_201_CREATED)
@@ -176,17 +149,6 @@ def create_organisation(
     reg_db.add(org)
     reg_db.commit()
     reg_db.refresh(org)
-
-    # Assign creator as OrgAdmin
-    membership = models.OrganisationUser(
-        organisation_id=org.id,
-        user_id=current_user.id,
-        role="OrgAdmin",
-        role_id=2,
-        created_at=now
-    )
-    reg_db.add(membership)
-    reg_db.commit()
 
     AuditService.log(
         db=reg_db,
@@ -286,9 +248,6 @@ def delete_organisation(
             detail=f"Cannot delete organisation '{org.name}'. There are {company_count} company(ies) linked to it. Please reassign or delete companies first."
         )
 
-    # Clean up memberships
-    reg_db.query(models.OrganisationUser).filter(models.OrganisationUser.organisation_id == org_id).delete(synchronize_session=False)
-
     org_name = org.name
     reg_db.delete(org)
     reg_db.commit()
@@ -345,22 +304,13 @@ def list_companies_in_organisation(
     current_user: models.User = Depends(auth.get_current_user),
     reg_db: Session = Depends(get_registry_db)
 ):
-    # Verify membership in Organisation
-    is_org_admin = reg_db.query(models.OrganisationUser).filter(
-        models.OrganisationUser.organisation_id == org_id,
-        models.OrganisationUser.user_id == current_user.id,
-        models.OrganisationUser.role == "OrgAdmin"
-    ).first()
-
-    if is_org_admin or current_user.is_global_admin or current_user.role in ("SuperAdmin", "Admin", "Owner"):
+    if current_user.is_global_admin or current_user.role in ("SuperAdmin", "Admin", "Owner", "OrgAdmin"):
         return reg_db.query(models.Company).filter(models.Company.organisation_id == org_id).all()
 
     # Regular user: filter only companies where user has direct membership
-    return reg_db.query(models.Company).join(
-        models.CompanyUser, models.CompanyUser.company_id == models.Company.id
-    ).filter(
+    return reg_db.query(models.Company).filter(
         models.Company.organisation_id == org_id,
-        models.CompanyUser.user_id == current_user.id
+        models.Company.id == current_user.company_id
     ).all()
 
 
@@ -375,17 +325,10 @@ def create_and_provision_company(
     Creates a new company record in Provisioning state and executes the
     12-step automated provisioning workflow.
     """
-    # Verify OrgAdmin privilege
-    is_org_admin = reg_db.query(models.OrganisationUser).filter(
-        models.OrganisationUser.organisation_id == org_id,
-        models.OrganisationUser.user_id == current_user.id,
-        models.OrganisationUser.role == "OrgAdmin"
-    ).first()
-
-    if not is_org_admin and not current_user.is_global_admin and current_user.role not in ("SuperAdmin", "Admin", "Owner"):
+    if not current_user.is_global_admin and current_user.role not in ("SuperAdmin", "Admin", "Owner", "OrgAdmin"):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only Organisation Administrators can provision new companies."
+            detail="Only Administrators can provision new companies."
         )
 
     # Validate uniqueness
@@ -421,16 +364,9 @@ def create_and_provision_company(
     reg_db.commit()
     reg_db.refresh(new_company)
 
-    # Assign creating user as CompanyAdmin (Role ID 3)
-    cu = models.CompanyUser(
-        company_id=new_company.id,
-        user_id=current_user.id,
-        role="CompanyAdmin",
-        role_id=3,
-        created_at=now
-    )
-    reg_db.add(cu)
-    reg_db.commit()
+    if not current_user.company_id:
+        current_user.company_id = new_company.id
+        reg_db.commit()
 
     # Trigger automated provisioning
     success, msg = DatabaseProvisioningService.provision_company(
@@ -562,8 +498,7 @@ def delete_company(
             detail=f"Cannot delete company '{comp.name}'. Active records exist ({', '.join(reasons)}). To preserve business data, please deactivate or archive the company instead."
         )
 
-    # Clean up memberships and company-scoped configuration tables
-    reg_db.query(models.CompanyUser).filter(models.CompanyUser.company_id == company_id).delete(synchronize_session=False)
+    # Clean up permissions and company-scoped configuration tables
     reg_db.query(models.UserCompanyPermission).filter(models.UserCompanyPermission.company_id == company_id).delete(synchronize_session=False)
     reg_db.query(models.Role).filter(models.Role.company_id == company_id).delete(synchronize_session=False)
 
@@ -690,39 +625,26 @@ def get_company_users(
     current_user: models.User = Depends(auth.get_current_user),
     reg_db: Session = Depends(get_registry_db)
 ):
-    user_map = {}
-    
-    # 1. Direct User table records
     users = reg_db.query(models.User).filter(
         (models.User.company_id == company_id) | (models.User.is_global_admin == True)
     ).all()
-    for u in users:
-        user_map[u.id] = schemas.CompanyUserOut(
+    
+    # Preload roles map for role_id lookup
+    roles = reg_db.query(models.Role).all()
+    role_map = {r.name.lower(): r.id for r in roles}
+
+    return [
+        schemas.CompanyUserOut(
             id=u.id,
             company_id=u.company_id or company_id,
             user_id=u.id,
             username=u.username,
-            role=u.role,
-            role_id=1,
+            role=u.role or "User",
+            role_id=role_map.get((u.role or "").lower(), 12),
             created_at=u.created_at
         )
-
-    # 2. CompanyUser legacy mappings (backward compatibility)
-    cu_records = reg_db.query(models.CompanyUser, models.User).join(
-        models.User, models.CompanyUser.user_id == models.User.id
-    ).filter(models.CompanyUser.company_id == company_id).all()
-    for cu, u in cu_records:
-        user_map[u.id] = schemas.CompanyUserOut(
-            id=cu.id,
-            company_id=cu.company_id,
-            user_id=cu.user_id,
-            username=u.username,
-            role=cu.role,
-            role_id=cu.role_id,
-            created_at=cu.created_at
-        )
-
-    return list(user_map.values())
+        for u in users
+    ]
 
 
 @router.post("/companies/{company_id}/users", response_model=schemas.CompanyUserOut)
@@ -752,62 +674,21 @@ def assign_user_to_company(
         role_id = 12
         role_name = "User"
 
-    # Update User model directly
     u = reg_db.query(models.User).filter(models.User.id == data.user_id).first()
-    if u:
-        u.company_id = company_id
-        if role_name:
-            u.role = role_name
+    if not u:
+        raise HTTPException(status_code=404, detail="User not found.")
 
-    existing = reg_db.query(models.CompanyUser).filter(
-        models.CompanyUser.company_id == company_id,
-        models.CompanyUser.user_id == data.user_id
-    ).first()
-    
-    if existing:
-        existing.role = role_name
-        existing.role_id = role_id
-        reg_db.commit()
-        reg_db.refresh(existing)
-        
-        AuditService.log(
-            db=reg_db,
-            action="UPDATE_COMPANY_USER_ROLE",
-            entity_type="company_user",
-            entity_id=str(existing.id),
-            company_id=company_id,
-            user_id=current_user.id,
-            username=current_user.username,
-            details={"assigned_user_id": data.user_id, "role": role_name, "role_id": role_id}
-        )
-
-        return schemas.CompanyUserOut(
-            id=existing.id,
-            company_id=existing.company_id,
-            user_id=existing.user_id,
-            username=u.username if u else None,
-            role=existing.role,
-            role_id=existing.role_id,
-            created_at=existing.created_at
-        )
-
-    now = datetime.datetime.now(datetime.timezone.utc)
-    new_cu = models.CompanyUser(
-        company_id=company_id,
-        user_id=data.user_id,
-        role=role_name,
-        role_id=role_id,
-        created_at=now
-    )
-    reg_db.add(new_cu)
+    u.company_id = company_id
+    if role_name:
+        u.role = role_name
     reg_db.commit()
-    reg_db.refresh(new_cu)
+    reg_db.refresh(u)
 
     AuditService.log(
         db=reg_db,
-        action="ASSIGN_USER_TO_COMPANY",
-        entity_type="company_user",
-        entity_id=str(new_cu.id),
+        action="UPDATE_COMPANY_USER_ROLE",
+        entity_type="user",
+        entity_id=str(u.id),
         company_id=company_id,
         user_id=current_user.id,
         username=current_user.username,
@@ -815,13 +696,13 @@ def assign_user_to_company(
     )
 
     return schemas.CompanyUserOut(
-        id=new_cu.id,
-        company_id=new_cu.company_id,
-        user_id=new_cu.user_id,
-        username=u.username if u else None,
-        role=new_cu.role,
-        role_id=new_cu.role_id,
-        created_at=new_cu.created_at
+        id=u.id,
+        company_id=company_id,
+        user_id=u.id,
+        username=u.username,
+        role=u.role or "User",
+        role_id=role_id,
+        created_at=u.created_at
     )
 
 
@@ -832,29 +713,20 @@ def remove_user_from_company(
     current_user: models.User = Depends(auth.get_current_user),
     reg_db: Session = Depends(get_registry_db)
 ):
-    # Update User model directly
     u = reg_db.query(models.User).filter(models.User.id == user_id).first()
     if u and u.company_id == company_id:
         u.company_id = None
-
-    cu = reg_db.query(models.CompanyUser).filter(
-        models.CompanyUser.company_id == company_id,
-        models.CompanyUser.user_id == user_id
-    ).first()
-    if cu:
-        reg_db.delete(cu)
-    reg_db.commit()
-
+        reg_db.commit()
 
     AuditService.log(
         db=reg_db,
         action="REVOKE_COMPANY_USER_ASSIGNMENT",
-        entity_type="company_user",
+        entity_type="user",
         entity_id=str(user_id),
         company_id=company_id,
         user_id=current_user.id,
         username=current_user.username,
-        details={"revoked_user_id": user_id}
+        details={"removed_user_id": user_id}
     )
 
     return {"status": "success", "message": "User removed from company."}

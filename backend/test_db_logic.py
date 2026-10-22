@@ -10,11 +10,11 @@ try:
 
     # update DB
     filename = "test.jpg"
-    comp = db.query(models.CompanyProfile).first()
+    comp = db.query(models.Company).first()
     if comp:
         comp.logo_filename = filename
     else:
-        comp = models.CompanyProfile(company_name="SSCoirMills", address="", phone="", gst="", email="", owner="", logo_filename=filename)
+        comp = models.Company(name="SSCoirMills", address="", phone="", gst="", email="", owner="", logo_filename=filename)
         db.add(comp)
     db.commit()
     print("Success updating DB.")

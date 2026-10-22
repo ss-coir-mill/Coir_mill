@@ -43,7 +43,7 @@ class SyncService {
   static Timer? _heartbeatTimer;
 
   static const List<String> syncTables = [
-    'company_profile',
+    'companies',
     'app_configurations',
     'product_types',
     'unit_configs',

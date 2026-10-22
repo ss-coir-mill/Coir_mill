@@ -151,14 +151,6 @@ def get_current_company(
     if current_user.company_id == x_company_id:
         return company
 
-    # 3. Fallback compatibility check
-    membership = reg_db.query(models.CompanyUser).filter(
-        models.CompanyUser.user_id == current_user.id,
-        models.CompanyUser.company_id == x_company_id
-    ).first()
-    if membership:
-        return company
-
     raise HTTPException(
         status_code=status.HTTP_403_FORBIDDEN,
         detail=f"User '{current_user.username}' is not authorized to access company '{company.name}'."

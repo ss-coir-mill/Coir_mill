@@ -118,14 +118,6 @@ def get_current_company_id(x_company_id: int = Header(...), current_user: models
     if current_user.company_id == x_company_id:
         return x_company_id
 
-    # 3. Fallback compatibility check
-    membership = db.query(models.CompanyUser).filter(
-        models.CompanyUser.user_id == current_user.id,
-        models.CompanyUser.company_id == x_company_id
-    ).first()
-    if membership:
-        return x_company_id
-
     raise HTTPException(status_code=403, detail=f"User '{current_user.username}' is not authorized for company '{company.name}'.")
 
 

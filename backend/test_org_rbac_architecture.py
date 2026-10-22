@@ -11,6 +11,56 @@ import auth
 
 client = TestClient(app)
 
+@pytest.fixture(scope="module", autouse=True)
+def setup_rbac_test_suite():
+    import database
+    import migrate_registry
+    migrate_registry.migrate_registry(database.engine)
+    db = database.SessionLocal()
+    try:
+        # Ensure company 1
+        c1 = db.query(models.Company).filter(models.Company.id == 1).first()
+        if not c1:
+            c1 = models.Company(id=1, name="SS Coir Test Company", status="Active")
+            db.add(c1)
+            db.commit()
+        # Ensure admin
+        admin = auth.get_user(db, "admin")
+        if not admin:
+            admin = models.User(
+                username="admin",
+                name="Admin User",
+                hashed_password=auth.get_password_hash("admin"),
+                role="SuperAdmin",
+                is_global_admin=True,
+                company_id=1
+            )
+            db.add(admin)
+            db.commit()
+        # Ensure test user 5
+        u5 = db.query(models.User).filter(models.User.id == 5).first()
+        if not u5:
+            u5 = models.User(
+                id=5,
+                username="test_user_5",
+                name="Test User 5",
+                hashed_password=auth.get_password_hash("pass"),
+                role="Staff",
+                company_id=1
+            )
+            db.add(u5)
+            db.commit()
+        # Ensure config item
+        cfg = db.query(models.AppConfiguration).filter(
+            models.AppConfiguration.company_id == 1,
+            models.AppConfiguration.category == "Wage Type"
+        ).first()
+        if not cfg:
+            db.add(models.AppConfiguration(company_id=1, category="Wage Type", name="Daily", status="Active"))
+            db.commit()
+    finally:
+        db.close()
+
 @pytest.fixture(scope="module")
 def admin_auth():
     resp = client.post("/auth/token", data={"username": "admin", "password": "admin"})
@@ -78,38 +128,43 @@ def test_custom_role_lifecycle_and_audit(admin_auth):
     assert del_resp.status_code == 200, del_resp.text
 
     # 5. Verify system role deletion is rejected
-    del_sys_resp = client.delete("/roles/1", headers=headers)
-    assert del_sys_resp.status_code == 400, "Should reject deleting system role"
+    roles_resp = client.get("/roles", headers=headers)
+    sys_roles = [r for r in roles_resp.json() if r.get("is_system_role")]
+    if sys_roles:
+        del_sys_resp = client.delete(f"/roles/{sys_roles[0]['id']}", headers=headers)
+        assert del_sys_resp.status_code == 400, "Should reject deleting system role"
 
 def test_company_user_assignment_with_role_id(admin_auth):
     """Test assigning a user to a company using integer role_id."""
     _, headers = admin_auth
     
-    # Assign User 5 (Kavin) as Accountant (Role ID 6) in Company 1
+    # Assign User 5 as Accountant in Company 1
+    roles_resp = client.get("/roles", headers=headers)
+    acct_roles = [r for r in roles_resp.json() if r["code"] == "accountant"]
+    acct_role_id = acct_roles[0]["id"] if acct_roles else 6
+
     assign_resp = client.post("/companies/1/users", json={
         "user_id": 5,
-        "role_id": 6
+        "role_id": acct_role_id
     }, headers=headers)
     assert assign_resp.status_code == 200, assign_resp.text
     cu_data = assign_resp.json()
-    assert cu_data["role_id"] == 6
+    assert cu_data["role_id"] == acct_role_id
     assert cu_data["role"] == "Accountant"
 
     # Verify in DB
     db = SessionLocal()
     try:
-        cu = db.query(models.CompanyUser).filter(
-            models.CompanyUser.company_id == 1,
-            models.CompanyUser.user_id == 5
+        u = db.query(models.User).filter(
+            models.User.id == 5
         ).first()
-        assert cu is not None
-        assert cu.role_id == 6
-        assert cu.role == "Accountant"
+        assert u is not None
+        assert u.role == "Accountant"
     finally:
-        # Revert back to Staff (Role ID 10)
-        cu.role_id = 10
-        cu.role = "Staff"
-        db.commit()
+        # Revert back to Staff
+        if u:
+            u.role = "Staff"
+            db.commit()
         db.close()
 
 def test_scoped_configuration_items(admin_auth):

@@ -20,37 +20,54 @@ def upload_logo(file: UploadFile = File(...), company_id: int = Depends(auth.get
         shutil.copyfileobj(file.file, file_object)
     
     # Update DB
-    comp = db.query(models.CompanyProfile).filter(models.CompanyProfile.company_id == company_id).first()
+    comp = db.query(models.Company).filter(models.Company.id == company_id).first()
     if comp:
         comp.logo_filename = file.filename
-    else:
-        # Default profile if it doesn't exist
-        comp = models.CompanyProfile(company_id=company_id, company_name="SS CoirMills", address="", phone="", gst="", email="", owner="", logo_filename=file.filename)
-        db.add(comp)
-    db.commit()
+        db.commit()
     return {"info": f"file '{file.filename}' saved at '{file_location}'"}
 
 @router.post("/company", response_model=schemas.CompanyProfile)
 def create_or_update_company(profile: schemas.CompanyProfileBase, company_id: int = Depends(auth.get_current_company_id), db: Session = Depends(get_tenant_db)):
-    comp = db.query(models.CompanyProfile).filter(models.CompanyProfile.company_id == company_id).first()
+    comp = db.query(models.Company).filter(models.Company.id == company_id).first()
     if comp:
         update_data = profile.dict(exclude_unset=True)
         for key, value in update_data.items():
-            # Only update logo if explicitly provided (usually via logo upload route)
-            # or if we want to allow clearing it. But here we prevent accidental wipe.
-            if key == "logo_filename" and value is None:
+            if key == "company_name":
+                comp.name = value
+            elif key == "logo_filename" and value is None:
                 continue
-            setattr(comp, key, value)
-    else:
-        comp = models.CompanyProfile(company_id=company_id, **profile.dict())
-        db.add(comp)
-    db.commit()
-    db.refresh(comp)
-    return comp
+            elif hasattr(comp, key):
+                setattr(comp, key, value)
+        db.commit()
+        db.refresh(comp)
+    return schemas.CompanyProfile(
+        id=comp.id if comp else company_id,
+        company_id=company_id,
+        company_name=comp.name if comp else "",
+        address=comp.address if comp else "",
+        phone=comp.phone if comp else "",
+        gst=comp.gst if comp else "",
+        email=comp.email if comp else "",
+        owner=comp.owner if comp else "",
+        logo_filename=comp.logo_filename if comp else None
+    )
 
 @router.get("/company", response_model=schemas.CompanyProfile | None)
-def get_company( company_id: int = Depends(auth.get_current_company_id),db: Session = Depends(get_tenant_db)):
-    return db.query(models.CompanyProfile).filter(models.CompanyProfile.company_id == company_id).first()
+def get_company(company_id: int = Depends(auth.get_current_company_id), db: Session = Depends(get_tenant_db)):
+    comp = db.query(models.Company).filter(models.Company.id == company_id).first()
+    if not comp:
+        return None
+    return schemas.CompanyProfile(
+        id=comp.id,
+        company_id=comp.id,
+        company_name=comp.name,
+        address=comp.address,
+        phone=comp.phone,
+        gst=comp.gst,
+        email=comp.email,
+        owner=comp.owner,
+        logo_filename=comp.logo_filename
+    )
 
 # --- Unit Settings ---
 @router.post("/units", response_model=schemas.UnitConfig)

@@ -69,10 +69,8 @@ class TargetedFixesTestCase(unittest.TestCase):
             self.db.commit()
             self.db.refresh(self.user)
             
-        self.membership = self.db.query(models.CompanyUser).filter_by(user_id=self.user.id, company_id=self.company.id).first()
-        if not self.membership:
-            self.membership = models.CompanyUser(user_id=self.user.id, company_id=self.company.id, role="Admin")
-            self.db.add(self.membership)
+        if self.user.company_id != self.company.id:
+            self.user.company_id = self.company.id
             self.db.commit()
 
         # Token

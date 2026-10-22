@@ -31,6 +31,12 @@ def migrate_registry(db_engine=None):
         ("schema_version", "VARCHAR(50) DEFAULT '1.0.0'"),
         ("provisioning_error", "TEXT NULL"),
         ("updated_at", "DATETIME NULL"),
+        ("address", "VARCHAR(255) NULL"),
+        ("phone", "VARCHAR(255) NULL"),
+        ("gst", "VARCHAR(255) NULL"),
+        ("email", "VARCHAR(255) NULL"),
+        ("owner", "VARCHAR(255) NULL"),
+        ("logo_filename", "VARCHAR(255) NULL"),
     ]
 
     with db_engine.connect() as conn:
@@ -61,15 +67,6 @@ def migrate_registry(db_engine=None):
             except Exception as e:
                 print(f"[RegistryMigration] Note on 'created_at': {e}")
 
-        # Check and add columns to 'company_users'
-        existing_cu_cols = {c["name"] for c in inspector.get_columns("company_users")}
-        if "created_at" not in existing_cu_cols:
-            try:
-                conn.execute(text("ALTER TABLE company_users ADD COLUMN created_at DATETIME NULL"))
-                conn.commit()
-                print("[RegistryMigration] Added 'created_at' to 'company_users'.")
-            except Exception as e:
-                print(f"[RegistryMigration] Note on 'created_at' for 'company_users': {e}")
 
     # 3. Seed Permissions & Default Roles
     db = SessionLocal() if db_engine == engine else sessionmaker(bind=db_engine)()
@@ -137,6 +134,47 @@ def migrate_registry(db_engine=None):
                 perm_objects[(mod, act)] = existing_perms[(mod, act)]
 
         db.commit()
+
+        # Seed Standard Roles
+        standard_roles = [
+            (1, 'SuperAdmin', 'super_admin', 'system', 'Full unrestricted system administration access', 'Active', True),
+            (2, 'OrgAdmin', 'org_admin', 'organisation', 'Full administration access across an organisation and its companies', 'Active', True),
+            (3, 'CompanyAdmin', 'company_admin', 'company', 'Full administration access within an authorized company', 'Active', True),
+            (4, 'Admin', 'admin', 'company', 'Business administrator with management & operational privileges', 'Active', True),
+            (5, 'Manager', 'manager', 'company', 'Operational manager supervising production, assets, and inventory', 'Active', True),
+            (6, 'Accountant', 'accountant', 'company', 'Financial and tax accountant managing ledger, bills, and payroll', 'Active', True),
+            (7, 'SalesUser', 'sales_user', 'company', 'Sales, invoicing, and client billing staff', 'Active', True),
+            (8, 'PurchaseUser', 'purchase_user', 'company', 'Purchasing, vendor bills, and inward materials staff', 'Active', True),
+            (9, 'HRUser', 'hr_user', 'company', 'HR staff recording attendance, wages, and employee details', 'Active', True),
+            (10, 'Staff', 'staff', 'company', 'General operational mill worker / machinery operator', 'Active', True),
+            (11, 'ReadOnly', 'read_only', 'company', 'Auditor view-only access across business records', 'Active', True),
+            (12, 'User', 'user', 'company', 'Standard user with basic assigned profile access', 'Active', True),
+        ]
+        existing_role_codes = {r.code: r.id for r in db.query(models.Role).all()}
+        for rid, rname, rcode, rscope, rdesc, rstatus, rsys in standard_roles:
+            if rcode not in existing_role_codes:
+                try:
+                    db.add(models.Role(
+                        id=rid,
+                        name=rname,
+                        code=rcode,
+                        scope=rscope,
+                        description=rdesc,
+                        status=rstatus,
+                        is_system_role=rsys
+                    ))
+                    db.commit()
+                except Exception:
+                    db.rollback()
+                    db.add(models.Role(
+                        name=rname,
+                        code=rcode,
+                        scope=rscope,
+                        description=rdesc,
+                        status=rstatus,
+                        is_system_role=rsys
+                    ))
+                    db.commit()
 
         # Seed Role Permissions
         # Role Definitions:
@@ -231,43 +269,15 @@ def migrate_registry(db_engine=None):
                 db.commit()
                 print(f"[RegistryMigration] Updated legacy company 1 with organisation {default_org.id} and status Active.")
 
-        # 6. Ensure admin user is OrgAdmin and CompanyAdmin
+        # 6. Ensure admin user has SuperAdmin role and legacy company assignment
         admin_user = db.query(models.User).filter(models.User.username == "admin").first()
         if admin_user:
             admin_user.is_global_admin = True
+            admin_user.role = "SuperAdmin"
+            if legacy_company and not admin_user.company_id:
+                admin_user.company_id = legacy_company.id
             db.commit()
-
-            # Ensure in organisation_users
-            org_member = db.query(models.OrganisationUser).filter(
-                models.OrganisationUser.organisation_id == default_org.id,
-                models.OrganisationUser.user_id == admin_user.id
-            ).first()
-            if not org_member:
-                db.add(models.OrganisationUser(
-                    organisation_id=default_org.id,
-                    user_id=admin_user.id,
-                    role="OrgAdmin"
-                ))
-                db.commit()
-                print("[RegistryMigration] Added admin to organisation_users as OrgAdmin.")
-
-            # Ensure in company_users for Company 1
-            if legacy_company:
-                comp_user = db.query(models.CompanyUser).filter(
-                    models.CompanyUser.company_id == legacy_company.id,
-                    models.CompanyUser.user_id == admin_user.id
-                ).first()
-                if not comp_user:
-                    db.add(models.CompanyUser(
-                        company_id=legacy_company.id,
-                        user_id=admin_user.id,
-                        role="CompanyAdmin"
-                    ))
-                    db.commit()
-                else:
-                    comp_user.role = "CompanyAdmin"
-                    db.commit()
-                print("[RegistryMigration] Ensured admin has role CompanyAdmin for Company 1.")
+            print("[RegistryMigration] Ensured admin user is global admin with SuperAdmin role.")
 
         print("[RegistryMigration] Central Registry migration successfully completed.")
 

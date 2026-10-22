@@ -24,45 +24,29 @@ class RBACService:
             # Fallback if permissions table is unseeded in a test bed
             return {"*:*"}
 
-        # 1. Check Organisation Admin Status
-        company = registry_db.query(models.Company).filter(models.Company.id == company_id).first()
-        if company and company.organisation_id:
-            org_member = registry_db.query(models.OrganisationUser).filter(
-                models.OrganisationUser.organisation_id == company.organisation_id,
-                models.OrganisationUser.user_id == user_id,
-                models.OrganisationUser.role == "OrgAdmin"
-            ).first()
-            if org_member:
-                all_perms = registry_db.query(models.Permission).all()
-                if all_perms:
-                    return {f"{p.module}:{p.action}" for p in all_perms}
-                return {"*:*"}
+        # 1. Global / SuperAdmin / OrgAdmin Status
+        if user and (user.is_global_admin or user.role in ("SuperAdmin", "OrgAdmin")):
+            all_perms = registry_db.query(models.Permission).all()
+            if all_perms:
+                return {f"{p.module}:{p.action}" for p in all_perms}
+            # Fallback if permissions table is unseeded in a test bed
+            return {"*:*"}
 
         # 2. Check Company Membership
-        cu = registry_db.query(models.CompanyUser).filter(
-            models.CompanyUser.company_id == company_id,
-            models.CompanyUser.user_id == user_id
-        ).first()
-
-        if not cu:
+        if not user or user.company_id != company_id:
             return set()
 
-        role_name = cu.role
+        role_name = user.role
         if role_name in ("CompanyAdmin", "Admin", "Manager"):
             perms = registry_db.query(models.Permission).filter(models.Permission.module != "organisation").all()
             if perms:
                 return {f"{p.module}:{p.action}" for p in perms}
             return {"*:*"}
 
-        # 3. Retrieve Base Permissions from Role (by role_id with fallback to role_name)
-        if cu.role_id:
-            role_perms = registry_db.query(models.Permission).join(
-                models.RolePermission, models.RolePermission.permission_id == models.Permission.id
-            ).filter(models.RolePermission.role_id == cu.role_id).all()
-        else:
-            role_perms = registry_db.query(models.Permission).join(
-                models.RolePermission, models.RolePermission.permission_id == models.Permission.id
-            ).filter(models.RolePermission.role_name == role_name).all()
+        # 3. Retrieve Base Permissions from Role
+        role_perms = registry_db.query(models.Permission).join(
+            models.RolePermission, models.RolePermission.permission_id == models.Permission.id
+        ).filter(models.RolePermission.role_name == role_name).all()
 
         effective: Set[str] = {f"{p.module}:{p.action}" for p in role_perms}
 
@@ -93,35 +77,20 @@ class RBACService:
         action: str
     ) -> bool:
         """Deny-by-default permission verification for a single action."""
-        # 1. Global / Super Admin
-        if user.is_global_admin or user.role == "SuperAdmin":
+        # 1. Global / Super Admin / Org Admin
+        if user.is_global_admin or user.role in ("SuperAdmin", "OrgAdmin"):
             return True
 
         # 2. Check Company Membership
-        cu = registry_db.query(models.CompanyUser).filter(
-            models.CompanyUser.company_id == company_id,
-            models.CompanyUser.user_id == user.id
-        ).first()
-
-        # 3. Check Org Admin if not direct member
-        if not cu:
-            company = registry_db.query(models.Company).filter(models.Company.id == company_id).first()
-            if company and company.organisation_id:
-                org_member = registry_db.query(models.OrganisationUser).filter(
-                    models.OrganisationUser.organisation_id == company.organisation_id,
-                    models.OrganisationUser.user_id == user.id,
-                    models.OrganisationUser.role == "OrgAdmin"
-                ).first()
-                if org_member:
-                    return True
+        if user.company_id != company_id:
             return False
 
-        # 4. Administrative Company Roles have full company module access
-        if cu.role in ("CompanyAdmin", "Admin", "Manager"):
+        # 3. Administrative Company Roles have full company module access
+        if user.role in ("CompanyAdmin", "Admin", "Manager"):
             if module != "organisation":
                 return True
 
-        # 5. Check Explicit User Overrides
+        # 4. Check Explicit User Overrides
         override = registry_db.query(models.UserCompanyPermission).join(
             models.Permission, models.UserCompanyPermission.permission_id == models.Permission.id
         ).filter(
@@ -133,11 +102,11 @@ class RBACService:
         if override:
             return override.is_granted
 
-        # 6. Check Role Permission Mappings
+        # 5. Check Role Permission Mappings
         rp = registry_db.query(models.RolePermission).join(
             models.Permission, models.RolePermission.permission_id == models.Permission.id
         ).filter(
-            models.RolePermission.role_name == cu.role,
+            models.RolePermission.role_name == user.role,
             models.Permission.module == module,
             models.Permission.action == action
         ).first()

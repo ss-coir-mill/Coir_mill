@@ -139,17 +139,12 @@ class ApiService {
             ? c['id'] as int
             : int.tryParse(c['id']?.toString() ?? '1') ?? 1;
 
-        // Query user's assigned role in this specific company
-        final cuRows = await _db.query(
-          'company_users',
-          where: 'company_id = ? AND user_id = ?',
-          whereArgs: [compId, user['id']],
-        );
+        // Resolve user's assigned role in this specific company
         String compRole = 'User';
-        if (cuRows.isNotEmpty) {
-          compRole = cuRows.first['role']?.toString() ?? 'User';
-        } else if (isGlobalSuperAdmin) {
+        if (isGlobalSuperAdmin) {
           compRole = 'CompanyAdmin';
+        } else if (user['company_id'] == compId) {
+          compRole = user['role']?.toString() ?? 'User';
         }
 
         List<String> perms = [];
@@ -402,21 +397,17 @@ class ApiService {
         'updated_at': now,
       });
 
-      // Assign current user as CompanyAdmin
+      // Assign current user company_id if applicable
       try {
         final prefs = await SharedPreferences.getInstance();
         final username = prefs.getString('saved_username') ?? 'admin';
         final userRows = await _db.query('users', where: 'username = ?', whereArgs: [username]);
-        final userId = userRows.isNotEmpty ? userRows.first['id'] : 1;
-
-        await _db.insert('company_users', {
-          'company_id': newId,
-          'user_id': userId,
-          'role': 'CompanyAdmin',
-          'created_at': now,
-        });
+        if (userRows.isNotEmpty) {
+          final userId = userRows.first['id'];
+          await _db.update('users', {'company_id': newId}, userId);
+        }
       } catch (cuErr) {
-        debugPrint('[ApiService] company_users insert error: $cuErr');
+        debugPrint('[ApiService] user company update note: $cuErr');
       }
 
       // Seed default accounts and master configuration for this new company so all modules work immediately
@@ -508,18 +499,17 @@ class ApiService {
       final db = await _db.database;
       final rows = await db.rawQuery('''
         SELECT 
-          cu.id,
-          cu.company_id,
-          cu.user_id,
-          cu.role,
-          cu.created_at,
+          u.id,
+          u.company_id,
+          u.id as user_id,
+          u.role,
+          u.created_at,
           u.username,
           u.phone,
           u.designation,
           u.role as global_role
-        FROM company_users cu
-        JOIN users u ON cu.user_id = u.id
-        WHERE cu.company_id = ?
+        FROM users u
+        WHERE u.company_id = ? OR u.is_global_admin = 1
         ORDER BY u.username ASC
       ''', [companyId]);
       if (rows.isNotEmpty) return rows;
@@ -553,26 +543,12 @@ class ApiService {
     // Direct Cloud MySQL Fallback
     try {
       final db = await _db.database;
-      final existing = await db.query(
-        'company_users',
-        where: 'company_id = ? AND user_id = ?',
-        whereArgs: [companyId, userId],
+      await db.update(
+        'users',
+        {'company_id': companyId, 'role': role},
+        where: 'id = ?',
+        whereArgs: [userId],
       );
-      if (existing.isNotEmpty) {
-        await db.update(
-          'company_users',
-          {'role': role},
-          where: 'company_id = ? AND user_id = ?',
-          whereArgs: [companyId, userId],
-        );
-      } else {
-        await db.insert('company_users', {
-          'company_id': companyId,
-          'user_id': userId,
-          'role': role,
-          'created_at': DateTime.now().toIso8601String(),
-        });
-      }
       return {'status': 'success', 'company_id': companyId, 'user_id': userId, 'role': role};
     } catch (e) {
       debugPrint('[ApiService] assignCompanyUser DB error: $e');
@@ -594,10 +570,11 @@ class ApiService {
     // Direct Cloud MySQL Fallback
     try {
       final db = await _db.database;
-      await db.delete(
-        'company_users',
-        where: 'company_id = ? AND user_id = ?',
-        whereArgs: [companyId, userId],
+      await db.update(
+        'users',
+        {'company_id': null},
+        where: 'id = ? AND company_id = ?',
+        whereArgs: [userId, companyId],
       );
       return true;
     } catch (e) {
@@ -1431,28 +1408,52 @@ class ApiService {
 
   // --- Config (Company) ---
   Future<Map<String, dynamic>?> getCompanyProfile() async {
-    final list = await _db.queryAll('company_profile');
-    return list.isNotEmpty ? list.first : null;
+    try {
+      final compId = await _getCompanyId() ?? 1;
+      final comp = await _db.queryById('companies', compId);
+      if (comp != null) {
+        final row = Map<String, dynamic>.from(comp);
+        row['company_name'] = row['company_name'] ?? row['name'] ?? '';
+        return row;
+      }
+      final allComps = await _db.queryAll('companies');
+      if (allComps.isNotEmpty) {
+        final row = Map<String, dynamic>.from(allComps.first);
+        row['company_name'] = row['company_name'] ?? row['name'] ?? '';
+        return row;
+      }
+    } catch (e) {
+      debugPrint('[ApiService] getCompanyProfile query note: $e');
+    }
+    return null;
   }
 
   Future<Map<String, dynamic>> getCompany() async =>
       (await getCompanyProfile()) ?? {};
 
   Future<bool> updateCompanyProfile(Map<String, dynamic> data) async {
-    final existing = await getCompanyProfile();
-    if (existing == null) {
-      await _db.insert('company_profile', data);
-    } else {
-      await _db.update('company_profile', data, existing['id']);
+    final compId = await _getCompanyId() ?? 1;
+    final dbData = Map<String, dynamic>.from(data);
+    if (dbData.containsKey('company_name')) {
+      dbData['name'] = dbData['company_name'];
+      dbData.remove('company_name');
+    }
+    await _db.update('companies', dbData, compId);
+
+    // Cloud backend sync
+    try {
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/config/company');
+      await http.post(uri, headers: headers, body: jsonEncode(data)).timeout(const Duration(seconds: 5));
+    } catch (e) {
+      debugPrint('[ApiService] updateCompanyProfile cloud sync note: $e');
     }
     return true;
   }
 
   Future<bool> uploadLogo(String filePath) async {
-    final existing = await getCompanyProfile();
-    if (existing != null) {
-      await _db.update('company_profile', {'logo_filename': filePath}, existing['id']);
-    }
+    final compId = await _getCompanyId() ?? 1;
+    await _db.update('companies', {'logo_filename': filePath}, compId);
     return true;
   }
 
@@ -3646,27 +3647,12 @@ class ApiService {
       }
 
       // 5. Default Company Profile
-      final existingProfile = await db.query(
-        'company_profile',
-        where: 'company_id = ?',
-        whereArgs: [companyId],
-        limit: 1,
-      );
-      if (existingProfile.isEmpty) {
-        String finalName = companyName ?? '';
-        if (finalName.isEmpty) {
-          final compRows = await db.query('companies', where: 'id = ?', whereArgs: [companyId], limit: 1);
-          if (compRows.isNotEmpty) {
-            finalName = compRows.first['name']?.toString() ?? 'Company $companyId';
-          } else {
-            finalName = 'Company $companyId';
-          }
+      final compRows = await db.query('companies', where: 'id = ?', whereArgs: [companyId], limit: 1);
+      if (compRows.isNotEmpty) {
+        final existingComp = compRows.first;
+        if ((existingComp['owner'] ?? '').toString().isEmpty) {
+          await db.update('companies', {'owner': 'Admin'}, where: 'id = ?', whereArgs: [companyId]);
         }
-        await db.insert('company_profile', {
-          'company_id': companyId,
-          'company_name': finalName,
-          'owner': 'Admin',
-        });
       }
     } catch (e) {
       debugPrint('[ApiService] seedTenantMasterDefaults error: $e');

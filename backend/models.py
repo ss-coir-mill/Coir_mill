@@ -66,35 +66,6 @@ class Role(Base):
     permissions = relationship("RolePermission", back_populates="role_rel", cascade="all, delete-orphan")
 
 
-class OrganisationUser(Base):
-    __tablename__ = "organisation_users"
-    __table_args__ = (
-        UniqueConstraint("organisation_id", "user_id", name="uq_org_user"),
-    )
-    id = Column(Integer, primary_key=True, index=True)
-    organisation_id = Column(Integer, ForeignKey("organisations.id"))
-    user_id = Column(Integer, ForeignKey("users.id"))
-    role = Column(String(50), default="OrgMember")  # OrgAdmin, OrgMember
-    role_id = Column(Integer, ForeignKey("roles.id"), nullable=True)
-    created_at = Column(DateTime, default=datetime.datetime.utcnow)
-
-    role_rel = relationship("Role")
-
-
-class CompanyUser(Base):
-    __tablename__ = "company_users"
-    __table_args__ = (
-        UniqueConstraint("company_id", "user_id", name="uq_company_users_comp_user"),
-    )
-    id = Column(Integer, primary_key=True, index=True)
-    company_id = Column(Integer, ForeignKey("companies.id"))
-    user_id = Column(Integer, ForeignKey("users.id"))
-    role = Column(String(50), default="User")  # backward compatibility
-    role_id = Column(Integer, ForeignKey("roles.id"), nullable=True)
-    created_at = Column(DateTime, default=datetime.datetime.utcnow)
-
-    role_rel = relationship("Role")
-
 
 class Permission(Base):
     __tablename__ = "permissions"
@@ -163,19 +134,6 @@ class User(Base):
 
     company = relationship("Company", back_populates="users")
 
-
-class CompanyProfile(Base):
-    __tablename__ = "company_profile"
-    company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
-    offline_id = Column(String(255), nullable=True, index=True)
-    id = Column(Integer, primary_key=True, index=True)
-    company_name = Column(String(255))
-    address = Column(String(255))
-    phone = Column(String(255))
-    gst = Column(String(255))
-    email = Column(String(255))
-    owner = Column(String(255))
-    logo_filename = Column(String(255), nullable=True)
 
 class Employee(Base):
     __tablename__ = "employees"

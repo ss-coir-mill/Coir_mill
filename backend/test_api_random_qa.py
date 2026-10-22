@@ -82,10 +82,9 @@ class RandomApiQaTestCase(unittest.TestCase):
             self.db.refresh(self.user1)
 
         # Assign User 1 strictly to Company 1
-        m1 = self.db.query(models.CompanyUser).filter_by(user_id=self.user1.id, company_id=self.company1.id).first()
-        if not m1:
-            self.db.add(models.CompanyUser(user_id=self.user1.id, company_id=self.company1.id, role="Manager"))
-            self.db.commit()
+        self.user1.company_id = self.company1.id
+        self.user1.role = "Manager"
+        self.db.commit()
 
         # Token for User 1
         self.token1 = auth.create_access_token({"sub": self.user1.username})

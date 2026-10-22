@@ -252,7 +252,7 @@ def delete_role(
         raise HTTPException(status_code=400, detail="Cannot delete built-in system role.")
 
     # Check if assigned to any company users
-    assigned_count = reg_db.query(models.CompanyUser).filter(models.CompanyUser.role_id == role.id).count()
+    assigned_count = reg_db.query(models.User).filter(models.User.role == role.name).count()
     if assigned_count > 0:
         raise HTTPException(
             status_code=400,

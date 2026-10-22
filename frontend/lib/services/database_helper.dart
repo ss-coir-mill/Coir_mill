@@ -43,7 +43,7 @@ class DatabaseHelper {
   static const Set<String> knownTenantTables = {
     'accounts', 'app_configurations', 'asset_documents', 'asset_expense_parts',
     'asset_expenses', 'asset_maintenance', 'asset_maintenance_parts', 'assets',
-    'attendances', 'audit_logs', 'clients', 'company_profile', 'company_users',
+    'attendances', 'audit_logs', 'clients', 'companies',
     'employees', 'expense_attachments', 'expense_cost_fields', 'expense_cost_items',
     'expense_types', 'expenses', 'factory_assets', 'factory_maintenance_particulars',
     'factory_maintenance_records', 'gst_customers', 'gst_invoice_items', 'gst_invoices',

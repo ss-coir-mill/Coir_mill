@@ -50,13 +50,12 @@ def migrate_consolidation():
             print("Syncing data from 'company_profile' to 'companies'...")
             try:
                 profiles = conn.execute(text(
-                    "SELECT id, company_name, address, phone, gst, email, owner, logo_filename FROM company_profile"
+                    "SELECT id, company_name, address, phone, gst, email, owner, logo_filename, company_id FROM company_profile"
                 )).fetchall()
 
                 for prof in profiles:
-                    prof_id, name, addr, phone, gst, email, owner, logo = prof
-                    # Update company 1 or matching company id
-                    target_id = 1 if prof_id == 1 else prof_id
+                    prof_id, name, addr, phone, gst, email, owner, logo, comp_id = prof
+                    target_id = comp_id if comp_id is not None else prof_id
                     print(f"  Copying profile {prof_id} ('{name}') -> Company {target_id}")
                     conn.execute(text("""
                         UPDATE companies 
@@ -85,12 +84,10 @@ def migrate_consolidation():
         # 3. Ensure 'users' has valid company_id, role, and status
         if "users" in existing_tables:
             print("Consolidating user assignments onto 'users' table...")
-            # Set default company_id = 1 for any orphan users
             conn.execute(text("UPDATE users SET company_id = 1 WHERE company_id IS NULL"))
             conn.execute(text("UPDATE users SET status = 'Active' WHERE status IS NULL"))
             conn.commit()
 
-            # Sync assigned roles from company_users into users.role
             if "company_users" in existing_tables:
                 try:
                     cu_assignments = conn.execute(text(
@@ -108,6 +105,20 @@ def migrate_consolidation():
                     print(f"  Synced {len(cu_assignments)} role assignments from 'company_users' to 'users'.")
                 except Exception as e:
                     print(f"  Note while syncing company_users: {e}")
+
+        # 4. Safely drop redundant tables
+        tables_to_drop = ['company_profile', 'company_users', 'organisation_users']
+        for tbl in tables_to_drop:
+            if tbl in existing_tables:
+                print(f"Dropping redundant table '{tbl}'...")
+                try:
+                    conn.execute(text("SET FOREIGN_KEY_CHECKS = 0;"))
+                    conn.execute(text(f"DROP TABLE IF EXISTS `{tbl}`;"))
+                    conn.execute(text("SET FOREIGN_KEY_CHECKS = 1;"))
+                    conn.commit()
+                    print(f"  Successfully dropped '{tbl}'.")
+                except Exception as e:
+                    print(f"  Note dropping '{tbl}': {e}")
 
     print("=" * 60)
     print("CONSOLIDATION MIGRATION COMPLETED SUCCESSFULLY")
