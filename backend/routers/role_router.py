@@ -79,30 +79,69 @@ def create_role(
             detail=f"A role with code '{clean_code}' or name '{role_in.name}' already exists."
         )
 
-    # Validate company-level and organisation-level scope
+    # Validate scope-specific requirements
     target_company_ids = role_in.company_ids or ([role_in.company_id] if role_in.company_id else [])
-    if role_in.scope == "company" and role_in.organisation_id and target_company_ids:
+    clean_scope = role_in.scope or "company"
+    target_org_id = role_in.organisation_id
+
+    if clean_scope == "company":
+        if role_in.company_ids is not None and len(role_in.company_ids) == 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="At least one company must be selected for a Company-Level Role."
+            )
+        if not target_company_ids and current_user.company_id:
+            target_company_ids = [current_user.company_id]
+        if not target_org_id:
+            comp_id_to_check = (target_company_ids[0] if target_company_ids else None) or current_user.company_id
+            if comp_id_to_check:
+                c_obj = reg_db.query(models.Company).filter(models.Company.id == comp_id_to_check).first()
+                if c_obj:
+                    target_org_id = c_obj.organisation_id
+
+        if not target_org_id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="An Organisation must be selected for a Company-Level Role."
+            )
+        if not target_company_ids:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="At least one company must be selected for a Company-Level Role."
+            )
         invalid_comp = reg_db.query(models.Company).filter(
             models.Company.id.in_(target_company_ids),
-            models.Company.organisation_id != role_in.organisation_id
+            models.Company.organisation_id != target_org_id
         ).first()
         if invalid_comp:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"Cannot select company '{invalid_comp.name}' (ID {invalid_comp.id}) because it does not belong to the selected organisation."
             )
+    elif clean_scope == "organisation":
+        if not target_org_id and current_user.company_id:
+            c_obj = reg_db.query(models.Company).filter(models.Company.id == current_user.company_id).first()
+            if c_obj:
+                target_org_id = c_obj.organisation_id
+        if not target_org_id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="An Organisation must be selected for an Organisation-Level Role."
+            )
+        target_company_ids = []
+    elif clean_scope == "system":
+        target_org_id = None
+        target_company_ids = []
 
     now = datetime.datetime.now(datetime.timezone.utc)
-    primary_company_id = target_company_ids[0] if target_company_ids else role_in.company_id
-    if role_in.scope == "organisation" or role_in.scope == "system":
-        primary_company_id = None
+    primary_company_id = target_company_ids[0] if target_company_ids else None
 
     new_role = models.Role(
         name=role_in.name.strip(),
         code=clean_code,
-        scope=role_in.scope or "company",
-        organisation_id=role_in.organisation_id if role_in.scope != "system" else None,
-        company_id=primary_company_id,
+        scope=clean_scope,
+        organisation_id=target_org_id,
+        company_id=primary_company_id if clean_scope == "company" else None,
         description=role_in.description,
         status=role_in.status or "Active",
         is_system_role=False,
@@ -229,9 +268,21 @@ def update_role(
         role.status = role_update.status
     if role_update.scope is not None and not role.is_system_role:
         role.scope = role_update.scope
+        if role.scope == "system":
+            role.organisation_id = None
+            role.company_id = None
+            reg_db.query(models.RoleCompany).filter(models.RoleCompany.role_id == role.id).delete()
+        elif role.scope == "organisation":
+            role.company_id = None
+            reg_db.query(models.RoleCompany).filter(models.RoleCompany.role_id == role.id).delete()
 
-    if role_update.company_ids is not None and not role.is_system_role:
-        if role.scope == "company" and role.organisation_id:
+    if role_update.company_ids is not None and not role.is_system_role and role.scope == "company":
+        if not role_update.company_ids:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="At least one company must be selected for a Company-Level Role."
+            )
+        if role.organisation_id:
             invalid_comp = reg_db.query(models.Company).filter(
                 models.Company.id.in_(role_update.company_ids),
                 models.Company.organisation_id != role.organisation_id
@@ -244,10 +295,7 @@ def update_role(
         reg_db.query(models.RoleCompany).filter(models.RoleCompany.role_id == role.id).delete()
         for cid in role_update.company_ids:
             reg_db.add(models.RoleCompany(role_id=role.id, company_id=cid))
-        if role_update.company_ids:
-            role.company_id = role_update.company_ids[0]
-        else:
-            role.company_id = None
+        role.company_id = role_update.company_ids[0]
 
     role.updated_at = datetime.datetime.now(datetime.timezone.utc)
 

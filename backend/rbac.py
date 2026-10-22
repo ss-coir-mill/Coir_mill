@@ -17,22 +17,40 @@ class RBACService:
         for a user within a specific company.
         """
         user = registry_db.query(models.User).filter(models.User.id == user_id).first()
+        target_company = registry_db.query(models.Company).filter(models.Company.id == company_id).first()
+
+        # 1. System-Level Role / SuperAdmin / Global Admin: unrestricted cross-organization access
         if user and (user.is_global_admin or user.role == "SuperAdmin"):
             all_perms = registry_db.query(models.Permission).all()
             if all_perms:
                 return {f"{p.module}:{p.action}" for p in all_perms}
-            # Fallback if permissions table is unseeded in a test bed
             return {"*:*"}
 
-        # 1. Global / SuperAdmin / OrgAdmin Status
-        if user and (user.is_global_admin or user.role in ("SuperAdmin", "OrgAdmin")):
-            all_perms = registry_db.query(models.Permission).all()
-            if all_perms:
-                return {f"{p.module}:{p.action}" for p in all_perms}
-            # Fallback if permissions table is unseeded in a test bed
-            return {"*:*"}
+        # 2. Organisation-Level Role / OrgAdmin: restricted strictly to companies within their organization
+        if user and user.role == "OrgAdmin":
+            if not target_company:
+                return set()
+            user_comp = registry_db.query(models.Company).filter(models.Company.id == user.company_id).first() if user.company_id else None
+            user_org_id = user_comp.organisation_id if user_comp else None
+            if not user_org_id:
+                ucp_org = (
+                    registry_db.query(models.Company.organisation_id)
+                    .join(models.UserCompanyPermission, models.UserCompanyPermission.company_id == models.Company.id)
+                    .filter(models.UserCompanyPermission.user_id == user.id)
+                    .first()
+                )
+                if ucp_org:
+                    user_org_id = ucp_org[0]
 
-        # 2. Check Company Membership & Assigned Role
+            if user_org_id and user_org_id == target_company.organisation_id:
+                all_perms = registry_db.query(models.Permission).all()
+                if all_perms:
+                    return {f"{p.module}:{p.action}" for p in all_perms}
+                return {"*:*"}
+            # Cross-organization access denied for OrgAdmin
+            return set()
+
+        # 3. Check Company Membership & Assigned Role
         ucp = registry_db.query(models.UserCompanyPermission).filter(
             models.UserCompanyPermission.company_id == company_id,
             models.UserCompanyPermission.user_id == user_id
@@ -40,12 +58,28 @@ class RBACService:
 
         assigned_role_name = None
         assigned_role_id = None
+        assigned_role_scope = None
 
         if ucp and ucp.role_id:
             assigned_role_id = ucp.role_id
             role_obj = registry_db.query(models.Role).filter(models.Role.id == ucp.role_id).first()
             if role_obj:
                 assigned_role_name = role_obj.name
+                assigned_role_scope = role_obj.scope
+
+                # Enforce Company-Level and Organisation-Level Scope Boundaries
+                if assigned_role_scope == "company":
+                    is_in_role_comps = registry_db.query(models.RoleCompany).filter(
+                        models.RoleCompany.role_id == role_obj.id,
+                        models.RoleCompany.company_id == company_id
+                    ).first() is not None
+                    if not is_in_role_comps and role_obj.company_id != company_id:
+                        # Role not authorized for this specific company
+                        return set()
+                elif assigned_role_scope == "organisation":
+                    if target_company and role_obj.organisation_id and target_company.organisation_id != role_obj.organisation_id:
+                        # Role belongs to a different organisation
+                        return set()
 
         if not assigned_role_name:
             if user and (user.company_id == company_id or user.company_id is None):
@@ -60,7 +94,7 @@ class RBACService:
                 return {f"{p.module}:{p.action}" for p in perms}
             return {"*:*"}
 
-        # 3. Retrieve Base Permissions from Assigned Role
+        # 4. Retrieve Base Permissions from Assigned Role
         role_perms_query = registry_db.query(models.Permission).join(
             models.RolePermission, models.RolePermission.permission_id == models.Permission.id
         )
@@ -86,8 +120,8 @@ class RBACService:
         action: str
     ) -> bool:
         """Deny-by-default permission verification for a single action."""
-        # 1. Global / Super Admin / Org Admin
-        if user.is_global_admin or user.role in ("SuperAdmin", "OrgAdmin"):
+        # 1. Global / Super Admin (System-Level)
+        if user.is_global_admin or user.role == "SuperAdmin":
             return True
 
         # Check effective permissions for this user and company

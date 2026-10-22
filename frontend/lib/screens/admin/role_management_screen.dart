@@ -49,6 +49,142 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
     }
   }
 
+  Future<Set<int>?> _showCompanySelectionDialog({
+    required BuildContext parentContext,
+    required int organisationId,
+    required String organisationName,
+    required Set<int> initialSelectedIds,
+    required List<Map<String, dynamic>> availableCompanies,
+  }) async {
+    final tempSelected = Set<int>.from(initialSelectedIds);
+
+    return showDialog<Set<int>>(
+      context: parentContext,
+      builder: (dlgCtx) => StatefulBuilder(
+        builder: (dlgCtx, setDlgState) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: Row(
+            children: [
+              Icon(Icons.domain, color: Theme.of(parentContext).primaryColor),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Text('Select Companies', style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Organisation: $organisationName',
+                      style: TextStyle(fontSize: 12, color: Colors.grey.shade600, fontWeight: FontWeight.normal),
+                    ),
+                  ],
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: Colors.teal.shade50,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  '${tempSelected.length} selected',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.teal.shade800),
+                ),
+              ),
+            ],
+          ),
+          content: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 480, maxHeight: 360),
+            child: availableCompanies.isEmpty
+                ? const Padding(
+                    padding: EdgeInsets.all(24.0),
+                    child: Center(
+                      child: Text(
+                        'No companies found in this organisation.',
+                        style: TextStyle(color: Colors.grey, fontSize: 13),
+                      ),
+                    ),
+                  )
+                : Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          TextButton(
+                            onPressed: () {
+                              setDlgState(() {
+                                for (final c in availableCompanies) {
+                                  final cid = c['id'] is int ? c['id'] as int : int.parse(c['id'].toString());
+                                  tempSelected.add(cid);
+                                }
+                              });
+                            },
+                            child: const Text('Select All', style: TextStyle(fontSize: 12)),
+                          ),
+                          TextButton(
+                            onPressed: () {
+                              setDlgState(() {
+                                tempSelected.clear();
+                              });
+                            },
+                            child: const Text('Clear All', style: TextStyle(fontSize: 12)),
+                          ),
+                        ],
+                      ),
+                      const Divider(height: 1),
+                      Expanded(
+                        child: ListView.builder(
+                          shrinkWrap: true,
+                          itemCount: availableCompanies.length,
+                          itemBuilder: (ctx, idx) {
+                            final comp = availableCompanies[idx];
+                            final cid = comp['id'] is int ? comp['id'] as int : int.parse(comp['id'].toString());
+                            final cname = comp['name']?.toString() ?? 'Company #$cid';
+                            final ccode = comp['code']?.toString() ?? '';
+                            final isChecked = tempSelected.contains(cid);
+
+                            return CheckboxListTile(
+                              dense: true,
+                              value: isChecked,
+                              title: Text(cname, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                              subtitle: Text(
+                                ccode.isNotEmpty ? 'Code: $ccode  (ID: $cid)' : 'ID: $cid',
+                                style: TextStyle(fontSize: 11, color: Colors.grey.shade600),
+                              ),
+                              activeColor: Colors.teal,
+                              onChanged: (bool? val) {
+                                setDlgState(() {
+                                  if (val == true) {
+                                    tempSelected.add(cid);
+                                  } else {
+                                    tempSelected.remove(cid);
+                                  }
+                                });
+                              },
+                            );
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dlgCtx, null),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.pop(dlgCtx, tempSelected),
+              child: const Text('Confirm Selection'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   void _showCreateRoleDialog() async {
     final nameCtrl = TextEditingController();
     final codeCtrl = TextEditingController();
@@ -69,205 +205,709 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
     showDialog(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-          title: Row(
-            children: [
-              Icon(Icons.shield, color: Theme.of(context).primaryColor),
-              const SizedBox(width: 8),
-              const Expanded(child: Text('Create Role')),
-            ],
-          ),
-          content: SingleChildScrollView(
-            child: ConstrainedBox(
-              constraints: BoxConstraints(
-                maxWidth: 520,
-                minWidth: MediaQuery.of(context).size.width < 560
-                    ? MediaQuery.of(context).size.width * 0.9
-                    : 480,
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  TextField(
-                    controller: nameCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Role Name *',
-                      hintText: 'e.g. Quality Auditor',
-                      border: OutlineInputBorder(),
-                    ),
-                    onChanged: (val) {
-                      codeCtrl.text = val.trim().toLowerCase().replaceAll(RegExp(r'\s+'), '_');
-                    },
-                  ),
-                  const SizedBox(height: 12),
+        builder: (ctx, setDialogState) {
+          Future<void> openCompanyPicker() async {
+            if (selectedOrgId == null) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('Please select an organisation first.')),
+              );
+              return;
+            }
+            if (orgCompanies.isEmpty && !isLoadingCompanies) {
+              setDialogState(() => isLoadingCompanies = true);
+              orgCompanies = await _api.fetchCompaniesForOrg(selectedOrgId!);
+              setDialogState(() => isLoadingCompanies = false);
+            }
+            final orgName = _organisations.firstWhere(
+              (o) => (o['id'] is int ? o['id'] : int.parse(o['id'].toString())) == selectedOrgId,
+              orElse: () => {'name': 'Organisation #$selectedOrgId'},
+            )['name']?.toString() ?? 'Organisation #$selectedOrgId';
 
-                  TextField(
-                    controller: codeCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Role Code *',
-                      hintText: 'e.g. quality_auditor',
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
+            final result = await _showCompanySelectionDialog(
+              parentContext: ctx,
+              organisationId: selectedOrgId!,
+              organisationName: orgName,
+              initialSelectedIds: selectedCompanyIds,
+              availableCompanies: orgCompanies,
+            );
 
-                  DropdownButtonFormField<String>(
-                    value: scope,
-                    decoration: const InputDecoration(
-                      labelText: 'Role Scope *',
-                      border: OutlineInputBorder(),
-                    ),
-                    items: const [
-                      DropdownMenuItem(value: 'company', child: Text('Company-Level Role')),
-                      DropdownMenuItem(value: 'organisation', child: Text('Organisation-Level Role')),
-                      DropdownMenuItem(value: 'system', child: Text('System-Level Role')),
-                    ],
-                    onChanged: (val) {
-                      if (val != null) {
-                        setDialogState(() {
-                          scope = val;
-                          selectedCompanyIds.clear();
-                        });
-                      }
-                    },
-                  ),
+            if (result != null) {
+              setDialogState(() {
+                selectedCompanyIds.clear();
+                selectedCompanyIds.addAll(result);
+              });
+            }
+          }
 
-                  if (scope == 'organisation' || scope == 'company') ...[
-                    const SizedBox(height: 12),
-                    DropdownButtonFormField<int>(
-                      value: selectedOrgId,
+          return AlertDialog(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            title: Row(
+              children: [
+                Icon(Icons.shield, color: Theme.of(context).primaryColor),
+                const SizedBox(width: 8),
+                const Expanded(child: Text('Create Role')),
+              ],
+            ),
+            content: SingleChildScrollView(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: 520,
+                  minWidth: MediaQuery.of(context).size.width < 560
+                      ? MediaQuery.of(context).size.width * 0.9
+                      : 480,
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    TextField(
+                      controller: nameCtrl,
                       decoration: const InputDecoration(
-                        labelText: 'Organisation *',
-                        prefixIcon: Icon(Icons.corporate_fare),
+                        labelText: 'Role Name *',
+                        hintText: 'e.g. Quality Auditor',
                         border: OutlineInputBorder(),
                       ),
-                      items: _organisations.map((org) {
-                        final id = org['id'] is int ? org['id'] as int : int.parse(org['id'].toString());
-                        return DropdownMenuItem<int>(
-                          value: id,
-                          child: Text(org['name']?.toString() ?? 'Org #$id'),
-                        );
-                      }).toList(),
-                      onChanged: (val) async {
+                      onChanged: (val) {
+                        codeCtrl.text = val.trim().toLowerCase().replaceAll(RegExp(r'\s+'), '_');
+                      },
+                    ),
+                    const SizedBox(height: 12),
+
+                    TextField(
+                      controller: codeCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Role Code *',
+                        hintText: 'e.g. quality_auditor',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+
+                    DropdownButtonFormField<String>(
+                      value: scope,
+                      decoration: const InputDecoration(
+                        labelText: 'Role Scope *',
+                        border: OutlineInputBorder(),
+                      ),
+                      items: const [
+                        DropdownMenuItem(
+                          value: 'company',
+                          child: Text('Company-Level Role (Specific Companies)'),
+                        ),
+                        DropdownMenuItem(
+                          value: 'organisation',
+                          child: Text('Organisation-Level Role (All Companies in Org)'),
+                        ),
+                        DropdownMenuItem(
+                          value: 'system',
+                          child: Text('System-Level Role (Cross-Organisation)'),
+                        ),
+                      ],
+                      onChanged: (val) {
                         if (val != null) {
                           setDialogState(() {
-                            selectedOrgId = val;
+                            scope = val;
                             selectedCompanyIds.clear();
-                            orgCompanies = [];
-                            isLoadingCompanies = true;
                           });
-                          final comps = await _api.fetchCompaniesForOrg(val);
-                          setDialogState(() {
-                            orgCompanies = comps;
-                            isLoadingCompanies = false;
-                          });
+                          if (val == 'company') {
+                            Future.microtask(() => openCompanyPicker());
+                          }
                         }
                       },
                     ),
-                  ],
-
-                  if (scope == 'company') ...[
-                    const SizedBox(height: 12),
-                    Text(
-                      'Authorized Companies in this Organisation (Multi-Select):',
-                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.grey.shade700),
+                    const SizedBox(height: 4),
+                    Padding(
+                      padding: const EdgeInsets.only(left: 4.0),
+                      child: Text(
+                        scope == 'system'
+                            ? 'Applies system-wide across all organisations (unrestricted administration).'
+                            : scope == 'organisation'
+                                ? 'Applies to all companies within the selected organisation.'
+                                : 'Applies only to selected companies within the selected organisation.',
+                        style: TextStyle(fontSize: 11, color: Colors.blueGrey.shade600, fontStyle: FontStyle.italic),
+                      ),
                     ),
-                    const SizedBox(height: 6),
-                    if (isLoadingCompanies)
-                      const Center(child: Padding(padding: EdgeInsets.all(8.0), child: CircularProgressIndicator(strokeWidth: 2)))
-                    else if (orgCompanies.isEmpty)
-                      Text(
-                        selectedOrgId == null
-                            ? 'Please select an organisation first.'
-                            : 'No companies found in this organisation.',
-                        style: const TextStyle(fontSize: 12, color: Colors.grey),
-                      )
-                    else
-                      Container(
-                        decoration: BoxDecoration(
-                          border: Border.all(color: Colors.grey.shade300),
-                          borderRadius: BorderRadius.circular(8),
+
+                    if (scope == 'organisation' || scope == 'company') ...[
+                      const SizedBox(height: 12),
+                      DropdownButtonFormField<int>(
+                        value: selectedOrgId,
+                        decoration: const InputDecoration(
+                          labelText: 'Organisation *',
+                          prefixIcon: Icon(Icons.corporate_fare),
+                          border: OutlineInputBorder(),
                         ),
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                        constraints: const BoxConstraints(maxHeight: 160),
-                        child: ListView(
-                          shrinkWrap: true,
-                          children: orgCompanies.map((comp) {
-                            final cid = comp['id'] is int ? comp['id'] as int : int.parse(comp['id'].toString());
-                            final cname = comp['name']?.toString() ?? 'Company #$cid';
-                            final isChecked = selectedCompanyIds.contains(cid);
-                            return CheckboxListTile(
-                              dense: true,
-                              title: Text(cname, style: const TextStyle(fontSize: 13)),
-                              subtitle: Text('ID: $cid', style: const TextStyle(fontSize: 11)),
-                              value: isChecked,
-                              onChanged: (bool? val) {
-                                setDialogState(() {
-                                  if (val == true) {
-                                    selectedCompanyIds.add(cid);
-                                  } else {
-                                    selectedCompanyIds.remove(cid);
-                                  }
-                                });
-                              },
-                            );
-                          }).toList(),
+                        items: _organisations.map((org) {
+                          final id = org['id'] is int ? org['id'] as int : int.parse(org['id'].toString());
+                          return DropdownMenuItem<int>(
+                            value: id,
+                            child: Text(org['name']?.toString() ?? 'Org #$id'),
+                          );
+                        }).toList(),
+                        onChanged: (val) async {
+                          if (val != null) {
+                            setDialogState(() {
+                              selectedOrgId = val;
+                              selectedCompanyIds.clear();
+                              orgCompanies = [];
+                              isLoadingCompanies = true;
+                            });
+                            final comps = await _api.fetchCompaniesForOrg(val);
+                            setDialogState(() {
+                              orgCompanies = comps;
+                              isLoadingCompanies = false;
+                            });
+                          }
+                        },
+                      ),
+                    ],
+
+                    if (scope == 'company') ...[
+                      const SizedBox(height: 12),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: Colors.grey.shade50,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: selectedCompanyIds.isEmpty ? Colors.orange.shade300 : Colors.teal.shade300,
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Row(
+                                  children: [
+                                    Icon(
+                                      Icons.business,
+                                      size: 16,
+                                      color: selectedCompanyIds.isEmpty ? Colors.orange.shade800 : Colors.teal.shade800,
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Text(
+                                      'Assigned Companies *',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.bold,
+                                        color: selectedCompanyIds.isEmpty ? Colors.orange.shade900 : Colors.teal.shade900,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                TextButton.icon(
+                                  icon: Icon(
+                                    selectedCompanyIds.isEmpty ? Icons.add_business : Icons.edit,
+                                    size: 14,
+                                    color: Colors.teal.shade800,
+                                  ),
+                                  label: Text(
+                                    selectedCompanyIds.isEmpty ? 'Select Companies' : 'Modify (${selectedCompanyIds.length})',
+                                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.teal.shade800),
+                                  ),
+                                  onPressed: openCompanyPicker,
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 6),
+                            if (isLoadingCompanies)
+                              const Padding(
+                                padding: EdgeInsets.all(8.0),
+                                child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+                              )
+                            else if (selectedCompanyIds.isEmpty)
+                              InkWell(
+                                onTap: openCompanyPicker,
+                                child: Container(
+                                  width: double.infinity,
+                                  padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
+                                  decoration: BoxDecoration(
+                                    color: Colors.white,
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(color: Colors.orange.shade200),
+                                  ),
+                                  child: Row(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      Icon(Icons.add_circle_outline, size: 16, color: Colors.orange.shade800),
+                                      const SizedBox(width: 6),
+                                      Text(
+                                        'No companies selected. Tap here to select companies.',
+                                        style: TextStyle(fontSize: 12, color: Colors.orange.shade800, fontWeight: FontWeight.w500),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              )
+                            else
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 6,
+                                children: selectedCompanyIds.map((cid) {
+                                  final comp = orgCompanies.firstWhere(
+                                    (c) => (c['id'] is int ? c['id'] : int.parse(c['id'].toString())) == cid,
+                                    orElse: () => {'name': 'Company #$cid'},
+                                  );
+                                  final cname = comp['name']?.toString() ?? 'Company #$cid';
+                                  return Chip(
+                                    backgroundColor: Colors.teal.shade50,
+                                    side: BorderSide(color: Colors.teal.shade200),
+                                    avatar: const CircleAvatar(
+                                      backgroundColor: Colors.teal,
+                                      radius: 9,
+                                      child: Icon(Icons.check, size: 10, color: Colors.white),
+                                    ),
+                                    label: Text(cname, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w500)),
+                                    deleteIcon: const Icon(Icons.close, size: 14),
+                                    onDeleted: () {
+                                      setDialogState(() {
+                                        selectedCompanyIds.remove(cid);
+                                      });
+                                    },
+                                  );
+                                }).toList(),
+                              ),
+                          ],
                         ),
                       ),
-                  ],
+                    ],
 
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: descCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Description',
-                      hintText: 'Describe responsibilities for this role',
-                      border: OutlineInputBorder(),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: descCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Description',
+                        hintText: 'Describe responsibilities for this role',
+                        border: OutlineInputBorder(),
+                      ),
+                      maxLines: 2,
                     ),
-                    maxLines: 2,
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-            ElevatedButton(
-              onPressed: () async {
-                final name = nameCtrl.text.trim();
-                final code = codeCtrl.text.trim();
-                if (name.isEmpty || code.isEmpty) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Name and Code are required.')),
-                  );
-                  return;
-                }
-                if ((scope == 'company' || scope == 'organisation') && selectedOrgId == null) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Please select an organisation.')),
-                  );
-                  return;
-                }
-                Navigator.pop(ctx);
-                setState(() => _isLoading = true);
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+              ElevatedButton(
+                onPressed: () async {
+                  final name = nameCtrl.text.trim();
+                  final code = codeCtrl.text.trim();
+                  if (name.isEmpty || code.isEmpty) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Name and Code are required.')),
+                    );
+                    return;
+                  }
+                  if ((scope == 'company' || scope == 'organisation') && selectedOrgId == null) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Please select an organisation.')),
+                    );
+                    return;
+                  }
+                  if (scope == 'company' && selectedCompanyIds.isEmpty) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Please select at least one company for Company-Level Role.')),
+                    );
+                    return;
+                  }
+                  Navigator.pop(ctx);
+                  setState(() => _isLoading = true);
 
-                await _api.createRole(
-                  name: name,
-                  code: code,
-                  scope: scope,
-                  organisationId: (scope == 'system') ? null : selectedOrgId,
-                  companyIds: (scope == 'company' && selectedCompanyIds.isNotEmpty) ? selectedCompanyIds.toList() : null,
-                  companyId: (scope == 'company' && selectedCompanyIds.isNotEmpty) ? selectedCompanyIds.first : null,
-                  description: descCtrl.text.trim(),
-                );
-                await _loadData();
-              },
-              child: const Text('Create Role'),
+                  final res = await _api.createRole(
+                    name: name,
+                    code: code,
+                    scope: scope,
+                    organisationId: (scope == 'system') ? null : selectedOrgId,
+                    companyIds: (scope == 'company' && selectedCompanyIds.isNotEmpty) ? selectedCompanyIds.toList() : null,
+                    companyId: (scope == 'company' && selectedCompanyIds.isNotEmpty) ? selectedCompanyIds.first : null,
+                    description: descCtrl.text.trim(),
+                  );
+                  if (res == null) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Failed to create role. Please check the inputs or code uniqueness.'), backgroundColor: Colors.red),
+                    );
+                  }
+                  await _loadData();
+                },
+                child: const Text('Create Role'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  void _showEditRoleDialog(Map<String, dynamic> role) async {
+    final roleId = role['id'] is int ? role['id'] as int : int.parse(role['id'].toString());
+    final nameCtrl = TextEditingController(text: role['name']?.toString() ?? '');
+    final codeCtrl = TextEditingController(text: role['code']?.toString() ?? '');
+    final descCtrl = TextEditingController(text: role['description']?.toString() ?? '');
+    String scope = role['scope']?.toString() ?? 'company';
+    int? selectedOrgId = role['organisation_id'] is int
+        ? role['organisation_id'] as int
+        : int.tryParse(role['organisation_id']?.toString() ?? '');
+
+    if (selectedOrgId == null && _organisations.isNotEmpty) {
+      selectedOrgId = _organisations.first['id'] is int
+          ? _organisations.first['id'] as int
+          : int.parse(_organisations.first['id'].toString());
+    }
+
+    final Set<int> selectedCompanyIds = {};
+    if (role['company_ids'] is List) {
+      for (final e in (role['company_ids'] as List)) {
+        final cid = e is int ? e : int.tryParse(e.toString());
+        if (cid != null) selectedCompanyIds.add(cid);
+      }
+    }
+    if (selectedCompanyIds.isEmpty && role['company_id'] != null) {
+      final cid = role['company_id'] is int ? role['company_id'] as int : int.tryParse(role['company_id'].toString());
+      if (cid != null) selectedCompanyIds.add(cid);
+    }
+
+    List<Map<String, dynamic>> orgCompanies = [];
+    bool isLoadingCompanies = false;
+
+    if (selectedOrgId != null) {
+      orgCompanies = await _api.fetchCompaniesForOrg(selectedOrgId);
+    }
+    if (!mounted) return;
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          Future<void> openCompanyPicker() async {
+            if (selectedOrgId == null) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('Please select an organisation first.')),
+              );
+              return;
+            }
+            if (orgCompanies.isEmpty && !isLoadingCompanies) {
+              setDialogState(() => isLoadingCompanies = true);
+              orgCompanies = await _api.fetchCompaniesForOrg(selectedOrgId!);
+              setDialogState(() => isLoadingCompanies = false);
+            }
+            final orgName = _organisations.firstWhere(
+              (o) => (o['id'] is int ? o['id'] : int.parse(o['id'].toString())) == selectedOrgId,
+              orElse: () => {'name': 'Organisation #$selectedOrgId'},
+            )['name']?.toString() ?? 'Organisation #$selectedOrgId';
+
+            final result = await _showCompanySelectionDialog(
+              parentContext: ctx,
+              organisationId: selectedOrgId!,
+              organisationName: orgName,
+              initialSelectedIds: selectedCompanyIds,
+              availableCompanies: orgCompanies,
+            );
+
+            if (result != null) {
+              setDialogState(() {
+                selectedCompanyIds.clear();
+                selectedCompanyIds.addAll(result);
+              });
+            }
+          }
+
+          return AlertDialog(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            title: Row(
+              children: [
+                Icon(Icons.edit, color: Theme.of(context).primaryColor),
+                const SizedBox(width: 8),
+                Expanded(child: Text('Edit Role: ${role['name']}')),
+              ],
             ),
-          ],
-        ),
+            content: SingleChildScrollView(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: 520,
+                  minWidth: MediaQuery.of(context).size.width < 560
+                      ? MediaQuery.of(context).size.width * 0.9
+                      : 480,
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    TextField(
+                      controller: nameCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Role Name *',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+
+                    TextField(
+                      controller: codeCtrl,
+                      readOnly: true,
+                      decoration: const InputDecoration(
+                        labelText: 'Role Code (Immutable)',
+                        border: OutlineInputBorder(),
+                        filled: true,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+
+                    DropdownButtonFormField<String>(
+                      value: scope,
+                      decoration: const InputDecoration(
+                        labelText: 'Role Scope *',
+                        border: OutlineInputBorder(),
+                      ),
+                      items: const [
+                        DropdownMenuItem(
+                          value: 'company',
+                          child: Text('Company-Level Role (Specific Companies)'),
+                        ),
+                        DropdownMenuItem(
+                          value: 'organisation',
+                          child: Text('Organisation-Level Role (All Companies in Org)'),
+                        ),
+                        DropdownMenuItem(
+                          value: 'system',
+                          child: Text('System-Level Role (Cross-Organisation)'),
+                        ),
+                      ],
+                      onChanged: (val) {
+                        if (val != null) {
+                          setDialogState(() {
+                            scope = val;
+                          });
+                          if (val == 'company') {
+                            Future.microtask(() => openCompanyPicker());
+                          }
+                        }
+                      },
+                    ),
+                    const SizedBox(height: 4),
+                    Padding(
+                      padding: const EdgeInsets.only(left: 4.0),
+                      child: Text(
+                        scope == 'system'
+                            ? 'Applies system-wide across all organisations (unrestricted administration).'
+                            : scope == 'organisation'
+                                ? 'Applies to all companies within the selected organisation.'
+                                : 'Applies only to selected companies within the selected organisation.',
+                        style: TextStyle(fontSize: 11, color: Colors.blueGrey.shade600, fontStyle: FontStyle.italic),
+                      ),
+                    ),
+
+                    if (scope == 'organisation' || scope == 'company') ...[
+                      const SizedBox(height: 12),
+                      DropdownButtonFormField<int>(
+                        value: selectedOrgId,
+                        decoration: const InputDecoration(
+                          labelText: 'Organisation *',
+                          prefixIcon: Icon(Icons.corporate_fare),
+                          border: OutlineInputBorder(),
+                        ),
+                        items: _organisations.map((org) {
+                          final id = org['id'] is int ? org['id'] as int : int.parse(org['id'].toString());
+                          return DropdownMenuItem<int>(
+                            value: id,
+                            child: Text(org['name']?.toString() ?? 'Org #$id'),
+                          );
+                        }).toList(),
+                        onChanged: (val) async {
+                          if (val != null) {
+                            setDialogState(() {
+                              selectedOrgId = val;
+                              selectedCompanyIds.clear();
+                              orgCompanies = [];
+                              isLoadingCompanies = true;
+                            });
+                            final comps = await _api.fetchCompaniesForOrg(val);
+                            setDialogState(() {
+                              orgCompanies = comps;
+                              isLoadingCompanies = false;
+                            });
+                          }
+                        },
+                      ),
+                    ],
+
+                    if (scope == 'company') ...[
+                      const SizedBox(height: 12),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: Colors.grey.shade50,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: selectedCompanyIds.isEmpty ? Colors.orange.shade300 : Colors.teal.shade300,
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Row(
+                                  children: [
+                                    Icon(
+                                      Icons.business,
+                                      size: 16,
+                                      color: selectedCompanyIds.isEmpty ? Colors.orange.shade800 : Colors.teal.shade800,
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Text(
+                                      'Assigned Companies *',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.bold,
+                                        color: selectedCompanyIds.isEmpty ? Colors.orange.shade900 : Colors.teal.shade900,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                TextButton.icon(
+                                  icon: Icon(
+                                    selectedCompanyIds.isEmpty ? Icons.add_business : Icons.edit,
+                                    size: 14,
+                                    color: Colors.teal.shade800,
+                                  ),
+                                  label: Text(
+                                    selectedCompanyIds.isEmpty ? 'Select Companies' : 'Modify (${selectedCompanyIds.length})',
+                                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.teal.shade800),
+                                  ),
+                                  onPressed: openCompanyPicker,
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 6),
+                            if (isLoadingCompanies)
+                              const Padding(
+                                padding: EdgeInsets.all(8.0),
+                                child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+                              )
+                            else if (selectedCompanyIds.isEmpty)
+                              InkWell(
+                                onTap: openCompanyPicker,
+                                child: Container(
+                                  width: double.infinity,
+                                  padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
+                                  decoration: BoxDecoration(
+                                    color: Colors.white,
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(color: Colors.orange.shade200),
+                                  ),
+                                  child: Row(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      Icon(Icons.add_circle_outline, size: 16, color: Colors.orange.shade800),
+                                      const SizedBox(width: 6),
+                                      Text(
+                                        'No companies selected. Tap here to select companies.',
+                                        style: TextStyle(fontSize: 12, color: Colors.orange.shade800, fontWeight: FontWeight.w500),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              )
+                            else
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 6,
+                                children: selectedCompanyIds.map((cid) {
+                                  final comp = orgCompanies.firstWhere(
+                                    (c) => (c['id'] is int ? c['id'] : int.parse(c['id'].toString())) == cid,
+                                    orElse: () => {'name': 'Company #$cid'},
+                                  );
+                                  final cname = comp['name']?.toString() ?? 'Company #$cid';
+                                  return Chip(
+                                    backgroundColor: Colors.teal.shade50,
+                                    side: BorderSide(color: Colors.teal.shade200),
+                                    avatar: const CircleAvatar(
+                                      backgroundColor: Colors.teal,
+                                      radius: 9,
+                                      child: Icon(Icons.check, size: 10, color: Colors.white),
+                                    ),
+                                    label: Text(cname, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w500)),
+                                    deleteIcon: const Icon(Icons.close, size: 14),
+                                    onDeleted: () {
+                                      setDialogState(() {
+                                        selectedCompanyIds.remove(cid);
+                                      });
+                                    },
+                                  );
+                                }).toList(),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ],
+
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: descCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Description',
+                        border: OutlineInputBorder(),
+                      ),
+                      maxLines: 2,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+              ElevatedButton(
+                onPressed: () async {
+                  final name = nameCtrl.text.trim();
+                  if (name.isEmpty) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Name is required.')),
+                    );
+                    return;
+                  }
+                  if ((scope == 'company' || scope == 'organisation') && selectedOrgId == null) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Please select an organisation.')),
+                    );
+                    return;
+                  }
+                  if (scope == 'company' && selectedCompanyIds.isEmpty) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Please select at least one company for Company-Level Role.')),
+                    );
+                    return;
+                  }
+                  Navigator.pop(ctx);
+                  setState(() => _isLoading = true);
+
+                  final res = await _api.updateRole(
+                    roleId,
+                    name: name,
+                    description: descCtrl.text.trim(),
+                    scope: scope,
+                    companyIds: (scope == 'company') ? selectedCompanyIds.toList() : null,
+                  );
+                  if (res == null) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Failed to update role.'), backgroundColor: Colors.red),
+                    );
+                  } else {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text('Role "$name" updated successfully.'), backgroundColor: Colors.teal),
+                    );
+                  }
+                  await _loadData();
+                },
+                child: const Text('Save Changes'),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -626,7 +1266,12 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
                                               ),
                                               onPressed: () => _showPermissionMatrixDialog(role),
                                             ),
-                                            if (!isSystem)
+                                            if (!isSystem) ...[
+                                              IconButton(
+                                                icon: const Icon(Icons.edit, color: Colors.blue),
+                                                tooltip: 'Edit Role',
+                                                onPressed: () => _showEditRoleDialog(role),
+                                              ),
                                               IconButton(
                                                 icon: const Icon(Icons.delete_outline, color: Colors.red),
                                                 tooltip: 'Delete Custom Role',
@@ -653,6 +1298,7 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
                                                   }
                                                 },
                                               ),
+                                            ],
                                           ],
                                         );
 

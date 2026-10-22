@@ -3,7 +3,6 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import '../../services/api_service.dart';
 import '../../widgets/custom_scaffold.dart';
-import 'company_management_screen.dart';
 
 class OrganizationManagementScreen extends StatefulWidget {
   const OrganizationManagementScreen({Key? key}) : super(key: key);
@@ -813,21 +812,6 @@ class _OrganizationManagementScreenState extends State<OrganizationManagementScr
       spacing: 4,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        OutlinedButton.icon(
-          icon: const Icon(Icons.domain, size: 15),
-          label: const Text('Companies', style: TextStyle(fontSize: 12)),
-          style: OutlinedButton.styleFrom(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-          ),
-          onPressed: () {
-            Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (_) => CompanyManagementScreen(filterOrgId: orgId),
-              ),
-            );
-          },
-        ),
         IconButton(
           icon: const Icon(Icons.edit, size: 20, color: Colors.blue),
           tooltip: 'Edit details',

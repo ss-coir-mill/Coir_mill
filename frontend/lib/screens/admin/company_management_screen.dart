@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../services/api_service.dart';
 import '../../widgets/custom_scaffold.dart';
-import '../access_specifier_screen.dart';
 import 'organization_management_screen.dart';
 
 class CompanyManagementScreen extends StatefulWidget {
@@ -903,21 +902,6 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
       spacing: 4,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        OutlinedButton.icon(
-          icon: const Icon(Icons.people, size: 15),
-          label: const Text('Access & Roles', style: TextStyle(fontSize: 12)),
-          style: OutlinedButton.styleFrom(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-          ),
-          onPressed: () {
-            Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (_) => AccessSpecifierScreen(initialCompanyId: compId),
-              ),
-            );
-          },
-        ),
         IconButton(
           icon: const Icon(Icons.edit, size: 20, color: Colors.blue),
           tooltip: 'Edit details',
