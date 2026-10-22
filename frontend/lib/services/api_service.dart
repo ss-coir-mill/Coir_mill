@@ -296,9 +296,7 @@ class ApiService {
 
     try {
       final rows = await _db.query('companies', where: 'organisation_id = ?', whereArgs: [orgId]);
-      if (rows.isNotEmpty) return rows;
-      final allComps = await _db.queryAll('companies');
-      if (allComps.isNotEmpty) return allComps;
+      return rows;
     } catch (e) {
       debugPrint('[ApiService] fetchCompaniesForOrg DB error: $e');
     }

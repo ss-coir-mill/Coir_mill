@@ -304,7 +304,23 @@ def list_companies_in_organisation(
     current_user: models.User = Depends(auth.get_current_user),
     reg_db: Session = Depends(get_registry_db)
 ):
-    if current_user.is_global_admin or current_user.role in ("SuperAdmin", "Admin", "Owner", "OrgAdmin"):
+    if current_user.is_global_admin or current_user.role == "SuperAdmin":
+        return reg_db.query(models.Company).filter(models.Company.organisation_id == org_id).all()
+
+    # For users who are not global SuperAdmins, verify they belong to the requested organisation
+    user_org_id = None
+    if current_user.company_id:
+        user_comp = reg_db.query(models.Company).filter(models.Company.id == current_user.company_id).first()
+        if user_comp:
+            user_org_id = user_comp.organisation_id
+
+    if user_org_id and user_org_id != org_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: Cannot access companies outside your authorized organisation."
+        )
+
+    if current_user.role in ("Admin", "Owner", "OrgAdmin"):
         return reg_db.query(models.Company).filter(models.Company.organisation_id == org_id).all()
 
     # Regular user: filter only companies where user has direct membership

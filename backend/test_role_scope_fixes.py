@@ -72,6 +72,20 @@ def setup_data():
             db.add(test_user)
             db.commit()
 
+        # OrgAdmin user restricted to Org 101
+        org_admin = auth.get_user(db, "scope_org_admin")
+        if not org_admin:
+            org_admin = models.User(
+                username="scope_org_admin",
+                name="Scope Org Admin",
+                hashed_password=auth.get_password_hash("pass123"),
+                role="OrgAdmin",
+                is_global_admin=False,
+                company_id=101
+            )
+            db.add(org_admin)
+            db.commit()
+
         return {
             "org1_id": 101,
             "org2_id": 102,
@@ -299,3 +313,36 @@ def test_rbac_scope_enforcement(setup_data):
         db.commit()
     finally:
         db.close()
+
+def test_organisation_companies_isolation(setup_data, admin_headers):
+    """Verify that an OrgAdmin cannot access companies of a different organization."""
+    data = setup_data
+
+    # Log in as OrgAdmin (belongs to Org 101)
+    login_resp = client.post("/auth/token", data={"username": "scope_org_admin", "password": "pass123"})
+    assert login_resp.status_code == 200, login_resp.text
+    org_token = login_resp.json()["access_token"]
+    org_headers = {
+        "Authorization": f"Bearer {org_token}",
+        "X-Company-ID": "101"
+    }
+
+    # 1. OrgAdmin requesting own organization companies (Org 101) -> 200 OK
+    own_resp = client.get(f"/organisations/{data['org1_id']}/companies", headers=org_headers)
+    assert own_resp.status_code == 200, own_resp.text
+    own_comps = own_resp.json()
+    comp_ids = {c["id"] for c in own_comps}
+    assert data["c101_id"] in comp_ids
+    assert data["c102_id"] in comp_ids
+    assert data["c103_id"] not in comp_ids
+
+    # 2. OrgAdmin requesting other organization companies (Org 102) -> 403 Forbidden
+    other_resp = client.get(f"/organisations/{data['org2_id']}/companies", headers=org_headers)
+    assert other_resp.status_code == 403, "OrgAdmin should be denied access to other organization's companies"
+
+    # 3. SuperAdmin requesting other organization companies (Org 102) -> 200 OK
+    super_resp = client.get(f"/organisations/{data['org2_id']}/companies", headers=admin_headers)
+    assert super_resp.status_code == 200, "SuperAdmin should have access across organizations"
+    super_comps = super_resp.json()
+    assert any(c["id"] == data["c103_id"] for c in super_comps)
+

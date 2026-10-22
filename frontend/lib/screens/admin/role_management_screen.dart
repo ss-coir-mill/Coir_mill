@@ -57,135 +57,168 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
     required List<Map<String, dynamic>> availableCompanies,
   }) async {
     final tempSelected = Set<int>.from(initialSelectedIds);
+    String searchQuery = '';
 
     return showDialog<Set<int>>(
       context: parentContext,
       builder: (dlgCtx) => StatefulBuilder(
-        builder: (dlgCtx, setDlgState) => AlertDialog(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-          title: Row(
-            children: [
-              Icon(Icons.domain, color: Theme.of(parentContext).primaryColor),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Text('Select Companies', style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
-                    const SizedBox(height: 2),
-                    Text(
-                      'Organisation: $organisationName',
-                      style: TextStyle(fontSize: 12, color: Colors.grey.shade600, fontWeight: FontWeight.normal),
-                    ),
-                  ],
-                ),
-              ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                decoration: BoxDecoration(
-                  color: Colors.teal.shade50,
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Text(
-                  '${tempSelected.length} selected',
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.teal.shade800),
-                ),
-              ),
-            ],
-          ),
-          content: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 480, maxHeight: 360),
-            child: availableCompanies.isEmpty
-                ? const Padding(
-                    padding: EdgeInsets.all(24.0),
-                    child: Center(
-                      child: Text(
-                        'No companies found in this organisation.',
-                        style: TextStyle(color: Colors.grey, fontSize: 13),
-                      ),
-                    ),
-                  )
-                : Column(
+        builder: (dlgCtx, setDlgState) {
+          final filteredCompanies = searchQuery.trim().isEmpty
+              ? availableCompanies
+              : availableCompanies.where((c) {
+                  final name = c['name']?.toString().toLowerCase() ?? '';
+                  final code = c['code']?.toString().toLowerCase() ?? '';
+                  final q = searchQuery.trim().toLowerCase();
+                  return name.contains(q) || code.contains(q);
+                }).toList();
+
+          return AlertDialog(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            title: Row(
+              children: [
+                Icon(Icons.domain, color: Theme.of(parentContext).primaryColor),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          TextButton(
-                            onPressed: () {
-                              setDlgState(() {
-                                for (final c in availableCompanies) {
-                                  final cid = c['id'] is int ? c['id'] as int : int.parse(c['id'].toString());
-                                  tempSelected.add(cid);
-                                }
-                              });
-                            },
-                            child: const Text('Select All', style: TextStyle(fontSize: 12)),
-                          ),
-                          TextButton(
-                            onPressed: () {
-                              setDlgState(() {
-                                tempSelected.clear();
-                              });
-                            },
-                            child: const Text('Clear All', style: TextStyle(fontSize: 12)),
-                          ),
-                        ],
-                      ),
-                      const Divider(height: 1),
-                      Expanded(
-                        child: ListView.builder(
-                          shrinkWrap: true,
-                          itemCount: availableCompanies.length,
-                          itemBuilder: (ctx, idx) {
-                            final comp = availableCompanies[idx];
-                            final cid = comp['id'] is int ? comp['id'] as int : int.parse(comp['id'].toString());
-                            final cname = comp['name']?.toString() ?? 'Company #$cid';
-                            final ccode = comp['code']?.toString() ?? '';
-                            final isChecked = tempSelected.contains(cid);
-
-                            return CheckboxListTile(
-                              dense: true,
-                              value: isChecked,
-                              title: Text(cname, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
-                              subtitle: Text(
-                                ccode.isNotEmpty ? 'Code: $ccode  (ID: $cid)' : 'ID: $cid',
-                                style: TextStyle(fontSize: 11, color: Colors.grey.shade600),
-                              ),
-                              activeColor: Colors.teal,
-                              onChanged: (bool? val) {
-                                setDlgState(() {
-                                  if (val == true) {
-                                    tempSelected.add(cid);
-                                  } else {
-                                    tempSelected.remove(cid);
-                                  }
-                                });
-                              },
-                            );
-                          },
-                        ),
+                      const Text('Select Companies', style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+                      const SizedBox(height: 2),
+                      Text(
+                        'Organisation: $organisationName',
+                        style: TextStyle(fontSize: 12, color: Colors.grey.shade600, fontWeight: FontWeight.normal),
                       ),
                     ],
                   ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dlgCtx, null),
-              child: const Text('Cancel'),
+                ),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: Colors.teal.shade50,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    '${tempSelected.length} selected',
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.teal.shade800),
+                  ),
+                ),
+              ],
             ),
-            ElevatedButton(
-              onPressed: () => Navigator.pop(dlgCtx, tempSelected),
-              child: const Text('Confirm Selection'),
+            content: SizedBox(
+              width: 480,
+              height: 380,
+              child: availableCompanies.isEmpty
+                  ? const Padding(
+                      padding: EdgeInsets.all(24.0),
+                      child: Center(
+                        child: Text(
+                          'No companies found in this organisation.',
+                          style: TextStyle(color: Colors.grey, fontSize: 13),
+                        ),
+                      ),
+                    )
+                  : Column(
+                      children: [
+                        TextField(
+                          decoration: InputDecoration(
+                            hintText: 'Search companies...',
+                            prefixIcon: const Icon(Icons.search, size: 18),
+                            contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                            isDense: true,
+                          ),
+                          onChanged: (val) {
+                            setDlgState(() {
+                              searchQuery = val;
+                            });
+                          },
+                        ),
+                        const SizedBox(height: 8),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            TextButton(
+                              onPressed: () {
+                                setDlgState(() {
+                                  for (final c in filteredCompanies) {
+                                    final cid = c['id'] is int ? c['id'] as int : int.parse(c['id'].toString());
+                                    tempSelected.add(cid);
+                                  }
+                                });
+                              },
+                              child: const Text('Select All Visible', style: TextStyle(fontSize: 12)),
+                            ),
+                            TextButton(
+                              onPressed: () {
+                                setDlgState(() {
+                                  tempSelected.clear();
+                                });
+                              },
+                              child: const Text('Clear All', style: TextStyle(fontSize: 12)),
+                            ),
+                          ],
+                        ),
+                        const Divider(height: 1),
+                        Expanded(
+                          child: filteredCompanies.isEmpty
+                              ? const Center(
+                                  child: Text('No matching companies found.', style: TextStyle(fontSize: 12, color: Colors.grey)),
+                                )
+                              : ListView.builder(
+                                  itemCount: filteredCompanies.length,
+                                  itemBuilder: (ctx, idx) {
+                                    final comp = filteredCompanies[idx];
+                                    final cid = comp['id'] is int ? comp['id'] as int : int.parse(comp['id'].toString());
+                                    final cname = comp['name']?.toString() ?? 'Company #$cid';
+                                    final ccode = comp['code']?.toString() ?? '';
+                                    final isChecked = tempSelected.contains(cid);
+
+                                    return CheckboxListTile(
+                                      dense: true,
+                                      value: isChecked,
+                                      title: Text(cname, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                                      subtitle: Text(
+                                        ccode.isNotEmpty ? 'Code: $ccode  (ID: $cid)' : 'ID: $cid',
+                                        style: TextStyle(fontSize: 11, color: Colors.grey.shade600),
+                                      ),
+                                      activeColor: Colors.teal,
+                                      onChanged: (bool? val) {
+                                        setDlgState(() {
+                                          if (val == true) {
+                                            tempSelected.add(cid);
+                                          } else {
+                                            tempSelected.remove(cid);
+                                          }
+                                        });
+                                      },
+                                    );
+                                  },
+                                ),
+                        ),
+                      ],
+                    ),
             ),
-          ],
-        ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dlgCtx, null),
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton(
+                onPressed: () => Navigator.pop(dlgCtx, tempSelected),
+                child: const Text('Confirm Selection'),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
 
   void _showCreateRoleDialog() async {
+    if (_organisations.isEmpty) {
+      _organisations = await _api.fetchOrganisations();
+    }
     final nameCtrl = TextEditingController();
     final codeCtrl = TextEditingController();
     final descCtrl = TextEditingController();
@@ -542,6 +575,9 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
   }
 
   void _showEditRoleDialog(Map<String, dynamic> role) async {
+    if (_organisations.isEmpty) {
+      _organisations = await _api.fetchOrganisations();
+    }
     final roleId = role['id'] is int ? role['id'] as int : int.parse(role['id'].toString());
     final nameCtrl = TextEditingController(text: role['name']?.toString() ?? '');
     final codeCtrl = TextEditingController(text: role['code']?.toString() ?? '');
