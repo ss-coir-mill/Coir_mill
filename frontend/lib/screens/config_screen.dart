@@ -100,6 +100,14 @@ class ConfigScreen extends StatelessWidget {
             Icons.settings_system_daydream,
             [
               _buildConfigItem(
+                'Organization Management',
+                Icons.corporate_fare,
+                () => Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const OrganizationManagementScreen()),
+                ),
+              ),
+              _buildConfigItem(
                 'Company Management',
                 Icons.domain,
                 () => Navigator.push(

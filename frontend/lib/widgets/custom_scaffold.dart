@@ -14,6 +14,8 @@ import '../screens/asset_management_screen.dart';
 import '../screens/company_select_screen.dart';
 import '../screens/access_specifier_screen.dart';
 import '../screens/daily_ledger_screen.dart';
+import '../screens/admin/organization_management_screen.dart';
+import '../screens/admin/company_management_screen.dart';
 
 class CustomScaffold extends StatefulWidget {
   final Widget body;
@@ -272,7 +274,35 @@ class _CustomScaffoldState extends State<CustomScaffold> {
                   CompanySelectScreen.showAddCompanyDialog(context);
                 },
               ),
-            if (company.isCompanyAdmin || company.isSuperAdmin)
+            if (company.isCompanyAdmin || company.isSuperAdmin) ...[
+              _buildDrawerItem(
+                icon: Icons.corporate_fare,
+                label: "Organization Management",
+                color: Colors.indigo,
+                onTap: () {
+                  Navigator.pop(context);
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (context) => const OrganizationManagementScreen(),
+                    ),
+                  );
+                },
+              ),
+              _buildDrawerItem(
+                icon: Icons.domain,
+                label: "Company Management",
+                color: Colors.teal.shade800,
+                onTap: () {
+                  Navigator.pop(context);
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (context) => const CompanyManagementScreen(),
+                    ),
+                  );
+                },
+              ),
               _buildDrawerItem(
                 icon: Icons.admin_panel_settings,
                 label: "Access Specifier & Roles",
@@ -287,6 +317,7 @@ class _CustomScaffoldState extends State<CustomScaffold> {
                   );
                 },
               ),
+            ],
             const Divider(),
             _buildDrawerItem(
               icon: Icons.dashboard,

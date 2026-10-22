@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../../services/api_service.dart';
 import '../../widgets/custom_scaffold.dart';
 import '../access_specifier_screen.dart';
+import 'organization_management_screen.dart';
 
 class CompanyManagementScreen extends StatefulWidget {
   final int? filterOrgId;
@@ -508,6 +509,20 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
 
     return CustomScaffold(
       title: 'Company Management',
+      actions: [
+        IconButton(
+          icon: const Icon(Icons.corporate_fare),
+          tooltip: 'Manage Organisations',
+          onPressed: () {
+            Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => const OrganizationManagementScreen(),
+              ),
+            ).then((_) => _loadData());
+          },
+        ),
+      ],
       body: Padding(
         padding: const EdgeInsets.all(16.0),
         child: Column(
