@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'dart:convert';
+import 'dart:math' as math;
 import 'package:http/http.dart' as http;
 import 'package:intl/intl.dart';
 import 'package:flutter/material.dart';
@@ -884,7 +885,10 @@ class _CredentialsTabState extends State<CredentialsTab> {
         items.add(
           DropdownMenuItem<String>(
             value: name,
-            child: Text('$name$scopeLabel'),
+            child: Text(
+              '$name$scopeLabel',
+              overflow: TextOverflow.ellipsis,
+            ),
           ),
         );
       }
@@ -893,13 +897,19 @@ class _CredentialsTabState extends State<CredentialsTab> {
     if (items.isEmpty) {
       for (final r in _standardRoles) {
         if (seen.add(r)) {
-          items.add(DropdownMenuItem<String>(value: r, child: Text(r)));
+          items.add(DropdownMenuItem<String>(
+            value: r,
+            child: Text(r, overflow: TextOverflow.ellipsis),
+          ));
         }
       }
     }
 
     if (currentVal.isNotEmpty && seen.add(currentVal)) {
-      items.add(DropdownMenuItem<String>(value: currentVal, child: Text(currentVal)));
+      items.add(DropdownMenuItem<String>(
+        value: currentVal,
+        child: Text(currentVal, overflow: TextOverflow.ellipsis),
+      ));
     }
 
     return items;
@@ -933,118 +943,168 @@ class _CredentialsTabState extends State<CredentialsTab> {
       context: context,
       builder: (context) {
         return StatefulBuilder(
-          builder: (context, setDialogState) => AlertDialog(
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-            title: const Row(
-              children: [
-                Icon(Icons.person, color: Colors.teal),
-                SizedBox(width: 8),
-                Text('Add User Profile'),
-              ],
-            ),
-            content: SingleChildScrollView(
-              child: SizedBox(
-                width: 480,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    TextField(
-                      controller: fullNameCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Person Name (Full Name) *',
-                        hintText: 'e.g. Saravanan Ganesan',
-                        prefixIcon: Icon(Icons.person_outline),
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: unameCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Login Username *',
-                        hintText: 'e.g. saravanan',
-                        prefixIcon: Icon(Icons.account_circle_outlined),
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: passCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Password *',
-                        prefixIcon: Icon(Icons.lock_outline),
-                        border: OutlineInputBorder(),
-                      ),
-                      obscureText: true,
-                    ),
-                    const SizedBox(height: 12),
-                    DropdownButtonFormField<int?>(
-                      value: selectedAccountId,
-                      decoration: const InputDecoration(
-                        labelText: 'Relevant Account',
-                        prefixIcon: Icon(Icons.account_balance_wallet_outlined),
-                        border: OutlineInputBorder(),
-                      ),
-                      items: [
-                        const DropdownMenuItem<int?>(
-                          value: null,
-                          child: Text('None / General Account'),
+          builder: (context, setDialogState) {
+            final screenWidth = MediaQuery.of(context).size.width;
+            final dialogWidth = math.min(480.0, math.max(260.0, screenWidth - 72.0));
+
+            return AlertDialog(
+              insetPadding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 24.0),
+              contentPadding: const EdgeInsets.fromLTRB(16.0, 16.0, 16.0, 12.0),
+              titlePadding: const EdgeInsets.fromLTRB(16.0, 16.0, 16.0, 0),
+              actionsPadding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 12.0),
+              actionsOverflowButtonSpacing: 8,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+              title: const Row(
+                children: [
+                  Icon(Icons.person, color: Colors.teal),
+                  SizedBox(width: 8),
+                  Expanded(child: Text('Add User Profile', overflow: TextOverflow.ellipsis)),
+                ],
+              ),
+              content: SizedBox(
+                width: dialogWidth,
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      TextField(
+                        controller: fullNameCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'Person Name (Full Name) *',
+                          hintText: 'e.g. Saravanan Ganesan',
+                          prefixIcon: Icon(Icons.person_outline),
+                          border: OutlineInputBorder(),
+                          contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
                         ),
-                        ..._accounts.map((a) {
-                          final aid = a['id'] is int ? a['id'] as int : int.parse(a['id'].toString());
-                          final aname = a['name']?.toString() ?? 'Account';
-                          final atype = a['type']?.toString() ?? '';
-                          return DropdownMenuItem<int?>(
-                            value: aid,
-                            child: Text('$aname ($atype)'),
+                      ),
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: unameCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'Login Username *',
+                          hintText: 'e.g. saravanan',
+                          prefixIcon: Icon(Icons.account_circle_outlined),
+                          border: OutlineInputBorder(),
+                          contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: passCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'Password *',
+                          prefixIcon: Icon(Icons.lock_outline),
+                          border: OutlineInputBorder(),
+                          contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                        ),
+                        obscureText: true,
+                      ),
+                      const SizedBox(height: 12),
+                      DropdownButtonFormField<int?>(
+                        value: selectedAccountId,
+                        isExpanded: true,
+                        decoration: const InputDecoration(
+                          labelText: 'Relevant Account',
+                          prefixIcon: Icon(Icons.account_balance_wallet_outlined),
+                          border: OutlineInputBorder(),
+                          contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                        ),
+                        items: [
+                          const DropdownMenuItem<int?>(
+                            value: null,
+                            child: Text('None / General Account', overflow: TextOverflow.ellipsis),
+                          ),
+                          ..._accounts.map((a) {
+                            final aid = a['id'] is int ? a['id'] as int : int.parse(a['id'].toString());
+                            final aname = a['name']?.toString() ?? 'Account';
+                            final atype = a['type']?.toString() ?? '';
+                            return DropdownMenuItem<int?>(
+                              value: aid,
+                              child: Text(
+                                atype.isNotEmpty ? '$aname ($atype)' : aname,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            );
+                          }),
+                        ],
+                        onChanged: (v) => setDialogState(() => selectedAccountId = v),
+                      ),
+                      const SizedBox(height: 12),
+                      LayoutBuilder(
+                        builder: (ctx, constraints) {
+                          if (constraints.maxWidth < 360) {
+                            return Column(
+                              children: [
+                                TextField(
+                                  controller: phoneCtrl,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Phone',
+                                    prefixIcon: Icon(Icons.phone_outlined),
+                                    border: OutlineInputBorder(),
+                                    contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                                  ),
+                                ),
+                                const SizedBox(height: 12),
+                                TextField(
+                                  controller: desigCtrl,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Designation',
+                                    prefixIcon: Icon(Icons.badge_outlined),
+                                    border: OutlineInputBorder(),
+                                    contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                                  ),
+                                ),
+                              ],
+                            );
+                          }
+                          return Row(
+                            children: [
+                              Expanded(
+                                child: TextField(
+                                  controller: phoneCtrl,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Phone',
+                                    prefixIcon: Icon(Icons.phone_outlined),
+                                    border: OutlineInputBorder(),
+                                    contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: TextField(
+                                  controller: desigCtrl,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Designation',
+                                    prefixIcon: Icon(Icons.badge_outlined),
+                                    border: OutlineInputBorder(),
+                                    contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                                  ),
+                                ),
+                              ),
+                            ],
                           );
-                        }),
-                      ],
-                      onChanged: (v) => setDialogState(() => selectedAccountId = v),
-                    ),
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: phoneCtrl,
-                            decoration: const InputDecoration(
-                              labelText: 'Phone',
-                              prefixIcon: Icon(Icons.phone_outlined),
-                              border: OutlineInputBorder(),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: TextField(
-                            controller: desigCtrl,
-                            decoration: const InputDecoration(
-                              labelText: 'Designation',
-                              prefixIcon: Icon(Icons.badge_outlined),
-                              border: OutlineInputBorder(),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    DropdownButtonFormField<String>(
-                      value: roleValue,
-                      items: _buildRoleDropdownItems(roleValue),
-                      onChanged: (v) {
-                        if (v != null) setDialogState(() => roleValue = v);
-                      },
-                      decoration: const InputDecoration(
-                        labelText: 'Assigned Role',
-                        prefixIcon: Icon(Icons.shield_outlined),
-                        border: OutlineInputBorder(),
+                        },
                       ),
-                    ),
-                  ],
+                      const SizedBox(height: 12),
+                      DropdownButtonFormField<String>(
+                        value: roleValue,
+                        isExpanded: true,
+                        items: _buildRoleDropdownItems(roleValue),
+                        onChanged: (v) {
+                          if (v != null) setDialogState(() => roleValue = v);
+                        },
+                        decoration: const InputDecoration(
+                          labelText: 'Assigned Role',
+                          prefixIcon: Icon(Icons.shield_outlined),
+                          border: OutlineInputBorder(),
+                          contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
-            ),
             actions: [
               TextButton(
                 onPressed: () => Navigator.pop(context),
@@ -1110,11 +1170,12 @@ class _CredentialsTabState extends State<CredentialsTab> {
                 child: const Text('Add User Profile'),
               ),
             ],
-          ),
-        );
-      },
-    );
-  }
+          );
+        },
+      );
+    },
+  );
+}
 
   void _showEditDialog(Map<String, dynamic> user) async {
     await _ensureRolesLoaded();
@@ -1134,116 +1195,166 @@ class _CredentialsTabState extends State<CredentialsTab> {
       context: context,
       builder: (context) {
         return StatefulBuilder(
-          builder: (context, setDialogState) => AlertDialog(
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-            title: const Row(
-              children: [
-                Icon(Icons.edit, color: Colors.teal),
-                SizedBox(width: 8),
-                Text('Edit User'),
-              ],
-            ),
-            content: SingleChildScrollView(
-              child: SizedBox(
-                width: 480,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    TextField(
-                      controller: fullNameCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Person Name (Full Name)',
-                        prefixIcon: Icon(Icons.person_outline),
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: unameCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Username',
-                        prefixIcon: Icon(Icons.account_circle_outlined),
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: passCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Password (leave blank to keep unchanged)',
-                        prefixIcon: Icon(Icons.lock_outline),
-                        border: OutlineInputBorder(),
-                      ),
-                      obscureText: true,
-                    ),
-                    const SizedBox(height: 12),
-                    DropdownButtonFormField<int?>(
-                      value: selectedAccountId,
-                      decoration: const InputDecoration(
-                        labelText: 'Relevant Account',
-                        prefixIcon: Icon(Icons.account_balance_wallet_outlined),
-                        border: OutlineInputBorder(),
-                      ),
-                      items: [
-                        const DropdownMenuItem<int?>(
-                          value: null,
-                          child: Text('None / General Account'),
+          builder: (context, setDialogState) {
+            final screenWidth = MediaQuery.of(context).size.width;
+            final dialogWidth = math.min(480.0, math.max(260.0, screenWidth - 72.0));
+
+            return AlertDialog(
+              insetPadding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 24.0),
+              contentPadding: const EdgeInsets.fromLTRB(16.0, 16.0, 16.0, 12.0),
+              titlePadding: const EdgeInsets.fromLTRB(16.0, 16.0, 16.0, 0),
+              actionsPadding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 12.0),
+              actionsOverflowButtonSpacing: 8,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+              title: const Row(
+                children: [
+                  Icon(Icons.edit, color: Colors.teal),
+                  SizedBox(width: 8),
+                  Expanded(child: Text('Edit User Profile', overflow: TextOverflow.ellipsis)),
+                ],
+              ),
+              content: SizedBox(
+                width: dialogWidth,
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      TextField(
+                        controller: fullNameCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'Person Name (Full Name)',
+                          prefixIcon: Icon(Icons.person_outline),
+                          border: OutlineInputBorder(),
+                          contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
                         ),
-                        ..._accounts.map((a) {
-                          final aid = a['id'] is int ? a['id'] as int : int.parse(a['id'].toString());
-                          final aname = a['name']?.toString() ?? 'Account';
-                          final atype = a['type']?.toString() ?? '';
-                          return DropdownMenuItem<int?>(
-                            value: aid,
-                            child: Text('$aname ($atype)'),
+                      ),
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: unameCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'Username',
+                          prefixIcon: Icon(Icons.account_circle_outlined),
+                          border: OutlineInputBorder(),
+                          contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: passCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'Password (leave blank to keep unchanged)',
+                          prefixIcon: Icon(Icons.lock_outline),
+                          border: OutlineInputBorder(),
+                          contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                        ),
+                        obscureText: true,
+                      ),
+                      const SizedBox(height: 12),
+                      DropdownButtonFormField<int?>(
+                        value: selectedAccountId,
+                        isExpanded: true,
+                        decoration: const InputDecoration(
+                          labelText: 'Relevant Account',
+                          prefixIcon: Icon(Icons.account_balance_wallet_outlined),
+                          border: OutlineInputBorder(),
+                          contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                        ),
+                        items: [
+                          const DropdownMenuItem<int?>(
+                            value: null,
+                            child: Text('None / General Account', overflow: TextOverflow.ellipsis),
+                          ),
+                          ..._accounts.map((a) {
+                            final aid = a['id'] is int ? a['id'] as int : int.parse(a['id'].toString());
+                            final aname = a['name']?.toString() ?? 'Account';
+                            final atype = a['type']?.toString() ?? '';
+                            return DropdownMenuItem<int?>(
+                              value: aid,
+                              child: Text(
+                                atype.isNotEmpty ? '$aname ($atype)' : aname,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            );
+                          }),
+                        ],
+                        onChanged: (v) => setDialogState(() => selectedAccountId = v),
+                      ),
+                      const SizedBox(height: 12),
+                      LayoutBuilder(
+                        builder: (ctx, constraints) {
+                          if (constraints.maxWidth < 360) {
+                            return Column(
+                              children: [
+                                TextField(
+                                  controller: phoneCtrl,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Phone',
+                                    prefixIcon: Icon(Icons.phone_outlined),
+                                    border: OutlineInputBorder(),
+                                    contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                                  ),
+                                ),
+                                const SizedBox(height: 12),
+                                TextField(
+                                  controller: desigCtrl,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Designation',
+                                    prefixIcon: Icon(Icons.badge_outlined),
+                                    border: OutlineInputBorder(),
+                                    contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                                  ),
+                                ),
+                              ],
+                            );
+                          }
+                          return Row(
+                            children: [
+                              Expanded(
+                                child: TextField(
+                                  controller: phoneCtrl,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Phone',
+                                    prefixIcon: Icon(Icons.phone_outlined),
+                                    border: OutlineInputBorder(),
+                                    contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: TextField(
+                                  controller: desigCtrl,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Designation',
+                                    prefixIcon: Icon(Icons.badge_outlined),
+                                    border: OutlineInputBorder(),
+                                    contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                                  ),
+                                ),
+                              ),
+                            ],
                           );
-                        }),
-                      ],
-                      onChanged: (v) => setDialogState(() => selectedAccountId = v),
-                    ),
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: phoneCtrl,
-                            decoration: const InputDecoration(
-                              labelText: 'Phone',
-                              prefixIcon: Icon(Icons.phone_outlined),
-                              border: OutlineInputBorder(),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: TextField(
-                            controller: desigCtrl,
-                            decoration: const InputDecoration(
-                              labelText: 'Designation',
-                              prefixIcon: Icon(Icons.badge_outlined),
-                              border: OutlineInputBorder(),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    DropdownButtonFormField<String>(
-                      value: roleValue,
-                      items: _buildRoleDropdownItems(roleValue),
-                      onChanged: (v) {
-                        if (v != null) setDialogState(() => roleValue = v);
-                      },
-                      decoration: const InputDecoration(
-                        labelText: 'Assigned Role',
-                        prefixIcon: Icon(Icons.shield_outlined),
-                        border: OutlineInputBorder(),
+                        },
                       ),
-                    ),
-                  ],
+                      const SizedBox(height: 12),
+                      DropdownButtonFormField<String>(
+                        value: roleValue,
+                        isExpanded: true,
+                        items: _buildRoleDropdownItems(roleValue),
+                        onChanged: (v) {
+                          if (v != null) setDialogState(() => roleValue = v);
+                        },
+                        decoration: const InputDecoration(
+                          labelText: 'Assigned Role',
+                          prefixIcon: Icon(Icons.shield_outlined),
+                          border: OutlineInputBorder(),
+                          contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
-            ),
             actions: [
               TextButton(
                 onPressed: () => Navigator.pop(context),
@@ -1306,11 +1417,12 @@ class _CredentialsTabState extends State<CredentialsTab> {
                 child: const Text('Save Changes'),
               ),
             ],
-          ),
-        );
-      },
-    );
-  }
+          );
+        },
+      );
+    },
+  );
+}
 
   Future<void> _deleteUser(dynamic rawId) async {
     final messenger = ScaffoldMessenger.of(context);
