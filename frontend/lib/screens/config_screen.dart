@@ -13,7 +13,6 @@ import '../services/database_helper.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'payment_account_screen.dart';
 import 'product_screen.dart';
-import 'access_specifier_screen.dart';
 import 'company_select_screen.dart';
 import 'admin/organization_management_screen.dart';
 import 'admin/company_management_screen.dart';
@@ -829,6 +828,7 @@ class CredentialsTab extends StatefulWidget {
 class _CredentialsTabState extends State<CredentialsTab> {
   List<dynamic> _users = [];
   List<Map<String, dynamic>> _accounts = [];
+  List<Map<String, dynamic>> _roles = [];
   bool _isLoading = true;
 
   @override
@@ -841,11 +841,68 @@ class _CredentialsTabState extends State<CredentialsTab> {
     final api = Provider.of<ApiService>(context, listen: false);
     final users = await api.getUsers();
     final accounts = await api.fetchAccounts();
-    setState(() {
-      _users = users;
-      _accounts = accounts;
-      _isLoading = false;
-    });
+    List<Map<String, dynamic>> roles = [];
+    try {
+      roles = await api.fetchRoles();
+    } catch (e) {
+      debugPrint('[CredentialsTab] fetchRoles error: $e');
+    }
+    if (mounted) {
+      setState(() {
+        _users = users;
+        _accounts = accounts;
+        _roles = roles;
+        _isLoading = false;
+      });
+    }
+  }
+
+  Future<void> _ensureRolesLoaded() async {
+    try {
+      final api = Provider.of<ApiService>(context, listen: false);
+      final roles = await api.fetchRoles();
+      if (roles.isNotEmpty && mounted) {
+        setState(() {
+          _roles = roles;
+        });
+      }
+    } catch (e) {
+      debugPrint('[CredentialsTab] _ensureRolesLoaded error: $e');
+    }
+  }
+
+  List<DropdownMenuItem<String>> _buildRoleDropdownItems(String currentVal) {
+    final items = <DropdownMenuItem<String>>[];
+    final seen = <String>{};
+
+    for (final r in _roles) {
+      final name = r['name']?.toString() ?? '';
+      if (name.isEmpty) continue;
+      if (seen.add(name)) {
+        final scope = r['scope']?.toString() ?? '';
+        final scopeLabel = scope.isNotEmpty ? ' (${scope[0].toUpperCase()}${scope.substring(1)})' : '';
+        items.add(
+          DropdownMenuItem<String>(
+            value: name,
+            child: Text('$name$scopeLabel'),
+          ),
+        );
+      }
+    }
+
+    if (items.isEmpty) {
+      for (final r in _standardRoles) {
+        if (seen.add(r)) {
+          items.add(DropdownMenuItem<String>(value: r, child: Text(r)));
+        }
+      }
+    }
+
+    if (currentVal.isNotEmpty && seen.add(currentVal)) {
+      items.add(DropdownMenuItem<String>(value: currentVal, child: Text(currentVal)));
+    }
+
+    return items;
   }
 
   String? _getAccountName(dynamic accountId) {
@@ -860,14 +917,17 @@ class _CredentialsTabState extends State<CredentialsTab> {
     return null;
   }
 
-  void _showAddDialog() {
+  void _showAddDialog() async {
+    await _ensureRolesLoaded();
+    if (!mounted) return;
+
     final fullNameCtrl = TextEditingController();
     final unameCtrl = TextEditingController();
     final passCtrl = TextEditingController();
     final phoneCtrl = TextEditingController();
     final desigCtrl = TextEditingController();
     int? selectedAccountId;
-    String roleValue = 'User';
+    String roleValue = _roles.isNotEmpty ? (_roles.first['name']?.toString() ?? 'User') : 'User';
 
     showDialog(
       context: context,
@@ -971,10 +1031,10 @@ class _CredentialsTabState extends State<CredentialsTab> {
                     const SizedBox(height: 12),
                     DropdownButtonFormField<String>(
                       value: roleValue,
-                      items: _standardRoles
-                          .map((r) => DropdownMenuItem(value: r, child: Text(r)))
-                          .toList(),
-                      onChanged: (v) => roleValue = v!,
+                      items: _buildRoleDropdownItems(roleValue),
+                      onChanged: (v) {
+                        if (v != null) setDialogState(() => roleValue = v);
+                      },
                       decoration: const InputDecoration(
                         labelText: 'Assigned Role',
                         prefixIcon: Icon(Icons.shield_outlined),
@@ -1012,6 +1072,14 @@ class _CredentialsTabState extends State<CredentialsTab> {
                   Navigator.pop(context);
                   setState(() => _isLoading = true);
                   try {
+                    final matchingRole = _roles.firstWhere(
+                      (r) => r['name']?.toString() == roleValue || r['code']?.toString() == roleValue,
+                      orElse: () => <String, dynamic>{},
+                    );
+                    final roleId = matchingRole['id'] is int
+                        ? matchingRole['id'] as int
+                        : int.tryParse(matchingRole['id']?.toString() ?? '');
+
                     await api.addUser({
                       'username': uname,
                       'name': fullName.isNotEmpty ? fullName : uname,
@@ -1020,6 +1088,7 @@ class _CredentialsTabState extends State<CredentialsTab> {
                       'phone': phoneCtrl.text.trim(),
                       'designation': desigCtrl.text.trim(),
                       'role': roleValue,
+                      if (roleId != null) 'role_id': roleId,
                     });
                     if (mounted) {
                       messenger.showSnackBar(
@@ -1047,7 +1116,10 @@ class _CredentialsTabState extends State<CredentialsTab> {
     );
   }
 
-  void _showEditDialog(Map<String, dynamic> user) {
+  void _showEditDialog(Map<String, dynamic> user) async {
+    await _ensureRolesLoaded();
+    if (!mounted) return;
+
     final fullNameCtrl = TextEditingController(text: user['name']?.toString() ?? user['username']?.toString() ?? '');
     final unameCtrl = TextEditingController(text: user['username']?.toString() ?? '');
     final passCtrl = TextEditingController(); // Never expose existing password or hash
@@ -1057,7 +1129,6 @@ class _CredentialsTabState extends State<CredentialsTab> {
         ? int.tryParse(user['relevant_account_id'].toString())
         : null;
     String roleValue = user['role']?.toString() ?? 'User';
-    if (!_standardRoles.contains(roleValue)) roleValue = 'User';
 
     showDialog(
       context: context,
@@ -1069,7 +1140,7 @@ class _CredentialsTabState extends State<CredentialsTab> {
               children: [
                 Icon(Icons.edit, color: Colors.teal),
                 SizedBox(width: 8),
-                Text('Edit User Profile'),
+                Text('Edit User'),
               ],
             ),
             content: SingleChildScrollView(
@@ -1159,10 +1230,10 @@ class _CredentialsTabState extends State<CredentialsTab> {
                     const SizedBox(height: 12),
                     DropdownButtonFormField<String>(
                       value: roleValue,
-                      items: _standardRoles
-                          .map((r) => DropdownMenuItem(value: r, child: Text(r)))
-                          .toList(),
-                      onChanged: (v) => roleValue = v!,
+                      items: _buildRoleDropdownItems(roleValue),
+                      onChanged: (v) {
+                        if (v != null) setDialogState(() => roleValue = v);
+                      },
                       decoration: const InputDecoration(
                         labelText: 'Assigned Role',
                         prefixIcon: Icon(Icons.shield_outlined),
@@ -1192,6 +1263,14 @@ class _CredentialsTabState extends State<CredentialsTab> {
                   Navigator.pop(context);
                   setState(() => _isLoading = true);
                   try {
+                    final matchingRole = _roles.firstWhere(
+                      (r) => r['name']?.toString() == roleValue || r['code']?.toString() == roleValue,
+                      orElse: () => <String, dynamic>{},
+                    );
+                    final roleId = matchingRole['id'] is int
+                        ? matchingRole['id'] as int
+                        : int.tryParse(matchingRole['id']?.toString() ?? '');
+
                     final updateData = <String, dynamic>{
                       'username': uname,
                       'name': fullNameCtrl.text.trim(),
@@ -1199,12 +1278,14 @@ class _CredentialsTabState extends State<CredentialsTab> {
                       'phone': phoneCtrl.text.trim(),
                       'designation': desigCtrl.text.trim(),
                       'role': roleValue,
+                      if (roleId != null) 'role_id': roleId,
                     };
                     if (passCtrl.text.isNotEmpty) {
                       updateData['hashed_password'] = passCtrl.text;
                       updateData['password'] = passCtrl.text;
                     }
-                    await api.updateUser(user['id'], updateData);
+                    final userId = user['id'] is int ? user['id'] as int : int.parse(user['id'].toString());
+                    await api.updateUser(userId, updateData);
                     if (mounted) {
                       messenger.showSnackBar(
                         const SnackBar(content: Text('User profile updated successfully'), backgroundColor: Colors.teal),
@@ -1231,14 +1312,15 @@ class _CredentialsTabState extends State<CredentialsTab> {
     );
   }
 
-  Future<void> _deleteUser(int id) async {
+  Future<void> _deleteUser(dynamic rawId) async {
     final messenger = ScaffoldMessenger.of(context);
     final api = Provider.of<ApiService>(context, listen: false);
+    final userId = rawId is int ? rawId : int.parse(rawId.toString());
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Delete User Profile'),
-        content: const Text('Are you sure you want to delete this user profile?'),
+        title: const Text('Delete User'),
+        content: const Text('Are you sure you want to delete this user?'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
           ElevatedButton(
@@ -1252,16 +1334,16 @@ class _CredentialsTabState extends State<CredentialsTab> {
     if (confirm == true) {
       setState(() => _isLoading = true);
       try {
-        await api.deleteUser(id);
+        await api.deleteUser(userId);
         if (mounted) {
           messenger.showSnackBar(
-            const SnackBar(content: Text('User profile deleted successfully'), backgroundColor: Colors.teal),
+            const SnackBar(content: Text('User deleted successfully'), backgroundColor: Colors.teal),
           );
         }
       } catch (e) {
         if (mounted) {
           messenger.showSnackBar(
-            SnackBar(content: Text('Failed to delete user profile: $e'), backgroundColor: Colors.red),
+            SnackBar(content: Text('Failed to delete user: $e'), backgroundColor: Colors.red),
           );
         }
       } finally {
@@ -1440,12 +1522,6 @@ class _CredentialsTabState extends State<CredentialsTab> {
                           onSelected: (val) {
                             if (val == 'edit') _showEditDialog(user);
                             if (val == 'status') _toggleUserStatus(user);
-                            if (val == 'access') {
-                              Navigator.push(
-                                context,
-                                MaterialPageRoute(builder: (_) => const AccessSpecifierScreen()),
-                              );
-                            }
                             if (val == 'delete') _deleteUser(user['id']);
                           },
                           itemBuilder: (ctx) => [
@@ -1455,17 +1531,7 @@ class _CredentialsTabState extends State<CredentialsTab> {
                                 children: [
                                   Icon(Icons.edit, color: Colors.blue, size: 18),
                                   SizedBox(width: 8),
-                                  Text('Edit Credential'),
-                                ],
-                              ),
-                            ),
-                            const PopupMenuItem(
-                              value: 'access',
-                              child: Row(
-                                children: [
-                                  Icon(Icons.security, color: Colors.teal, size: 18),
-                                  SizedBox(width: 8),
-                                  Text('Permissions & Roles'),
+                                  Text('Edit User'),
                                 ],
                               ),
                             ),
@@ -1490,7 +1556,7 @@ class _CredentialsTabState extends State<CredentialsTab> {
                                 children: [
                                   Icon(Icons.delete, color: Colors.red, size: 18),
                                   SizedBox(width: 8),
-                                  Text('Delete Credential'),
+                                  Text('Delete User'),
                                 ],
                               ),
                             ),

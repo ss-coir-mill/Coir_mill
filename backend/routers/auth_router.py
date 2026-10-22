@@ -60,8 +60,9 @@ def create_user(
     current_user: models.User = Depends(auth.get_current_user),
     db: Session = Depends(database.get_db)
 ):
-    # Only Admin, SuperAdmin, or OrgAdmin can create users
-    if current_user.role not in ("Admin", "SuperAdmin") and not current_user.is_global_admin:
+    # Only Admin, SuperAdmin, Owner, OrgAdmin, or CompanyAdmin can create users
+    is_admin = current_user.role in ("Admin", "SuperAdmin", "Owner", "OrgAdmin", "CompanyAdmin") or getattr(current_user, "is_global_admin", False)
+    if not is_admin:
         raise HTTPException(status_code=403, detail="Not authorized to create users")
 
     db_user = auth.get_user(db, username=user.username)
@@ -69,6 +70,7 @@ def create_user(
         raise HTTPException(status_code=400, detail="Username already registered")
     
     hashed_password = auth.get_password_hash(user.password)
+    comp_id = getattr(user, "company_id", None) or 1
     new_user = models.User(
         username=user.username,
         name=user.name or user.username,
@@ -77,11 +79,28 @@ def create_user(
         designation=user.designation,
         phone=user.phone,
         role=user.role,
-        company_id=getattr(user, "company_id", None) or 1
+        status=getattr(user, "status", None) or "Active",
+        company_id=comp_id
     )
     db.add(new_user)
     db.commit()
     db.refresh(new_user)
+
+    # Sync role to models.UserCompanyPermission if matching role is found
+    if new_user.role and new_user.company_id:
+        role_obj = db.query(models.Role).filter(
+            (models.Role.name == new_user.role) | (models.Role.code == new_user.role)
+        ).first()
+        if role_obj:
+            ucp = models.UserCompanyPermission(
+                user_id=new_user.id,
+                company_id=new_user.company_id,
+                role_id=role_obj.id,
+                is_granted=True
+            )
+            db.add(ucp)
+            db.commit()
+
     return new_user
 
 @router.get("/users", response_model=list[schemas.User])
@@ -91,7 +110,7 @@ def read_users(
     current_user: models.User = Depends(auth.get_current_user),
     db: Session = Depends(database.get_db)
 ):
-    users = db.query(models.User).offset(skip).limit(limit).all()
+    users = db.query(models.User).order_by(models.User.id.asc()).offset(skip).limit(limit).all()
     return users
 
 @router.put("/users/{user_id}", response_model=schemas.User)
@@ -101,8 +120,8 @@ def update_user(
     current_user: models.User = Depends(auth.get_current_user),
     db: Session = Depends(database.get_db)
 ):
-    # Only self or Admin can update a user
-    is_admin = current_user.role in ("Admin", "SuperAdmin") or current_user.is_global_admin
+    # Only self or Admin/Owner/OrgAdmin/CompanyAdmin can update a user
+    is_admin = current_user.role in ("Admin", "SuperAdmin", "Owner", "OrgAdmin", "CompanyAdmin") or getattr(current_user, "is_global_admin", False)
     if current_user.id != user_id and not is_admin:
         raise HTTPException(status_code=403, detail="Not authorized to update this user")
 
@@ -111,9 +130,14 @@ def update_user(
         raise HTTPException(status_code=404, detail="User not found")
     
     if "username" in user_data and user_data["username"]:
-        if not is_admin and user_data["username"] != db_user.username:
+        new_uname = str(user_data["username"]).strip()
+        if not is_admin and new_uname != db_user.username:
             raise HTTPException(status_code=403, detail="Only administrators can change usernames")
-        db_user.username = user_data["username"]
+        if new_uname != db_user.username:
+            existing = db.query(models.User).filter(models.User.username == new_uname, models.User.id != user_id).first()
+            if existing:
+                raise HTTPException(status_code=400, detail=f"Username '{new_uname}' is already in use by another user")
+            db_user.username = new_uname
 
     if "name" in user_data:
         db_user.name = user_data["name"]
@@ -121,8 +145,11 @@ def update_user(
     if "relevant_account_id" in user_data:
         db_user.relevant_account_id = user_data["relevant_account_id"]
 
-    if "company_id" in user_data:
+    if "company_id" in user_data and user_data["company_id"] is not None:
         db_user.company_id = user_data["company_id"]
+
+    if "status" in user_data and user_data["status"]:
+        db_user.status = str(user_data["status"]).strip()
         
     if "password" in user_data and user_data["password"]:
         db_user.hashed_password = auth.get_password_hash(user_data["password"])
@@ -140,11 +167,53 @@ def update_user(
     if "role" in user_data and user_data["role"]:
         if not is_admin:
             raise HTTPException(status_code=403, detail="Only administrators can change roles")
-        db_user.role = user_data["role"]
+        role_name = str(user_data["role"]).strip()
+        db_user.role = role_name
+        
+        # Also sync to models.UserCompanyPermission if role exists
+        role_obj = db.query(models.Role).filter(
+            (models.Role.name == role_name) | (models.Role.code == role_name)
+        ).first()
+        if role_obj and db_user.company_id:
+            ucp = db.query(models.UserCompanyPermission).filter(
+                models.UserCompanyPermission.user_id == db_user.id,
+                models.UserCompanyPermission.company_id == db_user.company_id,
+            ).first()
+            if ucp:
+                ucp.role_id = role_obj.id
+            else:
+                ucp = models.UserCompanyPermission(
+                    user_id=db_user.id,
+                    company_id=db_user.company_id,
+                    role_id=role_obj.id,
+                    is_granted=True
+                )
+                db.add(ucp)
         
     db.commit()
     db.refresh(db_user)
     return db_user
+
+@router.patch("/users/{user_id}/status")
+def update_user_status(
+    user_id: int,
+    status_data: dict = Body(...),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db)
+):
+    is_admin = current_user.role in ("Admin", "SuperAdmin", "Owner", "OrgAdmin", "CompanyAdmin") or getattr(current_user, "is_global_admin", False)
+    if not is_admin:
+        raise HTTPException(status_code=403, detail="Only administrators can update user status")
+    db_user = db.query(models.User).filter(models.User.id == user_id).first()
+    if not db_user:
+        raise HTTPException(status_code=404, detail="User not found")
+    new_status = status_data.get("status")
+    if not new_status:
+        raise HTTPException(status_code=400, detail="status is required")
+    db_user.status = str(new_status).strip()
+    db.commit()
+    db.refresh(db_user)
+    return {"status": "success", "user_id": user_id, "new_status": db_user.status}
 
 @router.delete("/users/{user_id}")
 def delete_user(
@@ -152,7 +221,7 @@ def delete_user(
     current_user: models.User = Depends(auth.get_current_user),
     db: Session = Depends(database.get_db)
 ):
-    is_admin = current_user.role in ("Admin", "SuperAdmin") or current_user.is_global_admin
+    is_admin = current_user.role in ("Admin", "SuperAdmin", "Owner", "OrgAdmin", "CompanyAdmin") or getattr(current_user, "is_global_admin", False)
     if not is_admin:
         raise HTTPException(status_code=403, detail="Only administrators can delete users")
     
@@ -162,7 +231,11 @@ def delete_user(
     db_user = db.query(models.User).filter(models.User.id == user_id).first()
     if not db_user:
         raise HTTPException(status_code=404, detail="User not found")
+        
+    # Clean up company permissions
+    db.query(models.UserCompanyPermission).filter(models.UserCompanyPermission.user_id == user_id).delete(synchronize_session=False)
     db.delete(db_user)
     db.commit()
     return {"status": "success"}
+
 

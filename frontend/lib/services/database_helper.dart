@@ -552,7 +552,10 @@ class CloudDatabaseExecutor {
         table != 'companies' &&
         table != 'organisations' &&
         table != 'permissions' &&
-        table != 'role_permissions') {
+        table != 'role_permissions' &&
+        table != 'roles' &&
+        table != 'role_companies' &&
+        table != 'users') {
       final hasExplicitCompany =
           where != null && where.toLowerCase().contains('company_id');
       if (!hasExplicitCompany) {
@@ -682,7 +685,10 @@ class CloudDatabaseExecutor {
         table != 'companies' &&
         table != 'organisations' &&
         table != 'permissions' &&
-        table != 'role_permissions') {
+        table != 'role_permissions' &&
+        table != 'roles' &&
+        table != 'role_companies' &&
+        table != 'users') {
       final hasExplicitCompany =
           where != null && where.toLowerCase().contains('company_id');
       if (!hasExplicitCompany) {
@@ -722,7 +728,10 @@ class CloudDatabaseExecutor {
         table != 'companies' &&
         table != 'organisations' &&
         table != 'permissions' &&
-        table != 'role_permissions') {
+        table != 'role_permissions' &&
+        table != 'roles' &&
+        table != 'role_companies' &&
+        table != 'users') {
       final hasExplicitCompany =
           where != null && where.toLowerCase().contains('company_id');
       if (!hasExplicitCompany) {

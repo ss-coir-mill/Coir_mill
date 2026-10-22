@@ -1303,9 +1303,10 @@ class ApiService {
 
   Future<List<dynamic>> getUsers() async {
     try {
+      await initBaseUrl();
       final headers = await _getHeaders();
       final uri = Uri.parse('$_baseUrl/auth/users');
-      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 6));
+      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 8));
       if (res.statusCode == 200) {
         final dynamic decoded = jsonDecode(res.body);
         if (decoded is List) {
@@ -1314,26 +1315,47 @@ class ApiService {
             for (final item in decoded) {
               if (item is Map) {
                 final uname = item['username']?.toString() ?? '';
+                final uid = item['id'] is int ? item['id'] as int : int.tryParse(item['id']?.toString() ?? '');
                 if (uname.isNotEmpty) {
                   final existing = await db.query('users', where: 'username = ?', whereArgs: [uname]);
                   if (existing.isEmpty) {
                     await _db.insert('users', {
+                      if (uid != null) 'id': uid,
                       'username': uname,
                       'name': item['name']?.toString() ?? uname,
                       if (item['relevant_account_id'] != null) 'relevant_account_id': item['relevant_account_id'],
+                      if (item['company_id'] != null) 'company_id': item['company_id'],
                       'designation': item['designation']?.toString() ?? '',
                       'phone': item['phone']?.toString() ?? '',
                       'role': item['role']?.toString() ?? 'User',
+                      'status': item['status']?.toString() ?? 'Active',
                     });
+                  } else {
+                    final existId = existing.first['id'] as int?;
+                    if (existId != null) {
+                      await db.update('users', {
+                        'name': item['name']?.toString() ?? uname,
+                        'relevant_account_id': item['relevant_account_id'],
+                        if (item['company_id'] != null) 'company_id': item['company_id'],
+                        'designation': item['designation']?.toString() ?? '',
+                        'phone': item['phone']?.toString() ?? '',
+                        'role': item['role']?.toString() ?? 'User',
+                        'status': item['status']?.toString() ?? 'Active',
+                      }, where: 'id = ?', whereArgs: [existId]);
+                    }
                   }
                 }
               }
             }
-          } catch (_) {}
+          } catch (dbErr) {
+            debugPrint('[ApiService] getUsers local sync note: $dbErr');
+          }
           return decoded;
         }
       }
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('[ApiService] getUsers HTTP error: $e');
+    }
     return await _db.queryAll('users');
   }
 
@@ -1343,70 +1365,123 @@ class ApiService {
       throw Exception('Username cannot be empty');
     }
 
-    final db = await _db.database;
-    final existing = await db.query('users', where: 'username = ?', whereArgs: [uname]);
-    if (existing.isNotEmpty) {
-      throw Exception("User '$uname' already exists.");
-    }
+    await initBaseUrl();
+    final headers = await _getHeaders();
+    final uri = Uri.parse('$_baseUrl/auth/users');
+    final payload = {
+      'username': uname,
+      'name': data['name'] ?? uname,
+      if (data['relevant_account_id'] != null) 'relevant_account_id': data['relevant_account_id'],
+      if (data['company_id'] != null) 'company_id': data['company_id'],
+      'password': data['hashed_password'] ?? data['password'] ?? '',
+      'designation': data['designation'] ?? '',
+      'phone': data['phone'] ?? '',
+      'role': data['role'] ?? 'User',
+      'status': data['status'] ?? 'Active',
+    };
 
-    final localData = Map<String, dynamic>.from(data);
-    localData['username'] = uname;
-    await _db.insert('users', localData);
-
-    // Sync to backend if online
     try {
-      final headers = await _getHeaders();
-      final uri = Uri.parse('$_baseUrl/auth/users');
-      final payload = {
-        'username': uname,
-        'name': data['name'] ?? uname,
-        if (data['relevant_account_id'] != null) 'relevant_account_id': data['relevant_account_id'],
-        if (data['company_id'] != null) 'company_id': data['company_id'],
-        'password': data['hashed_password'] ?? data['password'] ?? '',
-        'designation': data['designation'] ?? '',
-        'phone': data['phone'] ?? '',
-        'role': data['role'] ?? 'User',
-      };
-      await http.post(
+      final res = await http.post(
         uri,
         headers: headers,
         body: jsonEncode(payload),
-      ).timeout(const Duration(seconds: 5));
+      ).timeout(const Duration(seconds: 10));
+
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        try {
+          final decoded = jsonDecode(res.body);
+          if (decoded is Map) {
+            final serverData = Map<String, dynamic>.from(decoded);
+            serverData.remove('password');
+            serverData.remove('hashed_password');
+            await _db.insert('users', serverData);
+          }
+        } catch (_) {}
+        return true;
+      } else {
+        String errMsg = 'Failed to create user (Status ${res.statusCode})';
+        try {
+          final errBody = jsonDecode(res.body);
+          if (errBody is Map && errBody['detail'] != null) {
+            errMsg = errBody['detail'].toString();
+          }
+        } catch (_) {}
+        throw Exception(errMsg);
+      }
     } catch (e) {
-      debugPrint('[ApiService] addUser cloud sync note: $e');
+      debugPrint('[ApiService] addUser error: $e');
+      rethrow;
     }
-    return true;
   }
 
   Future<bool> updateUser(int id, Map<String, dynamic> data) async {
+    await initBaseUrl();
     final localData = Map<String, dynamic>.from(data);
-    await _db.update('users', localData, id);
 
     try {
       final headers = await _getHeaders();
       final uri = Uri.parse('$_baseUrl/auth/users/$id');
-      await http.put(
+      final res = await http.put(
         uri,
         headers: headers,
         body: jsonEncode(localData),
-      ).timeout(const Duration(seconds: 5));
+      ).timeout(const Duration(seconds: 10));
+
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        try {
+          final decoded = jsonDecode(res.body);
+          if (decoded is Map) {
+            final serverData = Map<String, dynamic>.from(decoded);
+            serverData.remove('password');
+            serverData.remove('hashed_password');
+            await _db.update('users', serverData, id);
+          } else {
+            await _db.update('users', localData, id);
+          }
+        } catch (_) {
+          await _db.update('users', localData, id);
+        }
+        return true;
+      } else {
+        String errMsg = 'Failed to update user (Status ${res.statusCode})';
+        try {
+          final errBody = jsonDecode(res.body);
+          if (errBody is Map && errBody['detail'] != null) {
+            errMsg = errBody['detail'].toString();
+          }
+        } catch (_) {}
+        throw Exception(errMsg);
+      }
     } catch (e) {
-      debugPrint('[ApiService] updateUser cloud sync note: $e');
+      debugPrint('[ApiService] updateUser error: $e');
+      rethrow;
     }
-    return true;
   }
 
   Future<bool> deleteUser(int id) async {
-    await _db.delete('users', id);
-
+    await initBaseUrl();
     try {
       final headers = await _getHeaders();
       final uri = Uri.parse('$_baseUrl/auth/users/$id');
-      await http.delete(uri, headers: headers).timeout(const Duration(seconds: 5));
+      final res = await http.delete(uri, headers: headers).timeout(const Duration(seconds: 10));
+
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        await _db.delete('users', id);
+        return true;
+      } else {
+        String errMsg = 'Failed to delete user (Status ${res.statusCode})';
+        try {
+          final errBody = jsonDecode(res.body);
+          if (errBody is Map && errBody['detail'] != null) {
+            errMsg = errBody['detail'].toString();
+          }
+        } catch (_) {}
+        throw Exception(errMsg);
+      }
     } catch (e) {
-      debugPrint('[ApiService] deleteUser cloud sync note: $e');
+      debugPrint('[ApiService] deleteUser error: $e');
+      rethrow;
     }
-    return true;
   }
 
   // --- Config (Company) ---

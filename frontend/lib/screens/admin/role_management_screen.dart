@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import '../../services/api_service.dart';
 import '../../widgets/custom_scaffold.dart';
@@ -73,6 +74,7 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
                 }).toList();
 
           return AlertDialog(
+            insetPadding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 24.0),
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
             title: Row(
               children: [
@@ -106,7 +108,7 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
               ],
             ),
             content: SizedBox(
-              width: 480,
+              width: math.min(480.0, MediaQuery.of(parentContext).size.width - 48.0),
               height: 380,
               child: availableCompanies.isEmpty
                   ? const Padding(
@@ -272,7 +274,11 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
             }
           }
 
+          final screenWidth = MediaQuery.of(context).size.width;
+          final dialogWidth = math.min(520.0, screenWidth - 48.0);
+
           return AlertDialog(
+            insetPadding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 24.0),
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
             title: Row(
               children: [
@@ -281,14 +287,9 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
                 const Expanded(child: Text('Create Role')),
               ],
             ),
-            content: SingleChildScrollView(
-              child: ConstrainedBox(
-                constraints: BoxConstraints(
-                  maxWidth: 520,
-                  minWidth: MediaQuery.of(context).size.width < 560
-                      ? MediaQuery.of(context).size.width * 0.9
-                      : 480,
-                ),
+            content: SizedBox(
+              width: dialogWidth,
+              child: SingleChildScrollView(
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -410,10 +411,12 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            Wrap(
+                              alignment: WrapAlignment.spaceBetween,
+                              crossAxisAlignment: WrapCrossAlignment.center,
                               children: [
                                 Row(
+                                  mainAxisSize: MainAxisSize.min,
                                   children: [
                                     Icon(
                                       Icons.business,
@@ -467,9 +470,11 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
                                     children: [
                                       Icon(Icons.add_circle_outline, size: 16, color: Colors.orange.shade800),
                                       const SizedBox(width: 6),
-                                      Text(
-                                        'No companies selected. Tap here to select companies.',
-                                        style: TextStyle(fontSize: 12, color: Colors.orange.shade800, fontWeight: FontWeight.w500),
+                                      Flexible(
+                                        child: Text(
+                                          'No companies selected. Tap here to select companies.',
+                                          style: TextStyle(fontSize: 12, color: Colors.orange.shade800, fontWeight: FontWeight.w500),
+                                        ),
                                       ),
                                     ],
                                   ),
@@ -650,7 +655,11 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
             }
           }
 
+          final screenWidth = MediaQuery.of(context).size.width;
+          final dialogWidth = math.min(520.0, screenWidth - 48.0);
+
           return AlertDialog(
+            insetPadding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 24.0),
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
             title: Row(
               children: [
@@ -659,14 +668,9 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
                 Expanded(child: Text('Edit Role: ${role['name']}')),
               ],
             ),
-            content: SingleChildScrollView(
-              child: ConstrainedBox(
-                constraints: BoxConstraints(
-                  maxWidth: 520,
-                  minWidth: MediaQuery.of(context).size.width < 560
-                      ? MediaQuery.of(context).size.width * 0.9
-                      : 480,
-                ),
+            content: SizedBox(
+              width: dialogWidth,
+              child: SingleChildScrollView(
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -784,10 +788,12 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            Wrap(
+                              alignment: WrapAlignment.spaceBetween,
+                              crossAxisAlignment: WrapCrossAlignment.center,
                               children: [
                                 Row(
+                                  mainAxisSize: MainAxisSize.min,
                                   children: [
                                     Icon(
                                       Icons.business,
@@ -841,9 +847,11 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
                                     children: [
                                       Icon(Icons.add_circle_outline, size: 16, color: Colors.orange.shade800),
                                       const SizedBox(width: 6),
-                                      Text(
-                                        'No companies selected. Tap here to select companies.',
-                                        style: TextStyle(fontSize: 12, color: Colors.orange.shade800, fontWeight: FontWeight.w500),
+                                      Flexible(
+                                        child: Text(
+                                          'No companies selected. Tap here to select companies.',
+                                          style: TextStyle(fontSize: 12, color: Colors.orange.shade800, fontWeight: FontWeight.w500),
+                                        ),
                                       ),
                                     ],
                                   ),
@@ -970,6 +978,7 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setMatrixState) => AlertDialog(
+          insetPadding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 24.0),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
           title: Row(
             children: [
@@ -1002,14 +1011,9 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
                     ),
                   ),
                 )
-              : ConstrainedBox(
-                  constraints: BoxConstraints(
-                    maxWidth: 720,
-                    maxHeight: 520,
-                    minWidth: MediaQuery.of(context).size.width < 760
-                        ? MediaQuery.of(context).size.width * 0.9
-                        : 680,
-                  ),
+              : SizedBox(
+                  width: math.min(720.0, MediaQuery.of(context).size.width - 48.0),
+                  height: math.min(520.0, MediaQuery.of(context).size.height * 0.7),
                   child: ListView(
                     children: moduleMap.entries.map((entry) {
                       final moduleName = entry.key;

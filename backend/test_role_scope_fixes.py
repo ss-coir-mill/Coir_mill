@@ -346,3 +346,151 @@ def test_organisation_companies_isolation(setup_data, admin_headers):
     super_comps = super_resp.json()
     assert any(c["id"] == data["c103_id"] for c in super_comps)
 
+def test_user_profile_edit_and_role_dropdown_integration(setup_data, admin_headers):
+    """
+    Test end-to-end integration:
+    1. Create custom role in Role & Permission (/roles).
+    2. Confirm role appears in role lookup endpoint (/roles).
+    3. Create a user.
+    4. Edit the user with updated profile fields, status, and assign the new custom role.
+    5. Verify changes are saved and persisted directly in MySQL/SQLite database.
+    6. Verify UserCompanyPermission relationship is properly synced.
+    7. Verify duplicate username validation returns 400.
+    8. Verify unauthorized users are rejected with 403.
+    """
+    import database
+    data = setup_data
+
+    # Clean up any leftover artifacts from prior runs
+    db_cleanup = database.SessionLocal()
+    try:
+        old_user = db_cleanup.query(models.User).filter(models.User.username == "inspector_alice").first()
+        if old_user:
+            db_cleanup.query(models.UserCompanyPermission).filter(models.UserCompanyPermission.user_id == old_user.id).delete(synchronize_session=False)
+            db_cleanup.delete(old_user)
+        old_role = db_cleanup.query(models.Role).filter((models.Role.code == "audit_inspector_v2") | (models.Role.name == "Audit Inspector")).first()
+        if old_role:
+            db_cleanup.query(models.RoleCompany).filter(models.RoleCompany.role_id == old_role.id).delete(synchronize_session=False)
+            db_cleanup.query(models.RolePermission).filter(models.RolePermission.role_id == old_role.id).delete(synchronize_session=False)
+            db_cleanup.delete(old_role)
+        db_cleanup.commit()
+    finally:
+        db_cleanup.close()
+
+    # 1. Create a custom role via POST /roles
+    role_payload = {
+        "name": "Audit Inspector",
+        "code": "audit_inspector_v2",
+        "scope": "company",
+        "organisation_id": data["org1_id"],
+        "company_ids": [data["c101_id"]],
+        "description": "Custom auditor role for company inspection"
+    }
+    create_role_res = client.post("/roles", json=role_payload, headers=admin_headers)
+    assert create_role_res.status_code in (200, 201), create_role_res.text
+    created_role = create_role_res.json()
+    role_id = created_role["id"]
+    assert created_role["name"] == "Audit Inspector"
+    assert created_role["code"] == "audit_inspector_v2"
+
+    # 2. Confirm role appears in role lookup endpoint GET /roles
+    list_roles_res = client.get("/roles", headers=admin_headers)
+    assert list_roles_res.status_code == 200
+    roles_list = list_roles_res.json()
+    assert any(r["id"] == role_id and r["name"] == "Audit Inspector" for r in roles_list)
+
+    # 3. Create a new test user via POST /auth/users
+    new_user_payload = {
+        "username": "inspector_alice",
+        "name": "Alice Initial",
+        "password": "initial_password_123",
+        "designation": "Junior Staff",
+        "phone": "1112223333",
+        "role": "User",
+        "company_id": data["c101_id"]
+    }
+    create_user_res = client.post("/auth/users", json=new_user_payload, headers=admin_headers)
+    assert create_user_res.status_code in (200, 201), create_user_res.text
+    user_data = create_user_res.json()
+    user_id = user_data["id"]
+    assert user_data["username"] == "inspector_alice"
+    assert user_data["role"] == "User"
+
+    # 4. Edit the user via PUT /auth/users/{user_id}
+    update_payload = {
+        "name": "Alice Inspector Senior",
+        "designation": "Lead Auditor",
+        "phone": "9998887777",
+        "role": "Audit Inspector",
+        "role_id": role_id,
+        "status": "Active"
+    }
+    update_res = client.put(f"/auth/users/{user_id}", json=update_payload, headers=admin_headers)
+    assert update_res.status_code == 200, update_res.text
+    updated_user = update_res.json()
+    assert updated_user["name"] == "Alice Inspector Senior"
+    assert updated_user["designation"] == "Lead Auditor"
+    assert updated_user["phone"] == "9998887777"
+    assert updated_user["role"] == "Audit Inspector"
+    assert updated_user["status"] == "Active"
+
+    # 5. Verify direct database persistence
+    db = database.SessionLocal()
+    try:
+        db_user = db.query(models.User).filter(models.User.id == user_id).first()
+        assert db_user is not None
+        assert db_user.name == "Alice Inspector Senior"
+        assert db_user.designation == "Lead Auditor"
+        assert db_user.phone == "9998887777"
+        assert db_user.role == "Audit Inspector"
+        assert db_user.status == "Active"
+
+        # 6. Verify UserCompanyPermission synchronization
+        ucp = db.query(models.UserCompanyPermission).filter(
+            models.UserCompanyPermission.user_id == user_id,
+            models.UserCompanyPermission.company_id == data["c101_id"]
+        ).first()
+        assert ucp is not None, "UserCompanyPermission should be created or updated with the assigned role"
+        assert ucp.role_id == role_id, f"Expected role_id {role_id}, got {ucp.role_id}"
+    finally:
+        db.close()
+
+    # 7. Verify status toggle via PATCH /auth/users/{user_id}/status
+    patch_status_res = client.patch(
+        f"/auth/users/{user_id}/status",
+        json={"status": "Inactive"},
+        headers=admin_headers
+    )
+    assert patch_status_res.status_code == 200, patch_status_res.text
+    assert patch_status_res.json()["new_status"] == "Inactive"
+
+    # Verify status in database
+    db = database.SessionLocal()
+    try:
+        db_user_after_patch = db.query(models.User).filter(models.User.id == user_id).first()
+        assert db_user_after_patch.status == "Inactive"
+    finally:
+        db.close()
+
+    # 8. Verify duplicate username collision check
+    dup_res = client.put(
+        f"/auth/users/{user_id}",
+        json={"username": "scope_super_admin"},
+        headers=admin_headers
+    )
+    assert dup_res.status_code == 400, "Should reject collision with existing username"
+    assert "already in use" in dup_res.text
+
+    # 9. Verify unauthorized user cannot edit another user's profile
+    # Create normal non-admin user
+    normal_login = client.post("/auth/token", data={"username": "scope_staff_c101", "password": "pass123"})
+    if normal_login.status_code == 200:
+        staff_token = normal_login.json()["access_token"]
+        unauth_res = client.put(
+            f"/auth/users/{user_id}",
+            json={"name": "Hacked Name"},
+            headers={"Authorization": f"Bearer {staff_token}"}
+        )
+        assert unauth_res.status_code == 403, "Non-admin should not be permitted to update other users"
+
+
