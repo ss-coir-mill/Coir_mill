@@ -61,7 +61,7 @@ void main() {
       await tester.pumpWidget(createTestWidget(const RoleManagementScreen()));
       await tester.pump();
 
-      expect(find.text('Role & Permission Matrix'), findsOneWidget);
+      expect(find.text('Role & Permission'), findsOneWidget);
       expect(find.text('Create Role'), findsOneWidget);
       expect(find.byIcon(Icons.add_moderator), findsOneWidget);
     });

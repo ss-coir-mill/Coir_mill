@@ -73,8 +73,15 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
                   return name.contains(q) || code.contains(q);
                 }).toList();
 
+          final screenWidth = MediaQuery.of(parentContext).size.width;
+          final dialogWidth = math.min(480.0, math.max(260.0, screenWidth - 72.0));
+
           return AlertDialog(
             insetPadding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 24.0),
+            contentPadding: const EdgeInsets.fromLTRB(16.0, 16.0, 16.0, 8.0),
+            titlePadding: const EdgeInsets.fromLTRB(16.0, 16.0, 16.0, 0),
+            actionsPadding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 12.0),
+            actionsOverflowButtonSpacing: 8,
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
             title: Row(
               children: [
@@ -85,15 +92,22 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      const Text('Select Companies', style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+                      const Text(
+                        'Select Companies',
+                        style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+                        overflow: TextOverflow.ellipsis,
+                      ),
                       const SizedBox(height: 2),
                       Text(
                         'Organisation: $organisationName',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: TextStyle(fontSize: 12, color: Colors.grey.shade600, fontWeight: FontWeight.normal),
                       ),
                     ],
                   ),
                 ),
+                const SizedBox(width: 6),
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                   decoration: BoxDecoration(
@@ -108,7 +122,7 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
               ],
             ),
             content: SizedBox(
-              width: math.min(480.0, MediaQuery.of(parentContext).size.width - 48.0),
+              width: dialogWidth,
               height: 380,
               child: availableCompanies.isEmpty
                   ? const Padding(
@@ -137,8 +151,10 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
                           },
                         ),
                         const SizedBox(height: 8),
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        Wrap(
+                          alignment: WrapAlignment.spaceBetween,
+                          spacing: 8,
+                          runSpacing: 4,
                           children: [
                             TextButton(
                               onPressed: () {
@@ -161,7 +177,7 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
                             ),
                           ],
                         ),
-                        const Divider(height: 1),
+                        const Divider(height: 8),
                         Expanded(
                           child: filteredCompanies.isEmpty
                               ? const Center(
@@ -179,9 +195,16 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
                                     return CheckboxListTile(
                                       dense: true,
                                       value: isChecked,
-                                      title: Text(cname, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                                      title: Text(
+                                        cname,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                                      ),
                                       subtitle: Text(
                                         ccode.isNotEmpty ? 'Code: $ccode  (ID: $cid)' : 'ID: $cid',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
                                         style: TextStyle(fontSize: 11, color: Colors.grey.shade600),
                                       ),
                                       activeColor: Colors.teal,
@@ -275,16 +298,20 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
           }
 
           final screenWidth = MediaQuery.of(context).size.width;
-          final dialogWidth = math.min(520.0, screenWidth - 48.0);
+          final dialogWidth = math.min(500.0, math.max(260.0, screenWidth - 72.0));
 
           return AlertDialog(
             insetPadding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 24.0),
+            contentPadding: const EdgeInsets.fromLTRB(16.0, 16.0, 16.0, 12.0),
+            titlePadding: const EdgeInsets.fromLTRB(16.0, 16.0, 16.0, 0),
+            actionsPadding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 12.0),
+            actionsOverflowButtonSpacing: 8,
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
             title: Row(
               children: [
                 Icon(Icons.shield, color: Theme.of(context).primaryColor),
                 const SizedBox(width: 8),
-                const Expanded(child: Text('Create Role')),
+                const Expanded(child: Text('Create Role', overflow: TextOverflow.ellipsis)),
               ],
             ),
             content: SizedBox(
@@ -300,6 +327,7 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
                         labelText: 'Role Name *',
                         hintText: 'e.g. Quality Auditor',
                         border: OutlineInputBorder(),
+                        contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
                       ),
                       onChanged: (val) {
                         codeCtrl.text = val.trim().toLowerCase().replaceAll(RegExp(r'\s+'), '_');
@@ -313,28 +341,40 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
                         labelText: 'Role Code *',
                         hintText: 'e.g. quality_auditor',
                         border: OutlineInputBorder(),
+                        contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
                       ),
                     ),
                     const SizedBox(height: 12),
 
                     DropdownButtonFormField<String>(
                       value: scope,
+                      isExpanded: true,
                       decoration: const InputDecoration(
                         labelText: 'Role Scope *',
                         border: OutlineInputBorder(),
+                        contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
                       ),
                       items: const [
                         DropdownMenuItem(
                           value: 'company',
-                          child: Text('Company-Level Role (Specific Companies)'),
+                          child: Text(
+                            'Company-Level Role (Specific Companies)',
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ),
                         DropdownMenuItem(
                           value: 'organisation',
-                          child: Text('Organisation-Level Role (All Companies in Org)'),
+                          child: Text(
+                            'Organisation-Level Role (All Companies in Org)',
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ),
                         DropdownMenuItem(
                           value: 'system',
-                          child: Text('System-Level Role (Cross-Organisation)'),
+                          child: Text(
+                            'System-Level Role (Cross-Organisation)',
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ),
                       ],
                       onChanged: (val) {
@@ -366,16 +406,21 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
                       const SizedBox(height: 12),
                       DropdownButtonFormField<int>(
                         value: selectedOrgId,
+                        isExpanded: true,
                         decoration: const InputDecoration(
                           labelText: 'Organisation *',
                           prefixIcon: Icon(Icons.corporate_fare),
                           border: OutlineInputBorder(),
+                          contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
                         ),
                         items: _organisations.map((org) {
                           final id = org['id'] is int ? org['id'] as int : int.parse(org['id'].toString());
                           return DropdownMenuItem<int>(
                             value: id,
-                            child: Text(org['name']?.toString() ?? 'Org #$id'),
+                            child: Text(
+                              org['name']?.toString() ?? 'Org #$id',
+                              overflow: TextOverflow.ellipsis,
+                            ),
                           );
                         }).toList(),
                         onChanged: (val) async {
@@ -414,6 +459,8 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
                             Wrap(
                               alignment: WrapAlignment.spaceBetween,
                               crossAxisAlignment: WrapCrossAlignment.center,
+                              spacing: 8,
+                              runSpacing: 4,
                               children: [
                                 Row(
                                   mainAxisSize: MainAxisSize.min,
@@ -498,7 +545,15 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
                                       radius: 9,
                                       child: Icon(Icons.check, size: 10, color: Colors.white),
                                     ),
-                                    label: Text(cname, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w500)),
+                                    label: ConstrainedBox(
+                                      constraints: BoxConstraints(maxWidth: math.max(140.0, dialogWidth - 90.0)),
+                                      child: Text(
+                                        cname,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w500),
+                                      ),
+                                    ),
                                     deleteIcon: const Icon(Icons.close, size: 14),
                                     onDeleted: () {
                                       setDialogState(() {
@@ -520,6 +575,7 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
                         labelText: 'Description',
                         hintText: 'Describe responsibilities for this role',
                         border: OutlineInputBorder(),
+                        contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
                       ),
                       maxLines: 2,
                     ),
@@ -656,16 +712,20 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
           }
 
           final screenWidth = MediaQuery.of(context).size.width;
-          final dialogWidth = math.min(520.0, screenWidth - 48.0);
+          final dialogWidth = math.min(500.0, math.max(260.0, screenWidth - 72.0));
 
           return AlertDialog(
             insetPadding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 24.0),
+            contentPadding: const EdgeInsets.fromLTRB(16.0, 16.0, 16.0, 12.0),
+            titlePadding: const EdgeInsets.fromLTRB(16.0, 16.0, 16.0, 0),
+            actionsPadding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 12.0),
+            actionsOverflowButtonSpacing: 8,
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
             title: Row(
               children: [
                 Icon(Icons.edit, color: Theme.of(context).primaryColor),
                 const SizedBox(width: 8),
-                Expanded(child: Text('Edit Role: ${role['name']}')),
+                Expanded(child: Text('Edit Role: ${role['name']}', overflow: TextOverflow.ellipsis)),
               ],
             ),
             content: SizedBox(
@@ -680,6 +740,7 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
                       decoration: const InputDecoration(
                         labelText: 'Role Name *',
                         border: OutlineInputBorder(),
+                        contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
                       ),
                     ),
                     const SizedBox(height: 12),
@@ -691,28 +752,40 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
                         labelText: 'Role Code (Immutable)',
                         border: OutlineInputBorder(),
                         filled: true,
+                        contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
                       ),
                     ),
                     const SizedBox(height: 12),
 
                     DropdownButtonFormField<String>(
                       value: scope,
+                      isExpanded: true,
                       decoration: const InputDecoration(
                         labelText: 'Role Scope *',
                         border: OutlineInputBorder(),
+                        contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
                       ),
                       items: const [
                         DropdownMenuItem(
                           value: 'company',
-                          child: Text('Company-Level Role (Specific Companies)'),
+                          child: Text(
+                            'Company-Level Role (Specific Companies)',
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ),
                         DropdownMenuItem(
                           value: 'organisation',
-                          child: Text('Organisation-Level Role (All Companies in Org)'),
+                          child: Text(
+                            'Organisation-Level Role (All Companies in Org)',
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ),
                         DropdownMenuItem(
                           value: 'system',
-                          child: Text('System-Level Role (Cross-Organisation)'),
+                          child: Text(
+                            'System-Level Role (Cross-Organisation)',
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ),
                       ],
                       onChanged: (val) {
@@ -743,16 +816,21 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
                       const SizedBox(height: 12),
                       DropdownButtonFormField<int>(
                         value: selectedOrgId,
+                        isExpanded: true,
                         decoration: const InputDecoration(
                           labelText: 'Organisation *',
                           prefixIcon: Icon(Icons.corporate_fare),
                           border: OutlineInputBorder(),
+                          contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
                         ),
                         items: _organisations.map((org) {
                           final id = org['id'] is int ? org['id'] as int : int.parse(org['id'].toString());
                           return DropdownMenuItem<int>(
                             value: id,
-                            child: Text(org['name']?.toString() ?? 'Org #$id'),
+                            child: Text(
+                              org['name']?.toString() ?? 'Org #$id',
+                              overflow: TextOverflow.ellipsis,
+                            ),
                           );
                         }).toList(),
                         onChanged: (val) async {
@@ -791,6 +869,8 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
                             Wrap(
                               alignment: WrapAlignment.spaceBetween,
                               crossAxisAlignment: WrapCrossAlignment.center,
+                              spacing: 8,
+                              runSpacing: 4,
                               children: [
                                 Row(
                                   mainAxisSize: MainAxisSize.min,
@@ -875,7 +955,15 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
                                       radius: 9,
                                       child: Icon(Icons.check, size: 10, color: Colors.white),
                                     ),
-                                    label: Text(cname, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w500)),
+                                    label: ConstrainedBox(
+                                      constraints: BoxConstraints(maxWidth: math.max(140.0, dialogWidth - 90.0)),
+                                      child: Text(
+                                        cname,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w500),
+                                      ),
+                                    ),
                                     deleteIcon: const Icon(Icons.close, size: 14),
                                     onDeleted: () {
                                       setDialogState(() {
@@ -896,6 +984,7 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
                       decoration: const InputDecoration(
                         labelText: 'Description',
                         border: OutlineInputBorder(),
+                        contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
                       ),
                       maxLines: 2,
                     ),
@@ -977,16 +1066,25 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
     showDialog(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setMatrixState) => AlertDialog(
+        builder: (ctx, setMatrixState) {
+        final screenWidth = MediaQuery.of(context).size.width;
+        final dialogWidth = math.min(720.0, math.max(260.0, screenWidth - 72.0));
+
+        return AlertDialog(
           insetPadding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 24.0),
+          contentPadding: const EdgeInsets.fromLTRB(16.0, 16.0, 16.0, 8.0),
+          titlePadding: const EdgeInsets.fromLTRB(16.0, 16.0, 16.0, 0),
+          actionsPadding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 12.0),
+          actionsOverflowButtonSpacing: 8,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
           title: Row(
             children: [
               Icon(Icons.security, color: Theme.of(context).primaryColor),
               const SizedBox(width: 8),
               Expanded(
-                child: Text('Permission Matrix: $roleName'),
+                child: Text('Permission Matrix: $roleName', overflow: TextOverflow.ellipsis),
               ),
+              const SizedBox(width: 6),
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                 decoration: BoxDecoration(
@@ -1012,7 +1110,7 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
                   ),
                 )
               : SizedBox(
-                  width: math.min(720.0, MediaQuery.of(context).size.width - 48.0),
+                  width: dialogWidth,
                   height: math.min(520.0, MediaQuery.of(context).size.height * 0.7),
                   child: ListView(
                     children: moduleMap.entries.map((entry) {
@@ -1113,10 +1211,11 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
                 },
               ),
           ],
-        ),
-      ),
-    );
-  }
+        );
+      },
+    ),
+  );
+}
 
   @override
   Widget build(BuildContext context) {
