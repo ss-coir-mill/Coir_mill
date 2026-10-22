@@ -22,18 +22,25 @@ class Company(Base):
     organisation_id = Column(Integer, ForeignKey("organisations.id"), nullable=True)
     name = Column(String(255), unique=True, index=True)
     code = Column(String(50), unique=True, index=True, nullable=True)
+    address = Column(String(255), nullable=True)
+    phone = Column(String(255), nullable=True)
+    gst = Column(String(255), nullable=True)
+    email = Column(String(255), nullable=True)
+    owner = Column(String(255), nullable=True)
+    logo_filename = Column(String(255), nullable=True)
     db_name = Column(String(128), unique=True, nullable=True)
     db_host = Column(String(255), nullable=True)
     db_port = Column(Integer, default=3306)
     db_user = Column(String(128), nullable=True)
     db_password_encrypted = Column(Text, nullable=True)
-    status = Column(String(50), default="Provisioning")  # Provisioning, Active, Provisioning-Failed, Suspended, Inactive
+    status = Column(String(50), default="Active")  # Active, Inactive, Suspended
     schema_version = Column(String(50), default="1.0.0")
     provisioning_error = Column(Text, nullable=True)
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
 
     organisation = relationship("Organisation", back_populates="companies")
+    users = relationship("User", back_populates="company")
 
 
 class Role(Base):
@@ -140,10 +147,13 @@ class User(Base):
     hashed_password = Column(String(255))
     designation = Column(String(255), nullable=True)
     phone = Column(String(255), nullable=True)
-    role = Column(String(255), default="User") # Admin, Manager, User
+    role = Column(String(255), default="User") # Admin, Manager, Accountant, Staff, User
     is_global_admin = Column(Boolean, default=False)
     status = Column(String(50), default="Active")
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
+
+    company = relationship("Company", back_populates="users")
 
 class CompanyProfile(Base):
     __tablename__ = "company_profile"

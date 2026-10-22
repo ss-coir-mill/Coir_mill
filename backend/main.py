@@ -35,6 +35,13 @@ try:
 except Exception:
     pass
 
+import migrate_consolidation
+try:
+    migrate_consolidation.migrate_consolidation()
+except Exception:
+    pass
+
+
 # Create Default Admin
 db = SessionLocal()
 try:

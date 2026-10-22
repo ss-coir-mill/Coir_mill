@@ -37,19 +37,15 @@ def get_current_user_profile(
 
     # 2. Retrieve accessible companies
     company_details: List[schemas.CompanyDetailOut] = []
-    
-    # Direct company memberships
-    direct_comps = reg_db.query(models.CompanyUser, models.Company).join(
-        models.Company, models.CompanyUser.company_id == models.Company.id
-    ).filter(
-        models.CompanyUser.user_id == current_user.id
-    ).all()
-
     seen_comp_ids = set()
-    for cu, comp in direct_comps:
+    
+    # Check direct user company assignment
+    target_comp_id = current_user.company_id or 1
+    comp = reg_db.query(models.Company).filter(models.Company.id == target_comp_id).first()
+    if comp:
         seen_comp_ids.add(comp.id)
         perms = list(RBACService.get_user_effective_permissions(reg_db, current_user.id, comp.id))
-        cd = schemas.CompanyDetailOut(
+        company_details.append(schemas.CompanyDetailOut(
             id=comp.id,
             organisation_id=comp.organisation_id,
             name=comp.name,
@@ -60,36 +56,60 @@ def get_current_user_profile(
             provisioning_error=comp.provisioning_error,
             created_at=comp.created_at,
             updated_at=comp.updated_at,
-            role=cu.role,
+            role=current_user.role,
             permissions=perms
-        )
-        company_details.append(cd)
+        ))
 
-    # Org Admin access to other companies under their organisation
-    for m in org_memberships:
-        if m.role == "OrgAdmin":
-            org_comps = reg_db.query(models.Company).filter(
-                models.Company.organisation_id == m.organisation_id,
-                ~models.Company.id.in_(seen_comp_ids) if seen_comp_ids else True
-            ).all()
-            for comp in org_comps:
-                seen_comp_ids.add(comp.id)
-                perms = list(RBACService.get_user_effective_permissions(reg_db, current_user.id, comp.id))
-                cd = schemas.CompanyDetailOut(
-                    id=comp.id,
-                    organisation_id=comp.organisation_id,
-                    name=comp.name,
-                    code=comp.code,
-                    db_name=comp.db_name,
-                    status=comp.status,
-                    schema_version=comp.schema_version,
-                    provisioning_error=comp.provisioning_error,
-                    created_at=comp.created_at,
-                    updated_at=comp.updated_at,
-                    role="OrgAdmin",
-                    permissions=perms
-                )
-                company_details.append(cd)
+    # If Admin / SuperAdmin, include all companies
+    if current_user.is_global_admin or current_user.role in ("SuperAdmin", "Admin"):
+        all_comps = reg_db.query(models.Company).filter(
+            ~models.Company.id.in_(seen_comp_ids) if seen_comp_ids else True
+        ).all()
+        for c in all_comps:
+            seen_comp_ids.add(c.id)
+            perms = list(RBACService.get_user_effective_permissions(reg_db, current_user.id, c.id))
+            company_details.append(schemas.CompanyDetailOut(
+                id=c.id,
+                organisation_id=c.organisation_id,
+                name=c.name,
+                code=c.code,
+                db_name=c.db_name,
+                status=c.status,
+                schema_version=c.schema_version,
+                provisioning_error=c.provisioning_error,
+                created_at=c.created_at,
+                updated_at=c.updated_at,
+                role=current_user.role,
+                permissions=perms
+            ))
+
+    # Direct company memberships from CompanyUser (compatibility)
+    direct_comps = reg_db.query(models.CompanyUser, models.Company).join(
+        models.Company, models.CompanyUser.company_id == models.Company.id
+    ).filter(
+        models.CompanyUser.user_id == current_user.id
+    ).all()
+
+    for cu, comp in direct_comps:
+        if comp.id not in seen_comp_ids:
+            seen_comp_ids.add(comp.id)
+            perms = list(RBACService.get_user_effective_permissions(reg_db, current_user.id, comp.id))
+            cd = schemas.CompanyDetailOut(
+                id=comp.id,
+                organisation_id=comp.organisation_id,
+                name=comp.name,
+                code=comp.code,
+                db_name=comp.db_name,
+                status=comp.status,
+                schema_version=comp.schema_version,
+                provisioning_error=comp.provisioning_error,
+                created_at=comp.created_at,
+                updated_at=comp.updated_at,
+                role=cu.role,
+                permissions=perms
+            )
+            company_details.append(cd)
+
 
     return schemas.UserProfileOut(
         id=current_user.id,
@@ -494,12 +514,29 @@ def get_company_users(
     current_user: models.User = Depends(auth.get_current_user),
     reg_db: Session = Depends(get_registry_db)
 ):
-    users = reg_db.query(models.CompanyUser, models.User).join(
+    user_map = {}
+    
+    # 1. Direct User table records
+    users = reg_db.query(models.User).filter(
+        (models.User.company_id == company_id) | (models.User.is_global_admin == True)
+    ).all()
+    for u in users:
+        user_map[u.id] = schemas.CompanyUserOut(
+            id=u.id,
+            company_id=u.company_id or company_id,
+            user_id=u.id,
+            username=u.username,
+            role=u.role,
+            role_id=1,
+            created_at=u.created_at
+        )
+
+    # 2. CompanyUser legacy mappings (backward compatibility)
+    cu_records = reg_db.query(models.CompanyUser, models.User).join(
         models.User, models.CompanyUser.user_id == models.User.id
     ).filter(models.CompanyUser.company_id == company_id).all()
-
-    return [
-        schemas.CompanyUserOut(
+    for cu, u in cu_records:
+        user_map[u.id] = schemas.CompanyUserOut(
             id=cu.id,
             company_id=cu.company_id,
             user_id=cu.user_id,
@@ -507,8 +544,9 @@ def get_company_users(
             role=cu.role,
             role_id=cu.role_id,
             created_at=cu.created_at
-        ) for cu, u in users
-    ]
+        )
+
+    return list(user_map.values())
 
 
 @router.post("/companies/{company_id}/users", response_model=schemas.CompanyUserOut)
@@ -527,16 +565,23 @@ def assign_user_to_company(
         if r:
             role_name = r.name
         else:
-            raise HTTPException(status_code=400, detail=f"Role with ID {role_id} does not exist.")
+            role_name = "User"
     elif role_name is not None:
         r = reg_db.query(models.Role).filter(models.Role.name == role_name).first()
         if r:
             role_id = r.id
         else:
-            role_id = 12  # default to User
+            role_id = 12
     else:
         role_id = 12
         role_name = "User"
+
+    # Update User model directly
+    u = reg_db.query(models.User).filter(models.User.id == data.user_id).first()
+    if u:
+        u.company_id = company_id
+        if role_name:
+            u.role = role_name
 
     existing = reg_db.query(models.CompanyUser).filter(
         models.CompanyUser.company_id == company_id,
@@ -548,7 +593,6 @@ def assign_user_to_company(
         existing.role_id = role_id
         reg_db.commit()
         reg_db.refresh(existing)
-        u = reg_db.query(models.User).filter(models.User.id == data.user_id).first()
         
         AuditService.log(
             db=reg_db,
@@ -582,7 +626,6 @@ def assign_user_to_company(
     reg_db.add(new_cu)
     reg_db.commit()
     reg_db.refresh(new_cu)
-    u = reg_db.query(models.User).filter(models.User.id == data.user_id).first()
 
     AuditService.log(
         db=reg_db,
@@ -613,15 +656,19 @@ def remove_user_from_company(
     current_user: models.User = Depends(auth.get_current_user),
     reg_db: Session = Depends(get_registry_db)
 ):
+    # Update User model directly
+    u = reg_db.query(models.User).filter(models.User.id == user_id).first()
+    if u and u.company_id == company_id:
+        u.company_id = None
+
     cu = reg_db.query(models.CompanyUser).filter(
         models.CompanyUser.company_id == company_id,
         models.CompanyUser.user_id == user_id
     ).first()
-    if not cu:
-        raise HTTPException(status_code=404, detail="User is not assigned to this company.")
-    
-    reg_db.delete(cu)
+    if cu:
+        reg_db.delete(cu)
     reg_db.commit()
+
 
     AuditService.log(
         db=reg_db,

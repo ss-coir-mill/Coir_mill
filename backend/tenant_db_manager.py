@@ -137,39 +137,35 @@ def get_current_company(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Company with ID {x_company_id} does not exist."
         )
-    if company.status and company.status != "Active":
+    if company.status in ("Inactive", "Suspended"):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"Company '{company.name}' is not active (current status: {company.status})."
         )
 
-    # 1. Global / SuperAdmin bypass
-    if current_user.is_global_admin or current_user.role == "SuperAdmin":
+    # 1. Global / SuperAdmin / Admin bypass
+    if current_user.is_global_admin or current_user.role in ("SuperAdmin", "Admin"):
         return company
 
-    # 2. Check direct Company Membership
+    # 2. Check direct User Company
+    if current_user.company_id == x_company_id:
+        return company
+
+    # 3. Fallback compatibility check
     membership = reg_db.query(models.CompanyUser).filter(
         models.CompanyUser.user_id == current_user.id,
         models.CompanyUser.company_id == x_company_id
     ).first()
+    if membership:
+        return company
 
-    # 3. Check Organisation Admin Status if no direct membership
-    if not membership and company.organisation_id:
-        org_admin = reg_db.query(models.OrganisationUser).filter(
-            models.OrganisationUser.organisation_id == company.organisation_id,
-            models.OrganisationUser.user_id == current_user.id,
-            models.OrganisationUser.role == "OrgAdmin"
-        ).first()
-        if org_admin:
-            return company
-
-    if not membership:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"User '{current_user.username}' is not authorized to access company '{company.name}'."
-        )
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail=f"User '{current_user.username}' is not authorized to access company '{company.name}'."
+    )
 
     return company
+
 
 def get_tenant_db(
     company: models.Company = Depends(get_current_company)

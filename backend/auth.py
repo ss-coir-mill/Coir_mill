@@ -107,32 +107,26 @@ def get_current_company_id(x_company_id: int = Header(...), current_user: models
     if not company:
         raise HTTPException(status_code=404, detail=f"Company with ID {x_company_id} does not exist.")
 
-    if company.status and company.status != "Active":
+    if company.status in ("Inactive", "Suspended"):
         raise HTTPException(status_code=403, detail=f"Company '{company.name}' is not active (current status: {company.status}).")
 
-    # 1. Global / SuperAdmin bypass
-    if current_user.is_global_admin or current_user.role == "SuperAdmin":
+    # 1. Global / SuperAdmin / Admin bypass
+    if current_user.is_global_admin or current_user.role in ("SuperAdmin", "Admin"):
         return x_company_id
 
-    # 2. Direct Company Membership check
+    # 2. Direct User Company check
+    if current_user.company_id == x_company_id:
+        return x_company_id
+
+    # 3. Fallback compatibility check
     membership = db.query(models.CompanyUser).filter(
         models.CompanyUser.user_id == current_user.id,
         models.CompanyUser.company_id == x_company_id
     ).first()
+    if membership:
+        return x_company_id
 
-    # 3. Check Organisation Admin Status if no direct company membership
-    if not membership and company.organisation_id:
-        org_admin = db.query(models.OrganisationUser).filter(
-            models.OrganisationUser.organisation_id == company.organisation_id,
-            models.OrganisationUser.user_id == current_user.id,
-            models.OrganisationUser.role == "OrgAdmin"
-        ).first()
-        if org_admin:
-            return x_company_id
+    raise HTTPException(status_code=403, detail=f"User '{current_user.username}' is not authorized for company '{company.name}'.")
 
-    if not membership:
-        raise HTTPException(status_code=403, detail=f"User '{current_user.username}' is not authorized for company '{company.name}'.")
-
-    return x_company_id
 
 
