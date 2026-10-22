@@ -83,6 +83,24 @@ def migrate():
             except Exception as e:
                 print(f"  Note updating user names: {e}")
 
+        # 3. Update 'vehicles' table
+        if "vehicles" in existing_tables:
+            veh_cols = [c["name"] for c in inspector.get_columns("vehicles")]
+            new_veh_cols = {
+                "assigned_driver_id": "INT NULL",
+                "fuel_type": "VARCHAR(255) NULL",
+                "status": "VARCHAR(255) DEFAULT 'Active'",
+            }
+            for col, col_type in new_veh_cols.items():
+                if col not in veh_cols:
+                    print(f"Adding column '{col}' to 'vehicles'...")
+                    try:
+                        conn.execute(text(f"ALTER TABLE vehicles ADD COLUMN {col} {col_type}"))
+                        conn.commit()
+                        print(f"  Added '{col}'.")
+                    except Exception as e:
+                        print(f"  Note: {e}")
+
     print("=" * 60)
     print("MIGRATION COMPLETED SUCCESSFULLY")
     print("=" * 60)

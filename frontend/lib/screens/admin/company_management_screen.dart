@@ -438,11 +438,31 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
           ),
         );
       } else {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(res['message']?.toString() ?? 'Failed to delete company.'),
-            backgroundColor: Colors.red,
-            duration: const Duration(seconds: 4),
+        await showDialog(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            icon: const Icon(Icons.warning_amber_rounded, color: Colors.orange, size: 44),
+            title: const Text('Cannot Delete Company'),
+            content: Text(
+              res['message']?.toString() ?? 'Failed to delete company.',
+              style: const TextStyle(fontSize: 14, height: 1.4),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Understood'),
+              ),
+              if ((comp['status'] ?? 'Active') == 'Active')
+                ElevatedButton.icon(
+                  icon: const Icon(Icons.toggle_off, size: 18),
+                  label: const Text('Deactivate Instead'),
+                  style: ElevatedButton.styleFrom(backgroundColor: Colors.amber.shade800),
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    _toggleCompanyStatus(comp);
+                  },
+                ),
+            ],
           ),
         );
       }

@@ -2,6 +2,7 @@ import os
 import datetime
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status, Body
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 import models
 import auth
@@ -536,23 +537,23 @@ def delete_company(
 
     # Strict check against business, financial, inventory, and HR records
     reasons = []
-    if reg_db.query(models.Transaction).filter(models.Transaction.company_id == company_id).first():
+    if reg_db.query(models.Transaction.id).filter(models.Transaction.company_id == company_id).first():
         reasons.append("financial transactions")
-    if reg_db.query(models.Invoice).filter(models.Invoice.company_id == company_id).first():
+    if reg_db.query(models.Invoice.id).filter(models.Invoice.company_id == company_id).first():
         reasons.append("sales invoices")
-    if reg_db.query(models.GstInvoice).filter(models.GstInvoice.company_id == company_id).first():
+    if reg_db.query(models.GstInvoice.id).filter(models.GstInvoice.company_id == company_id).first():
         reasons.append("GST invoices")
-    if reg_db.query(models.RawMaterialPurchase).filter(models.RawMaterialPurchase.company_id == company_id).first():
+    if reg_db.query(models.RawMaterialPurchase.id).filter(models.RawMaterialPurchase.company_id == company_id).first():
         reasons.append("raw material purchases")
-    if reg_db.query(models.Employee).filter(models.Employee.company_id == company_id).first():
+    if reg_db.query(models.Employee.id).filter(models.Employee.company_id == company_id).first():
         reasons.append("employees")
-    if reg_db.query(models.Payroll).filter(models.Payroll.company_id == company_id).first():
+    if reg_db.query(models.Payroll.id).filter(models.Payroll.company_id == company_id).first():
         reasons.append("payrolls")
-    if reg_db.query(models.Vehicle).filter(models.Vehicle.company_id == company_id).first():
+    if reg_db.query(models.Vehicle.id).filter(models.Vehicle.company_id == company_id).first():
         reasons.append("vehicles")
-    if reg_db.query(models.Asset).filter(models.Asset.company_id == company_id).first():
+    if reg_db.query(models.Asset.id).filter(models.Asset.company_id == company_id).first():
         reasons.append("assets")
-    if reg_db.query(models.User).filter(models.User.company_id == company_id).first():
+    if reg_db.query(models.User.id).filter(models.User.company_id == company_id).first():
         reasons.append("assigned credentials/users")
 
     if reasons:
@@ -561,9 +562,20 @@ def delete_company(
             detail=f"Cannot delete company '{comp.name}'. Active records exist ({', '.join(reasons)}). To preserve business data, please deactivate or archive the company instead."
         )
 
-    # Clean up associations
+    # Clean up memberships and company-scoped configuration tables
     reg_db.query(models.CompanyUser).filter(models.CompanyUser.company_id == company_id).delete(synchronize_session=False)
     reg_db.query(models.UserCompanyPermission).filter(models.UserCompanyPermission.company_id == company_id).delete(synchronize_session=False)
+    reg_db.query(models.Role).filter(models.Role.company_id == company_id).delete(synchronize_session=False)
+
+    for tbl in [
+        'company_profile', 'accounts', 'app_configurations', 'product_types',
+        'expense_types', 'job_types', 'unit_configs', 'spare_part_categories',
+        'ratio_configs', 'expense_cost_fields', 'expense_cost_items', 'audit_logs'
+    ]:
+        try:
+            reg_db.execute(text(f"DELETE FROM `{tbl}` WHERE company_id = :cid"), {"cid": company_id})
+        except Exception:
+            pass
 
     comp_name = comp.name
     comp_org_id = comp.organisation_id
