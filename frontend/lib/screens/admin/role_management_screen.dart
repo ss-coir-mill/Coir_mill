@@ -46,7 +46,89 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
     }
   }
 
+  static const List<Map<String, String>> _canonicalTemplates = [
+    {
+      'name': 'Custom Role',
+      'code': '',
+      'scope': 'company',
+      'desc': 'Define custom permissions for specialized operational staff.',
+    },
+    {
+      'name': 'SuperAdmin',
+      'code': 'super_admin',
+      'scope': 'system',
+      'desc': 'Unrestricted root administrator across all organisations and companies.',
+    },
+    {
+      'name': 'OrgAdmin',
+      'code': 'org_admin',
+      'scope': 'organisation',
+      'desc': 'Administrator for an organisation managing its affiliated companies.',
+    },
+    {
+      'name': 'CompanyAdmin',
+      'code': 'company_admin',
+      'scope': 'company',
+      'desc': 'Primary manager for a company with access to all internal modules.',
+    },
+    {
+      'name': 'Admin',
+      'code': 'admin',
+      'scope': 'company',
+      'desc': 'Administrative user with full operational, billing, and staff control.',
+    },
+    {
+      'name': 'Manager',
+      'code': 'manager',
+      'scope': 'company',
+      'desc': 'Operations manager overseeing sales, purchases, and factory inventory.',
+    },
+    {
+      'name': 'Accountant',
+      'code': 'accountant',
+      'scope': 'company',
+      'desc': 'Finance officer managing payment ledger, accounts, GST, and invoices.',
+    },
+    {
+      'name': 'SalesUser',
+      'code': 'sales_user',
+      'scope': 'company',
+      'desc': 'Sales representative recording customer orders and dispatch entries.',
+    },
+    {
+      'name': 'PurchaseUser',
+      'code': 'purchase_user',
+      'scope': 'company',
+      'desc': 'Purchasing clerk entering vendor inward raw materials and costs.',
+    },
+    {
+      'name': 'HRUser',
+      'code': 'hr_user',
+      'scope': 'company',
+      'desc': 'HR clerk tracking attendance, wages, and staff documents.',
+    },
+    {
+      'name': 'Staff',
+      'code': 'staff',
+      'scope': 'company',
+      'desc': 'Standard staff member with basic read and entry rights.',
+    },
+    {
+      'name': 'ReadOnly',
+      'code': 'read_only',
+      'scope': 'company',
+      'desc': 'Auditor or inspector with read-only access across modules.',
+    },
+    {
+      'name': 'User',
+      'code': 'user',
+      'scope': 'company',
+      'desc': 'Standard user account.',
+    },
+  ];
+
   void _showCreateRoleDialog() {
+    String selectedTemplate = 'Custom Role';
     final nameCtrl = TextEditingController();
     final codeCtrl = TextEditingController();
     final descCtrl = TextEditingController();
@@ -61,15 +143,51 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
             children: [
               Icon(Icons.shield, color: Theme.of(context).primaryColor),
               const SizedBox(width: 8),
-              const Text('Create Custom Role'),
+              const Expanded(child: Text('Create Role from Template')),
             ],
           ),
           content: SingleChildScrollView(
             child: SizedBox(
-              width: 480,
+              width: 500,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  DropdownButtonFormField<String>(
+                    value: selectedTemplate,
+                    decoration: const InputDecoration(
+                      labelText: 'Canonical Role Template',
+                      prefixIcon: Icon(Icons.bookmark_outline),
+                      border: OutlineInputBorder(),
+                    ),
+                    items: _canonicalTemplates.map((t) {
+                      return DropdownMenuItem<String>(
+                        value: t['name'],
+                        child: Text('${t['name']} (${t['scope']})'),
+                      );
+                    }).toList(),
+                    onChanged: (val) {
+                      if (val != null) {
+                        setDialogState(() {
+                          selectedTemplate = val;
+                          final match = _canonicalTemplates.firstWhere((t) => t['name'] == val);
+                          if (val != 'Custom Role') {
+                            nameCtrl.text = match['name']!;
+                            codeCtrl.text = match['code']!;
+                            descCtrl.text = match['desc']!;
+                            scope = match['scope']!;
+                          } else {
+                            nameCtrl.clear();
+                            codeCtrl.clear();
+                            descCtrl.clear();
+                            scope = 'company';
+                          }
+                        });
+                      }
+                    },
+                  ),
+                  const SizedBox(height: 14),
+
                   TextField(
                     controller: nameCtrl,
                     decoration: const InputDecoration(
@@ -78,10 +196,13 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
                       border: OutlineInputBorder(),
                     ),
                     onChanged: (val) {
-                      codeCtrl.text = val.trim().toLowerCase().replaceAll(RegExp(r'\s+'), '_');
+                      if (selectedTemplate == 'Custom Role') {
+                        codeCtrl.text = val.trim().toLowerCase().replaceAll(RegExp(r'\s+'), '_');
+                      }
                     },
                   ),
                   const SizedBox(height: 12),
+
                   TextField(
                     controller: codeCtrl,
                     decoration: const InputDecoration(
@@ -91,6 +212,7 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
                     ),
                   ),
                   const SizedBox(height: 12),
+
                   DropdownButtonFormField<String>(
                     value: scope,
                     decoration: const InputDecoration(
@@ -100,12 +222,14 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
                     items: const [
                       DropdownMenuItem(value: 'company', child: Text('Company-Level Role')),
                       DropdownMenuItem(value: 'organisation', child: Text('Organisation-Level Role')),
+                      DropdownMenuItem(value: 'system', child: Text('System-Level Role')),
                     ],
                     onChanged: (val) {
                       if (val != null) setDialogState(() => scope = val);
                     },
                   ),
                   const SizedBox(height: 12),
+
                   TextField(
                     controller: descCtrl,
                     decoration: const InputDecoration(

@@ -122,9 +122,9 @@ class ConfigScreen extends StatelessWidget {
                 () => _push(context, 'Access Specifier', const AccessSpecifierScreen()),
               ),
               _buildConfigItem(
-                'System Users',
-                Icons.manage_accounts,
-                () => _push(context, 'System Users', const SystemUsersTab()),
+                'Credentials',
+                Icons.vpn_key,
+                () => _push(context, 'Credentials', const CredentialsTab()),
               ),
               _buildConfigItem(
                 'Audit Trail & Logs',
@@ -132,15 +132,6 @@ class ConfigScreen extends StatelessWidget {
                 () => Navigator.push(
                   context,
                   MaterialPageRoute(builder: (_) => const AuditLogScreen()),
-                ),
-              ),
-              _buildConfigItem(
-                'Company Profile (Active Company)',
-                Icons.storefront,
-                () => _push(
-                  context,
-                  'Company Profile',
-                  const CompanyProfileTab(),
                 ),
               ),
               _buildConfigItem(
@@ -822,230 +813,416 @@ class _CompanyProfileTabState extends State<CompanyProfileTab> {
   }
 }
 
-// --- System Users ---
-class SystemUsersTab extends StatefulWidget {
-  const SystemUsersTab({super.key});
+// --- Credentials (formerly System Users) ---
+typedef SystemUsersTab = CredentialsTab;
+
+class CredentialsTab extends StatefulWidget {
+  const CredentialsTab({super.key});
 
   @override
-  State<SystemUsersTab> createState() => _SystemUsersTabState();
+  State<CredentialsTab> createState() => _CredentialsTabState();
 }
 
-class _SystemUsersTabState extends State<SystemUsersTab> {
+class _CredentialsTabState extends State<CredentialsTab> {
   List<dynamic> _users = [];
+  List<Map<String, dynamic>> _accounts = [];
   bool _isLoading = true;
 
   @override
   void initState() {
     super.initState();
-    _loadUsers();
+    _loadData();
   }
 
-  Future<void> _loadUsers() async {
+  Future<void> _loadData() async {
     final api = Provider.of<ApiService>(context, listen: false);
     final users = await api.getUsers();
+    final accounts = await api.fetchAccounts();
     setState(() {
       _users = users;
+      _accounts = accounts;
       _isLoading = false;
     });
   }
 
+  String? _getAccountName(dynamic accountId) {
+    if (accountId == null) return null;
+    final idInt = accountId is int ? accountId : int.tryParse(accountId.toString());
+    if (idInt == null) return null;
+    for (final a in _accounts) {
+      if (a['id'] == idInt) {
+        return a['name']?.toString();
+      }
+    }
+    return null;
+  }
+
   void _showAddDialog() {
-    final nameCtrl = TextEditingController();
+    final fullNameCtrl = TextEditingController();
+    final unameCtrl = TextEditingController();
     final passCtrl = TextEditingController();
     final phoneCtrl = TextEditingController();
     final desigCtrl = TextEditingController();
+    int? selectedAccountId;
     String roleValue = 'User';
 
     showDialog(
       context: context,
       builder: (context) {
-        return AlertDialog(
-          title: const Text('Add User'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
+        return StatefulBuilder(
+          builder: (context, setDialogState) => AlertDialog(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            title: const Row(
               children: [
-                TextField(
-                  controller: nameCtrl,
-                  decoration: const InputDecoration(labelText: 'Username'),
-                ),
-                TextField(
-                  controller: passCtrl,
-                  decoration: const InputDecoration(labelText: 'Password'),
-                  obscureText: true,
-                ),
-                TextField(
-                  controller: phoneCtrl,
-                  decoration: const InputDecoration(labelText: 'Phone'),
-                ),
-                TextField(
-                  controller: desigCtrl,
-                  decoration: const InputDecoration(labelText: 'Designation'),
-                ),
-                DropdownButtonFormField<String>(
-                  value: roleValue,
-                  items: _standardRoles
-                      .map((r) => DropdownMenuItem(value: r, child: Text(r)))
-                      .toList(),
-                  onChanged: (v) => roleValue = v!,
-                  decoration: const InputDecoration(labelText: 'Role'),
-                ),
+                Icon(Icons.vpn_key, color: Colors.teal),
+                SizedBox(width: 8),
+                Text('Add Credential'),
               ],
             ),
+            content: SingleChildScrollView(
+              child: SizedBox(
+                width: 480,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TextField(
+                      controller: fullNameCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Person Name (Full Name) *',
+                        hintText: 'e.g. Saravanan Ganesan',
+                        prefixIcon: Icon(Icons.person_outline),
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: unameCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Login Username *',
+                        hintText: 'e.g. saravanan',
+                        prefixIcon: Icon(Icons.account_circle_outlined),
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: passCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Password *',
+                        prefixIcon: Icon(Icons.lock_outline),
+                        border: OutlineInputBorder(),
+                      ),
+                      obscureText: true,
+                    ),
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<int?>(
+                      value: selectedAccountId,
+                      decoration: const InputDecoration(
+                        labelText: 'Relevant Account',
+                        prefixIcon: Icon(Icons.account_balance_wallet_outlined),
+                        border: OutlineInputBorder(),
+                      ),
+                      items: [
+                        const DropdownMenuItem<int?>(
+                          value: null,
+                          child: Text('None / General Account'),
+                        ),
+                        ..._accounts.map((a) {
+                          final aid = a['id'] is int ? a['id'] as int : int.parse(a['id'].toString());
+                          final aname = a['name']?.toString() ?? 'Account';
+                          final atype = a['type']?.toString() ?? '';
+                          return DropdownMenuItem<int?>(
+                            value: aid,
+                            child: Text('$aname ($atype)'),
+                          );
+                        }),
+                      ],
+                      onChanged: (v) => setDialogState(() => selectedAccountId = v),
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: phoneCtrl,
+                            decoration: const InputDecoration(
+                              labelText: 'Phone',
+                              prefixIcon: Icon(Icons.phone_outlined),
+                              border: OutlineInputBorder(),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: TextField(
+                            controller: desigCtrl,
+                            decoration: const InputDecoration(
+                              labelText: 'Designation',
+                              prefixIcon: Icon(Icons.badge_outlined),
+                              border: OutlineInputBorder(),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<String>(
+                      value: roleValue,
+                      items: _standardRoles
+                          .map((r) => DropdownMenuItem(value: r, child: Text(r)))
+                          .toList(),
+                      onChanged: (v) => roleValue = v!,
+                      decoration: const InputDecoration(
+                        labelText: 'Assigned Role',
+                        prefixIcon: Icon(Icons.shield_outlined),
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton(
+                onPressed: () async {
+                  final fullName = fullNameCtrl.text.trim();
+                  final uname = unameCtrl.text.trim();
+                  final pass = passCtrl.text;
+                  if (uname.isEmpty) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Username cannot be empty')),
+                    );
+                    return;
+                  }
+                  if (pass.isEmpty) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Password cannot be empty')),
+                    );
+                    return;
+                  }
+                  final messenger = ScaffoldMessenger.of(context);
+                  final api = Provider.of<ApiService>(context, listen: false);
+                  Navigator.pop(context);
+                  setState(() => _isLoading = true);
+                  try {
+                    await api.addUser({
+                      'username': uname,
+                      'name': fullName.isNotEmpty ? fullName : uname,
+                      'relevant_account_id': selectedAccountId,
+                      'hashed_password': pass,
+                      'phone': phoneCtrl.text.trim(),
+                      'designation': desigCtrl.text.trim(),
+                      'role': roleValue,
+                    });
+                    if (mounted) {
+                      messenger.showSnackBar(
+                        const SnackBar(content: Text('Credential created successfully'), backgroundColor: Colors.teal),
+                      );
+                    }
+                  } catch (e) {
+                    if (mounted) {
+                      messenger.showSnackBar(
+                        SnackBar(content: Text('Failed to add credential: $e'), backgroundColor: Colors.red),
+                      );
+                    }
+                  } finally {
+                    if (mounted) {
+                      await _loadData();
+                    }
+                  }
+                },
+                child: const Text('Add Credential'),
+              ),
+            ],
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('Cancel'),
-            ),
-            ElevatedButton(
-              onPressed: () async {
-                final uname = nameCtrl.text.trim();
-                final pass = passCtrl.text;
-                if (uname.isEmpty) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Username cannot be empty')),
-                  );
-                  return;
-                }
-                if (pass.isEmpty) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Password cannot be empty')),
-                  );
-                  return;
-                }
-                final messenger = ScaffoldMessenger.of(context);
-                final api = Provider.of<ApiService>(context, listen: false);
-                Navigator.pop(context);
-                setState(() => _isLoading = true);
-                try {
-                  await api.addUser({
-                    'username': uname,
-                    'hashed_password': pass,
-                    'phone': phoneCtrl.text.trim(),
-                    'designation': desigCtrl.text.trim(),
-                    'role': roleValue,
-                  });
-                  if (mounted) {
-                    messenger.showSnackBar(
-                      const SnackBar(content: Text('User added successfully'), backgroundColor: Colors.teal),
-                    );
-                  }
-                } catch (e) {
-                  if (mounted) {
-                    messenger.showSnackBar(
-                      SnackBar(content: Text('Failed to add user: $e'), backgroundColor: Colors.red),
-                    );
-                  }
-                } finally {
-                  if (mounted) {
-                    await _loadUsers();
-                  }
-                }
-              },
-              child: const Text('Add'),
-            ),
-          ],
         );
       },
     );
   }
 
   void _showEditDialog(Map<String, dynamic> user) {
-    final nameCtrl = TextEditingController(text: user['username']);
-    final passCtrl = TextEditingController(text: user['hashed_password'] ?? '');
-    final phoneCtrl = TextEditingController(text: user['phone'] ?? '');
-    final desigCtrl = TextEditingController(text: user['designation'] ?? '');
-    String roleValue = user['role'] ?? 'User';
+    final fullNameCtrl = TextEditingController(text: user['name']?.toString() ?? user['username']?.toString() ?? '');
+    final unameCtrl = TextEditingController(text: user['username']?.toString() ?? '');
+    final passCtrl = TextEditingController(); // Never expose existing password or hash
+    final phoneCtrl = TextEditingController(text: user['phone']?.toString() ?? '');
+    final desigCtrl = TextEditingController(text: user['designation']?.toString() ?? '');
+    int? selectedAccountId = user['relevant_account_id'] != null
+        ? int.tryParse(user['relevant_account_id'].toString())
+        : null;
+    String roleValue = user['role']?.toString() ?? 'User';
     if (!_standardRoles.contains(roleValue)) roleValue = 'User';
 
     showDialog(
       context: context,
       builder: (context) {
-        return AlertDialog(
-          title: const Text('Edit User'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
+        return StatefulBuilder(
+          builder: (context, setDialogState) => AlertDialog(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            title: const Row(
               children: [
-                TextField(
-                  controller: nameCtrl,
-                  decoration: const InputDecoration(labelText: 'Username'),
-                ),
-                TextField(
-                  controller: passCtrl,
-                  decoration: const InputDecoration(labelText: 'Password (leave blank to keep unchanged)'),
-                  obscureText: true,
-                ),
-                TextField(
-                  controller: phoneCtrl,
-                  decoration: const InputDecoration(labelText: 'Phone'),
-                ),
-                TextField(
-                  controller: desigCtrl,
-                  decoration: const InputDecoration(labelText: 'Designation'),
-                ),
-                DropdownButtonFormField<String>(
-                  value: roleValue,
-                  items: _standardRoles
-                      .map((r) => DropdownMenuItem(value: r, child: Text(r)))
-                      .toList(),
-                  onChanged: (v) => roleValue = v!,
-                  decoration: const InputDecoration(labelText: 'Role'),
-                ),
+                Icon(Icons.edit, color: Colors.teal),
+                SizedBox(width: 8),
+                Text('Edit Credential'),
               ],
             ),
+            content: SingleChildScrollView(
+              child: SizedBox(
+                width: 480,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TextField(
+                      controller: fullNameCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Person Name (Full Name)',
+                        prefixIcon: Icon(Icons.person_outline),
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: unameCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Username',
+                        prefixIcon: Icon(Icons.account_circle_outlined),
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: passCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Password (leave blank to keep unchanged)',
+                        prefixIcon: Icon(Icons.lock_outline),
+                        border: OutlineInputBorder(),
+                      ),
+                      obscureText: true,
+                    ),
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<int?>(
+                      value: selectedAccountId,
+                      decoration: const InputDecoration(
+                        labelText: 'Relevant Account',
+                        prefixIcon: Icon(Icons.account_balance_wallet_outlined),
+                        border: OutlineInputBorder(),
+                      ),
+                      items: [
+                        const DropdownMenuItem<int?>(
+                          value: null,
+                          child: Text('None / General Account'),
+                        ),
+                        ..._accounts.map((a) {
+                          final aid = a['id'] is int ? a['id'] as int : int.parse(a['id'].toString());
+                          final aname = a['name']?.toString() ?? 'Account';
+                          final atype = a['type']?.toString() ?? '';
+                          return DropdownMenuItem<int?>(
+                            value: aid,
+                            child: Text('$aname ($atype)'),
+                          );
+                        }),
+                      ],
+                      onChanged: (v) => setDialogState(() => selectedAccountId = v),
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: phoneCtrl,
+                            decoration: const InputDecoration(
+                              labelText: 'Phone',
+                              prefixIcon: Icon(Icons.phone_outlined),
+                              border: OutlineInputBorder(),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: TextField(
+                            controller: desigCtrl,
+                            decoration: const InputDecoration(
+                              labelText: 'Designation',
+                              prefixIcon: Icon(Icons.badge_outlined),
+                              border: OutlineInputBorder(),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<String>(
+                      value: roleValue,
+                      items: _standardRoles
+                          .map((r) => DropdownMenuItem(value: r, child: Text(r)))
+                          .toList(),
+                      onChanged: (v) => roleValue = v!,
+                      decoration: const InputDecoration(
+                        labelText: 'Assigned Role',
+                        prefixIcon: Icon(Icons.shield_outlined),
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton(
+                onPressed: () async {
+                  final uname = unameCtrl.text.trim();
+                  if (uname.isEmpty) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Username cannot be empty')),
+                    );
+                    return;
+                  }
+                  final messenger = ScaffoldMessenger.of(context);
+                  final api = Provider.of<ApiService>(context, listen: false);
+                  Navigator.pop(context);
+                  setState(() => _isLoading = true);
+                  try {
+                    final updateData = <String, dynamic>{
+                      'username': uname,
+                      'name': fullNameCtrl.text.trim(),
+                      'relevant_account_id': selectedAccountId,
+                      'phone': phoneCtrl.text.trim(),
+                      'designation': desigCtrl.text.trim(),
+                      'role': roleValue,
+                    };
+                    if (passCtrl.text.isNotEmpty) {
+                      updateData['hashed_password'] = passCtrl.text;
+                      updateData['password'] = passCtrl.text;
+                    }
+                    await api.updateUser(user['id'], updateData);
+                    if (mounted) {
+                      messenger.showSnackBar(
+                        const SnackBar(content: Text('Credential updated successfully'), backgroundColor: Colors.teal),
+                      );
+                    }
+                  } catch (e) {
+                    if (mounted) {
+                      messenger.showSnackBar(
+                        SnackBar(content: Text('Failed to update credential: $e'), backgroundColor: Colors.red),
+                      );
+                    }
+                  } finally {
+                    if (mounted) {
+                      await _loadData();
+                    }
+                  }
+                },
+                child: const Text('Save Changes'),
+              ),
+            ],
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('Cancel'),
-            ),
-            ElevatedButton(
-              onPressed: () async {
-                final uname = nameCtrl.text.trim();
-                if (uname.isEmpty) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Username cannot be empty')),
-                  );
-                  return;
-                }
-                final messenger = ScaffoldMessenger.of(context);
-                final api = Provider.of<ApiService>(context, listen: false);
-                Navigator.pop(context);
-                setState(() => _isLoading = true);
-                try {
-                  final updateData = <String, dynamic>{
-                    'username': uname,
-                    'phone': phoneCtrl.text.trim(),
-                    'designation': desigCtrl.text.trim(),
-                    'role': roleValue,
-                  };
-                  if (passCtrl.text.isNotEmpty) {
-                    updateData['hashed_password'] = passCtrl.text;
-                    updateData['password'] = passCtrl.text;
-                  }
-                  await api.updateUser(user['id'], updateData);
-                  if (mounted) {
-                    messenger.showSnackBar(
-                      const SnackBar(content: Text('User updated successfully'), backgroundColor: Colors.teal),
-                    );
-                  }
-                } catch (e) {
-                  if (mounted) {
-                    messenger.showSnackBar(
-                      SnackBar(content: Text('Failed to update user: $e'), backgroundColor: Colors.red),
-                    );
-                  }
-                } finally {
-                  if (mounted) {
-                    await _loadUsers();
-                  }
-                }
-              },
-              child: const Text('Save'),
-            ),
-          ],
         );
       },
     );
@@ -1057,14 +1234,14 @@ class _SystemUsersTabState extends State<SystemUsersTab> {
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Delete User'),
-        content: const Text('Are you sure you want to delete this user?'),
+        title: const Text('Delete Credential'),
+        content: const Text('Are you sure you want to delete this login credential?'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
           ElevatedButton(
             onPressed: () => Navigator.pop(ctx, true),
             style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
-            child: const Text('Delete'),
+            child: const Text('Delete', style: TextStyle(color: Colors.white)),
           ),
         ],
       ),
@@ -1075,18 +1252,18 @@ class _SystemUsersTabState extends State<SystemUsersTab> {
         await api.deleteUser(id);
         if (mounted) {
           messenger.showSnackBar(
-            const SnackBar(content: Text('User deleted successfully'), backgroundColor: Colors.teal),
+            const SnackBar(content: Text('Credential deleted successfully'), backgroundColor: Colors.teal),
           );
         }
       } catch (e) {
         if (mounted) {
           messenger.showSnackBar(
-            SnackBar(content: Text('Failed to delete user: $e'), backgroundColor: Colors.red),
+            SnackBar(content: Text('Failed to delete credential: $e'), backgroundColor: Colors.red),
           );
         }
       } finally {
         if (mounted) {
-          await _loadUsers();
+          await _loadData();
         }
       }
     }
@@ -1115,7 +1292,7 @@ class _SystemUsersTabState extends State<SystemUsersTab> {
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text('${newStatus == 'Active' ? 'Activate' : 'Deactivate'} User?'),
+        title: Text('${newStatus == 'Active' ? 'Activate' : 'Deactivate'} Credential?'),
         content: Text('Are you sure you want to set status of "${user['username']}" to $newStatus?'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
@@ -1132,7 +1309,7 @@ class _SystemUsersTabState extends State<SystemUsersTab> {
       setState(() => _isLoading = true);
       final api = Provider.of<ApiService>(context, listen: false);
       await api.updateUserStatus(userId, newStatus);
-      await _loadUsers();
+      await _loadData();
     }
   }
 
@@ -1142,18 +1319,32 @@ class _SystemUsersTabState extends State<SystemUsersTab> {
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.all(8.0),
-          child: ElevatedButton.icon(
-            onPressed: _showAddDialog,
-            icon: const Icon(Icons.add),
-            label: const Text('Add User'),
+          padding: const EdgeInsets.all(12.0),
+          child: Row(
+            children: [
+              ElevatedButton.icon(
+                onPressed: _showAddDialog,
+                icon: const Icon(Icons.vpn_key),
+                label: const Text('Add Credential'),
+                style: ElevatedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                ),
+              ),
+              const Spacer(),
+              IconButton(
+                icon: const Icon(Icons.refresh),
+                tooltip: 'Refresh',
+                onPressed: _loadData,
+              ),
+            ],
           ),
         ),
         Expanded(
           child: _users.isEmpty
               ? const Center(
                   child: Text(
-                    'No system users found. Tap "Add User" to create one.',
+                    'No system credentials found. Tap "Add Credential" to create one.',
                     style: TextStyle(color: Colors.grey),
                   ),
                 )
@@ -1161,68 +1352,147 @@ class _SystemUsersTabState extends State<SystemUsersTab> {
                   itemCount: _users.length,
                   itemBuilder: (context, idx) {
                     final user = _users[idx];
-                    final rawName = user['username']?.toString() ?? 'User';
-                    final initial = rawName.isNotEmpty ? rawName[0].toUpperCase() : 'U';
+                    final rawUname = user['username']?.toString() ?? 'User';
+                    final fullName = user['name']?.toString();
+                    final displayName = (fullName != null && fullName.isNotEmpty) ? fullName : rawUname;
+                    final initial = displayName.isNotEmpty ? displayName[0].toUpperCase() : 'U';
                     final status = user['status']?.toString() ?? 'Active';
                     final isActive = status.toLowerCase() == 'active';
+                    final accountName = _getAccountName(user['relevant_account_id']);
 
-                    return ListTile(
-                      leading: CircleAvatar(
-                        backgroundColor: isActive ? Colors.teal.shade50 : Colors.grey.shade200,
-                        child: Text(initial, style: TextStyle(color: isActive ? Colors.teal : Colors.grey)),
-                      ),
-                      title: Row(
-                        children: [
-                          Text(rawName, style: const TextStyle(fontWeight: FontWeight.bold)),
-                          const SizedBox(width: 8),
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                            decoration: BoxDecoration(
-                              color: isActive ? Colors.green.shade50 : Colors.red.shade50,
-                              borderRadius: BorderRadius.circular(8),
-                              border: Border.all(color: isActive ? Colors.green.shade200 : Colors.red.shade200),
-                            ),
-                            child: Text(
-                              status.toUpperCase(),
-                              style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: isActive ? Colors.green.shade800 : Colors.red.shade800),
+                    return Card(
+                      margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                      elevation: 1,
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                      child: ListTile(
+                        leading: CircleAvatar(
+                          backgroundColor: isActive ? Colors.teal.shade50 : Colors.grey.shade200,
+                          child: Text(
+                            initial,
+                            style: TextStyle(
+                              color: isActive ? Colors.teal.shade800 : Colors.grey,
+                              fontWeight: FontWeight.bold,
                             ),
                           ),
-                        ],
-                      ),
-                      subtitle: Text(
-                        '${user['designation'] ?? 'Staff'} • Role: ${user['role'] ?? 'User'}',
-                      ),
-                      trailing: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          IconButton(
-                            icon: Icon(
-                              isActive ? Icons.toggle_on : Icons.toggle_off,
-                              size: 28,
-                              color: isActive ? Colors.green : Colors.grey,
+                        ),
+                        title: Wrap(
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          spacing: 8,
+                          runSpacing: 2,
+                          children: [
+                            Text(
+                              displayName,
+                              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
                             ),
-                            tooltip: isActive ? 'Deactivate User' : 'Activate User',
-                            onPressed: () => _toggleUserStatus(user),
+                            if (displayName != rawUname)
+                              Text(
+                                '(@$rawUname)',
+                                style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+                              ),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: isActive ? Colors.green.shade50 : Colors.red.shade50,
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(color: isActive ? Colors.green.shade200 : Colors.red.shade200),
+                              ),
+                              child: Text(
+                                status.toUpperCase(),
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.bold,
+                                  color: isActive ? Colors.green.shade800 : Colors.red.shade800,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        subtitle: Padding(
+                          padding: const EdgeInsets.only(top: 4.0),
+                          child: Wrap(
+                            spacing: 12,
+                            runSpacing: 2,
+                            children: [
+                              Text('${user['designation'] ?? 'Staff'} • Role: ${user['role'] ?? 'User'}'),
+                              if (accountName != null)
+                                Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(Icons.account_balance_wallet, size: 12, color: Colors.teal.shade700),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      'Account: $accountName',
+                                      style: TextStyle(fontSize: 12, color: Colors.teal.shade900, fontWeight: FontWeight.w500),
+                                    ),
+                                  ],
+                                ),
+                              if (user['phone'] != null && user['phone'].toString().isNotEmpty)
+                                Text('Phone: ${user['phone']}', style: TextStyle(fontSize: 12, color: Colors.grey.shade600)),
+                            ],
                           ),
-                          IconButton(
-                            icon: const Icon(Icons.security, color: Colors.teal),
-                            tooltip: 'Access Specifier & Permissions',
-                            onPressed: () {
+                        ),
+                        trailing: PopupMenuButton<String>(
+                          icon: const Icon(Icons.more_vert),
+                          tooltip: 'Actions',
+                          onSelected: (val) {
+                            if (val == 'edit') _showEditDialog(user);
+                            if (val == 'status') _toggleUserStatus(user);
+                            if (val == 'access') {
                               Navigator.push(
                                 context,
                                 MaterialPageRoute(builder: (_) => const AccessSpecifierScreen()),
                               );
-                            },
-                          ),
-                          IconButton(
-                            icon: const Icon(Icons.edit, color: Colors.blue),
-                            onPressed: () => _showEditDialog(user),
-                          ),
-                          IconButton(
-                            icon: const Icon(Icons.delete, color: Colors.red),
-                            onPressed: () => _deleteUser(user['id']),
-                          ),
-                        ],
+                            }
+                            if (val == 'delete') _deleteUser(user['id']);
+                          },
+                          itemBuilder: (ctx) => [
+                            const PopupMenuItem(
+                              value: 'edit',
+                              child: Row(
+                                children: [
+                                  Icon(Icons.edit, color: Colors.blue, size: 18),
+                                  SizedBox(width: 8),
+                                  Text('Edit Credential'),
+                                ],
+                              ),
+                            ),
+                            const PopupMenuItem(
+                              value: 'access',
+                              child: Row(
+                                children: [
+                                  Icon(Icons.security, color: Colors.teal, size: 18),
+                                  SizedBox(width: 8),
+                                  Text('Permissions & Roles'),
+                                ],
+                              ),
+                            ),
+                            PopupMenuItem(
+                              value: 'status',
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    isActive ? Icons.toggle_on : Icons.toggle_off,
+                                    color: isActive ? Colors.orange : Colors.green,
+                                    size: 18,
+                                  ),
+                                  SizedBox(width: 8),
+                                  Text(isActive ? 'Deactivate' : 'Activate'),
+                                ],
+                              ),
+                            ),
+                            const PopupMenuDivider(),
+                            const PopupMenuItem(
+                              value: 'delete',
+                              child: Row(
+                                children: [
+                                  Icon(Icons.delete, color: Colors.red, size: 18),
+                                  SizedBox(width: 8),
+                                  Text('Delete Credential'),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     );
                   },

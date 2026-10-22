@@ -46,11 +46,20 @@ class _OrganizationManagementScreenState extends State<OrganizationManagementScr
     final isEdit = org != null;
     final nameCtrl = TextEditingController(text: org?['name']?.toString() ?? '');
     final codeCtrl = TextEditingController(text: org?['code']?.toString() ?? '');
-    final descCtrl = TextEditingController(text: org?['description']?.toString() ?? '');
+    final founderCtrl = TextEditingController(text: org?['founder_name']?.toString() ?? '');
     final phoneCtrl = TextEditingController(text: org?['phone']?.toString() ?? '');
     final emailCtrl = TextEditingController(text: org?['email']?.toString() ?? '');
     final addressCtrl = TextEditingController(text: org?['address']?.toString() ?? '');
-    String status = org?['status']?.toString() ?? 'Active';
+    final descCtrl = TextEditingController(text: org?['description']?.toString() ?? '');
+    String? selectedLogo = org?['logo_filename']?.toString();
+
+    final List<String> presetLogos = [
+      'org_factory.png',
+      'org_coir.png',
+      'org_agro.png',
+      'org_globe.png',
+      'org_corporate.png',
+    ];
 
     showDialog(
       context: context,
@@ -61,15 +70,57 @@ class _OrganizationManagementScreenState extends State<OrganizationManagementScr
             children: [
               Icon(isEdit ? Icons.edit_note : Icons.add_business, color: Theme.of(context).primaryColor),
               const SizedBox(width: 8),
-              Text(isEdit ? 'Edit Organisation' : 'Create New Organisation'),
+              Expanded(child: Text(isEdit ? 'Edit Organisation' : 'Create New Organisation')),
             ],
           ),
           content: SingleChildScrollView(
             child: SizedBox(
-              width: 480,
+              width: 500,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  // Profile Picture / Avatar Picker & Preview
+                  Center(
+                    child: Column(
+                      children: [
+                        CircleAvatar(
+                          radius: 36,
+                          backgroundColor: Theme.of(context).primaryColor.withOpacity(0.12),
+                          child: Icon(
+                            selectedLogo != null && selectedLogo!.contains('coir')
+                                ? Icons.grass
+                                : selectedLogo != null && selectedLogo!.contains('factory')
+                                    ? Icons.factory
+                                    : Icons.apartment,
+                            size: 40,
+                            color: Theme.of(context).primaryColor,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          'Organisation Profile Icon',
+                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.grey.shade700),
+                        ),
+                        const SizedBox(height: 6),
+                        Wrap(
+                          spacing: 8,
+                          children: presetLogos.map((preset) {
+                            final isSel = selectedLogo == preset;
+                            return ChoiceChip(
+                              label: Text(preset.replaceAll('.png', '').replaceAll('org_', '').toUpperCase()),
+                              selected: isSel,
+                              onSelected: (val) {
+                                setDialogState(() => selectedLogo = val ? preset : null);
+                              },
+                            );
+                          }).toList(),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+
                   TextField(
                     controller: nameCtrl,
                     decoration: const InputDecoration(
@@ -79,6 +130,7 @@ class _OrganizationManagementScreenState extends State<OrganizationManagementScr
                     ),
                   ),
                   const SizedBox(height: 12),
+
                   TextField(
                     controller: codeCtrl,
                     decoration: const InputDecoration(
@@ -89,32 +141,18 @@ class _OrganizationManagementScreenState extends State<OrganizationManagementScr
                     textCapitalization: TextCapitalization.characters,
                   ),
                   const SizedBox(height: 12),
-                  DropdownButtonFormField<String>(
-                    value: status,
-                    decoration: const InputDecoration(
-                      labelText: 'Status',
-                      border: OutlineInputBorder(),
-                    ),
-                    items: const [
-                      DropdownMenuItem(value: 'Active', child: Text('Active')),
-                      DropdownMenuItem(value: 'Inactive', child: Text('Inactive')),
-                      DropdownMenuItem(value: 'Suspended', child: Text('Suspended')),
-                    ],
-                    onChanged: (val) {
-                      if (val != null) setDialogState(() => status = val);
-                    },
-                  ),
-                  const SizedBox(height: 12),
+
                   TextField(
-                    controller: descCtrl,
+                    controller: founderCtrl,
                     decoration: const InputDecoration(
-                      labelText: 'Description',
-                      hintText: 'Brief summary of the organisation',
+                      labelText: 'Founder / Managing Director Name',
+                      hintText: 'e.g. Saravanan Ganesan',
+                      prefixIcon: Icon(Icons.person_outline),
                       border: OutlineInputBorder(),
                     ),
-                    maxLines: 2,
                   ),
                   const SizedBox(height: 12),
+
                   Row(
                     children: [
                       Expanded(
@@ -122,6 +160,7 @@ class _OrganizationManagementScreenState extends State<OrganizationManagementScr
                           controller: phoneCtrl,
                           decoration: const InputDecoration(
                             labelText: 'Phone',
+                            prefixIcon: Icon(Icons.phone_outlined),
                             border: OutlineInputBorder(),
                           ),
                         ),
@@ -132,6 +171,7 @@ class _OrganizationManagementScreenState extends State<OrganizationManagementScr
                           controller: emailCtrl,
                           decoration: const InputDecoration(
                             labelText: 'Email',
+                            prefixIcon: Icon(Icons.email_outlined),
                             border: OutlineInputBorder(),
                           ),
                         ),
@@ -139,10 +179,24 @@ class _OrganizationManagementScreenState extends State<OrganizationManagementScr
                     ],
                   ),
                   const SizedBox(height: 12),
+
                   TextField(
                     controller: addressCtrl,
                     decoration: const InputDecoration(
-                      labelText: 'Address',
+                      labelText: 'Registered Address',
+                      prefixIcon: Icon(Icons.location_on_outlined),
+                      border: OutlineInputBorder(),
+                    ),
+                    maxLines: 2,
+                  ),
+                  const SizedBox(height: 12),
+
+                  // Description moved to the end of form
+                  TextField(
+                    controller: descCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Description',
+                      hintText: 'Brief summary of the organisation vision and operations',
                       border: OutlineInputBorder(),
                     ),
                     maxLines: 2,
@@ -175,14 +229,24 @@ class _OrganizationManagementScreenState extends State<OrganizationManagementScr
                     orgId,
                     name: name,
                     code: code,
-                    status: status,
+                    founderName: founderCtrl.text.trim(),
+                    logoFilename: selectedLogo,
                     description: descCtrl.text.trim(),
                     phone: phoneCtrl.text.trim(),
                     email: emailCtrl.text.trim(),
                     address: addressCtrl.text.trim(),
                   );
                 } else {
-                  await _api.createOrganisation(name: name, code: code);
+                  await _api.createOrganisation(
+                    name: name,
+                    code: code,
+                    founderName: founderCtrl.text.trim(),
+                    logoFilename: selectedLogo,
+                    description: descCtrl.text.trim(),
+                    phone: phoneCtrl.text.trim(),
+                    email: emailCtrl.text.trim(),
+                    address: addressCtrl.text.trim(),
+                  );
                 }
                 await _loadOrganisations();
               },
@@ -192,6 +256,59 @@ class _OrganizationManagementScreenState extends State<OrganizationManagementScr
         ),
       ),
     );
+  }
+
+  Future<void> _deleteOrganisation(Map<String, dynamic> org) async {
+    final orgId = org['id'] is int ? org['id'] as int : int.parse(org['id'].toString());
+    final orgName = org['name']?.toString() ?? 'Organisation';
+
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: const Row(
+          children: [
+            Icon(Icons.warning_amber_rounded, color: Colors.red),
+            SizedBox(width: 8),
+            Text('Delete Organisation?'),
+          ],
+        ),
+        content: Text(
+          'Are you sure you want to delete "$orgName"?\n\n'
+          'This action cannot be undone. An organisation with active companies cannot be deleted.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete', style: TextStyle(color: Colors.white)),
+          ),
+        ],
+      ),
+    );
+
+    if (confirm == true) {
+      setState(() => _isLoading = true);
+      final res = await _api.deleteOrganisation(orgId);
+      if (!mounted) return;
+      if (res['success'] == true) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(res['message']?.toString() ?? 'Organisation deleted successfully.'),
+            backgroundColor: Colors.teal,
+          ),
+        );
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(res['message']?.toString() ?? 'Failed to delete organisation.'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+      await _loadOrganisations();
+    }
   }
 
   Future<void> _toggleOrgStatus(Map<String, dynamic> org) async {
@@ -233,7 +350,8 @@ class _OrganizationManagementScreenState extends State<OrganizationManagementScr
       final q = _searchQuery.toLowerCase();
       final n = (o['name']?.toString() ?? '').toLowerCase();
       final c = (o['code']?.toString() ?? '').toLowerCase();
-      return n.contains(q) || c.contains(q);
+      final f = (o['founder_name']?.toString() ?? '').toLowerCase();
+      return n.contains(q) || c.contains(q) || f.contains(q);
     }).toList();
 
     return CustomScaffold(
@@ -242,41 +360,83 @@ class _OrganizationManagementScreenState extends State<OrganizationManagementScr
         padding: const EdgeInsets.all(16.0),
         child: Column(
           children: [
-            // Top Action & Search Bar
+            // Responsive Top Action & Search Bar (Prevents Overflow)
             Card(
               elevation: 2,
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        decoration: const InputDecoration(
-                          hintText: 'Search organisations by name or code...',
-                          prefixIcon: Icon(Icons.search),
-                          border: InputBorder.none,
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final isCompact = constraints.maxWidth < 620;
+                    if (isCompact) {
+                      return Column(
+                        children: [
+                          TextField(
+                            decoration: const InputDecoration(
+                              hintText: 'Search organisations...',
+                              prefixIcon: Icon(Icons.search),
+                              border: InputBorder.none,
+                            ),
+                            onChanged: (val) => setState(() => _searchQuery = val),
+                          ),
+                          const Divider(),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: ElevatedButton.icon(
+                                  icon: const Icon(Icons.add_business),
+                                  label: const Text('Add Organisation'),
+                                  style: ElevatedButton.styleFrom(
+                                    padding: const EdgeInsets.symmetric(vertical: 10),
+                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                                  ),
+                                  onPressed: () => _showCreateEditDialog(),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              IconButton(
+                                icon: const Icon(Icons.refresh),
+                                tooltip: 'Refresh',
+                                onPressed: _loadOrganisations,
+                              ),
+                            ],
+                          ),
+                        ],
+                      );
+                    }
+
+                    return Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            decoration: const InputDecoration(
+                              hintText: 'Search organisations by name, code, founder...',
+                              prefixIcon: Icon(Icons.search),
+                              border: InputBorder.none,
+                            ),
+                            onChanged: (val) => setState(() => _searchQuery = val),
+                          ),
                         ),
-                        onChanged: (val) => setState(() => _searchQuery = val),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    ElevatedButton.icon(
-                      icon: const Icon(Icons.add_business),
-                      label: const Text('Add Organisation'),
-                      style: ElevatedButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                      ),
-                      onPressed: () => _showCreateEditDialog(),
-                    ),
-                    const SizedBox(width: 8),
-                    IconButton(
-                      icon: const Icon(Icons.refresh),
-                      tooltip: 'Refresh',
-                      onPressed: _loadOrganisations,
-                    ),
-                  ],
+                        const SizedBox(width: 8),
+                        ElevatedButton.icon(
+                          icon: const Icon(Icons.add_business),
+                          label: const Text('Add Organisation'),
+                          style: ElevatedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                          ),
+                          onPressed: () => _showCreateEditDialog(),
+                        ),
+                        const SizedBox(width: 8),
+                        IconButton(
+                          icon: const Icon(Icons.refresh),
+                          tooltip: 'Refresh',
+                          onPressed: _loadOrganisations,
+                        ),
+                      ],
+                    );
+                  },
                 ),
               ),
             ),
@@ -315,6 +475,7 @@ class _OrganizationManagementScreenState extends State<OrganizationManagementScr
                                 final status = org['status']?.toString() ?? 'Active';
                                 final isActive = status.toLowerCase() == 'active';
                                 final orgId = org['id'] is int ? org['id'] as int : int.parse(org['id'].toString());
+                                final logo = org['logo_filename']?.toString();
 
                                 return Card(
                                   elevation: 2,
@@ -322,142 +483,187 @@ class _OrganizationManagementScreenState extends State<OrganizationManagementScr
                                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                                   child: Padding(
                                     padding: const EdgeInsets.all(16.0),
-                                    child: Row(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                      children: [
-                                        CircleAvatar(
-                                          radius: 26,
-                                          backgroundColor: isActive
-                                              ? Colors.blue.shade50
-                                              : Colors.grey.shade200,
-                                          child: Icon(
-                                            Icons.apartment,
-                                            size: 28,
-                                            color: isActive ? Colors.blue.shade700 : Colors.grey,
-                                          ),
-                                        ),
-                                        const SizedBox(width: 16),
-                                        Expanded(
-                                          child: Column(
-                                            crossAxisAlignment: CrossAxisAlignment.start,
-                                            children: [
-                                              Row(
+                                    child: LayoutBuilder(
+                                      builder: (context, cardConstraints) {
+                                        final isNarrow = cardConstraints.maxWidth < 650;
+
+                                        final headerRow = Row(
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          children: [
+                                            CircleAvatar(
+                                              radius: 26,
+                                              backgroundColor: isActive
+                                                  ? Colors.blue.shade50
+                                                  : Colors.grey.shade200,
+                                              child: Icon(
+                                                logo != null && logo.contains('grass')
+                                                    ? Icons.grass
+                                                    : logo != null && logo.contains('factory')
+                                                        ? Icons.factory
+                                                        : Icons.apartment,
+                                                size: 28,
+                                                color: isActive ? Colors.blue.shade700 : Colors.grey,
+                                              ),
+                                            ),
+                                            const SizedBox(width: 14),
+                                            Expanded(
+                                              child: Column(
+                                                crossAxisAlignment: CrossAxisAlignment.start,
                                                 children: [
-                                                  Text(
-                                                    org['name']?.toString() ?? 'Unnamed Organisation',
-                                                    style: const TextStyle(
-                                                      fontWeight: FontWeight.bold,
-                                                      fontSize: 18,
-                                                    ),
-                                                  ),
-                                                  const SizedBox(width: 8),
-                                                  Container(
-                                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                                                    decoration: BoxDecoration(
-                                                      color: isActive ? Colors.green.shade50 : Colors.red.shade50,
-                                                      borderRadius: BorderRadius.circular(12),
-                                                      border: Border.all(
-                                                        color: isActive ? Colors.green.shade300 : Colors.red.shade300,
+                                                  // Title and Badges with Flexible wrapping to prevent right overflow
+                                                  Wrap(
+                                                    crossAxisAlignment: WrapCrossAlignment.center,
+                                                    spacing: 8,
+                                                    runSpacing: 4,
+                                                    children: [
+                                                      Text(
+                                                        org['name']?.toString() ?? 'Unnamed Organisation',
+                                                        style: const TextStyle(
+                                                          fontWeight: FontWeight.bold,
+                                                          fontSize: 17,
+                                                        ),
                                                       ),
-                                                    ),
-                                                    child: Text(
-                                                      status.toUpperCase(),
-                                                      style: TextStyle(
-                                                        fontSize: 11,
-                                                        fontWeight: FontWeight.bold,
-                                                        color: isActive ? Colors.green.shade800 : Colors.red.shade800,
+                                                      Container(
+                                                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                                        decoration: BoxDecoration(
+                                                          color: isActive ? Colors.green.shade50 : Colors.red.shade50,
+                                                          borderRadius: BorderRadius.circular(12),
+                                                          border: Border.all(
+                                                            color: isActive ? Colors.green.shade300 : Colors.red.shade300,
+                                                          ),
+                                                        ),
+                                                        child: Text(
+                                                          status.toUpperCase(),
+                                                          style: TextStyle(
+                                                            fontSize: 10,
+                                                            fontWeight: FontWeight.bold,
+                                                            color: isActive ? Colors.green.shade800 : Colors.red.shade800,
+                                                          ),
+                                                        ),
                                                       ),
-                                                    ),
+                                                      Container(
+                                                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                                        decoration: BoxDecoration(
+                                                          color: Colors.blueGrey.shade50,
+                                                          borderRadius: BorderRadius.circular(6),
+                                                        ),
+                                                        child: Text(
+                                                          'ID: $orgId',
+                                                          style: TextStyle(fontSize: 10, color: Colors.blueGrey.shade700),
+                                                        ),
+                                                      ),
+                                                    ],
                                                   ),
-                                                  const SizedBox(width: 8),
-                                                  Container(
-                                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                                    decoration: BoxDecoration(
-                                                      color: Colors.blueGrey.shade50,
-                                                      borderRadius: BorderRadius.circular(6),
-                                                    ),
-                                                    child: Text(
-                                                      'ID: $orgId',
-                                                      style: TextStyle(fontSize: 11, color: Colors.blueGrey.shade700),
-                                                    ),
+                                                  const SizedBox(height: 4),
+
+                                                  // Code and Founder
+                                                  Wrap(
+                                                    spacing: 16,
+                                                    runSpacing: 2,
+                                                    children: [
+                                                      Text(
+                                                        'Code: ${org['code'] ?? 'N/A'}',
+                                                        style: TextStyle(
+                                                          fontFamily: 'monospace',
+                                                          fontWeight: FontWeight.w600,
+                                                          fontSize: 12,
+                                                          color: Colors.grey.shade700,
+                                                        ),
+                                                      ),
+                                                      if (org['founder_name'] != null && org['founder_name'].toString().isNotEmpty)
+                                                        Row(
+                                                          mainAxisSize: MainAxisSize.min,
+                                                          children: [
+                                                            Icon(Icons.person, size: 14, color: Colors.blueGrey.shade600),
+                                                            const SizedBox(width: 4),
+                                                            Text(
+                                                              'Founder: ${org['founder_name']}',
+                                                              style: TextStyle(
+                                                                fontSize: 12,
+                                                                fontWeight: FontWeight.w500,
+                                                                color: Colors.blueGrey.shade800,
+                                                              ),
+                                                            ),
+                                                          ],
+                                                        ),
+                                                    ],
                                                   ),
+
+                                                  if (org['description'] != null && org['description'].toString().isNotEmpty) ...[
+                                                    const SizedBox(height: 4),
+                                                    Text(
+                                                      org['description'].toString(),
+                                                      style: TextStyle(color: Colors.grey.shade600, fontSize: 13),
+                                                      maxLines: 2,
+                                                      overflow: TextOverflow.ellipsis,
+                                                    ),
+                                                  ],
+
+                                                  if (org['phone'] != null || org['email'] != null || org['address'] != null) ...[
+                                                    const SizedBox(height: 6),
+                                                    Wrap(
+                                                      spacing: 12,
+                                                      runSpacing: 4,
+                                                      children: [
+                                                        if (org['phone'] != null && org['phone'].toString().isNotEmpty)
+                                                          Row(
+                                                            mainAxisSize: MainAxisSize.min,
+                                                            children: [
+                                                              Icon(Icons.phone, size: 13, color: Colors.grey.shade600),
+                                                              const SizedBox(width: 4),
+                                                              Text(org['phone'].toString(), style: TextStyle(fontSize: 12, color: Colors.grey.shade700)),
+                                                            ],
+                                                          ),
+                                                        if (org['email'] != null && org['email'].toString().isNotEmpty)
+                                                          Row(
+                                                            mainAxisSize: MainAxisSize.min,
+                                                            children: [
+                                                              Icon(Icons.email, size: 13, color: Colors.grey.shade600),
+                                                              const SizedBox(width: 4),
+                                                              Text(org['email'].toString(), style: TextStyle(fontSize: 12, color: Colors.grey.shade700)),
+                                                            ],
+                                                          ),
+                                                        if (org['address'] != null && org['address'].toString().isNotEmpty)
+                                                          Row(
+                                                            mainAxisSize: MainAxisSize.min,
+                                                            children: [
+                                                              Icon(Icons.location_on, size: 13, color: Colors.grey.shade600),
+                                                              const SizedBox(width: 4),
+                                                              Text(org['address'].toString(), style: TextStyle(fontSize: 12, color: Colors.grey.shade700)),
+                                                            ],
+                                                          ),
+                                                      ],
+                                                    ),
+                                                  ],
                                                 ],
                                               ),
-                                              const SizedBox(height: 4),
-                                              Text(
-                                                'Code: ${org['code'] ?? 'N/A'}',
-                                                style: TextStyle(
-                                                  fontFamily: 'monospace',
-                                                  fontWeight: FontWeight.w600,
-                                                  color: Colors.grey.shade700,
-                                                ),
-                                              ),
-                                              if (org['description'] != null && org['description'].toString().isNotEmpty) ...[
-                                                const SizedBox(height: 4),
-                                                Text(
-                                                  org['description'].toString(),
-                                                  style: TextStyle(color: Colors.grey.shade600, fontSize: 13),
-                                                ),
-                                              ],
-                                              if (org['phone'] != null || org['email'] != null) ...[
-                                                const SizedBox(height: 6),
-                                                Row(
-                                                  children: [
-                                                    if (org['phone'] != null && org['phone'].toString().isNotEmpty) ...[
-                                                      Icon(Icons.phone, size: 14, color: Colors.grey.shade600),
-                                                      const SizedBox(width: 4),
-                                                      Text(org['phone'].toString(), style: TextStyle(fontSize: 12, color: Colors.grey.shade700)),
-                                                      const SizedBox(width: 12),
-                                                    ],
-                                                    if (org['email'] != null && org['email'].toString().isNotEmpty) ...[
-                                                      Icon(Icons.email, size: 14, color: Colors.grey.shade600),
-                                                      const SizedBox(width: 4),
-                                                      Text(org['email'].toString(), style: TextStyle(fontSize: 12, color: Colors.grey.shade700)),
-                                                    ],
-                                                  ],
-                                                ),
-                                              ],
-                                            ],
-                                          ),
-                                        ),
-                                        Column(
-                                          crossAxisAlignment: CrossAxisAlignment.end,
-                                          children: [
-                                            Row(
-                                              mainAxisSize: MainAxisSize.min,
-                                              children: [
-                                                OutlinedButton.icon(
-                                                  icon: const Icon(Icons.domain, size: 16),
-                                                  label: const Text('Companies'),
-                                                  onPressed: () {
-                                                    Navigator.push(
-                                                      context,
-                                                      MaterialPageRoute(
-                                                        builder: (_) => CompanyManagementScreen(filterOrgId: orgId),
-                                                      ),
-                                                    );
-                                                  },
-                                                ),
-                                                const SizedBox(width: 6),
-                                                IconButton(
-                                                  icon: const Icon(Icons.edit, size: 20),
-                                                  tooltip: 'Edit details',
-                                                  onPressed: () => _showCreateEditDialog(org: org),
-                                                ),
-                                                IconButton(
-                                                  icon: Icon(
-                                                    isActive ? Icons.toggle_on : Icons.toggle_off,
-                                                    size: 32,
-                                                    color: isActive ? Colors.green : Colors.grey,
-                                                  ),
-                                                  tooltip: isActive ? 'Deactivate Organisation' : 'Activate Organisation',
-                                                  onPressed: () => _toggleOrgStatus(org),
-                                                ),
-                                              ],
                                             ),
+
+                                            if (!isNarrow) ...[
+                                              const SizedBox(width: 8),
+                                              _buildActionButtons(org, isActive, orgId),
+                                            ],
                                           ],
-                                        ),
-                                      ],
+                                        );
+
+                                        if (isNarrow) {
+                                          return Column(
+                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                            children: [
+                                              headerRow,
+                                              const SizedBox(height: 12),
+                                              const Divider(height: 1),
+                                              const SizedBox(height: 8),
+                                              Align(
+                                                alignment: Alignment.centerRight,
+                                                child: _buildActionButtons(org, isActive, orgId),
+                                              ),
+                                            ],
+                                          );
+                                        }
+
+                                        return headerRow;
+                                      },
                                     ),
                                   ),
                                 );
@@ -467,6 +673,49 @@ class _OrganizationManagementScreenState extends State<OrganizationManagementScr
           ],
         ),
       ),
+    );
+  }
+
+  Widget _buildActionButtons(Map<String, dynamic> org, bool isActive, int orgId) {
+    return Wrap(
+      spacing: 4,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        OutlinedButton.icon(
+          icon: const Icon(Icons.domain, size: 15),
+          label: const Text('Companies', style: TextStyle(fontSize: 12)),
+          style: OutlinedButton.styleFrom(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          ),
+          onPressed: () {
+            Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => CompanyManagementScreen(filterOrgId: orgId),
+              ),
+            );
+          },
+        ),
+        IconButton(
+          icon: const Icon(Icons.edit, size: 20, color: Colors.blue),
+          tooltip: 'Edit details',
+          onPressed: () => _showCreateEditDialog(org: org),
+        ),
+        IconButton(
+          icon: Icon(
+            isActive ? Icons.toggle_on : Icons.toggle_off,
+            size: 30,
+            color: isActive ? Colors.green : Colors.grey,
+          ),
+          tooltip: isActive ? 'Deactivate Organisation' : 'Activate Organisation',
+          onPressed: () => _toggleOrgStatus(org),
+        ),
+        IconButton(
+          icon: const Icon(Icons.delete_outline, size: 20, color: Colors.red),
+          tooltip: 'Delete Organisation',
+          onPressed: () => _deleteOrganisation(org),
+        ),
+      ],
     );
   }
 }

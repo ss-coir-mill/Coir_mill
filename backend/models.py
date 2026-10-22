@@ -9,6 +9,12 @@ class Organisation(Base):
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String(255), unique=True, index=True)
     code = Column(String(50), unique=True, index=True)
+    founder_name = Column(String(255), nullable=True)
+    logo_filename = Column(String(255), nullable=True)
+    description = Column(Text, nullable=True)
+    phone = Column(String(50), nullable=True)
+    email = Column(String(255), nullable=True)
+    address = Column(Text, nullable=True)
     status = Column(String(50), default="Active")  # Active, Suspended, Inactive
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
@@ -145,6 +151,8 @@ class User(Base):
     id = Column(Integer, primary_key=True, index=True)
     username = Column(String(255), unique=True, index=True)
     hashed_password = Column(String(255))
+    name = Column(String(255), nullable=True)
+    relevant_account_id = Column(Integer, nullable=True)
     designation = Column(String(255), nullable=True)
     phone = Column(String(255), nullable=True)
     role = Column(String(255), default="User") # Admin, Manager, Accountant, Staff, User
@@ -154,6 +162,7 @@ class User(Base):
     updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
 
     company = relationship("Company", back_populates="users")
+
 
 class CompanyProfile(Base):
     __tablename__ = "company_profile"

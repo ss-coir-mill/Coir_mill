@@ -9,12 +9,25 @@ from datetime import datetime
 class OrganisationBase(BaseModel):
     name: str = Field(..., min_length=2, max_length=255)
     code: str = Field(..., min_length=2, max_length=50)
+    founder_name: Optional[str] = None
+    logo_filename: Optional[str] = None
+    description: Optional[str] = None
+    phone: Optional[str] = None
+    email: Optional[str] = None
+    address: Optional[str] = None
 
 class OrganisationCreate(OrganisationBase):
     pass
 
 class OrganisationUpdate(BaseModel):
     name: Optional[str] = None
+    code: Optional[str] = None
+    founder_name: Optional[str] = None
+    logo_filename: Optional[str] = None
+    description: Optional[str] = None
+    phone: Optional[str] = None
+    email: Optional[str] = None
+    address: Optional[str] = None
     status: Optional[str] = None
 
 class OrganisationOut(OrganisationBase):
@@ -34,9 +47,15 @@ class OrganisationOut(OrganisationBase):
 class CompanyBase(BaseModel):
     name: str = Field(..., min_length=2, max_length=255)
     code: Optional[str] = Field(None, min_length=2, max_length=50)
+    address: Optional[str] = None
+    phone: Optional[str] = None
+    gst: Optional[str] = None
+    email: Optional[str] = None
+    owner: Optional[str] = None
+    logo_filename: Optional[str] = None
 
 class CompanyCreate(CompanyBase):
-    organisation_id: int
+    organisation_id: Optional[int] = 1
     db_name: Optional[str] = None
     db_host: Optional[str] = None
     db_port: Optional[int] = 3306
@@ -45,7 +64,15 @@ class CompanyCreate(CompanyBase):
 
 class CompanyUpdate(BaseModel):
     name: Optional[str] = None
+    code: Optional[str] = None
+    organisation_id: Optional[int] = None
     status: Optional[str] = None
+    address: Optional[str] = None
+    phone: Optional[str] = None
+    gst: Optional[str] = None
+    email: Optional[str] = None
+    owner: Optional[str] = None
+    logo_filename: Optional[str] = None
 
 class CompanyOut(CompanyBase):
     id: int
@@ -53,6 +80,7 @@ class CompanyOut(CompanyBase):
     db_name: Optional[str] = None
     status: str
     schema_version: Optional[str] = "1.0.0"
+
     provisioning_error: Optional[str] = None
     created_at: Optional[Union[datetime, str]] = None
     updated_at: Optional[Union[datetime, str]] = None

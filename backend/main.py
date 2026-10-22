@@ -41,6 +41,13 @@ try:
 except Exception:
     pass
 
+import migrate_org_company_credentials
+try:
+    migrate_org_company_credentials.migrate()
+except Exception:
+    pass
+
+
 
 # Create Default Admin
 db = SessionLocal()

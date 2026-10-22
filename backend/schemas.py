@@ -4,9 +4,13 @@ from datetime import datetime
 
 class UserBase(BaseModel):
     username: str
+    name: Optional[str] = None
+    relevant_account_id: Optional[int] = None
     designation: Optional[str] = None
     phone: Optional[str] = None
     role: str = "User"
+    status: Optional[str] = "Active"
+    company_id: Optional[int] = 1
 
 class UserCreate(UserBase):
     password: str

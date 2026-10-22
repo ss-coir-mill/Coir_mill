@@ -71,10 +71,13 @@ def create_user(
     hashed_password = auth.get_password_hash(user.password)
     new_user = models.User(
         username=user.username,
+        name=user.name or user.username,
+        relevant_account_id=user.relevant_account_id,
         hashed_password=hashed_password,
         designation=user.designation,
         phone=user.phone,
-        role=user.role
+        role=user.role,
+        company_id=getattr(user, "company_id", None) or 1
     )
     db.add(new_user)
     db.commit()
@@ -111,6 +114,15 @@ def update_user(
         if not is_admin and user_data["username"] != db_user.username:
             raise HTTPException(status_code=403, detail="Only administrators can change usernames")
         db_user.username = user_data["username"]
+
+    if "name" in user_data:
+        db_user.name = user_data["name"]
+
+    if "relevant_account_id" in user_data:
+        db_user.relevant_account_id = user_data["relevant_account_id"]
+
+    if "company_id" in user_data:
+        db_user.company_id = user_data["company_id"]
         
     if "password" in user_data and user_data["password"]:
         db_user.hashed_password = auth.get_password_hash(user_data["password"])

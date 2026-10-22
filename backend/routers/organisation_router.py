@@ -159,7 +159,19 @@ def create_organisation(
         )
 
     now = datetime.datetime.now(datetime.timezone.utc)
-    org = models.Organisation(name=org_in.name, code=org_in.code, status="Active", created_at=now, updated_at=now)
+    org = models.Organisation(
+        name=org_in.name,
+        code=org_in.code,
+        founder_name=org_in.founder_name,
+        logo_filename=org_in.logo_filename,
+        description=org_in.description,
+        phone=org_in.phone,
+        email=org_in.email,
+        address=org_in.address,
+        status="Active",
+        created_at=now,
+        updated_at=now
+    )
     reg_db.add(org)
     reg_db.commit()
     reg_db.refresh(org)
@@ -183,7 +195,7 @@ def create_organisation(
         organisation_id=org.id,
         user_id=current_user.id,
         username=current_user.username,
-        details={"name": org.name, "code": org.code}
+        details={"name": org.name, "code": org.code, "founder_name": org.founder_name}
     )
 
     return org
@@ -212,10 +224,25 @@ def update_organisation(
     if not org:
         raise HTTPException(status_code=404, detail="Organisation not found.")
     
-    if data.name:
+    if data.name is not None:
         org.name = data.name.strip()
-    if data.status:
+    if data.code is not None:
+        org.code = data.code.strip()
+    if data.founder_name is not None:
+        org.founder_name = data.founder_name.strip() if data.founder_name else None
+    if data.logo_filename is not None:
+        org.logo_filename = data.logo_filename
+    if data.description is not None:
+        org.description = data.description.strip() if data.description else None
+    if data.phone is not None:
+        org.phone = data.phone.strip() if data.phone else None
+    if data.email is not None:
+        org.email = data.email.strip() if data.email else None
+    if data.address is not None:
+        org.address = data.address.strip() if data.address else None
+    if data.status is not None:
         org.status = data.status
+
     org.updated_at = datetime.datetime.now(datetime.timezone.utc)
     reg_db.commit()
     reg_db.refresh(org)
@@ -228,9 +255,55 @@ def update_organisation(
         organisation_id=org.id,
         user_id=current_user.id,
         username=current_user.username,
-        details={"name": org.name, "status": org.status}
+        details={"name": org.name, "status": org.status, "founder_name": org.founder_name}
     )
     return org
+
+
+@router.delete("/organisations/{org_id}")
+def delete_organisation(
+    org_id: int,
+    current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db)
+):
+    """Deletes an organisation after enforcing Admin role and dependency checks."""
+    if not (current_user.is_global_admin or current_user.role in ("SuperAdmin", "Admin", "Owner")):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Permission denied: Only Admins can delete an organisation."
+        )
+
+    org = reg_db.query(models.Organisation).filter(models.Organisation.id == org_id).first()
+    if not org:
+        raise HTTPException(status_code=404, detail="Organisation not found.")
+
+    # Check for dependent companies
+    company_count = reg_db.query(models.Company).filter(models.Company.organisation_id == org_id).count()
+    if company_count > 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Cannot delete organisation '{org.name}'. There are {company_count} company(ies) linked to it. Please reassign or delete companies first."
+        )
+
+    # Clean up memberships
+    reg_db.query(models.OrganisationUser).filter(models.OrganisationUser.organisation_id == org_id).delete(synchronize_session=False)
+
+    org_name = org.name
+    reg_db.delete(org)
+    reg_db.commit()
+
+    AuditService.log(
+        db=reg_db,
+        action="DELETE_ORGANISATION",
+        entity_type="organisation",
+        entity_id=str(org_id),
+        organisation_id=org_id,
+        user_id=current_user.id,
+        username=current_user.username,
+        details={"name": org_name}
+    )
+
+    return {"status": "success", "message": f"Organisation '{org_name}' deleted successfully."}
 
 
 @router.patch("/organisations/{org_id}/status")
@@ -327,6 +400,12 @@ def create_and_provision_company(
         organisation_id=org_id,
         name=comp_in.name,
         code=code,
+        address=comp_in.address,
+        phone=comp_in.phone,
+        gst=comp_in.gst,
+        email=comp_in.email,
+        owner=comp_in.owner,
+        logo_filename=comp_in.logo_filename,
         db_name=safe_db_name,
         db_host=comp_in.db_host,
         db_port=comp_in.db_port or 3306,
@@ -399,10 +478,27 @@ def update_company(
     if not comp:
         raise HTTPException(status_code=404, detail="Company not found.")
     
-    if data.name:
+    if data.name is not None:
         comp.name = data.name.strip()
-    if data.status:
+    if data.code is not None:
+        comp.code = data.code.strip()
+    if data.organisation_id is not None:
+        comp.organisation_id = data.organisation_id
+    if data.address is not None:
+        comp.address = data.address.strip() if data.address else None
+    if data.phone is not None:
+        comp.phone = data.phone.strip() if data.phone else None
+    if data.gst is not None:
+        comp.gst = data.gst.strip() if data.gst else None
+    if data.email is not None:
+        comp.email = data.email.strip() if data.email else None
+    if data.owner is not None:
+        comp.owner = data.owner.strip() if data.owner else None
+    if data.logo_filename is not None:
+        comp.logo_filename = data.logo_filename
+    if data.status is not None:
         comp.status = data.status
+
     comp.updated_at = datetime.datetime.now(datetime.timezone.utc)
     reg_db.commit()
     reg_db.refresh(comp)
@@ -419,6 +515,74 @@ def update_company(
         details={"name": comp.name, "status": comp.status}
     )
     return comp
+
+
+@router.delete("/companies/{company_id}")
+def delete_company(
+    company_id: int,
+    current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db)
+):
+    """Deletes a company with role authorization and strict financial dependency checks."""
+    if not (current_user.is_global_admin or current_user.role in ("SuperAdmin", "Admin", "Owner")):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Permission denied: Only Admins can delete a company."
+        )
+
+    comp = reg_db.query(models.Company).filter(models.Company.id == company_id).first()
+    if not comp:
+        raise HTTPException(status_code=404, detail="Company not found.")
+
+    # Strict check against business, financial, inventory, and HR records
+    reasons = []
+    if reg_db.query(models.Transaction).filter(models.Transaction.company_id == company_id).first():
+        reasons.append("financial transactions")
+    if reg_db.query(models.Invoice).filter(models.Invoice.company_id == company_id).first():
+        reasons.append("sales invoices")
+    if reg_db.query(models.GstInvoice).filter(models.GstInvoice.company_id == company_id).first():
+        reasons.append("GST invoices")
+    if reg_db.query(models.RawMaterialPurchase).filter(models.RawMaterialPurchase.company_id == company_id).first():
+        reasons.append("raw material purchases")
+    if reg_db.query(models.Employee).filter(models.Employee.company_id == company_id).first():
+        reasons.append("employees")
+    if reg_db.query(models.Payroll).filter(models.Payroll.company_id == company_id).first():
+        reasons.append("payrolls")
+    if reg_db.query(models.Vehicle).filter(models.Vehicle.company_id == company_id).first():
+        reasons.append("vehicles")
+    if reg_db.query(models.Asset).filter(models.Asset.company_id == company_id).first():
+        reasons.append("assets")
+    if reg_db.query(models.User).filter(models.User.company_id == company_id).first():
+        reasons.append("assigned credentials/users")
+
+    if reasons:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Cannot delete company '{comp.name}'. Active records exist ({', '.join(reasons)}). To preserve business data, please deactivate or archive the company instead."
+        )
+
+    # Clean up associations
+    reg_db.query(models.CompanyUser).filter(models.CompanyUser.company_id == company_id).delete(synchronize_session=False)
+    reg_db.query(models.UserCompanyPermission).filter(models.UserCompanyPermission.company_id == company_id).delete(synchronize_session=False)
+
+    comp_name = comp.name
+    comp_org_id = comp.organisation_id
+    reg_db.delete(comp)
+    reg_db.commit()
+
+    AuditService.log(
+        db=reg_db,
+        action="DELETE_COMPANY",
+        entity_type="company",
+        entity_id=str(company_id),
+        company_id=company_id,
+        organisation_id=comp_org_id,
+        user_id=current_user.id,
+        username=current_user.username,
+        details={"name": comp_name}
+    )
+
+    return {"status": "success", "message": f"Company '{comp_name}' deleted successfully."}
 
 
 @router.patch("/companies/{company_id}/status")

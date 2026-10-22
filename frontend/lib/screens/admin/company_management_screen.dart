@@ -74,7 +74,11 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
   void _showAddCompanyDialog() {
     final nameCtrl = TextEditingController();
     final codeCtrl = TextEditingController();
-    final dbNameCtrl = TextEditingController(text: 'u528000132_ssms_db');
+    final addressCtrl = TextEditingController();
+    final phoneCtrl = TextEditingController();
+    final gstCtrl = TextEditingController();
+    final emailCtrl = TextEditingController();
+    final ownerCtrl = TextEditingController();
     int selectedOrg = _selectedOrgId ?? (_organisations.isNotEmpty ? (_organisations.first['id'] as int) : 1);
 
     showDialog(
@@ -86,12 +90,12 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
             children: [
               Icon(Icons.add_business, color: Theme.of(context).primaryColor),
               const SizedBox(width: 8),
-              const Text('Create New Company'),
+              const Expanded(child: Text('Create New Company')),
             ],
           ),
           content: SingleChildScrollView(
             child: SizedBox(
-              width: 480,
+              width: 500,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -113,6 +117,7 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
                     },
                   ),
                   const SizedBox(height: 12),
+
                   TextField(
                     controller: nameCtrl,
                     decoration: const InputDecoration(
@@ -122,6 +127,7 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
                     ),
                   ),
                   const SizedBox(height: 12),
+
                   TextField(
                     controller: codeCtrl,
                     decoration: const InputDecoration(
@@ -132,13 +138,65 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
                     textCapitalization: TextCapitalization.characters,
                   ),
                   const SizedBox(height: 12),
+
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: phoneCtrl,
+                          decoration: const InputDecoration(
+                            labelText: 'Phone',
+                            border: OutlineInputBorder(),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextField(
+                          controller: gstCtrl,
+                          decoration: const InputDecoration(
+                            labelText: 'GST Number',
+                            border: OutlineInputBorder(),
+                          ),
+                          textCapitalization: TextCapitalization.characters,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: emailCtrl,
+                          decoration: const InputDecoration(
+                            labelText: 'Email',
+                            border: OutlineInputBorder(),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextField(
+                          controller: ownerCtrl,
+                          decoration: const InputDecoration(
+                            labelText: 'Owner / Contact Person',
+                            border: OutlineInputBorder(),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+
                   TextField(
-                    controller: dbNameCtrl,
+                    controller: addressCtrl,
                     decoration: const InputDecoration(
-                      labelText: 'Database Name',
-                      hintText: 'e.g. u528000132_ssms_db',
+                      labelText: 'Address',
                       border: OutlineInputBorder(),
                     ),
+                    maxLines: 2,
                   ),
                 ],
               ),
@@ -163,7 +221,11 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
                   orgId: selectedOrg,
                   name: name,
                   code: code,
-                  dbName: dbNameCtrl.text.trim(),
+                  address: addressCtrl.text.trim(),
+                  phone: phoneCtrl.text.trim(),
+                  gst: gstCtrl.text.trim(),
+                  email: emailCtrl.text.trim(),
+                  owner: ownerCtrl.text.trim(),
                 );
 
                 if (res != null && res.containsKey('error')) {
@@ -172,7 +234,7 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
                   );
                 } else {
                   ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text('Company "$name" created successfully!'), backgroundColor: Colors.green),
+                    SnackBar(content: Text('Company "$name" created successfully!'), backgroundColor: Colors.teal),
                   );
                 }
                 await _loadData();
@@ -189,6 +251,11 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
     final compId = comp['id'] is int ? comp['id'] as int : int.parse(comp['id'].toString());
     final nameCtrl = TextEditingController(text: comp['name']?.toString() ?? '');
     final codeCtrl = TextEditingController(text: comp['code']?.toString() ?? '');
+    final addressCtrl = TextEditingController(text: comp['address']?.toString() ?? '');
+    final phoneCtrl = TextEditingController(text: comp['phone']?.toString() ?? '');
+    final gstCtrl = TextEditingController(text: comp['gst']?.toString() ?? '');
+    final emailCtrl = TextEditingController(text: comp['email']?.toString() ?? '');
+    final ownerCtrl = TextEditingController(text: comp['owner']?.toString() ?? '');
     int? currentOrg = comp['organisation_id'] is int
         ? comp['organisation_id'] as int
         : int.tryParse(comp['organisation_id']?.toString() ?? '');
@@ -202,12 +269,12 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
             children: [
               Icon(Icons.edit_note, color: Theme.of(context).primaryColor),
               const SizedBox(width: 8),
-              const Text('Edit Company'),
+              const Expanded(child: Text('Edit Company')),
             ],
           ),
           content: SingleChildScrollView(
             child: SizedBox(
-              width: 480,
+              width: 500,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -229,6 +296,7 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
                     },
                   ),
                   const SizedBox(height: 12),
+
                   TextField(
                     controller: nameCtrl,
                     decoration: const InputDecoration(
@@ -237,6 +305,7 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
                     ),
                   ),
                   const SizedBox(height: 12),
+
                   TextField(
                     controller: codeCtrl,
                     decoration: const InputDecoration(
@@ -244,6 +313,52 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
                       border: OutlineInputBorder(),
                     ),
                     textCapitalization: TextCapitalization.characters,
+                  ),
+                  const SizedBox(height: 12),
+
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: phoneCtrl,
+                          decoration: const InputDecoration(labelText: 'Phone', border: OutlineInputBorder()),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextField(
+                          controller: gstCtrl,
+                          decoration: const InputDecoration(labelText: 'GST Number', border: OutlineInputBorder()),
+                          textCapitalization: TextCapitalization.characters,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: emailCtrl,
+                          decoration: const InputDecoration(labelText: 'Email', border: OutlineInputBorder()),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextField(
+                          controller: ownerCtrl,
+                          decoration: const InputDecoration(labelText: 'Owner / Contact', border: OutlineInputBorder()),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+
+                  TextField(
+                    controller: addressCtrl,
+                    decoration: const InputDecoration(labelText: 'Address', border: OutlineInputBorder()),
+                    maxLines: 2,
                   ),
                 ],
               ),
@@ -264,6 +379,11 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
                   name: name,
                   code: code,
                   organisationId: currentOrg,
+                  address: addressCtrl.text.trim(),
+                  phone: phoneCtrl.text.trim(),
+                  gst: gstCtrl.text.trim(),
+                  email: emailCtrl.text.trim(),
+                  owner: ownerCtrl.text.trim(),
                 );
                 await _loadData();
               },
@@ -273,6 +393,60 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
         ),
       ),
     );
+  }
+
+  Future<void> _deleteCompany(Map<String, dynamic> comp) async {
+    final compId = comp['id'] is int ? comp['id'] as int : int.parse(comp['id'].toString());
+    final compName = comp['name']?.toString() ?? 'Company';
+
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: const Row(
+          children: [
+            Icon(Icons.warning_amber_rounded, color: Colors.red),
+            SizedBox(width: 8),
+            Text('Delete Company?'),
+          ],
+        ),
+        content: Text(
+          'Are you sure you want to delete "$compName"?\n\n'
+          'This action cannot be undone. Companies with historical transactions, invoices, or employees cannot be deleted to preserve financial audit integrity.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete', style: TextStyle(color: Colors.white)),
+          ),
+        ],
+      ),
+    );
+
+    if (confirm == true) {
+      setState(() => _isLoading = true);
+      final res = await _api.deleteCompany(compId);
+      if (!mounted) return;
+      if (res['success'] == true) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(res['message']?.toString() ?? 'Company deleted successfully.'),
+            backgroundColor: Colors.teal,
+          ),
+        );
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(res['message']?.toString() ?? 'Failed to delete company.'),
+            backgroundColor: Colors.red,
+            duration: const Duration(seconds: 4),
+          ),
+        );
+      }
+      await _loadData();
+    }
   }
 
   Future<void> _toggleCompanyStatus(Map<String, dynamic> comp) async {
@@ -338,16 +512,17 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
         padding: const EdgeInsets.all(16.0),
         child: Column(
           children: [
-            // Filter Bar
+            // Responsive Filter Bar (Prevents Overflow)
             Card(
               elevation: 2,
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                child: Row(
-                  children: [
-                    // Organisation selector
-                    DropdownButton<int?>(
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final isCompact = constraints.maxWidth < 700;
+
+                    final orgSelector = DropdownButton<int?>(
                       value: _selectedOrgId,
                       hint: const Text('All Organisations'),
                       underline: const SizedBox(),
@@ -368,30 +543,81 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
                         setState(() => _selectedOrgId = val);
                         _loadData();
                       },
-                    ),
-                    const SizedBox(width: 16),
-                    Expanded(
-                      child: TextField(
-                        decoration: const InputDecoration(
-                          hintText: 'Search companies by name or code...',
-                          prefixIcon: Icon(Icons.search),
-                          border: InputBorder.none,
+                    );
+
+                    if (isCompact) {
+                      return Column(
+                        children: [
+                          Row(
+                            children: [
+                              Icon(Icons.apartment, size: 20, color: Theme.of(context).primaryColor),
+                              const SizedBox(width: 8),
+                              Expanded(child: orgSelector),
+                            ],
+                          ),
+                          const Divider(),
+                          TextField(
+                            decoration: const InputDecoration(
+                              hintText: 'Search companies...',
+                              prefixIcon: Icon(Icons.search),
+                              border: InputBorder.none,
+                            ),
+                            onChanged: (val) => setState(() => _searchQuery = val),
+                          ),
+                          const Divider(),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: ElevatedButton.icon(
+                                  icon: const Icon(Icons.add_business),
+                                  label: const Text('Add Company'),
+                                  style: ElevatedButton.styleFrom(
+                                    padding: const EdgeInsets.symmetric(vertical: 10),
+                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                                  ),
+                                  onPressed: _showAddCompanyDialog,
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              IconButton(
+                                icon: const Icon(Icons.refresh),
+                                tooltip: 'Refresh',
+                                onPressed: _loadData,
+                              ),
+                            ],
+                          ),
+                        ],
+                      );
+                    }
+
+                    return Row(
+                      children: [
+                        orgSelector,
+                        const SizedBox(width: 16),
+                        Expanded(
+                          child: TextField(
+                            decoration: const InputDecoration(
+                              hintText: 'Search companies by name or code...',
+                              prefixIcon: Icon(Icons.search),
+                              border: InputBorder.none,
+                            ),
+                            onChanged: (val) => setState(() => _searchQuery = val),
+                          ),
                         ),
-                        onChanged: (val) => setState(() => _searchQuery = val),
-                      ),
-                    ),
-                    ElevatedButton.icon(
-                      icon: const Icon(Icons.add_business),
-                      label: const Text('Add Company'),
-                      onPressed: _showAddCompanyDialog,
-                    ),
-                    const SizedBox(width: 8),
-                    IconButton(
-                      icon: const Icon(Icons.refresh),
-                      tooltip: 'Refresh',
-                      onPressed: _loadData,
-                    ),
-                  ],
+                        ElevatedButton.icon(
+                          icon: const Icon(Icons.add_business),
+                          label: const Text('Add Company'),
+                          onPressed: _showAddCompanyDialog,
+                        ),
+                        const SizedBox(width: 8),
+                        IconButton(
+                          icon: const Icon(Icons.refresh),
+                          tooltip: 'Refresh',
+                          onPressed: _loadData,
+                        ),
+                      ],
+                    );
+                  },
                 ),
               ),
             ),
@@ -439,10 +665,11 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
                                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                                   child: Padding(
                                     padding: const EdgeInsets.all(16.0),
-                                    child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                      children: [
-                                        Row(
+                                    child: LayoutBuilder(
+                                      builder: (context, cardConstraints) {
+                                        final isNarrow = cardConstraints.maxWidth < 650;
+
+                                        final cardHeader = Row(
                                           crossAxisAlignment: CrossAxisAlignment.start,
                                           children: [
                                             CircleAvatar(
@@ -450,23 +677,25 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
                                               backgroundColor: statusColor.withOpacity(0.12),
                                               child: Icon(Icons.domain, color: statusColor, size: 26),
                                             ),
-                                            const SizedBox(width: 16),
+                                            const SizedBox(width: 14),
                                             Expanded(
                                               child: Column(
                                                 crossAxisAlignment: CrossAxisAlignment.start,
                                                 children: [
-                                                  Row(
+                                                  Wrap(
+                                                    crossAxisAlignment: WrapCrossAlignment.center,
+                                                    spacing: 8,
+                                                    runSpacing: 4,
                                                     children: [
                                                       Text(
                                                         comp['name']?.toString() ?? 'Unnamed Company',
                                                         style: const TextStyle(
                                                           fontWeight: FontWeight.bold,
-                                                          fontSize: 18,
+                                                          fontSize: 17,
                                                         ),
                                                       ),
-                                                      const SizedBox(width: 8),
                                                       Container(
-                                                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                                                         decoration: BoxDecoration(
                                                           color: statusColor.withOpacity(0.1),
                                                           borderRadius: BorderRadius.circular(12),
@@ -475,13 +704,12 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
                                                         child: Text(
                                                           status.toUpperCase(),
                                                           style: TextStyle(
-                                                            fontSize: 11,
+                                                            fontSize: 10,
                                                             fontWeight: FontWeight.bold,
                                                             color: statusColor,
                                                           ),
                                                         ),
                                                       ),
-                                                      const SizedBox(width: 8),
                                                       Container(
                                                         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                                                         decoration: BoxDecoration(
@@ -490,111 +718,139 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
                                                         ),
                                                         child: Text(
                                                           'ID: $compId',
-                                                          style: TextStyle(fontSize: 11, color: Colors.blueGrey.shade700),
+                                                          style: TextStyle(fontSize: 10, color: Colors.blueGrey.shade700),
                                                         ),
                                                       ),
                                                     ],
                                                   ),
                                                   const SizedBox(height: 4),
-                                                  Row(
+
+                                                  Wrap(
+                                                    spacing: 16,
+                                                    runSpacing: 2,
                                                     children: [
                                                       Text(
                                                         'Code: ${comp['code'] ?? 'N/A'}',
                                                         style: TextStyle(
                                                           fontFamily: 'monospace',
                                                           fontWeight: FontWeight.w600,
+                                                          fontSize: 12,
                                                           color: Colors.grey.shade700,
                                                         ),
                                                       ),
-                                                      const SizedBox(width: 16),
-                                                      Text(
-                                                        'DB: ${comp['db_name'] ?? 'Shared'}',
-                                                        style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
-                                                      ),
-                                                      if (comp['organisation_id'] != null) ...[
-                                                        const SizedBox(width: 16),
+                                                      if (comp['organisation_id'] != null)
                                                         Text(
                                                           'Org ID: ${comp['organisation_id']}',
                                                           style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
                                                         ),
-                                                      ],
+                                                      if (comp['owner'] != null && comp['owner'].toString().isNotEmpty)
+                                                        Text(
+                                                          'Owner: ${comp['owner']}',
+                                                          style: TextStyle(fontSize: 12, color: Colors.blueGrey.shade700),
+                                                        ),
                                                     ],
                                                   ),
+
+                                                  if (comp['phone'] != null || comp['email'] != null || comp['gst'] != null) ...[
+                                                    const SizedBox(height: 6),
+                                                    Wrap(
+                                                      spacing: 12,
+                                                      runSpacing: 4,
+                                                      children: [
+                                                        if (comp['phone'] != null && comp['phone'].toString().isNotEmpty)
+                                                          Row(
+                                                            mainAxisSize: MainAxisSize.min,
+                                                            children: [
+                                                              Icon(Icons.phone, size: 13, color: Colors.grey.shade600),
+                                                              const SizedBox(width: 4),
+                                                              Text(comp['phone'].toString(), style: TextStyle(fontSize: 12, color: Colors.grey.shade700)),
+                                                            ],
+                                                          ),
+                                                        if (comp['email'] != null && comp['email'].toString().isNotEmpty)
+                                                          Row(
+                                                            mainAxisSize: MainAxisSize.min,
+                                                            children: [
+                                                              Icon(Icons.email, size: 13, color: Colors.grey.shade600),
+                                                              const SizedBox(width: 4),
+                                                              Text(comp['email'].toString(), style: TextStyle(fontSize: 12, color: Colors.grey.shade700)),
+                                                            ],
+                                                          ),
+                                                        if (comp['gst'] != null && comp['gst'].toString().isNotEmpty)
+                                                          Row(
+                                                            mainAxisSize: MainAxisSize.min,
+                                                            children: [
+                                                              Icon(Icons.receipt_long, size: 13, color: Colors.grey.shade600),
+                                                              const SizedBox(width: 4),
+                                                              Text('GST: ${comp['gst']}', style: TextStyle(fontSize: 12, color: Colors.grey.shade700)),
+                                                            ],
+                                                          ),
+                                                      ],
+                                                    ),
+                                                  ],
                                                 ],
                                               ),
                                             ),
-                                            Row(
-                                              mainAxisSize: MainAxisSize.min,
-                                              children: [
-                                                OutlinedButton.icon(
-                                                  icon: const Icon(Icons.people, size: 16),
-                                                  label: const Text('Access & Roles'),
-                                                  onPressed: () {
-                                                    Navigator.push(
-                                                      context,
-                                                      MaterialPageRoute(
-                                                        builder: (_) => AccessSpecifierScreen(initialCompanyId: compId),
-                                                      ),
-                                                    );
-                                                  },
-                                                ),
-                                                const SizedBox(width: 6),
-                                                IconButton(
-                                                  icon: const Icon(Icons.edit, size: 20),
-                                                  tooltip: 'Edit details',
-                                                  onPressed: () => _showEditCompanyDialog(comp),
-                                                ),
-                                                IconButton(
-                                                  icon: Icon(
-                                                    isActive ? Icons.toggle_on : Icons.toggle_off,
-                                                    size: 32,
-                                                    color: isActive ? Colors.green : Colors.grey,
-                                                  ),
-                                                  tooltip: isActive ? 'Deactivate Company' : 'Activate Company',
-                                                  onPressed: () => _toggleCompanyStatus(comp),
-                                                ),
-                                              ],
-                                            ),
+
+                                            if (!isNarrow) ...[
+                                              const SizedBox(width: 8),
+                                              _buildCompanyActions(comp, isActive, compId),
+                                            ],
                                           ],
-                                        ),
-                                        if (isFailed && comp['provisioning_error'] != null) ...[
-                                          const SizedBox(height: 10),
-                                          Container(
-                                            padding: const EdgeInsets.all(8),
-                                            decoration: BoxDecoration(
-                                              color: Colors.red.shade50,
-                                              borderRadius: BorderRadius.circular(8),
-                                              border: Border.all(color: Colors.red.shade200),
-                                            ),
-                                            child: Row(
-                                              children: [
-                                                const Icon(Icons.warning, color: Colors.red, size: 18),
-                                                const SizedBox(width: 8),
-                                                Expanded(
-                                                  child: Text(
-                                                    'Provisioning Error: ${comp['provisioning_error']}',
-                                                    style: TextStyle(color: Colors.red.shade900, fontSize: 12),
-                                                  ),
+                                        );
+
+                                        return Column(
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          children: [
+                                            cardHeader,
+                                            if (isNarrow) ...[
+                                              const SizedBox(height: 12),
+                                              const Divider(height: 1),
+                                              const SizedBox(height: 8),
+                                              Align(
+                                                alignment: Alignment.centerRight,
+                                                child: _buildCompanyActions(comp, isActive, compId),
+                                              ),
+                                            ],
+                                            if (isFailed && comp['provisioning_error'] != null) ...[
+                                              const SizedBox(height: 10),
+                                              Container(
+                                                padding: const EdgeInsets.all(8),
+                                                decoration: BoxDecoration(
+                                                  color: Colors.red.shade50,
+                                                  borderRadius: BorderRadius.circular(8),
+                                                  border: Border.all(color: Colors.red.shade200),
                                                 ),
-                                                ElevatedButton.icon(
-                                                  style: ElevatedButton.styleFrom(
-                                                    backgroundColor: Colors.red,
-                                                    foregroundColor: Colors.white,
-                                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                                                  ),
-                                                  icon: const Icon(Icons.refresh, size: 14),
-                                                  label: const Text('Retry', style: TextStyle(fontSize: 12)),
-                                                  onPressed: () async {
-                                                    setState(() => _isLoading = true);
-                                                    await _api.retryProvisionCompany(compId);
-                                                    await _loadData();
-                                                  },
+                                                child: Row(
+                                                  children: [
+                                                    const Icon(Icons.warning, color: Colors.red, size: 18),
+                                                    const SizedBox(width: 8),
+                                                    Expanded(
+                                                      child: Text(
+                                                        'Provisioning Error: ${comp['provisioning_error']}',
+                                                        style: TextStyle(color: Colors.red.shade900, fontSize: 12),
+                                                      ),
+                                                    ),
+                                                    ElevatedButton.icon(
+                                                      style: ElevatedButton.styleFrom(
+                                                        backgroundColor: Colors.red,
+                                                        foregroundColor: Colors.white,
+                                                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                                      ),
+                                                      icon: const Icon(Icons.refresh, size: 14),
+                                                      label: const Text('Retry', style: TextStyle(fontSize: 12)),
+                                                      onPressed: () async {
+                                                        setState(() => _isLoading = true);
+                                                        await _api.retryProvisionCompany(compId);
+                                                        await _loadData();
+                                                      },
+                                                    ),
+                                                  ],
                                                 ),
-                                              ],
-                                            ),
-                                          ),
-                                        ],
-                                      ],
+                                              ),
+                                            ],
+                                          ],
+                                        );
+                                      },
                                     ),
                                   ),
                                 );
@@ -604,6 +860,49 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
           ],
         ),
       ),
+    );
+  }
+
+  Widget _buildCompanyActions(Map<String, dynamic> comp, bool isActive, int compId) {
+    return Wrap(
+      spacing: 4,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        OutlinedButton.icon(
+          icon: const Icon(Icons.people, size: 15),
+          label: const Text('Access & Roles', style: TextStyle(fontSize: 12)),
+          style: OutlinedButton.styleFrom(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          ),
+          onPressed: () {
+            Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => AccessSpecifierScreen(initialCompanyId: compId),
+              ),
+            );
+          },
+        ),
+        IconButton(
+          icon: const Icon(Icons.edit, size: 20, color: Colors.blue),
+          tooltip: 'Edit details',
+          onPressed: () => _showEditCompanyDialog(comp),
+        ),
+        IconButton(
+          icon: Icon(
+            isActive ? Icons.toggle_on : Icons.toggle_off,
+            size: 30,
+            color: isActive ? Colors.green : Colors.grey,
+          ),
+          tooltip: isActive ? 'Deactivate Company' : 'Activate Company',
+          onPressed: () => _toggleCompanyStatus(comp),
+        ),
+        IconButton(
+          icon: const Icon(Icons.delete_outline, size: 20, color: Colors.red),
+          tooltip: 'Delete Company',
+          onPressed: () => _deleteCompany(comp),
+        ),
+      ],
     );
   }
 }

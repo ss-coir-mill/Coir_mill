@@ -214,15 +214,31 @@ class ApiService {
   Future<Map<String, dynamic>?> createOrganisation({
     required String name,
     required String code,
+    String? founderName,
+    String? logoFilename,
+    String? description,
+    String? phone,
+    String? email,
+    String? address,
   }) async {
     try {
       await initBaseUrl();
       final headers = await _getHeaders();
       final uri = Uri.parse('$_baseUrl/organisations');
+      final payload = {
+        'name': name.trim(),
+        'code': code.trim().toUpperCase(),
+        if (founderName != null && founderName.isNotEmpty) 'founder_name': founderName.trim(),
+        if (logoFilename != null && logoFilename.isNotEmpty) 'logo_filename': logoFilename,
+        if (description != null && description.isNotEmpty) 'description': description.trim(),
+        if (phone != null && phone.isNotEmpty) 'phone': phone.trim(),
+        if (email != null && email.isNotEmpty) 'email': email.trim(),
+        if (address != null && address.isNotEmpty) 'address': address.trim(),
+      };
       final res = await http.post(
         uri,
         headers: headers,
-        body: jsonEncode({'name': name.trim(), 'code': code.trim().toUpperCase()}),
+        body: jsonEncode(payload),
       ).timeout(const Duration(seconds: 10));
       if (res.statusCode == 200 || res.statusCode == 201) {
         return jsonDecode(res.body) as Map<String, dynamic>;
@@ -235,6 +251,12 @@ class ApiService {
       final id = await _db.insert('organisations', {
         'name': name.trim(),
         'code': code.trim().toUpperCase(),
+        if (founderName != null && founderName.isNotEmpty) 'founder_name': founderName.trim(),
+        if (logoFilename != null && logoFilename.isNotEmpty) 'logo_filename': logoFilename,
+        if (description != null && description.isNotEmpty) 'description': description.trim(),
+        if (phone != null && phone.isNotEmpty) 'phone': phone.trim(),
+        if (email != null && email.isNotEmpty) 'email': email.trim(),
+        if (address != null && address.isNotEmpty) 'address': address.trim(),
         'status': 'Active',
         'created_at': DateTime.now().toIso8601String(),
         'updated_at': DateTime.now().toIso8601String(),
@@ -249,6 +271,16 @@ class ApiService {
       debugPrint('[ApiService] createOrganisation DB error: $e');
     }
     return null;
+  }
+
+  Future<List<Map<String, dynamic>>> fetchAccounts() async {
+    try {
+      final rows = await _db.queryAll('accounts');
+      if (rows.isNotEmpty) return rows;
+    } catch (e) {
+      debugPrint('[ApiService] fetchAccounts error: $e');
+    }
+    return [];
   }
 
   Future<List<Map<String, dynamic>>> fetchCompaniesForOrg(int orgId) async {
@@ -282,6 +314,12 @@ class ApiService {
     required int orgId,
     required String name,
     required String code,
+    String? address,
+    String? phone,
+    String? gst,
+    String? email,
+    String? owner,
+    String? logoFilename,
     String? dbName,
     String? dbHost,
     int? dbPort,
@@ -295,6 +333,12 @@ class ApiService {
       final payload = {
         'name': name.trim(),
         'code': code.trim().toUpperCase(),
+        if (address != null && address.isNotEmpty) 'address': address.trim(),
+        if (phone != null && phone.isNotEmpty) 'phone': phone.trim(),
+        if (gst != null && gst.isNotEmpty) 'gst': gst.trim(),
+        if (email != null && email.isNotEmpty) 'email': email.trim(),
+        if (owner != null && owner.isNotEmpty) 'owner': owner.trim(),
+        if (logoFilename != null && logoFilename.isNotEmpty) 'logo_filename': logoFilename,
         if (dbName != null && dbName.isNotEmpty) 'db_name': dbName.trim(),
         if (dbHost != null && dbHost.isNotEmpty) 'db_host': dbHost.trim(),
         if (dbPort != null) 'db_port': dbPort,
@@ -342,6 +386,12 @@ class ApiService {
         'name': name.trim(),
         'code': cleanCode,
         'db_name': cleanDbName,
+        if (address != null && address.isNotEmpty) 'address': address.trim(),
+        if (phone != null && phone.isNotEmpty) 'phone': phone.trim(),
+        if (gst != null && gst.isNotEmpty) 'gst': gst.trim(),
+        if (email != null && email.isNotEmpty) 'email': email.trim(),
+        if (owner != null && owner.isNotEmpty) 'owner': owner.trim(),
+        if (logoFilename != null && logoFilename.isNotEmpty) 'logo_filename': logoFilename,
         if (dbHost != null && dbHost.isNotEmpty) 'db_host': dbHost.trim(),
         if (dbPort != null) 'db_port': dbPort,
         if (dbUser != null && dbUser.isNotEmpty) 'db_user': dbUser.trim(),
@@ -705,6 +755,8 @@ class ApiService {
     int orgId, {
     required String name,
     required String code,
+    String? founderName,
+    String? logoFilename,
     String? status,
     String? description,
     String? phone,
@@ -718,6 +770,8 @@ class ApiService {
       final payload = {
         'name': name.trim(),
         'code': code.trim().toUpperCase(),
+        if (founderName != null) 'founder_name': founderName.trim(),
+        if (logoFilename != null) 'logo_filename': logoFilename,
         if (status != null) 'status': status,
         if (description != null) 'description': description,
         if (phone != null) 'phone': phone,
@@ -736,6 +790,8 @@ class ApiService {
       await _db.update('organisations', {
         'name': name.trim(),
         'code': code.trim().toUpperCase(),
+        if (founderName != null) 'founder_name': founderName.trim(),
+        if (logoFilename != null) 'logo_filename': logoFilename,
         if (status != null) 'status': status,
         if (description != null) 'description': description,
         if (phone != null) 'phone': phone,
@@ -748,6 +804,31 @@ class ApiService {
       debugPrint('[ApiService] updateOrganisation DB error: $e');
     }
     return null;
+  }
+
+  Future<Map<String, dynamic>> deleteOrganisation(int orgId) async {
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/organisations/$orgId');
+      final res = await http.delete(uri, headers: headers).timeout(const Duration(seconds: 10));
+      if (res.statusCode == 200) {
+        try {
+          await _db.delete('organisations', orgId);
+        } catch (_) {}
+        return {'success': true, 'message': 'Organisation deleted successfully.'};
+      } else {
+        try {
+          final err = jsonDecode(res.body);
+          return {'success': false, 'message': err['detail'] ?? 'Failed to delete organisation.'};
+        } catch (_) {
+          return {'success': false, 'message': 'Failed to delete organisation (Status ${res.statusCode}).'};
+        }
+      }
+    } catch (e) {
+      debugPrint('[ApiService] deleteOrganisation error: $e');
+      return {'success': false, 'message': e.toString()};
+    }
   }
 
   Future<bool> setOrganisationStatus(int orgId, String status) async {
@@ -775,6 +856,12 @@ class ApiService {
     String? code,
     String? status,
     int? organisationId,
+    String? address,
+    String? phone,
+    String? gst,
+    String? email,
+    String? owner,
+    String? logoFilename,
   }) async {
     try {
       await initBaseUrl();
@@ -785,6 +872,12 @@ class ApiService {
         if (code != null) 'code': code.trim().toUpperCase(),
         if (status != null) 'status': status,
         if (organisationId != null) 'organisation_id': organisationId,
+        if (address != null) 'address': address,
+        if (phone != null) 'phone': phone,
+        if (gst != null) 'gst': gst,
+        if (email != null) 'email': email,
+        if (owner != null) 'owner': owner,
+        if (logoFilename != null) 'logo_filename': logoFilename,
       };
       final res = await http.put(uri, headers: headers, body: jsonEncode(payload)).timeout(const Duration(seconds: 10));
       if (res.statusCode == 200) {
@@ -799,6 +892,12 @@ class ApiService {
         if (code != null) 'code': code.trim().toUpperCase(),
         if (status != null) 'status': status,
         if (organisationId != null) 'organisation_id': organisationId,
+        if (address != null) 'address': address,
+        if (phone != null) 'phone': phone,
+        if (gst != null) 'gst': gst,
+        if (email != null) 'email': email,
+        if (owner != null) 'owner': owner,
+        if (logoFilename != null) 'logo_filename': logoFilename,
         'updated_at': DateTime.now().toIso8601String(),
       }, companyId);
       return {'id': companyId, 'name': name, 'status': status ?? 'Active'};
@@ -806,6 +905,31 @@ class ApiService {
       debugPrint('[ApiService] updateCompany DB error: $e');
     }
     return null;
+  }
+
+  Future<Map<String, dynamic>> deleteCompany(int companyId) async {
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/companies/$companyId');
+      final res = await http.delete(uri, headers: headers).timeout(const Duration(seconds: 10));
+      if (res.statusCode == 200) {
+        try {
+          await _db.delete('companies', companyId);
+        } catch (_) {}
+        return {'success': true, 'message': 'Company deleted successfully.'};
+      } else {
+        try {
+          final err = jsonDecode(res.body);
+          return {'success': false, 'message': err['detail'] ?? 'Failed to delete company.'};
+        } catch (_) {
+          return {'success': false, 'message': 'Failed to delete company (Status ${res.statusCode}).'};
+        }
+      }
+    } catch (e) {
+      debugPrint('[ApiService] deleteCompany error: $e');
+      return {'success': false, 'message': e.toString()};
+    }
   }
 
   Future<bool> setCompanyStatus(int companyId, String status) async {
@@ -1201,27 +1325,32 @@ class ApiService {
     try {
       final headers = await _getHeaders();
       final uri = Uri.parse('$_baseUrl/auth/users');
-      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 4));
+      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 6));
       if (res.statusCode == 200) {
         final dynamic decoded = jsonDecode(res.body);
         if (decoded is List) {
-          final db = await _db.database;
-          for (final item in decoded) {
-            if (item is Map) {
-              final uname = item['username']?.toString() ?? '';
-              if (uname.isNotEmpty) {
-                final existing = await db.query('users', where: 'username = ?', whereArgs: [uname]);
-                if (existing.isEmpty) {
-                  await _db.insert('users', {
-                    'username': uname,
-                    'designation': item['designation']?.toString() ?? '',
-                    'phone': item['phone']?.toString() ?? '',
-                    'role': item['role']?.toString() ?? 'User',
-                  });
+          try {
+            final db = await _db.database;
+            for (final item in decoded) {
+              if (item is Map) {
+                final uname = item['username']?.toString() ?? '';
+                if (uname.isNotEmpty) {
+                  final existing = await db.query('users', where: 'username = ?', whereArgs: [uname]);
+                  if (existing.isEmpty) {
+                    await _db.insert('users', {
+                      'username': uname,
+                      'name': item['name']?.toString() ?? uname,
+                      if (item['relevant_account_id'] != null) 'relevant_account_id': item['relevant_account_id'],
+                      'designation': item['designation']?.toString() ?? '',
+                      'phone': item['phone']?.toString() ?? '',
+                      'role': item['role']?.toString() ?? 'User',
+                    });
+                  }
                 }
               }
             }
-          }
+          } catch (_) {}
+          return decoded;
         }
       }
     } catch (_) {}
@@ -1250,6 +1379,9 @@ class ApiService {
       final uri = Uri.parse('$_baseUrl/auth/users');
       final payload = {
         'username': uname,
+        'name': data['name'] ?? uname,
+        if (data['relevant_account_id'] != null) 'relevant_account_id': data['relevant_account_id'],
+        if (data['company_id'] != null) 'company_id': data['company_id'],
         'password': data['hashed_password'] ?? data['password'] ?? '',
         'designation': data['designation'] ?? '',
         'phone': data['phone'] ?? '',
