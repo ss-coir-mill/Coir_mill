@@ -1,4 +1,6 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 import '../../services/api_service.dart';
 import '../../widgets/custom_scaffold.dart';
 import 'company_management_screen.dart';
@@ -52,14 +54,68 @@ class _OrganizationManagementScreenState extends State<OrganizationManagementScr
     final addressCtrl = TextEditingController(text: org?['address']?.toString() ?? '');
     final descCtrl = TextEditingController(text: org?['description']?.toString() ?? '');
     String? selectedLogo = org?['logo_filename']?.toString();
+    File? pickedImageFile;
+    bool logoRemoved = false;
 
-    final List<String> presetLogos = [
-      'org_factory.png',
-      'org_coir.png',
-      'org_agro.png',
-      'org_globe.png',
-      'org_corporate.png',
-    ];
+    Widget buildPlaceholderIcon() {
+      return Container(
+        width: 72,
+        height: 72,
+        decoration: BoxDecoration(
+          color: Colors.grey.shade100,
+          shape: BoxShape.circle,
+          border: Border.all(color: Colors.grey.shade300, width: 1.5),
+        ),
+        child: Icon(
+          Icons.add_photo_alternate_outlined,
+          size: 34,
+          color: Colors.grey.shade400,
+        ),
+      );
+    }
+
+    Widget buildAvatarPreview() {
+      if (pickedImageFile != null) {
+        return ClipRRect(
+          borderRadius: BorderRadius.circular(36),
+          child: Image.file(
+            pickedImageFile!,
+            width: 72,
+            height: 72,
+            fit: BoxFit.cover,
+          ),
+        );
+      }
+      if (!logoRemoved && selectedLogo != null && selectedLogo!.trim().isNotEmpty) {
+        final raw = selectedLogo!.trim();
+        if (raw.startsWith('http://') || raw.startsWith('https://')) {
+          return ClipRRect(
+            borderRadius: BorderRadius.circular(36),
+            child: Image.network(
+              raw,
+              width: 72,
+              height: 72,
+              fit: BoxFit.cover,
+              errorBuilder: (_, __, ___) => buildPlaceholderIcon(),
+            ),
+          );
+        }
+        final file = File(raw);
+        if (file.existsSync()) {
+          return ClipRRect(
+            borderRadius: BorderRadius.circular(36),
+            child: Image.file(
+              file,
+              width: 72,
+              height: 72,
+              fit: BoxFit.cover,
+              errorBuilder: (_, __, ___) => buildPlaceholderIcon(),
+            ),
+          );
+        }
+      }
+      return buildPlaceholderIcon();
+    }
 
     showDialog(
       context: context,
@@ -80,41 +136,56 @@ class _OrganizationManagementScreenState extends State<OrganizationManagementScr
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  // Profile Picture / Avatar Picker & Preview
+                  // Actual Profile Picture / Logo Picker & Preview
                   Center(
                     child: Column(
                       children: [
-                        CircleAvatar(
-                          radius: 36,
-                          backgroundColor: Theme.of(context).primaryColor.withOpacity(0.12),
-                          child: Icon(
-                            selectedLogo != null && selectedLogo!.contains('coir')
-                                ? Icons.grass
-                                : selectedLogo != null && selectedLogo!.contains('factory')
-                                    ? Icons.factory
-                                    : Icons.apartment,
-                            size: 40,
-                            color: Theme.of(context).primaryColor,
-                          ),
-                        ),
+                        buildAvatarPreview(),
                         const SizedBox(height: 8),
                         Text(
-                          'Organisation Profile Icon',
+                          'Organisation Logo / Profile Picture',
                           style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.grey.shade700),
                         ),
                         const SizedBox(height: 6),
                         Wrap(
                           spacing: 8,
-                          children: presetLogos.map((preset) {
-                            final isSel = selectedLogo == preset;
-                            return ChoiceChip(
-                              label: Text(preset.replaceAll('.png', '').replaceAll('org_', '').toUpperCase()),
-                              selected: isSel,
-                              onSelected: (val) {
-                                setDialogState(() => selectedLogo = val ? preset : null);
+                          alignment: WrapAlignment.center,
+                          children: [
+                            OutlinedButton.icon(
+                              icon: const Icon(Icons.photo_library, size: 16),
+                              label: Text(
+                                (pickedImageFile != null || (!logoRemoved && selectedLogo != null && selectedLogo!.isNotEmpty))
+                                    ? 'Change Logo'
+                                    : 'Select Logo',
+                              ),
+                              onPressed: () async {
+                                try {
+                                  final picker = ImagePicker();
+                                  final XFile? xfile = await picker.pickImage(source: ImageSource.gallery);
+                                  if (xfile != null) {
+                                    setDialogState(() {
+                                      pickedImageFile = File(xfile.path);
+                                      logoRemoved = false;
+                                    });
+                                  }
+                                } catch (e) {
+                                  debugPrint('[OrgManagement] Image pick error: $e');
+                                }
                               },
-                            );
-                          }).toList(),
+                            ),
+                            if (pickedImageFile != null || (!logoRemoved && selectedLogo != null && selectedLogo!.isNotEmpty))
+                              TextButton.icon(
+                                icon: const Icon(Icons.delete_outline, size: 16, color: Colors.red),
+                                label: const Text('Remove Logo', style: TextStyle(color: Colors.red)),
+                                onPressed: () {
+                                  setDialogState(() {
+                                    pickedImageFile = null;
+                                    selectedLogo = null;
+                                    logoRemoved = true;
+                                  });
+                                },
+                              ),
+                          ],
                         ),
                       ],
                     ),
@@ -223,6 +294,16 @@ class _OrganizationManagementScreenState extends State<OrganizationManagementScr
                 Navigator.pop(ctx);
                 setState(() => _isLoading = true);
 
+                String? finalLogo;
+                if (pickedImageFile != null) {
+                  final uploadRes = await _api.uploadDocument(pickedImageFile!.path);
+                  finalLogo = uploadRes?['file_url'] ?? uploadRes?['storage_path'] ?? uploadRes?['file_path'] ?? uploadRes?['filename'] ?? pickedImageFile!.path;
+                } else if (logoRemoved) {
+                  finalLogo = null;
+                } else {
+                  finalLogo = selectedLogo;
+                }
+
                 if (isEdit) {
                   final orgId = org!['id'] as int;
                   await _api.updateOrganisation(
@@ -230,7 +311,7 @@ class _OrganizationManagementScreenState extends State<OrganizationManagementScr
                     name: name,
                     code: code,
                     founderName: founderCtrl.text.trim(),
-                    logoFilename: selectedLogo,
+                    logoFilename: finalLogo,
                     description: descCtrl.text.trim(),
                     phone: phoneCtrl.text.trim(),
                     email: emailCtrl.text.trim(),
@@ -241,7 +322,7 @@ class _OrganizationManagementScreenState extends State<OrganizationManagementScr
                     name: name,
                     code: code,
                     founderName: founderCtrl.text.trim(),
-                    logoFilename: selectedLogo,
+                    logoFilename: finalLogo,
                     description: descCtrl.text.trim(),
                     phone: phoneCtrl.text.trim(),
                     email: emailCtrl.text.trim(),
@@ -342,6 +423,71 @@ class _OrganizationManagementScreenState extends State<OrganizationManagementScr
       await _api.setOrganisationStatus(orgId, newStatus);
       await _loadOrganisations();
     }
+  }
+
+  Widget _buildOrgLogoAvatar(String? logo, bool isActive) {
+    Widget buildPlaceholder() {
+      return CircleAvatar(
+        radius: 26,
+        backgroundColor: isActive ? Colors.blue.shade50 : Colors.grey.shade200,
+        child: Icon(
+          Icons.corporate_fare,
+          size: 28,
+          color: isActive ? Colors.blue.shade700 : Colors.grey,
+        ),
+      );
+    }
+
+    if (logo == null || logo.trim().isEmpty) {
+      return buildPlaceholder();
+    }
+
+    final raw = logo.trim();
+    if (raw.startsWith('http://') || raw.startsWith('https://')) {
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(26),
+        child: Image.network(
+          raw,
+          width: 52,
+          height: 52,
+          fit: BoxFit.cover,
+          errorBuilder: (_, __, ___) => buildPlaceholder(),
+        ),
+      );
+    }
+
+    if (raw.startsWith('/documents/') || raw.startsWith('/uploads/') || raw.startsWith('uploads/')) {
+      final clean = raw.startsWith('/') ? raw : '/$raw';
+      final fullUrl = '${_api.baseUrl}$clean';
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(26),
+        child: Image.network(
+          fullUrl,
+          width: 52,
+          height: 52,
+          fit: BoxFit.cover,
+          errorBuilder: (_, __, ___) => buildPlaceholder(),
+        ),
+      );
+    }
+
+    try {
+      final file = File(raw);
+      if (file.existsSync()) {
+        return ClipRRect(
+          borderRadius: BorderRadius.circular(26),
+          child: Image.file(
+            file,
+            width: 52,
+            height: 52,
+            fit: BoxFit.cover,
+            errorBuilder: (_, __, ___) => buildPlaceholder(),
+          ),
+        );
+      }
+    } catch (_) {}
+
+    return buildPlaceholder();
   }
 
   @override
@@ -490,21 +636,7 @@ class _OrganizationManagementScreenState extends State<OrganizationManagementScr
                                         final headerRow = Row(
                                           crossAxisAlignment: CrossAxisAlignment.start,
                                           children: [
-                                            CircleAvatar(
-                                              radius: 26,
-                                              backgroundColor: isActive
-                                                  ? Colors.blue.shade50
-                                                  : Colors.grey.shade200,
-                                              child: Icon(
-                                                logo != null && logo.contains('grass')
-                                                    ? Icons.grass
-                                                    : logo != null && logo.contains('factory')
-                                                        ? Icons.factory
-                                                        : Icons.apartment,
-                                                size: 28,
-                                                color: isActive ? Colors.blue.shade700 : Colors.grey,
-                                              ),
-                                            ),
+                                            _buildOrgLogoAvatar(logo, isActive),
                                             const SizedBox(width: 14),
                                             Expanded(
                                               child: Column(

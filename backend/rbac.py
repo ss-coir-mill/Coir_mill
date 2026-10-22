@@ -32,40 +32,49 @@ class RBACService:
             # Fallback if permissions table is unseeded in a test bed
             return {"*:*"}
 
-        # 2. Check Company Membership
-        if not user or user.company_id != company_id:
+        # 2. Check Company Membership & Assigned Role
+        ucp = registry_db.query(models.UserCompanyPermission).filter(
+            models.UserCompanyPermission.company_id == company_id,
+            models.UserCompanyPermission.user_id == user_id
+        ).first()
+
+        assigned_role_name = None
+        assigned_role_id = None
+
+        if ucp and ucp.role_id:
+            assigned_role_id = ucp.role_id
+            role_obj = registry_db.query(models.Role).filter(models.Role.id == ucp.role_id).first()
+            if role_obj:
+                assigned_role_name = role_obj.name
+
+        if not assigned_role_name:
+            if user and (user.company_id == company_id or user.company_id is None):
+                assigned_role_name = user.role
+
+        if not assigned_role_name:
             return set()
 
-        role_name = user.role
-        if role_name in ("CompanyAdmin", "Admin", "Manager"):
+        if assigned_role_name in ("CompanyAdmin", "Admin", "Manager"):
             perms = registry_db.query(models.Permission).filter(models.Permission.module != "organisation").all()
             if perms:
                 return {f"{p.module}:{p.action}" for p in perms}
             return {"*:*"}
 
-        # 3. Retrieve Base Permissions from Role
-        role_perms = registry_db.query(models.Permission).join(
+        # 3. Retrieve Base Permissions from Assigned Role
+        role_perms_query = registry_db.query(models.Permission).join(
             models.RolePermission, models.RolePermission.permission_id == models.Permission.id
-        ).filter(models.RolePermission.role_name == role_name).all()
+        )
+        if assigned_role_id:
+            role_perms = role_perms_query.filter(
+                (models.RolePermission.role_id == assigned_role_id) |
+                (models.RolePermission.role_name == assigned_role_name)
+            ).all()
+        else:
+            role_perms = role_perms_query.filter(
+                models.RolePermission.role_name == assigned_role_name
+            ).all()
 
-        effective: Set[str] = {f"{p.module}:{p.action}" for p in role_perms}
-
-        # 4. Apply User-Specific Overrides
-        overrides = registry_db.query(models.UserCompanyPermission, models.Permission).join(
-            models.Permission, models.UserCompanyPermission.permission_id == models.Permission.id
-        ).filter(
-            models.UserCompanyPermission.company_id == company_id,
-            models.UserCompanyPermission.user_id == user_id
-        ).all()
-
-        for ucp, perm in overrides:
-            key = f"{perm.module}:{perm.action}"
-            if ucp.is_granted:
-                effective.add(key)
-            else:
-                effective.discard(key)
-
-        return effective
+        return {f"{p.module}:{p.action}" for p in role_perms}
 
     @classmethod
     def has_permission(
@@ -81,41 +90,9 @@ class RBACService:
         if user.is_global_admin or user.role in ("SuperAdmin", "OrgAdmin"):
             return True
 
-        # 2. Check Company Membership
-        if user.company_id != company_id:
-            return False
-
-        # 3. Administrative Company Roles have full company module access
-        if user.role in ("CompanyAdmin", "Admin", "Manager"):
-            if module != "organisation":
-                return True
-
-        # 4. Check Explicit User Overrides
-        override = registry_db.query(models.UserCompanyPermission).join(
-            models.Permission, models.UserCompanyPermission.permission_id == models.Permission.id
-        ).filter(
-            models.UserCompanyPermission.company_id == company_id,
-            models.UserCompanyPermission.user_id == user.id,
-            models.Permission.module == module,
-            models.Permission.action == action
-        ).first()
-        if override:
-            return override.is_granted
-
-        # 5. Check Role Permission Mappings
-        rp = registry_db.query(models.RolePermission).join(
-            models.Permission, models.RolePermission.permission_id == models.Permission.id
-        ).filter(
-            models.RolePermission.role_name == user.role,
-            models.Permission.module == module,
-            models.Permission.action == action
-        ).first()
-        if rp:
-            return True
-
-        # Check in effective set as fallback
-        key = f"{module.lower()}:{action.lower()}"
+        # Check effective permissions for this user and company
         effective = cls.get_user_effective_permissions(registry_db, user.id, company_id)
+        key = f"{module.lower()}:{action.lower()}"
         return key in effective or "*:*" in effective
 
 

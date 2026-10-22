@@ -117,7 +117,7 @@ class ConfigScreen extends StatelessWidget {
               ),
 
               _buildConfigItem(
-                'Role & Permission Matrix',
+                'Role & Permission',
                 Icons.security,
                 () => Navigator.push(
                   context,
@@ -125,14 +125,9 @@ class ConfigScreen extends StatelessWidget {
                 ),
               ),
               _buildConfigItem(
-                'Access Specifier & User Roles',
-                Icons.admin_panel_settings,
-                () => _push(context, 'Access Specifier', const AccessSpecifierScreen()),
-              ),
-              _buildConfigItem(
-                'Credentials',
-                Icons.vpn_key,
-                () => _push(context, 'Credentials', const CredentialsTab()),
+                'User Profile',
+                Icons.person,
+                () => _push(context, 'User Profile', const CredentialsTab()),
               ),
               _buildConfigItem(
                 'Audit Trail & Logs',
@@ -882,9 +877,9 @@ class _CredentialsTabState extends State<CredentialsTab> {
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
             title: const Row(
               children: [
-                Icon(Icons.vpn_key, color: Colors.teal),
+                Icon(Icons.person, color: Colors.teal),
                 SizedBox(width: 8),
-                Text('Add Credential'),
+                Text('Add User Profile'),
               ],
             ),
             content: SingleChildScrollView(
@@ -1028,13 +1023,13 @@ class _CredentialsTabState extends State<CredentialsTab> {
                     });
                     if (mounted) {
                       messenger.showSnackBar(
-                        const SnackBar(content: Text('Credential created successfully'), backgroundColor: Colors.teal),
+                        const SnackBar(content: Text('User profile created successfully'), backgroundColor: Colors.teal),
                       );
                     }
                   } catch (e) {
                     if (mounted) {
                       messenger.showSnackBar(
-                        SnackBar(content: Text('Failed to add credential: $e'), backgroundColor: Colors.red),
+                        SnackBar(content: Text('Failed to add user profile: $e'), backgroundColor: Colors.red),
                       );
                     }
                   } finally {
@@ -1043,7 +1038,7 @@ class _CredentialsTabState extends State<CredentialsTab> {
                     }
                   }
                 },
-                child: const Text('Add Credential'),
+                child: const Text('Add User Profile'),
               ),
             ],
           ),
@@ -1074,7 +1069,7 @@ class _CredentialsTabState extends State<CredentialsTab> {
               children: [
                 Icon(Icons.edit, color: Colors.teal),
                 SizedBox(width: 8),
-                Text('Edit Credential'),
+                Text('Edit User Profile'),
               ],
             ),
             content: SingleChildScrollView(
@@ -1212,13 +1207,13 @@ class _CredentialsTabState extends State<CredentialsTab> {
                     await api.updateUser(user['id'], updateData);
                     if (mounted) {
                       messenger.showSnackBar(
-                        const SnackBar(content: Text('Credential updated successfully'), backgroundColor: Colors.teal),
+                        const SnackBar(content: Text('User profile updated successfully'), backgroundColor: Colors.teal),
                       );
                     }
                   } catch (e) {
                     if (mounted) {
                       messenger.showSnackBar(
-                        SnackBar(content: Text('Failed to update credential: $e'), backgroundColor: Colors.red),
+                        SnackBar(content: Text('Failed to update user profile: $e'), backgroundColor: Colors.red),
                       );
                     }
                   } finally {
@@ -1242,8 +1237,8 @@ class _CredentialsTabState extends State<CredentialsTab> {
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Delete Credential'),
-        content: const Text('Are you sure you want to delete this login credential?'),
+        title: const Text('Delete User Profile'),
+        content: const Text('Are you sure you want to delete this user profile?'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
           ElevatedButton(
@@ -1260,13 +1255,13 @@ class _CredentialsTabState extends State<CredentialsTab> {
         await api.deleteUser(id);
         if (mounted) {
           messenger.showSnackBar(
-            const SnackBar(content: Text('Credential deleted successfully'), backgroundColor: Colors.teal),
+            const SnackBar(content: Text('User profile deleted successfully'), backgroundColor: Colors.teal),
           );
         }
       } catch (e) {
         if (mounted) {
           messenger.showSnackBar(
-            SnackBar(content: Text('Failed to delete credential: $e'), backgroundColor: Colors.red),
+            SnackBar(content: Text('Failed to delete user profile: $e'), backgroundColor: Colors.red),
           );
         }
       } finally {
@@ -1300,7 +1295,7 @@ class _CredentialsTabState extends State<CredentialsTab> {
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text('${newStatus == 'Active' ? 'Activate' : 'Deactivate'} Credential?'),
+        title: Text('${newStatus == 'Active' ? 'Activate' : 'Deactivate'} User Profile?'),
         content: Text('Are you sure you want to set status of "${user['username']}" to $newStatus?'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
@@ -1332,8 +1327,8 @@ class _CredentialsTabState extends State<CredentialsTab> {
             children: [
               ElevatedButton.icon(
                 onPressed: _showAddDialog,
-                icon: const Icon(Icons.vpn_key),
-                label: const Text('Add Credential'),
+                icon: const Icon(Icons.person_add),
+                label: const Text('Add User Profile'),
                 style: ElevatedButton.styleFrom(
                   padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
@@ -1352,7 +1347,7 @@ class _CredentialsTabState extends State<CredentialsTab> {
           child: _users.isEmpty
               ? const Center(
                   child: Text(
-                    'No system credentials found. Tap "Add Credential" to create one.',
+                    'No user profiles found. Tap "Add User Profile" to create one.',
                     style: TextStyle(color: Colors.grey),
                   ),
                 )

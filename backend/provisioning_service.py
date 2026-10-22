@@ -14,6 +14,7 @@ REGISTRY_TABLES = {
     "company_users",
     "permissions",
     "role_permissions",
+    "role_companies",
     "user_company_permissions",
     "audit_logs",
     "alembic_version",

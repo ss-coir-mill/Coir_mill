@@ -12,8 +12,8 @@ import '../screens/billing_screen.dart';
 import '../screens/login_screen.dart';
 import '../screens/asset_management_screen.dart';
 import '../screens/company_select_screen.dart';
-import '../screens/access_specifier_screen.dart';
 import '../screens/daily_ledger_screen.dart';
+import '../screens/admin/role_management_screen.dart';
 import '../screens/admin/organization_management_screen.dart';
 import '../screens/admin/company_management_screen.dart';
 
@@ -304,15 +304,15 @@ class _CustomScaffoldState extends State<CustomScaffold> {
                 },
               ),
               _buildDrawerItem(
-                icon: Icons.admin_panel_settings,
-                label: "Access Specifier & Roles",
+                icon: Icons.security,
+                label: "Role & Permission",
                 color: Colors.blueGrey,
                 onTap: () {
                   Navigator.pop(context);
                   Navigator.push(
                     context,
                     MaterialPageRoute(
-                      builder: (context) => const AccessSpecifierScreen(),
+                      builder: (context) => const RoleManagementScreen(),
                     ),
                   );
                 },

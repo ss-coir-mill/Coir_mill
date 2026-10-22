@@ -16,6 +16,7 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
 
   List<Map<String, dynamic>> _roles = [];
   List<Map<String, dynamic>> _allPermissions = [];
+  List<Map<String, dynamic>> _organisations = [];
   String _searchQuery = '';
 
   @override
@@ -33,9 +34,11 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
     try {
       final roles = await _api.fetchRoles();
       final permissions = await _api.fetchSystemPermissions();
+      final orgs = await _api.fetchOrganisations();
       setState(() {
         _roles = roles;
         _allPermissions = permissions;
+        _organisations = orgs;
         _isLoading = false;
       });
     } catch (e) {
@@ -46,93 +49,22 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
     }
   }
 
-  static const List<Map<String, String>> _canonicalTemplates = [
-    {
-      'name': 'Custom Role',
-      'code': '',
-      'scope': 'company',
-      'desc': 'Define custom permissions for specialized operational staff.',
-    },
-    {
-      'name': 'SuperAdmin',
-      'code': 'super_admin',
-      'scope': 'system',
-      'desc': 'Unrestricted root administrator across all organisations and companies.',
-    },
-    {
-      'name': 'OrgAdmin',
-      'code': 'org_admin',
-      'scope': 'organisation',
-      'desc': 'Administrator for an organisation managing its affiliated companies.',
-    },
-    {
-      'name': 'CompanyAdmin',
-      'code': 'company_admin',
-      'scope': 'company',
-      'desc': 'Primary manager for a company with access to all internal modules.',
-    },
-    {
-      'name': 'Admin',
-      'code': 'admin',
-      'scope': 'company',
-      'desc': 'Administrative user with full operational, billing, and staff control.',
-    },
-    {
-      'name': 'Manager',
-      'code': 'manager',
-      'scope': 'company',
-      'desc': 'Operations manager overseeing sales, purchases, and factory inventory.',
-    },
-    {
-      'name': 'Accountant',
-      'code': 'accountant',
-      'scope': 'company',
-      'desc': 'Finance officer managing payment ledger, accounts, GST, and invoices.',
-    },
-    {
-      'name': 'SalesUser',
-      'code': 'sales_user',
-      'scope': 'company',
-      'desc': 'Sales representative recording customer orders and dispatch entries.',
-    },
-    {
-      'name': 'PurchaseUser',
-      'code': 'purchase_user',
-      'scope': 'company',
-      'desc': 'Purchasing clerk entering vendor inward raw materials and costs.',
-    },
-    {
-      'name': 'HRUser',
-      'code': 'hr_user',
-      'scope': 'company',
-      'desc': 'HR clerk tracking attendance, wages, and staff documents.',
-    },
-    {
-      'name': 'Staff',
-      'code': 'staff',
-      'scope': 'company',
-      'desc': 'Standard staff member with basic read and entry rights.',
-    },
-    {
-      'name': 'ReadOnly',
-      'code': 'read_only',
-      'scope': 'company',
-      'desc': 'Auditor or inspector with read-only access across modules.',
-    },
-    {
-      'name': 'User',
-      'code': 'user',
-      'scope': 'company',
-      'desc': 'Standard user account.',
-    },
-  ];
-
-  void _showCreateRoleDialog() {
-    String selectedTemplate = 'Custom Role';
+  void _showCreateRoleDialog() async {
     final nameCtrl = TextEditingController();
     final codeCtrl = TextEditingController();
     final descCtrl = TextEditingController();
     String scope = 'company';
+    int? selectedOrgId = _organisations.isNotEmpty
+        ? (_organisations.first['id'] is int ? _organisations.first['id'] as int : int.parse(_organisations.first['id'].toString()))
+        : null;
+    List<Map<String, dynamic>> orgCompanies = [];
+    final Set<int> selectedCompanyIds = {};
+    bool isLoadingCompanies = false;
+
+    if (selectedOrgId != null) {
+      orgCompanies = await _api.fetchCompaniesForOrg(selectedOrgId);
+    }
+    if (!mounted) return;
 
     showDialog(
       context: context,
@@ -143,51 +75,21 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
             children: [
               Icon(Icons.shield, color: Theme.of(context).primaryColor),
               const SizedBox(width: 8),
-              const Expanded(child: Text('Create Role from Template')),
+              const Expanded(child: Text('Create Role')),
             ],
           ),
           content: SingleChildScrollView(
-            child: SizedBox(
-              width: 500,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: 520,
+                minWidth: MediaQuery.of(context).size.width < 560
+                    ? MediaQuery.of(context).size.width * 0.9
+                    : 480,
+              ),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  DropdownButtonFormField<String>(
-                    value: selectedTemplate,
-                    decoration: const InputDecoration(
-                      labelText: 'Canonical Role Template',
-                      prefixIcon: Icon(Icons.bookmark_outline),
-                      border: OutlineInputBorder(),
-                    ),
-                    items: _canonicalTemplates.map((t) {
-                      return DropdownMenuItem<String>(
-                        value: t['name'],
-                        child: Text('${t['name']} (${t['scope']})'),
-                      );
-                    }).toList(),
-                    onChanged: (val) {
-                      if (val != null) {
-                        setDialogState(() {
-                          selectedTemplate = val;
-                          final match = _canonicalTemplates.firstWhere((t) => t['name'] == val);
-                          if (val != 'Custom Role') {
-                            nameCtrl.text = match['name']!;
-                            codeCtrl.text = match['code']!;
-                            descCtrl.text = match['desc']!;
-                            scope = match['scope']!;
-                          } else {
-                            nameCtrl.clear();
-                            codeCtrl.clear();
-                            descCtrl.clear();
-                            scope = 'company';
-                          }
-                        });
-                      }
-                    },
-                  ),
-                  const SizedBox(height: 14),
-
                   TextField(
                     controller: nameCtrl,
                     decoration: const InputDecoration(
@@ -196,9 +98,7 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
                       border: OutlineInputBorder(),
                     ),
                     onChanged: (val) {
-                      if (selectedTemplate == 'Custom Role') {
-                        codeCtrl.text = val.trim().toLowerCase().replaceAll(RegExp(r'\s+'), '_');
-                      }
+                      codeCtrl.text = val.trim().toLowerCase().replaceAll(RegExp(r'\s+'), '_');
                     },
                   ),
                   const SizedBox(height: 12),
@@ -225,11 +125,100 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
                       DropdownMenuItem(value: 'system', child: Text('System-Level Role')),
                     ],
                     onChanged: (val) {
-                      if (val != null) setDialogState(() => scope = val);
+                      if (val != null) {
+                        setDialogState(() {
+                          scope = val;
+                          selectedCompanyIds.clear();
+                        });
+                      }
                     },
                   ),
-                  const SizedBox(height: 12),
 
+                  if (scope == 'organisation' || scope == 'company') ...[
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<int>(
+                      value: selectedOrgId,
+                      decoration: const InputDecoration(
+                        labelText: 'Organisation *',
+                        prefixIcon: Icon(Icons.corporate_fare),
+                        border: OutlineInputBorder(),
+                      ),
+                      items: _organisations.map((org) {
+                        final id = org['id'] is int ? org['id'] as int : int.parse(org['id'].toString());
+                        return DropdownMenuItem<int>(
+                          value: id,
+                          child: Text(org['name']?.toString() ?? 'Org #$id'),
+                        );
+                      }).toList(),
+                      onChanged: (val) async {
+                        if (val != null) {
+                          setDialogState(() {
+                            selectedOrgId = val;
+                            selectedCompanyIds.clear();
+                            orgCompanies = [];
+                            isLoadingCompanies = true;
+                          });
+                          final comps = await _api.fetchCompaniesForOrg(val);
+                          setDialogState(() {
+                            orgCompanies = comps;
+                            isLoadingCompanies = false;
+                          });
+                        }
+                      },
+                    ),
+                  ],
+
+                  if (scope == 'company') ...[
+                    const SizedBox(height: 12),
+                    Text(
+                      'Authorized Companies in this Organisation (Multi-Select):',
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.grey.shade700),
+                    ),
+                    const SizedBox(height: 6),
+                    if (isLoadingCompanies)
+                      const Center(child: Padding(padding: EdgeInsets.all(8.0), child: CircularProgressIndicator(strokeWidth: 2)))
+                    else if (orgCompanies.isEmpty)
+                      Text(
+                        selectedOrgId == null
+                            ? 'Please select an organisation first.'
+                            : 'No companies found in this organisation.',
+                        style: const TextStyle(fontSize: 12, color: Colors.grey),
+                      )
+                    else
+                      Container(
+                        decoration: BoxDecoration(
+                          border: Border.all(color: Colors.grey.shade300),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        constraints: const BoxConstraints(maxHeight: 160),
+                        child: ListView(
+                          shrinkWrap: true,
+                          children: orgCompanies.map((comp) {
+                            final cid = comp['id'] is int ? comp['id'] as int : int.parse(comp['id'].toString());
+                            final cname = comp['name']?.toString() ?? 'Company #$cid';
+                            final isChecked = selectedCompanyIds.contains(cid);
+                            return CheckboxListTile(
+                              dense: true,
+                              title: Text(cname, style: const TextStyle(fontSize: 13)),
+                              subtitle: Text('ID: $cid', style: const TextStyle(fontSize: 11)),
+                              value: isChecked,
+                              onChanged: (bool? val) {
+                                setDialogState(() {
+                                  if (val == true) {
+                                    selectedCompanyIds.add(cid);
+                                  } else {
+                                    selectedCompanyIds.remove(cid);
+                                  }
+                                });
+                              },
+                            );
+                          }).toList(),
+                        ),
+                      ),
+                  ],
+
+                  const SizedBox(height: 12),
                   TextField(
                     controller: descCtrl,
                     decoration: const InputDecoration(
@@ -255,6 +244,12 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
                   );
                   return;
                 }
+                if ((scope == 'company' || scope == 'organisation') && selectedOrgId == null) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Please select an organisation.')),
+                  );
+                  return;
+                }
                 Navigator.pop(ctx);
                 setState(() => _isLoading = true);
 
@@ -262,6 +257,9 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
                   name: name,
                   code: code,
                   scope: scope,
+                  organisationId: (scope == 'system') ? null : selectedOrgId,
+                  companyIds: (scope == 'company' && selectedCompanyIds.isNotEmpty) ? selectedCompanyIds.toList() : null,
+                  companyId: (scope == 'company' && selectedCompanyIds.isNotEmpty) ? selectedCompanyIds.first : null,
                   description: descCtrl.text.trim(),
                 );
                 await _loadData();
@@ -328,9 +326,14 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
                     ),
                   ),
                 )
-              : SizedBox(
-                  width: 720,
-                  height: 520,
+              : ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxWidth: 720,
+                    maxHeight: 520,
+                    minWidth: MediaQuery.of(context).size.width < 760
+                        ? MediaQuery.of(context).size.width * 0.9
+                        : 680,
+                  ),
                   child: ListView(
                     children: moduleMap.entries.map((entry) {
                       final moduleName = entry.key;
@@ -446,41 +449,75 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
     }).toList();
 
     return CustomScaffold(
-      title: 'Role & Permission Matrix',
+      title: 'Role & Permission',
       body: Padding(
         padding: const EdgeInsets.all(16.0),
         child: Column(
           children: [
-            // Header & Action Bar
+            // Responsive Top Action & Search Bar (Prevents Overflow)
             Card(
               elevation: 2,
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        decoration: const InputDecoration(
-                          hintText: 'Search roles by name, code or scope...',
-                          prefixIcon: Icon(Icons.search),
-                          border: InputBorder.none,
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    if (constraints.maxWidth < 600) {
+                      return Column(
+                        children: [
+                          TextField(
+                            decoration: const InputDecoration(
+                              hintText: 'Search roles...',
+                              prefixIcon: Icon(Icons.search),
+                              border: InputBorder.none,
+                            ),
+                            onChanged: (val) => setState(() => _searchQuery = val),
+                          ),
+                          const Divider(height: 8),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              ElevatedButton.icon(
+                                icon: const Icon(Icons.add_moderator),
+                                label: const Text('Create Role'),
+                                onPressed: _showCreateRoleDialog,
+                              ),
+                              IconButton(
+                                icon: const Icon(Icons.refresh),
+                                tooltip: 'Refresh',
+                                onPressed: _loadData,
+                              ),
+                            ],
+                          ),
+                        ],
+                      );
+                    }
+                    return Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            decoration: const InputDecoration(
+                              hintText: 'Search roles by name, code or scope...',
+                              prefixIcon: Icon(Icons.search),
+                              border: InputBorder.none,
+                            ),
+                            onChanged: (val) => setState(() => _searchQuery = val),
+                          ),
                         ),
-                        onChanged: (val) => setState(() => _searchQuery = val),
-                      ),
-                    ),
-                    ElevatedButton.icon(
-                      icon: const Icon(Icons.add_moderator),
-                      label: const Text('Create Role'),
-                      onPressed: _showCreateRoleDialog,
-                    ),
-                    const SizedBox(width: 8),
-                    IconButton(
-                      icon: const Icon(Icons.refresh),
-                      tooltip: 'Refresh',
-                      onPressed: _loadData,
-                    ),
-                  ],
+                        ElevatedButton.icon(
+                          icon: const Icon(Icons.add_moderator),
+                          label: const Text('Create Role'),
+                          onPressed: _showCreateRoleDialog,
+                        ),
+                        const SizedBox(width: 8),
+                        IconButton(
+                          icon: const Icon(Icons.refresh),
+                          tooltip: 'Refresh',
+                          onPressed: _loadData,
+                        ),
+                      ],
+                    );
+                  },
                 ),
               ),
             ),
@@ -527,65 +564,119 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
                                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                                   child: Padding(
                                     padding: const EdgeInsets.all(16.0),
-                                    child: Row(
-                                      children: [
-                                        CircleAvatar(
-                                          radius: 24,
-                                          backgroundColor: isSystem ? Colors.purple.shade50 : Colors.teal.shade50,
-                                          child: Icon(
-                                            isSystem ? Icons.verified_user : Icons.shield,
-                                            color: isSystem ? Colors.purple.shade700 : Colors.teal.shade700,
-                                          ),
-                                        ),
-                                        const SizedBox(width: 16),
-                                        Expanded(
-                                          child: Column(
+                                    child: LayoutBuilder(
+                                      builder: (context, cardConstraints) {
+                                        final isNarrow = cardConstraints.maxWidth < 650;
+
+                                        final titleAndBadges = Wrap(
+                                          crossAxisAlignment: WrapCrossAlignment.center,
+                                          spacing: 8,
+                                          runSpacing: 4,
+                                          children: [
+                                            Text(
+                                              roleName,
+                                              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 17),
+                                            ),
+                                            Container(
+                                              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                              decoration: BoxDecoration(
+                                                color: isSystem ? Colors.purple.shade50 : Colors.teal.shade50,
+                                                borderRadius: BorderRadius.circular(10),
+                                                border: Border.all(
+                                                  color: isSystem ? Colors.purple.shade200 : Colors.teal.shade200,
+                                                ),
+                                              ),
+                                              child: Text(
+                                                isSystem ? 'SYSTEM' : 'CUSTOM',
+                                                style: TextStyle(
+                                                  fontSize: 10,
+                                                  fontWeight: FontWeight.bold,
+                                                  color: isSystem ? Colors.purple.shade800 : Colors.teal.shade800,
+                                                ),
+                                              ),
+                                            ),
+                                            Container(
+                                              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                              decoration: BoxDecoration(
+                                                color: Colors.blueGrey.shade50,
+                                                borderRadius: BorderRadius.circular(10),
+                                              ),
+                                              child: Text(
+                                                scope.toUpperCase(),
+                                                style: TextStyle(
+                                                  fontSize: 10,
+                                                  fontWeight: FontWeight.bold,
+                                                  color: Colors.blueGrey.shade800,
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        );
+
+                                        final actionButtons = Wrap(
+                                          spacing: 8,
+                                          runSpacing: 4,
+                                          crossAxisAlignment: WrapCrossAlignment.center,
+                                          children: [
+                                            ElevatedButton.icon(
+                                              icon: const Icon(Icons.grid_view, size: 16),
+                                              label: const Text('Permissions Matrix'),
+                                              style: ElevatedButton.styleFrom(
+                                                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                                              ),
+                                              onPressed: () => _showPermissionMatrixDialog(role),
+                                            ),
+                                            if (!isSystem)
+                                              IconButton(
+                                                icon: const Icon(Icons.delete_outline, color: Colors.red),
+                                                tooltip: 'Delete Custom Role',
+                                                onPressed: () async {
+                                                  final confirm = await showDialog<bool>(
+                                                    context: context,
+                                                    builder: (dCtx) => AlertDialog(
+                                                      title: Text('Delete Role "$roleName"?'),
+                                                      content: const Text('This action will delete the role and its permission mappings.'),
+                                                      actions: [
+                                                        TextButton(onPressed: () => Navigator.pop(dCtx, false), child: const Text('Cancel')),
+                                                        ElevatedButton(
+                                                          style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
+                                                          onPressed: () => Navigator.pop(dCtx, true),
+                                                          child: const Text('Delete', style: TextStyle(color: Colors.white)),
+                                                        ),
+                                                      ],
+                                                    ),
+                                                  );
+                                                  if (confirm == true) {
+                                                    setState(() => _isLoading = true);
+                                                    await _api.deleteRole(roleId);
+                                                    await _loadData();
+                                                  }
+                                                },
+                                              ),
+                                          ],
+                                        );
+
+                                        if (isNarrow) {
+                                          return Column(
                                             crossAxisAlignment: CrossAxisAlignment.start,
                                             children: [
                                               Row(
+                                                crossAxisAlignment: CrossAxisAlignment.start,
                                                 children: [
-                                                  Text(
-                                                    roleName,
-                                                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 17),
-                                                  ),
-                                                  const SizedBox(width: 8),
-                                                  Container(
-                                                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                                                    decoration: BoxDecoration(
-                                                      color: isSystem ? Colors.purple.shade50 : Colors.teal.shade50,
-                                                      borderRadius: BorderRadius.circular(10),
-                                                      border: Border.all(
-                                                        color: isSystem ? Colors.purple.shade200 : Colors.teal.shade200,
-                                                      ),
-                                                    ),
-                                                    child: Text(
-                                                      isSystem ? 'SYSTEM' : 'CUSTOM',
-                                                      style: TextStyle(
-                                                        fontSize: 10,
-                                                        fontWeight: FontWeight.bold,
-                                                        color: isSystem ? Colors.purple.shade800 : Colors.teal.shade800,
-                                                      ),
+                                                  CircleAvatar(
+                                                    radius: 22,
+                                                    backgroundColor: isSystem ? Colors.purple.shade50 : Colors.teal.shade50,
+                                                    child: Icon(
+                                                      isSystem ? Icons.verified_user : Icons.shield,
+                                                      color: isSystem ? Colors.purple.shade700 : Colors.teal.shade700,
+                                                      size: 22,
                                                     ),
                                                   ),
-                                                  const SizedBox(width: 6),
-                                                  Container(
-                                                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                                                    decoration: BoxDecoration(
-                                                      color: Colors.blueGrey.shade50,
-                                                      borderRadius: BorderRadius.circular(10),
-                                                    ),
-                                                    child: Text(
-                                                      scope.toUpperCase(),
-                                                      style: TextStyle(
-                                                        fontSize: 10,
-                                                        fontWeight: FontWeight.bold,
-                                                        color: Colors.blueGrey.shade800,
-                                                      ),
-                                                    ),
-                                                  ),
+                                                  const SizedBox(width: 12),
+                                                  Expanded(child: titleAndBadges),
                                                 ],
                                               ),
-                                              const SizedBox(height: 4),
+                                              const SizedBox(height: 8),
                                               Text(
                                                 'Code: ${role['code'] ?? 'N/A'}',
                                                 style: TextStyle(
@@ -601,47 +692,53 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
                                                   style: TextStyle(color: Colors.grey.shade600, fontSize: 13),
                                                 ),
                                               ],
+                                              const SizedBox(height: 12),
+                                              actionButtons,
                                             ],
-                                          ),
-                                        ),
-                                        ElevatedButton.icon(
-                                          icon: const Icon(Icons.grid_view, size: 16),
-                                          label: const Text('Permissions Matrix'),
-                                          style: ElevatedButton.styleFrom(
-                                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                                          ),
-                                          onPressed: () => _showPermissionMatrixDialog(role),
-                                        ),
-                                        if (!isSystem) ...[
-                                          const SizedBox(width: 6),
-                                          IconButton(
-                                            icon: const Icon(Icons.delete_outline, color: Colors.red),
-                                            tooltip: 'Delete Custom Role',
-                                            onPressed: () async {
-                                              final confirm = await showDialog<bool>(
-                                                context: context,
-                                                builder: (dCtx) => AlertDialog(
-                                                  title: Text('Delete Role "$roleName"?'),
-                                                  content: const Text('This action will delete the role and its permission mappings.'),
-                                                  actions: [
-                                                    TextButton(onPressed: () => Navigator.pop(dCtx, false), child: const Text('Cancel')),
-                                                    ElevatedButton(
-                                                      style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
-                                                      onPressed: () => Navigator.pop(dCtx, true),
-                                                      child: const Text('Delete', style: TextStyle(color: Colors.white)),
+                                          );
+                                        }
+
+                                        return Row(
+                                          crossAxisAlignment: CrossAxisAlignment.center,
+                                          children: [
+                                            CircleAvatar(
+                                              radius: 24,
+                                              backgroundColor: isSystem ? Colors.purple.shade50 : Colors.teal.shade50,
+                                              child: Icon(
+                                                isSystem ? Icons.verified_user : Icons.shield,
+                                                color: isSystem ? Colors.purple.shade700 : Colors.teal.shade700,
+                                              ),
+                                            ),
+                                            const SizedBox(width: 16),
+                                            Expanded(
+                                              child: Column(
+                                                crossAxisAlignment: CrossAxisAlignment.start,
+                                                children: [
+                                                  titleAndBadges,
+                                                  const SizedBox(height: 4),
+                                                  Text(
+                                                    'Code: ${role['code'] ?? 'N/A'}',
+                                                    style: TextStyle(
+                                                      fontFamily: 'monospace',
+                                                      fontSize: 13,
+                                                      color: Colors.grey.shade700,
+                                                    ),
+                                                  ),
+                                                  if (role['description'] != null && role['description'].toString().isNotEmpty) ...[
+                                                    const SizedBox(height: 4),
+                                                    Text(
+                                                      role['description'].toString(),
+                                                      style: TextStyle(color: Colors.grey.shade600, fontSize: 13),
                                                     ),
                                                   ],
-                                                ),
-                                              );
-                                              if (confirm == true) {
-                                                setState(() => _isLoading = true);
-                                                await _api.deleteRole(roleId);
-                                                await _loadData();
-                                              }
-                                            },
-                                          ),
-                                        ],
-                                      ],
+                                                ],
+                                              ),
+                                            ),
+                                            const SizedBox(width: 12),
+                                            actionButtons,
+                                          ],
+                                        );
+                                      },
                                     ),
                                   ),
                                 );

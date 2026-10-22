@@ -64,7 +64,20 @@ class Role(Base):
     updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
 
     permissions = relationship("RolePermission", back_populates="role_rel", cascade="all, delete-orphan")
+    company_associations = relationship("RoleCompany", back_populates="role_rel", cascade="all, delete-orphan")
 
+
+class RoleCompany(Base):
+    __tablename__ = "role_companies"
+    __table_args__ = (
+        UniqueConstraint("role_id", "company_id", name="uq_role_company"),
+    )
+    id = Column(Integer, primary_key=True, index=True)
+    role_id = Column(Integer, ForeignKey("roles.id", ondelete="CASCADE"), nullable=False)
+    company_id = Column(Integer, ForeignKey("companies.id", ondelete="CASCADE"), nullable=False)
+
+    role_rel = relationship("Role", back_populates="company_associations")
+    company = relationship("Company")
 
 
 class Permission(Base):
@@ -92,13 +105,18 @@ class RolePermission(Base):
 class UserCompanyPermission(Base):
     __tablename__ = "user_company_permissions"
     __table_args__ = (
-        UniqueConstraint("company_id", "user_id", "permission_id", name="uq_ucp_comp_user_perm"),
+        UniqueConstraint("company_id", "user_id", "role_id", name="uq_ucp_comp_user_role"),
     )
     id = Column(Integer, primary_key=True, index=True)
     company_id = Column(Integer, ForeignKey("companies.id"))
     user_id = Column(Integer, ForeignKey("users.id"))
-    permission_id = Column(Integer, ForeignKey("permissions.id"))
+    role_id = Column(Integer, ForeignKey("roles.id", ondelete="CASCADE"), nullable=True)
+    permission_id = Column(Integer, nullable=True)
     is_granted = Column(Boolean, default=True)
+
+    company = relationship("Company")
+    user = relationship("User")
+    role = relationship("Role")
 
 
 class AuditLog(Base):

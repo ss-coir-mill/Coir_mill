@@ -117,6 +117,7 @@ class RoleBase(BaseModel):
 
 class RoleCreate(RoleBase):
     permission_ids: Optional[List[int]] = []
+    company_ids: Optional[List[int]] = None
 
 class RoleUpdate(BaseModel):
     name: Optional[str] = None
@@ -124,6 +125,7 @@ class RoleUpdate(BaseModel):
     status: Optional[str] = None
     scope: Optional[str] = None
     permission_ids: Optional[List[int]] = None
+    company_ids: Optional[List[int]] = None
 
 class RoleOut(RoleBase):
     id: int
@@ -131,6 +133,7 @@ class RoleOut(RoleBase):
     created_at: Optional[Union[datetime, str]] = None
     updated_at: Optional[Union[datetime, str]] = None
     permissions: List[PermissionOut] = []
+    company_ids: List[int] = []
 
     class Config:
         from_attributes = True
@@ -160,11 +163,23 @@ class CompanyUserOut(BaseModel):
         from_attributes = True
 
 class UserCompanyPermissionOverride(BaseModel):
-    permission_id: int
-    is_granted: bool
+    permission_id: Optional[int] = None
+    is_granted: bool = True
 
 class UserCompanyPermissionOverridesUpdate(BaseModel):
-    overrides: List[UserCompanyPermissionOverride]
+    role_id: Optional[int] = None
+    overrides: Optional[List[UserCompanyPermissionOverride]] = None
+
+class UserCompanyPermissionOut(BaseModel):
+    id: int
+    company_id: int
+    user_id: int
+    role_id: int
+    role: Optional[str] = None
+    username: Optional[str] = None
+
+    class Config:
+        from_attributes = True
 
 class OrganisationUserCreate(BaseModel):
     user_id: int

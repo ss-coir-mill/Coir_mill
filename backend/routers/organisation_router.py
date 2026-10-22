@@ -628,23 +628,41 @@ def get_company_users(
     users = reg_db.query(models.User).filter(
         (models.User.company_id == company_id) | (models.User.is_global_admin == True)
     ).all()
-    
+
     # Preload roles map for role_id lookup
     roles = reg_db.query(models.Role).all()
     role_map = {r.name.lower(): r.id for r in roles}
+    role_id_to_name = {r.id: r.name for r in roles}
 
-    return [
-        schemas.CompanyUserOut(
-            id=u.id,
-            company_id=u.company_id or company_id,
-            user_id=u.id,
-            username=u.username,
-            role=u.role or "User",
-            role_id=role_map.get((u.role or "").lower(), 12),
-            created_at=u.created_at
+    # Fetch company-specific role assignments from user_company_permissions
+    ucp_list = reg_db.query(models.UserCompanyPermission).filter(
+        models.UserCompanyPermission.company_id == company_id
+    ).all()
+    ucp_map = {u.user_id: u for u in ucp_list}
+
+    out = []
+    for u in users:
+        assigned_role_id = None
+        assigned_role_name = None
+        if u.id in ucp_map and ucp_map[u.id].role_id:
+            assigned_role_id = ucp_map[u.id].role_id
+            assigned_role_name = role_id_to_name.get(assigned_role_id, u.role or "User")
+        else:
+            assigned_role_name = u.role or "User"
+            assigned_role_id = role_map.get(assigned_role_name.lower(), 12)
+
+        out.append(
+            schemas.CompanyUserOut(
+                id=u.id,
+                company_id=u.company_id or company_id,
+                user_id=u.id,
+                username=u.username,
+                role=assigned_role_name,
+                role_id=assigned_role_id,
+                created_at=u.created_at
+            )
         )
-        for u in users
-    ]
+    return out
 
 
 @router.post("/companies/{company_id}/users", response_model=schemas.CompanyUserOut)
@@ -684,6 +702,24 @@ def assign_user_to_company(
     reg_db.commit()
     reg_db.refresh(u)
 
+    # Persist company-specific role_id in user_company_permissions
+    ucp = reg_db.query(models.UserCompanyPermission).filter(
+        models.UserCompanyPermission.company_id == company_id,
+        models.UserCompanyPermission.user_id == data.user_id
+    ).first()
+    if ucp:
+        ucp.role_id = role_id
+        ucp.is_granted = True
+    else:
+        ucp = models.UserCompanyPermission(
+            company_id=company_id,
+            user_id=data.user_id,
+            role_id=role_id,
+            is_granted=True
+        )
+        reg_db.add(ucp)
+    reg_db.commit()
+
     AuditService.log(
         db=reg_db,
         action="UPDATE_COMPANY_USER_ROLE",
@@ -718,6 +754,13 @@ def remove_user_from_company(
         u.company_id = None
         reg_db.commit()
 
+    # Remove company role assignment
+    reg_db.query(models.UserCompanyPermission).filter(
+        models.UserCompanyPermission.company_id == company_id,
+        models.UserCompanyPermission.user_id == user_id
+    ).delete()
+    reg_db.commit()
+
     AuditService.log(
         db=reg_db,
         action="REVOKE_COMPANY_USER_ASSIGNMENT",
@@ -748,37 +791,36 @@ def update_user_company_permissions(
     current_user: models.User = Depends(auth.get_current_user),
     reg_db: Session = Depends(get_registry_db)
 ):
-    """Saves granular user-specific permission overrides for a company."""
-    for item in update_data.overrides:
-        existing = reg_db.query(models.UserCompanyPermission).filter(
+    """Saves granular user-company role assignment or permission overrides."""
+    if update_data.role_id is not None:
+        ucp = reg_db.query(models.UserCompanyPermission).filter(
             models.UserCompanyPermission.company_id == company_id,
-            models.UserCompanyPermission.user_id == user_id,
-            models.UserCompanyPermission.permission_id == item.permission_id
+            models.UserCompanyPermission.user_id == user_id
         ).first()
-
-        if existing:
-            existing.is_granted = item.is_granted
+        if ucp:
+            ucp.role_id = update_data.role_id
+            ucp.is_granted = True
         else:
-            new_ucp = models.UserCompanyPermission(
+            ucp = models.UserCompanyPermission(
                 company_id=company_id,
                 user_id=user_id,
-                permission_id=item.permission_id,
-                is_granted=item.is_granted
+                role_id=update_data.role_id,
+                is_granted=True
             )
-            reg_db.add(new_ucp)
+            reg_db.add(ucp)
+        reg_db.commit()
 
-    reg_db.commit()
     effective = list(RBACService.get_user_effective_permissions(reg_db, user_id, company_id))
 
     AuditService.log(
         db=reg_db,
-        action="OVERRIDE_USER_COMPANY_PERMISSIONS",
+        action="UPDATE_USER_COMPANY_ROLE",
         entity_type="user_company_permissions",
         entity_id=f"{company_id}_{user_id}",
         company_id=company_id,
         user_id=current_user.id,
         username=current_user.username,
-        details={"target_user_id": user_id, "overrides_count": len(update_data.overrides)}
+        details={"target_user_id": user_id, "role_id": update_data.role_id}
     )
 
     return {"status": "success", "effective_permissions": effective}

@@ -678,13 +678,35 @@ class ApiService {
 
     try {
       final db = await _db.database;
-      // 1. Base permissions for the role
-      final roleRows = await db.rawQuery('''
-        SELECT p.module, p.action
-        FROM permissions p
-        JOIN role_permissions rp ON rp.permission_id = p.id
-        WHERE rp.role_name = ?
-      ''', [role]);
+      // 1. Resolve role for user in this company
+      int? companyRoleId;
+      try {
+        final ucpRows = await db.rawQuery('''
+          SELECT role_id FROM user_company_permissions
+          WHERE company_id = ? AND user_id = ?
+        ''', [companyId, userId]);
+        if (ucpRows.isNotEmpty && ucpRows.first['role_id'] != null) {
+          companyRoleId = int.tryParse(ucpRows.first['role_id'].toString());
+        }
+      } catch (_) {}
+
+      // Base permissions for the role
+      List<Map<String, dynamic>> roleRows;
+      if (companyRoleId != null) {
+        roleRows = await db.rawQuery('''
+          SELECT p.module, p.action
+          FROM permissions p
+          JOIN role_permissions rp ON rp.permission_id = p.id
+          WHERE rp.role_id = ?
+        ''', [companyRoleId]);
+      } else {
+        roleRows = await db.rawQuery('''
+          SELECT p.module, p.action
+          FROM permissions p
+          JOIN role_permissions rp ON rp.permission_id = p.id
+          WHERE rp.role_name = ?
+        ''', [role]);
+      }
 
       final perms = <String>{};
       for (final r in roleRows) {
@@ -693,29 +715,6 @@ class ApiService {
         if (m != null && a != null) {
           perms.add('$m.$a');
           perms.add('$m:$a');
-        }
-      }
-
-      // 2. User specific overrides
-      final overrideRows = await db.rawQuery('''
-        SELECT p.module, p.action, ucp.is_granted
-        FROM user_company_permissions ucp
-        JOIN permissions p ON ucp.permission_id = p.id
-        WHERE ucp.company_id = ? AND ucp.user_id = ?
-      ''', [companyId, userId]);
-
-      for (final r in overrideRows) {
-        final m = r['module']?.toString();
-        final a = r['action']?.toString();
-        final granted = r['is_granted'] == 1 || r['is_granted'] == true;
-        if (m != null && a != null) {
-          if (granted) {
-            perms.add('$m.$a');
-            perms.add('$m:$a');
-          } else {
-            perms.remove('$m.$a');
-            perms.remove('$m:$a');
-          }
         }
       }
 
@@ -960,6 +959,7 @@ class ApiService {
     String scope = 'company',
     int? organisationId,
     int? companyId,
+    List<int>? companyIds,
     String? description,
     List<int>? permissionIds,
   }) async {
@@ -973,6 +973,7 @@ class ApiService {
         'scope': scope,
         if (organisationId != null) 'organisation_id': organisationId,
         if (companyId != null) 'company_id': companyId,
+        if (companyIds != null) 'company_ids': companyIds,
         if (description != null) 'description': description.trim(),
         if (permissionIds != null) 'permission_ids': permissionIds,
       };
@@ -991,6 +992,8 @@ class ApiService {
     String? name,
     String? description,
     String? status,
+    String? scope,
+    List<int>? companyIds,
   }) async {
     try {
       await initBaseUrl();
@@ -1000,6 +1003,8 @@ class ApiService {
         if (name != null) 'name': name.trim(),
         if (description != null) 'description': description.trim(),
         if (status != null) 'status': status,
+        if (scope != null) 'scope': scope,
+        if (companyIds != null) 'company_ids': companyIds,
       };
       final res = await http.put(uri, headers: headers, body: jsonEncode(payload)).timeout(const Duration(seconds: 10));
       if (res.statusCode == 200) {
