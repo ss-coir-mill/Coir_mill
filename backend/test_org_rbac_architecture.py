@@ -78,12 +78,10 @@ def test_roles_listing(admin_auth):
     resp = client.get("/roles", headers=headers)
     assert resp.status_code == 200, resp.text
     roles = resp.json()
-    assert len(roles) >= 12
+    assert len(roles) >= 2
     role_codes = {r["code"] for r in roles}
     assert "super_admin" in role_codes
     assert "org_admin" in role_codes
-    assert "company_admin" in role_codes
-    assert "accountant" in role_codes
 
 def test_custom_role_lifecycle_and_audit(admin_auth):
     """Test creating, updating, and deleting a custom role with audit verification."""
@@ -138,19 +136,19 @@ def test_company_user_assignment_with_role_id(admin_auth):
     """Test assigning a user to a company using integer role_id."""
     _, headers = admin_auth
     
-    # Assign User 5 as Accountant in Company 1
+    # Assign User 5 as OrgAdmin in Company 1
     roles_resp = client.get("/roles", headers=headers)
-    acct_roles = [r for r in roles_resp.json() if r["code"] == "accountant"]
-    acct_role_id = acct_roles[0]["id"] if acct_roles else 6
+    org_roles = [r for r in roles_resp.json() if r["code"] == "org_admin"]
+    org_role_id = org_roles[0]["id"] if org_roles else 2
 
     assign_resp = client.post("/companies/1/users", json={
         "user_id": 5,
-        "role_id": acct_role_id
+        "role_id": org_role_id
     }, headers=headers)
     assert assign_resp.status_code == 200, assign_resp.text
     cu_data = assign_resp.json()
-    assert cu_data["role_id"] == acct_role_id
-    assert cu_data["role"] == "Accountant"
+    assert cu_data["role_id"] == org_role_id
+    assert cu_data["role"] == "OrgAdmin"
 
     # Verify in DB
     db = SessionLocal()
@@ -159,11 +157,11 @@ def test_company_user_assignment_with_role_id(admin_auth):
             models.User.id == 5
         ).first()
         assert u is not None
-        assert u.role == "Accountant"
+        assert u.role == "OrgAdmin"
     finally:
-        # Revert back to Staff
+        # Revert back to OrgAdmin
         if u:
-            u.role = "Staff"
+            u.role = "OrgAdmin"
             db.commit()
         db.close()
 

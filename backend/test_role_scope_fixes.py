@@ -71,6 +71,9 @@ def setup_data():
             )
             db.add(test_user)
             db.commit()
+        else:
+            test_user.role = "Staff"
+            db.commit()
 
         # OrgAdmin user restricted to Org 101
         org_admin = auth.get_user(db, "scope_org_admin")
@@ -221,25 +224,37 @@ def test_rbac_scope_enforcement(setup_data):
         assert RBACService.has_permission(db, super_admin, data["c101_id"], "inventory", "read") is True
         assert RBACService.has_permission(db, super_admin, data["c103_id"], "inventory", "read") is True
 
-        # 2. Create a custom Company-Level role assigned to company 101 only
-        comp_role = models.Role(
-            name="Comp 101 Only Role",
-            code="comp_101_only",
-            scope="company",
-            organisation_id=data["org1_id"],
-            company_id=data["c101_id"]
-        )
-        db.add(comp_role)
-        db.commit()
-
-        # Add inventory:read permission to role
         perm = db.query(models.Permission).filter(models.Permission.module == "inventory", models.Permission.action == "read").first()
         if not perm:
             perm = models.Permission(module="inventory", action="read", name="Read Inventory")
             db.add(perm)
             db.commit()
-        db.add(models.RolePermission(role_id=comp_role.id, permission_id=perm.id))
-        db.add(models.RoleCompany(role_id=comp_role.id, company_id=data["c101_id"]))
+
+        # 2. Create a custom Company-Level role assigned to company 101 only
+        comp_role = db.query(models.Role).filter(models.Role.code == "comp_101_only").first()
+        if not comp_role:
+            comp_role = models.Role(
+                name="Comp 101 Only Role",
+                code="comp_101_only",
+                scope="company",
+                organisation_id=data["org1_id"],
+                company_id=data["c101_id"]
+            )
+            db.add(comp_role)
+            db.commit()
+
+        rp_comp = db.query(models.RolePermission).filter(
+            models.RolePermission.role_id == comp_role.id,
+            models.RolePermission.permission_id == perm.id
+        ).first()
+        if not rp_comp:
+            db.add(models.RolePermission(role_id=comp_role.id, permission_id=perm.id))
+        rc_comp = db.query(models.RoleCompany).filter(
+            models.RoleCompany.role_id == comp_role.id,
+            models.RoleCompany.company_id == data["c101_id"]
+        ).first()
+        if not rc_comp:
+            db.add(models.RoleCompany(role_id=comp_role.id, company_id=data["c101_id"]))
         db.commit()
 
         # Assign user to company 101 with this role
@@ -273,16 +288,23 @@ def test_rbac_scope_enforcement(setup_data):
         assert RBACService.has_permission(db, user, data["c102_id"], "inventory", "read") is False
 
         # 3. Create an Organisation-Level role under Org 101
-        org_role = models.Role(
-            name="Org 101 Scope Role",
-            code="org_101_scope_role",
-            scope="organisation",
-            organisation_id=data["org1_id"]
-        )
-        db.add(org_role)
-        db.commit()
-        db.add(models.RolePermission(role_id=org_role.id, permission_id=perm.id))
-        db.commit()
+        org_role = db.query(models.Role).filter(models.Role.code == "org_101_scope_role").first()
+        if not org_role:
+            org_role = models.Role(
+                name="Org 101 Scope Role",
+                code="org_101_scope_role",
+                scope="organisation",
+                organisation_id=data["org1_id"]
+            )
+            db.add(org_role)
+            db.commit()
+        rp_org = db.query(models.RolePermission).filter(
+            models.RolePermission.role_id == org_role.id,
+            models.RolePermission.permission_id == perm.id
+        ).first()
+        if not rp_org:
+            db.add(models.RolePermission(role_id=org_role.id, permission_id=perm.id))
+            db.commit()
 
         # Assign user to company 101 (in Org 101) with org_role -> Allowed
         ucp101.role_id = org_role.id

@@ -697,16 +697,16 @@ def assign_user_to_company(
         if r:
             role_name = r.name
         else:
-            role_name = "User"
+            role_name = "OrgAdmin"
     elif role_name is not None:
         r = reg_db.query(models.Role).filter(models.Role.name == role_name).first()
         if r:
             role_id = r.id
         else:
-            role_id = 12
+            role_id = 2
     else:
-        role_id = 12
-        role_name = "User"
+        role_id = 2
+        role_name = "OrgAdmin"
 
     u = reg_db.query(models.User).filter(models.User.id == data.user_id).first()
     if not u:

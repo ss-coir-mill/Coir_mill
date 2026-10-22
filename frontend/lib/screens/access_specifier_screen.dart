@@ -239,7 +239,7 @@ class _AccessSpecifierScreenState extends State<AccessSpecifierScreen> {
   void _showAssignUserDialog() {
     final companyProvider = Provider.of<CompanyProvider>(context, listen: false);
     int? selectedUserId;
-    String selectedRole = 'Staff';
+    String selectedRole = 'OrgAdmin';
 
     // Filter out users already assigned to this company
     final assignedIds = _companyUsers.map((cu) => cu['user_id']).toSet();
@@ -284,11 +284,11 @@ class _AccessSpecifierScreenState extends State<AccessSpecifierScreen> {
                 value: selectedRole,
                 decoration: const InputDecoration(labelText: "Company Role", border: OutlineInputBorder()),
                 items: (_availableRoles.isNotEmpty
-                        ? _availableRoles.map((r) => r['name']?.toString() ?? 'User').toSet().toList()
-                        : ['CompanyAdmin', 'Admin', 'Manager', 'Accountant', 'SalesUser', 'PurchaseUser', 'HRUser', 'Staff', 'ReadOnly', 'User'])
+                        ? _availableRoles.map((r) => r['name']?.toString() ?? 'OrgAdmin').toSet().toList()
+                        : ['OrgAdmin', 'SuperAdmin'])
                     .map((r) => DropdownMenuItem(value: r, child: Text(r)))
                     .toList(),
-                onChanged: (val) => setDlgState(() => selectedRole = val ?? 'Staff'),
+                onChanged: (val) => setDlgState(() => selectedRole = val ?? 'OrgAdmin'),
               ),
             ],
           ),

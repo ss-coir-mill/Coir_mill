@@ -937,7 +937,9 @@ class _CredentialsTabState extends State<CredentialsTab> {
     final phoneCtrl = TextEditingController();
     final desigCtrl = TextEditingController();
     int? selectedAccountId;
-    String roleValue = _roles.isNotEmpty ? (_roles.first['name']?.toString() ?? 'User') : 'User';
+    String roleValue = _roles.any((r) => r['name'] == 'OrgAdmin')
+        ? 'OrgAdmin'
+        : (_roles.isNotEmpty ? (_roles.first['name']?.toString() ?? 'OrgAdmin') : 'OrgAdmin');
 
     showDialog(
       context: context,
@@ -1189,7 +1191,7 @@ class _CredentialsTabState extends State<CredentialsTab> {
     int? selectedAccountId = user['relevant_account_id'] != null
         ? int.tryParse(user['relevant_account_id'].toString())
         : null;
-    String roleValue = user['role']?.toString() ?? 'User';
+    String roleValue = user['role']?.toString() ?? 'OrgAdmin';
 
     showDialog(
       context: context,
@@ -1469,16 +1471,6 @@ class _CredentialsTabState extends State<CredentialsTab> {
   static const List<String> _standardRoles = [
     'SuperAdmin',
     'OrgAdmin',
-    'CompanyAdmin',
-    'Admin',
-    'Manager',
-    'Accountant',
-    'SalesUser',
-    'PurchaseUser',
-    'HRUser',
-    'Staff',
-    'ReadOnly',
-    'User',
   ];
 
   Future<void> _toggleUserStatus(Map<String, dynamic> user) async {

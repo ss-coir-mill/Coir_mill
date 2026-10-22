@@ -135,20 +135,10 @@ def migrate_registry(db_engine=None):
 
         db.commit()
 
-        # Seed Standard Roles
+        # Seed Standard Roles: Only SuperAdmin and OrgAdmin are default system roles
         standard_roles = [
             (1, 'SuperAdmin', 'super_admin', 'system', 'Full unrestricted system administration access', 'Active', True),
             (2, 'OrgAdmin', 'org_admin', 'organisation', 'Full administration access across an organisation and its companies', 'Active', True),
-            (3, 'CompanyAdmin', 'company_admin', 'company', 'Full administration access within an authorized company', 'Active', True),
-            (4, 'Admin', 'admin', 'company', 'Business administrator with management & operational privileges', 'Active', True),
-            (5, 'Manager', 'manager', 'company', 'Operational manager supervising production, assets, and inventory', 'Active', True),
-            (6, 'Accountant', 'accountant', 'company', 'Financial and tax accountant managing ledger, bills, and payroll', 'Active', True),
-            (7, 'SalesUser', 'sales_user', 'company', 'Sales, invoicing, and client billing staff', 'Active', True),
-            (8, 'PurchaseUser', 'purchase_user', 'company', 'Purchasing, vendor bills, and inward materials staff', 'Active', True),
-            (9, 'HRUser', 'hr_user', 'company', 'HR staff recording attendance, wages, and employee details', 'Active', True),
-            (10, 'Staff', 'staff', 'company', 'General operational mill worker / machinery operator', 'Active', True),
-            (11, 'ReadOnly', 'read_only', 'company', 'Auditor view-only access across business records', 'Active', True),
-            (12, 'User', 'user', 'company', 'Standard user with basic assigned profile access', 'Active', True),
         ]
         existing_role_codes = {r.code: r.id for r in db.query(models.Role).all()}
         for rid, rname, rcode, rscope, rdesc, rstatus, rsys in standard_roles:
@@ -176,45 +166,48 @@ def migrate_registry(db_engine=None):
                     ))
                     db.commit()
 
+        # Remove rest of the system roles (keeping only SuperAdmin and OrgAdmin as default roles)
+        legacy_sys_roles = db.query(models.Role).filter(
+            models.Role.code.notin_(["super_admin", "org_admin"]),
+            models.Role.is_system_role == True
+        ).all()
+        if legacy_sys_roles:
+            legacy_role_ids = [r.id for r in legacy_sys_roles]
+            legacy_role_names = [r.name for r in legacy_sys_roles]
+
+            # 1. Delete associated permissions
+            db.query(models.RolePermission).filter(
+                (models.RolePermission.role_id.in_(legacy_role_ids)) |
+                (models.RolePermission.role_name.in_(legacy_role_names))
+            ).delete(synchronize_session=False)
+
+            # 2. Delete associated company linkages
+            db.query(models.RoleCompany).filter(
+                models.RoleCompany.role_id.in_(legacy_role_ids)
+            ).delete(synchronize_session=False)
+
+            # 3. Reassign UserCompanyPermissions to OrgAdmin
+            # 3. Clean up user company permissions referencing the deleted legacy roles
+            db.query(models.UserCompanyPermission).filter(
+                models.UserCompanyPermission.role_id.in_(legacy_role_ids)
+            ).delete(synchronize_session=False)
+
+            # 4. Reassign admin users who had legacy admin roles to 'OrgAdmin'
+            db.query(models.User).filter(
+                models.User.role.in_(["Admin", "CompanyAdmin", "Owner"])
+            ).update({"role": "OrgAdmin"}, synchronize_session=False)
+
+            # 5. Delete the legacy system roles
+            for r in legacy_sys_roles:
+                db.delete(r)
+            db.commit()
+            print(f"[RegistryMigration] Removed legacy system roles: {legacy_role_names}")
+
         # Seed Role Permissions
         # Role Definitions:
         ROLE_DEFAULTS = {
-            "OrgAdmin": list(perm_objects.keys()),  # Everything
-            "CompanyAdmin": [
-                k for k in perm_objects.keys() if k[0] != "organisation"
-            ],
-            "Accountant": [
-                ("ledger", "create"), ("ledger", "read"), ("ledger", "update"), ("ledger", "export"),
-                ("sales", "read"), ("sales", "export"),
-                ("purchases", "read"), ("purchases", "export"),
-                ("hr", "read"), ("hr", "export"),
-                ("inventory", "read"), ("inventory", "export"),
-                ("assets", "read"),
-                ("config", "read"),
-            ],
-            "SalesUser": [
-                ("sales", "create"), ("sales", "read"), ("sales", "update"), ("sales", "export"),
-                ("inventory", "read"),
-                ("ledger", "read"),
-            ],
-            "PurchaseUser": [
-                ("purchases", "create"), ("purchases", "read"), ("purchases", "update"), ("purchases", "export"),
-                ("inventory", "read"),
-                ("ledger", "read"),
-            ],
-            "HRUser": [
-                ("hr", "create"), ("hr", "read"), ("hr", "update"), ("hr", "approve"), ("hr", "export"),
-                ("ledger", "read"),
-            ],
-            "ReadOnly": [
-                ("sales", "read"), ("purchases", "read"), ("hr", "read"),
-                ("inventory", "read"), ("assets", "read"), ("ledger", "read"),
-                ("config", "read"),
-            ],
-            "User": [
-                ("sales", "read"), ("purchases", "read"), ("inventory", "read"),
-                ("ledger", "read"),
-            ],
+            "SuperAdmin": list(perm_objects.keys()),
+            "OrgAdmin": list(perm_objects.keys()),
         }
 
         existing_rp = {
@@ -223,11 +216,13 @@ def migrate_registry(db_engine=None):
         }
 
         for role_name, perm_keys in ROLE_DEFAULTS.items():
+            role_obj = db.query(models.Role).filter(models.Role.name == role_name).first()
+            role_id = role_obj.id if role_obj else None
             for key in perm_keys:
                 if key in perm_objects:
                     pid = perm_objects[key]
                     if (role_name, pid) not in existing_rp:
-                        db.add(models.RolePermission(role_name=role_name, permission_id=pid))
+                        db.add(models.RolePermission(role_name=role_name, role_id=role_id, permission_id=pid))
         db.commit()
 
         # 4. Ensure Default Organisation Exists
