@@ -137,6 +137,8 @@ class _CustomScaffoldState extends State<CustomScaffold> {
           ],
         ),
         actions: [
+          // ── Logged-in user info button ────────────────────────────────────
+          const _UserInfoButton(),
           ValueListenableBuilder<SyncStatus>(
             valueListenable: SyncService.syncStatus,
             builder: (context, status, _) {
@@ -542,6 +544,253 @@ class _CustomScaffoldState extends State<CustomScaffold> {
     Navigator.pushReplacement(
       context,
       MaterialPageRoute(builder: (context) => screen),
+    );
+  }
+}
+
+
+// ─────────────────────────────────────────────────────────────────────────────
+// User Info Button — shows logged-in user / org / company / role in AppBar
+// ─────────────────────────────────────────────────────────────────────────────
+class _UserInfoButton extends StatefulWidget {
+  const _UserInfoButton();
+
+  @override
+  State<_UserInfoButton> createState() => _UserInfoButtonState();
+}
+
+class _UserInfoButtonState extends State<_UserInfoButton> {
+  String _username = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _loadUsername();
+  }
+
+  Future<void> _loadUsername() async {
+    final api = Provider.of<ApiService>(context, listen: false);
+    final name = await api.getSavedUsername();
+    if (mounted) setState(() => _username = name);
+  }
+
+  void _showUserInfoPanel(BuildContext context) {
+    final company = Provider.of<CompanyProvider>(context, listen: false);
+    final username = _username.isNotEmpty ? _username : 'User';
+    final orgName = company.currentOrgName ?? 'N/A';
+    final companyName = company.companyName;
+    final role = company.currentRole ?? 'User';
+    final isSuperAdmin = company.isSuperAdmin;
+    final isOrgAdminUser = company.isOrgAdmin;
+
+    Color roleBadgeColor;
+    if (isSuperAdmin) {
+      roleBadgeColor = Colors.purple;
+    } else if (isOrgAdminUser) {
+      roleBadgeColor = Colors.indigo;
+    } else {
+      roleBadgeColor = Colors.teal;
+    }
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) {
+        return Container(
+          decoration: BoxDecoration(
+            color: Theme.of(context).scaffoldBackgroundColor,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.15),
+                blurRadius: 20,
+                offset: const Offset(0, -4),
+              ),
+            ],
+          ),
+          child: SafeArea(
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(24, 20, 24, 28),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 40,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: Colors.grey.shade300,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                  const SizedBox(height: 20),
+                  Row(
+                    children: [
+                      CircleAvatar(
+                        radius: 30,
+                        backgroundColor: Theme.of(context).primaryColor,
+                        child: Text(
+                          username.isNotEmpty ? username[0].toUpperCase() : 'U',
+                          style: const TextStyle(
+                            fontSize: 26,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 16),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              username,
+                              style: const TextStyle(
+                                fontSize: 18,
+                                fontWeight: FontWeight.bold,
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            const SizedBox(height: 4),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                              decoration: BoxDecoration(
+                                color: roleBadgeColor.withValues(alpha: 0.12),
+                                borderRadius: BorderRadius.circular(20),
+                                border: Border.all(color: roleBadgeColor.withValues(alpha: 0.4)),
+                              ),
+                              child: Text(
+                                role,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: roleBadgeColor,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 20),
+                  const Divider(height: 1),
+                  const SizedBox(height: 16),
+                  _InfoRow(icon: Icons.person_outline,  label: 'Username',     value: username,     iconColor: Colors.blueGrey),
+                  const SizedBox(height: 12),
+                  _InfoRow(icon: Icons.corporate_fare,  label: 'Organization', value: orgName,      iconColor: Colors.indigo),
+                  const SizedBox(height: 12),
+                  _InfoRow(icon: Icons.domain,          label: 'Company',      value: companyName,  iconColor: Colors.teal),
+                  const SizedBox(height: 12),
+                  _InfoRow(icon: Icons.shield_outlined, label: 'Role',         value: role,         iconColor: roleBadgeColor, valueColor: roleBadgeColor),
+                  const SizedBox(height: 20),
+                  const Divider(height: 1),
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    width: double.infinity,
+                    child: TextButton(
+                      onPressed: () => Navigator.pop(ctx),
+                      child: const Text('Close'),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final initial = _username.isNotEmpty ? _username[0].toUpperCase() : 'U';
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 4),
+      child: Tooltip(
+        message: 'Logged in as: $_username',
+        child: InkWell(
+          borderRadius: BorderRadius.circular(20),
+          onTap: () => _showUserInfoPanel(context),
+          child: Padding(
+            padding: const EdgeInsets.all(6),
+            child: CircleAvatar(
+              radius: 16,
+              backgroundColor: Colors.white.withValues(alpha: 0.25),
+              child: Text(
+                initial,
+                style: const TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.bold,
+                  color: Colors.white,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _InfoRow extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final String value;
+  final Color iconColor;
+  final Color? valueColor;
+
+  const _InfoRow({
+    required this.icon,
+    required this.label,
+    required this.value,
+    required this.iconColor,
+    this.valueColor,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Container(
+          width: 36,
+          height: 36,
+          decoration: BoxDecoration(
+            color: iconColor.withValues(alpha: 0.1),
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Icon(icon, size: 18, color: iconColor),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 11,
+                  color: Colors.grey.shade500,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+              const SizedBox(height: 1),
+              Text(
+                value.isNotEmpty ? value : 'N/A',
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  color: valueColor ?? Theme.of(context).textTheme.bodyLarge?.color,
+                ),
+                overflow: TextOverflow.ellipsis,
+                maxLines: 2,
+              ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 }

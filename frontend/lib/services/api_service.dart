@@ -80,6 +80,12 @@ class ApiService {
     token = null;
   }
 
+  /// Returns the username of the currently logged-in user from SharedPreferences.
+  Future<String> getSavedUsername() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString('saved_username') ?? 'User';
+  }
+
   // --- Multi-Tenant Organisation & Company Management ---
 
   Future<Map<String, dynamic>?> fetchUserProfile() async {
@@ -1476,6 +1482,7 @@ class ApiService {
   Future<Map<String, dynamic>?> assignUserRole({
     required int companyId,
     required int userId,
+    int? organizationId,
     int? roleId,
     bool isOrgAdmin = false,
     String? startDate,
@@ -1489,18 +1496,83 @@ class ApiService {
       final payload = {
         'company_id': companyId,
         'user_id': userId,
+        if (organizationId != null) 'organization_id': organizationId,
         if (roleId != null) 'role_id': roleId,
         'is_org_admin': isOrgAdmin,
         if (startDate != null) 'start_date': startDate,
         if (endDate != null) 'end_date': endDate,
         'is_active': isActive,
       };
-      final res = await http.post(uri, headers: headers, body: jsonEncode(payload)).timeout(const Duration(seconds: 10));
+      final res = await http.post(uri, headers: headers, body: jsonEncode(payload)).timeout(const Duration(seconds: 15));
       if (res.statusCode == 200 || res.statusCode == 201) {
         return jsonDecode(res.body) as Map<String, dynamic>;
       }
     } catch (e) {
-      debugPrint('[ApiService] assignUserRole error: $e');
+      debugPrint('[ApiService] assignUserRole HTTP error: $e');
+    }
+
+    // Direct Cloud MySQL Fallback
+    try {
+      final db = await _db.database;
+      final now = DateTime.now().toIso8601String();
+      int? effectiveOrgId = organizationId;
+      if (effectiveOrgId == null) {
+        final compRows = await _db.query('companies', where: 'id = ?', whereArgs: [companyId]);
+        if (compRows.isNotEmpty) {
+          final raw = compRows.first['organization_id'] ?? compRows.first['organisation_id'];
+          effectiveOrgId = raw != null ? int.tryParse(raw.toString()) : 1;
+        }
+      }
+
+      final existing = await _db.query(
+        'user_roles',
+        where: 'company_id = ? AND user_id = ?',
+        whereArgs: [companyId, userId],
+      );
+
+      int userRoleId;
+      if (existing.isNotEmpty) {
+        userRoleId = existing.first['user_role_id'] is int
+            ? existing.first['user_role_id'] as int
+            : int.parse(existing.first['user_role_id'].toString());
+        await db.rawUpdate(
+          "UPDATE user_roles SET organization_id = ?, role_id = ?, is_org_admin = ?, start_date = ?, end_date = ?, is_active = ?, status = 'Active', updated_at = ? WHERE user_role_id = ?",
+          [effectiveOrgId, roleId, isOrgAdmin ? 1 : 0, startDate ?? now, endDate, isActive ? 1 : 0, now, userRoleId],
+        );
+      } else {
+        userRoleId = await _db.insert('user_roles', {
+          'organization_id': effectiveOrgId,
+          'company_id': companyId,
+          'user_id': userId,
+          if (roleId != null) 'role_id': roleId,
+          'is_org_admin': isOrgAdmin ? 1 : 0,
+          'start_date': startDate ?? now,
+          if (endDate != null) 'end_date': endDate,
+          'status': 'Active',
+          'is_active': isActive ? 1 : 0,
+          'created_at': now,
+          'updated_at': now,
+        });
+      }
+
+      // Also ensure user's company_id and organization_id are synced
+      await db.rawUpdate(
+        "UPDATE users SET company_id = ?, organization_id = ? WHERE id = ?",
+        [companyId, effectiveOrgId, userId],
+      );
+
+      return {
+        'user_role_id': userRoleId,
+        'organization_id': effectiveOrgId,
+        'company_id': companyId,
+        'user_id': userId,
+        'role_id': roleId,
+        'is_org_admin': isOrgAdmin,
+        'is_active': isActive,
+        'status': 'Active',
+      };
+    } catch (dbErr) {
+      debugPrint('[ApiService] assignUserRole DB fallback error: $dbErr');
     }
     return null;
   }
