@@ -8,14 +8,13 @@ import models
 
 # Registry-only tables that must NOT be duplicated in company databases
 REGISTRY_TABLES = {
-    "organisations",
-    "organisation_users",
+    "organizations",
     "companies",
-    "company_users",
+    "users",
+    "roles",
     "permissions",
     "role_permissions",
-    "role_companies",
-    "user_company_permissions",
+    "user_roles",
     "audit_logs",
     "alembic_version",
 }
@@ -150,11 +149,10 @@ class DatabaseProvisioningService:
     def _create_database_on_server(cls, company: models.Company) -> Tuple[Any, str]:
         """Creates the database catalog and returns a connected SQLAlchemy engine."""
         admin_url = cls.get_admin_connection_url()
-        reg_url = os.getenv("DATABASE_URL", "")
+        reg_url = os.getenv("DATABASE_URL") or "mysql+pymysql://u528000132_ssms_user:Saravaa100%25@193.203.184.96:3306/u528000132_ssms_db"
 
         # A. SQLite environment (e.g. testing or local dev)
-        if (admin_url and admin_url.startswith("sqlite")) or reg_url.startswith("sqlite"):
-            # Use isolated sqlite database file per company
+        if (admin_url and admin_url.startswith("sqlite")) or (reg_url and reg_url.startswith("sqlite")):
             db_dir = os.path.join(os.path.dirname(__file__), "tenant_dbs")
             os.makedirs(db_dir, exist_ok=True)
             sqlite_path = os.path.join(db_dir, f"{company.db_name}.db")
@@ -163,57 +161,58 @@ class DatabaseProvisioningService:
             return target_engine, target_url
 
         # B. MySQL environment
-        # Determine target connection parameters
-        host = company.db_host or os.getenv("DB_HOST", "127.0.0.1")
-        port = company.db_port or int(os.getenv("DB_PORT", 3306))
-        user = company.db_user or os.getenv("DB_USER", "root")
-        password = company.db_password_encrypted or os.getenv("DB_PASSWORD", "")
-
-        # First, test if the dedicated database already exists (e.g. created in Hostinger hPanel)
-        target_url = f"mysql+pymysql://{user}:{password}@{host}:{port}/{company.db_name}"
+        from sqlalchemy.engine.url import make_url
         try:
-            direct_engine = create_engine(target_url, pool_pre_ping=True, pool_recycle=3600)
-            with direct_engine.connect() as conn:
-                conn.execute(text("SELECT 1"))
-            print(f"[ProvisioningService] Successfully connected to existing dedicated database '{company.db_name}'.")
-            return direct_engine, target_url
-        except Exception as conn_err:
-            print(f"[ProvisioningService] Database '{company.db_name}' not reachable directly: {conn_err}. Attempting creation...")
+            parsed_reg = make_url(reg_url)
+            def_host = parsed_reg.host or "193.203.184.96"
+            def_port = parsed_reg.port or 3306
+            def_user = parsed_reg.username or "u528000132_ssms_user"
+            def_pass = parsed_reg.password or "Saravaa100%"
+            def_db = parsed_reg.database or "u528000132_ssms_db"
+        except Exception:
+            def_host = os.getenv("DB_HOST", "193.203.184.96")
+            def_port = int(os.getenv("DB_PORT", 3306))
+            def_user = os.getenv("DB_USER", "u528000132_ssms_user")
+            def_pass = os.getenv("DB_PASSWORD", "Saravaa100%")
+            def_db = os.getenv("DB_NAME", "u528000132_ssms_db")
 
-        try:
-            if admin_url:
-                admin_engine = create_engine(admin_url, pool_pre_ping=True)
-                with admin_engine.connect() as conn:
-                    conn.execute(text(
-                        f"CREATE DATABASE IF NOT EXISTS `{company.db_name}` "
-                        f"CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
-                    ))
-                    conn.commit()
-                admin_engine.dispose()
-            else:
-                test_engine = create_engine(
-                    f"mysql+pymysql://{user}:{password}@{host}:{port}/",
-                    pool_pre_ping=True
-                )
-                with test_engine.connect() as conn:
-                    conn.execute(text(
-                        f"CREATE DATABASE IF NOT EXISTS `{company.db_name}` "
-                        f"CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
-                    ))
-                    conn.commit()
-                test_engine.dispose()
-        except Exception as e:
-            err_str = str(e)
-            if "1044" in err_str or "Access denied" in err_str:
-                print(f"[ProvisioningService] Host does not permit dynamic CREATE DATABASE (Hostinger shared MySQL). Utilizing default database with strict tenant isolation.")
-                fallback_db = os.getenv("DB_NAME", "u528000132_ssms_db")
-                company.db_name = fallback_db
-                target_url = f"mysql+pymysql://{user}:{password}@{host}:{port}/{fallback_db}"
-                target_engine = create_engine(target_url, pool_pre_ping=True, pool_recycle=3600)
-                return target_engine, target_url
-            raise
+        host = company.db_host or def_host
+        port = company.db_port or def_port
+        user = company.db_user or def_user
+        password = company.db_password_encrypted or def_pass
 
-        target_url = f"mysql+pymysql://{user}:{password}@{host}:{port}/{company.db_name}"
+        # If company has a specified dedicated db_name other than the fallback, test if reachable
+        if company.db_name and company.db_name != def_db:
+            try:
+                target_url = f"mysql+pymysql://{user}:{password}@{host}:{port}/{company.db_name}"
+                direct_engine = create_engine(target_url, pool_pre_ping=True, pool_recycle=3600)
+                with direct_engine.connect() as conn:
+                    conn.execute(text("SELECT 1"))
+                print(f"[ProvisioningService] Connected to dedicated database '{company.db_name}'.")
+                return direct_engine, target_url
+            except Exception as conn_err:
+                print(f"[ProvisioningService] Dedicated database '{company.db_name}' not reachable ({conn_err}). Attempting fallback or creation...")
+
+            try:
+                if admin_url:
+                    admin_engine = create_engine(admin_url, pool_pre_ping=True)
+                    with admin_engine.connect() as conn:
+                        conn.execute(text(
+                            f"CREATE DATABASE IF NOT EXISTS `{company.db_name}` "
+                            f"CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
+                        ))
+                        conn.commit()
+                    admin_engine.dispose()
+                    target_url = f"mysql+pymysql://{user}:{password}@{host}:{port}/{company.db_name}"
+                    target_engine = create_engine(target_url, pool_pre_ping=True, pool_recycle=3600)
+                    return target_engine, target_url
+            except Exception as create_err:
+                print(f"[ProvisioningService] Dynamic CREATE DATABASE failed ({create_err}). Utilizing primary database with tenant isolation.")
+
+        # Shared multi-tenant database fallback (Hostinger shared MySQL)
+        fallback_db = def_db
+        company.db_name = fallback_db
+        target_url = f"mysql+pymysql://{def_user}:{def_pass}@{def_host}:{def_port}/{fallback_db}"
         target_engine = create_engine(target_url, pool_pre_ping=True, pool_recycle=3600)
         return target_engine, target_url
 
@@ -331,17 +330,6 @@ class DatabaseProvisioningService:
                         {"comp_id": company_id, "name": jt}
                     )
 
-            # 5. Default Company Profile
-            if company_name:
-                check = conn.execute(
-                    text("SELECT id FROM company_profile WHERE company_id = :comp_id LIMIT 1"),
-                    {"comp_id": company_id}
-                ).fetchone()
-                if not check:
-                    conn.execute(
-                        text("INSERT INTO company_profile (company_id, company_name, owner) VALUES (:comp_id, :name, 'Admin')"),
-                        {"comp_id": company_id, "name": company_name}
-                    )
             conn.commit()
 
     @classmethod

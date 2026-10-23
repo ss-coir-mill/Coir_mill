@@ -272,7 +272,12 @@ def migrate_registry(db_engine=None):
             if legacy_company and not admin_user.company_id:
                 admin_user.company_id = legacy_company.id
             db.commit()
-            print("[RegistryMigration] Ensured admin user is global admin with SuperAdmin role.")
+        # 7. Run Master Restructure Migration (Organizations, UserRoles, Normalization)
+        try:
+            from migrate_master_restructure import run_master_restructure_migration
+            run_master_restructure_migration()
+        except Exception as e:
+            print(f"[RegistryMigration] Master Restructure Migration notice: {e}")
 
         print("[RegistryMigration] Central Registry migration successfully completed.")
 

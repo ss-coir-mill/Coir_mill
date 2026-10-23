@@ -1,6 +1,6 @@
 from pydantic import BaseModel, Field
 from typing import Optional, List, Dict, Any, Union
-from datetime import datetime
+from datetime import datetime, date
 
 # ==========================================
 # Organisation Schemas
@@ -8,7 +8,7 @@ from datetime import datetime
 
 class OrganisationBase(BaseModel):
     name: str = Field(..., min_length=2, max_length=255)
-    code: str = Field(..., min_length=2, max_length=50)
+    code: Optional[str] = Field(None, min_length=2, max_length=50)
     founder_name: Optional[str] = None
     logo_filename: Optional[str] = None
     description: Optional[str] = None
@@ -52,6 +52,8 @@ class CompanyBase(BaseModel):
     gst: Optional[str] = None
     email: Optional[str] = None
     owner: Optional[str] = None
+    managing_director_name: Optional[str] = None
+    description: Optional[str] = None
     logo_filename: Optional[str] = None
 
 class CompanyCreate(CompanyBase):
@@ -72,6 +74,8 @@ class CompanyUpdate(BaseModel):
     gst: Optional[str] = None
     email: Optional[str] = None
     owner: Optional[str] = None
+    managing_director_name: Optional[str] = None
+    description: Optional[str] = None
     logo_filename: Optional[str] = None
 
 class CompanyOut(CompanyBase):
@@ -97,10 +101,27 @@ class CompanyDetailOut(CompanyOut):
 # RBAC & Membership Schemas
 # ==========================================
 
+class PermissionBase(BaseModel):
+    page_name: str
+    action: str
+    description: Optional[str] = None
+    module: Optional[str] = None
+
+class PermissionCreate(PermissionBase):
+    pass
+
+class PermissionUpdate(BaseModel):
+    page_name: Optional[str] = None
+    action: Optional[str] = None
+    description: Optional[str] = None
+    module: Optional[str] = None
+
 class PermissionOut(BaseModel):
     id: int
-    module: str
+    permission_id: Optional[int] = None
+    page_name: Optional[str] = None
     action: str
+    module: Optional[str] = None
     description: Optional[str] = None
 
     class Config:
@@ -108,12 +129,13 @@ class PermissionOut(BaseModel):
 
 class RoleBase(BaseModel):
     name: str = Field(..., min_length=2, max_length=100)
-    code: str = Field(..., min_length=2, max_length=50)
-    scope: str = Field(default="company")  # system, organisation, company
+    code: Optional[str] = Field(None, min_length=2, max_length=50)
+    scope: str = Field(default="organisation")  # system, organisation, company
     organisation_id: Optional[int] = None
     company_id: Optional[int] = None
     description: Optional[str] = None
     status: str = Field(default="Active")
+    is_active: Optional[bool] = True
 
 class RoleCreate(RoleBase):
     permission_ids: Optional[List[int]] = []
@@ -194,6 +216,39 @@ class OrganisationUserOut(BaseModel):
     role: Optional[str] = None
     role_id: Optional[int] = None
     created_at: Optional[Union[datetime, str]] = None
+
+    class Config:
+        from_attributes = True
+
+class UserRoleBase(BaseModel):
+    organization_id: Optional[int] = None
+    company_id: Optional[int] = None
+    user_id: int
+    role_id: Optional[int] = None
+    is_org_admin: bool = False
+    start_date: Optional[Union[datetime, date, str]] = None
+    end_date: Optional[Union[datetime, date, str]] = None
+    status: Optional[str] = "Active"
+    is_active: bool = True
+
+class UserRoleCreate(UserRoleBase):
+    pass
+
+class UserRoleUpdate(BaseModel):
+    role_id: Optional[int] = None
+    is_org_admin: Optional[bool] = None
+    start_date: Optional[Union[datetime, date, str]] = None
+    end_date: Optional[Union[datetime, date, str]] = None
+    status: Optional[str] = None
+    is_active: Optional[bool] = None
+
+class UserRoleOut(UserRoleBase):
+    user_role_id: int
+    username: Optional[str] = None
+    role_name: Optional[str] = None
+    company_name: Optional[str] = None
+    created_at: Optional[Union[datetime, str]] = None
+    updated_at: Optional[Union[datetime, str]] = None
 
     class Config:
         from_attributes = True

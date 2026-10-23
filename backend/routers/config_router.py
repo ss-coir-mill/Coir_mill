@@ -49,6 +49,8 @@ def create_or_update_company(profile: schemas.CompanyProfileBase, company_id: in
         gst=comp.gst if comp else "",
         email=comp.email if comp else "",
         owner=comp.owner if comp else "",
+        managing_director_name=getattr(comp, 'managing_director_name', None) or (comp.owner if comp else ""),
+        description=getattr(comp, 'description', None) or "",
         logo_filename=comp.logo_filename if comp else None
     )
 
@@ -66,6 +68,8 @@ def get_company(company_id: int = Depends(auth.get_current_company_id), db: Sess
         gst=comp.gst,
         email=comp.email,
         owner=comp.owner,
+        managing_director_name=getattr(comp, 'managing_director_name', None) or (comp.owner or ""),
+        description=getattr(comp, 'description', None) or "",
         logo_filename=comp.logo_filename
     )
 

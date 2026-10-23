@@ -5,12 +5,16 @@ from datetime import datetime
 class UserBase(BaseModel):
     username: str
     name: Optional[str] = None
+    email: Optional[str] = None
     relevant_account_id: Optional[int] = None
     designation: Optional[str] = None
     phone: Optional[str] = None
-    role: str = "User"
+    role: Optional[str] = None
     status: Optional[str] = "Active"
-    company_id: Optional[int] = 1
+    company_id: Optional[int] = None
+    organization_id: Optional[int] = None
+    is_active: Optional[bool] = True
+    is_global_admin: Optional[bool] = False
 
 class UserCreate(UserBase):
     password: str
@@ -30,11 +34,13 @@ class TokenData(BaseModel):
 
 class CompanyProfileBase(BaseModel):
     company_name: str
-    address: str
-    phone: str
-    gst: str
-    email: str
-    owner: str
+    address: Optional[str] = ""
+    phone: Optional[str] = ""
+    gst: Optional[str] = ""
+    email: Optional[str] = ""
+    owner: Optional[str] = ""
+    managing_director_name: Optional[str] = ""
+    description: Optional[str] = ""
     logo_filename: Optional[str] = None
 
 class CompanyProfile(CompanyProfileBase):

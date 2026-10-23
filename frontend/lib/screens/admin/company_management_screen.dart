@@ -73,12 +73,11 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
 
   void _showAddCompanyDialog() {
     final nameCtrl = TextEditingController();
-    final codeCtrl = TextEditingController();
     final addressCtrl = TextEditingController();
     final phoneCtrl = TextEditingController();
-    final gstCtrl = TextEditingController();
     final emailCtrl = TextEditingController();
     final ownerCtrl = TextEditingController();
+    final descCtrl = TextEditingController();
     int selectedOrg = _selectedOrgId ?? (_organisations.isNotEmpty ? (_organisations.first['id'] as int) : 1);
 
     showDialog(
@@ -102,14 +101,15 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
                   DropdownButtonFormField<int>(
                     value: selectedOrg,
                     decoration: const InputDecoration(
-                      labelText: 'Parent Organisation *',
+                      labelText: 'Organization *',
                       border: OutlineInputBorder(),
                     ),
                     items: _organisations.map((o) {
                       final oid = o['id'] is int ? o['id'] as int : int.parse(o['id'].toString());
+                      final oname = o['name']?.toString() ?? 'Organization $oid';
                       return DropdownMenuItem<int>(
                         value: oid,
-                        child: Text('${o['name']} (${o['code']})'),
+                        child: Text(oname),
                       );
                     }).toList(),
                     onChanged: (val) {
@@ -129,13 +129,11 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
                   const SizedBox(height: 12),
 
                   TextField(
-                    controller: codeCtrl,
+                    controller: ownerCtrl,
                     decoration: const InputDecoration(
-                      labelText: 'Company Code *',
-                      hintText: 'e.g. SSCE',
+                      labelText: 'Managing Director Name',
                       border: OutlineInputBorder(),
                     ),
-                    textCapitalization: TextCapitalization.characters,
                   ),
                   const SizedBox(height: 12),
 
@@ -153,35 +151,9 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
                       const SizedBox(width: 8),
                       Expanded(
                         child: TextField(
-                          controller: gstCtrl,
-                          decoration: const InputDecoration(
-                            labelText: 'GST Number',
-                            border: OutlineInputBorder(),
-                          ),
-                          textCapitalization: TextCapitalization.characters,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
                           controller: emailCtrl,
                           decoration: const InputDecoration(
                             labelText: 'Email',
-                            border: OutlineInputBorder(),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: TextField(
-                          controller: ownerCtrl,
-                          decoration: const InputDecoration(
-                            labelText: 'Owner / Contact Person',
                             border: OutlineInputBorder(),
                           ),
                         ),
@@ -198,6 +170,16 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
                     ),
                     maxLines: 2,
                   ),
+                  const SizedBox(height: 12),
+
+                  TextField(
+                    controller: descCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Description',
+                      border: OutlineInputBorder(),
+                    ),
+                    maxLines: 2,
+                  ),
                 ],
               ),
             ),
@@ -207,13 +189,13 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
             ElevatedButton(
               onPressed: () async {
                 final name = nameCtrl.text.trim();
-                final code = codeCtrl.text.trim();
-                if (name.isEmpty || code.isEmpty) {
+                if (name.isEmpty) {
                   ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Company Name and Code are required.')),
+                    const SnackBar(content: Text('Company Name is required.')),
                   );
                   return;
                 }
+                final code = name.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_').toUpperCase();
                 Navigator.pop(ctx);
                 setState(() => _isLoading = true);
 
@@ -223,15 +205,33 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
                   code: code,
                   address: addressCtrl.text.trim(),
                   phone: phoneCtrl.text.trim(),
-                  gst: gstCtrl.text.trim(),
                   email: emailCtrl.text.trim(),
                   owner: ownerCtrl.text.trim(),
+                  managingDirectorName: ownerCtrl.text.trim(),
+                  description: descCtrl.text.trim(),
                 );
 
                 if (res != null && res.containsKey('error')) {
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(content: Text(res['error'].toString()), backgroundColor: Colors.red),
                   );
+                } else if (res != null && res['status'] == 'Provisioning-Failed') {
+                  final compId = res['id'] is int ? res['id'] as int : int.tryParse(res['id']?.toString() ?? '');
+                  if (compId != null) {
+                    final retryRes = await _api.retryProvisionCompany(compId);
+                    if (retryRes != null && retryRes['status'] == 'Active') {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text('Company "$name" created and activated successfully!'), backgroundColor: Colors.teal),
+                      );
+                    } else {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text('Company created. Provisioning notice: ${retryRes?['provisioning_error'] ?? res['provisioning_error'] ?? 'Please retry'}'),
+                          backgroundColor: Colors.orange,
+                        ),
+                      );
+                    }
+                  }
                 } else {
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(content: Text('Company "$name" created successfully!'), backgroundColor: Colors.teal),
@@ -250,12 +250,11 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
   void _showEditCompanyDialog(Map<String, dynamic> comp) {
     final compId = comp['id'] is int ? comp['id'] as int : int.parse(comp['id'].toString());
     final nameCtrl = TextEditingController(text: comp['name']?.toString() ?? '');
-    final codeCtrl = TextEditingController(text: comp['code']?.toString() ?? '');
     final addressCtrl = TextEditingController(text: comp['address']?.toString() ?? '');
     final phoneCtrl = TextEditingController(text: comp['phone']?.toString() ?? '');
-    final gstCtrl = TextEditingController(text: comp['gst']?.toString() ?? '');
     final emailCtrl = TextEditingController(text: comp['email']?.toString() ?? '');
-    final ownerCtrl = TextEditingController(text: comp['owner']?.toString() ?? '');
+    final ownerCtrl = TextEditingController(text: comp['managing_director_name']?.toString() ?? comp['owner']?.toString() ?? '');
+    final descCtrl = TextEditingController(text: comp['description']?.toString() ?? '');
     int? currentOrg = comp['organisation_id'] is int
         ? comp['organisation_id'] as int
         : int.tryParse(comp['organisation_id']?.toString() ?? '');
@@ -281,14 +280,15 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
                   DropdownButtonFormField<int>(
                     value: currentOrg,
                     decoration: const InputDecoration(
-                      labelText: 'Parent Organisation',
+                      labelText: 'Organization *',
                       border: OutlineInputBorder(),
                     ),
                     items: _organisations.map((o) {
                       final oid = o['id'] is int ? o['id'] as int : int.parse(o['id'].toString());
+                      final oname = o['name']?.toString() ?? 'Organization $oid';
                       return DropdownMenuItem<int>(
                         value: oid,
-                        child: Text('${o['name']} (${o['code']})'),
+                        child: Text(oname),
                       );
                     }).toList(),
                     onChanged: (val) {
@@ -307,12 +307,11 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
                   const SizedBox(height: 12),
 
                   TextField(
-                    controller: codeCtrl,
+                    controller: ownerCtrl,
                     decoration: const InputDecoration(
-                      labelText: 'Company Code *',
+                      labelText: 'Managing Director Name',
                       border: OutlineInputBorder(),
                     ),
-                    textCapitalization: TextCapitalization.characters,
                   ),
                   const SizedBox(height: 12),
 
@@ -327,28 +326,8 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
                       const SizedBox(width: 8),
                       Expanded(
                         child: TextField(
-                          controller: gstCtrl,
-                          decoration: const InputDecoration(labelText: 'GST Number', border: OutlineInputBorder()),
-                          textCapitalization: TextCapitalization.characters,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
                           controller: emailCtrl,
                           decoration: const InputDecoration(labelText: 'Email', border: OutlineInputBorder()),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: TextField(
-                          controller: ownerCtrl,
-                          decoration: const InputDecoration(labelText: 'Owner / Contact', border: OutlineInputBorder()),
                         ),
                       ),
                     ],
@@ -360,6 +339,13 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
                     decoration: const InputDecoration(labelText: 'Address', border: OutlineInputBorder()),
                     maxLines: 2,
                   ),
+                  const SizedBox(height: 12),
+
+                  TextField(
+                    controller: descCtrl,
+                    decoration: const InputDecoration(labelText: 'Description', border: OutlineInputBorder()),
+                    maxLines: 2,
+                  ),
                 ],
               ),
             ),
@@ -369,8 +355,10 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
             ElevatedButton(
               onPressed: () async {
                 final name = nameCtrl.text.trim();
-                final code = codeCtrl.text.trim();
                 if (name.isEmpty) return;
+                final code = (comp['code'] != null && comp['code'].toString().isNotEmpty)
+                    ? comp['code'].toString()
+                    : name.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_').toUpperCase();
                 Navigator.pop(ctx);
                 setState(() => _isLoading = true);
 
@@ -381,9 +369,10 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
                   organisationId: currentOrg,
                   address: addressCtrl.text.trim(),
                   phone: phoneCtrl.text.trim(),
-                  gst: gstCtrl.text.trim(),
                   email: emailCtrl.text.trim(),
                   owner: ownerCtrl.text.trim(),
+                  managingDirectorName: ownerCtrl.text.trim(),
+                  description: descCtrl.text.trim(),
                 );
                 await _loadData();
               },
@@ -777,15 +766,15 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
                                                           'Org ID: ${comp['organisation_id']}',
                                                           style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
                                                         ),
-                                                      if (comp['owner'] != null && comp['owner'].toString().isNotEmpty)
+                                                      if ((comp['managing_director_name'] ?? comp['owner']) != null && (comp['managing_director_name'] ?? comp['owner']).toString().isNotEmpty)
                                                         Text(
-                                                          'Owner: ${comp['owner']}',
+                                                          'MD: ${comp['managing_director_name'] ?? comp['owner']}',
                                                           style: TextStyle(fontSize: 12, color: Colors.blueGrey.shade700),
                                                         ),
                                                     ],
                                                   ),
 
-                                                  if (comp['phone'] != null || comp['email'] != null || comp['gst'] != null) ...[
+                                                  if (comp['phone'] != null || comp['email'] != null || comp['description'] != null) ...[
                                                     const SizedBox(height: 6),
                                                     Wrap(
                                                       spacing: 12,
@@ -809,13 +798,13 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
                                                               Text(comp['email'].toString(), style: TextStyle(fontSize: 12, color: Colors.grey.shade700)),
                                                             ],
                                                           ),
-                                                        if (comp['gst'] != null && comp['gst'].toString().isNotEmpty)
+                                                        if (comp['description'] != null && comp['description'].toString().isNotEmpty)
                                                           Row(
                                                             mainAxisSize: MainAxisSize.min,
                                                             children: [
-                                                              Icon(Icons.receipt_long, size: 13, color: Colors.grey.shade600),
+                                                              Icon(Icons.info_outline, size: 13, color: Colors.grey.shade600),
                                                               const SizedBox(width: 4),
-                                                              Text('GST: ${comp['gst']}', style: TextStyle(fontSize: 12, color: Colors.grey.shade700)),
+                                                              Text(comp['description'].toString(), style: TextStyle(fontSize: 12, color: Colors.grey.shade700)),
                                                             ],
                                                           ),
                                                       ],

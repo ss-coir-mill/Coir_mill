@@ -1,38 +1,57 @@
 from sqlalchemy import Column, Integer, String, Float, ForeignKey, DateTime, Boolean, Text, UniqueConstraint
-from sqlalchemy.orm import relationship
+from sqlalchemy.orm import relationship, synonym
 from database import Base
 import datetime
 
 
-class Organisation(Base):
-    __tablename__ = "organisations"
-    id = Column(Integer, primary_key=True, index=True)
-    name = Column(String(255), unique=True, index=True)
-    code = Column(String(50), unique=True, index=True)
+class Organization(Base):
+    __tablename__ = "organizations"
+    organization_id = Column(Integer, primary_key=True, index=True)
+    org_name = Column(String(255), unique=True, index=True)
+    code = Column(String(50), unique=True, index=True, nullable=True)
     founder_name = Column(String(255), nullable=True)
     logo_filename = Column(String(255), nullable=True)
     description = Column(Text, nullable=True)
     phone = Column(String(50), nullable=True)
     email = Column(String(255), nullable=True)
     address = Column(Text, nullable=True)
-    status = Column(String(50), default="Active")  # Active, Suspended, Inactive
+    is_active = Column(Boolean, default=True)
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
 
-    companies = relationship("Company", back_populates="organisation")
+    companies = relationship("Company", back_populates="organization")
+
+    id = synonym("organization_id")
+    name = synonym("org_name")
+
+    @property
+    def status(self):
+        return "Active" if self.is_active else "Inactive"
+
+    @status.setter
+    def status(self, val):
+        self.is_active = (val == "Active" or val == 1 or val is True)
+
+
+# Backward compatibility alias
+Organisation = Organization
 
 
 class Company(Base):
     __tablename__ = "companies"
     id = Column(Integer, primary_key=True, index=True)
-    organisation_id = Column(Integer, ForeignKey("organisations.id"), nullable=True)
+    organization_id = Column(Integer, ForeignKey("organizations.organization_id"), nullable=True)
+    organisation_id = Column(Integer, nullable=True)
     name = Column(String(255), unique=True, index=True)
+    company_name = Column(String(255), nullable=True)
     code = Column(String(50), unique=True, index=True, nullable=True)
     address = Column(String(255), nullable=True)
     phone = Column(String(255), nullable=True)
     gst = Column(String(255), nullable=True)
     email = Column(String(255), nullable=True)
     owner = Column(String(255), nullable=True)
+    managing_director_name = Column(String(255), nullable=True)
+    description = Column(Text, nullable=True)
     logo_filename = Column(String(255), nullable=True)
     db_name = Column(String(128), unique=True, nullable=True)
     db_host = Column(String(255), nullable=True)
@@ -40,52 +59,61 @@ class Company(Base):
     db_user = Column(String(128), nullable=True)
     db_password_encrypted = Column(Text, nullable=True)
     status = Column(String(50), default="Active")  # Active, Inactive, Suspended
+    is_active = Column(Boolean, default=True)
     schema_version = Column(String(50), default="1.0.0")
     provisioning_error = Column(Text, nullable=True)
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
 
-    organisation = relationship("Organisation", back_populates="companies")
+    organization = relationship("Organization", back_populates="companies")
     users = relationship("User", back_populates="company")
+
+    @property
+    def organisation(self):
+        return self.organization
 
 
 class Role(Base):
     __tablename__ = "roles"
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String(100), nullable=False)
+    role_name = Column(String(100), nullable=True)
     code = Column(String(50), unique=True, index=True, nullable=False)
     scope = Column(String(50), default="company", index=True)  # system, organisation, company
-    organisation_id = Column(Integer, ForeignKey("organisations.id", ondelete="CASCADE"), nullable=True)
+    organization_id = Column(Integer, ForeignKey("organizations.organization_id", ondelete="CASCADE"), nullable=True)
+    organisation_id = Column(Integer, nullable=True)
     company_id = Column(Integer, ForeignKey("companies.id", ondelete="CASCADE"), nullable=True)
     description = Column(String(255), nullable=True)
     status = Column(String(50), default="Active")  # Active, Inactive
+    is_active = Column(Boolean, default=True)
     is_system_role = Column(Boolean, default=False)
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
 
     permissions = relationship("RolePermission", back_populates="role_rel", cascade="all, delete-orphan")
-    company_associations = relationship("RoleCompany", back_populates="role_rel", cascade="all, delete-orphan")
 
 
 class RoleCompany(Base):
-    __tablename__ = "role_companies"
-    __table_args__ = (
-        UniqueConstraint("role_id", "company_id", name="uq_role_company"),
-    )
+    __tablename__ = "_archive_role_companies"
     id = Column(Integer, primary_key=True, index=True)
-    role_id = Column(Integer, ForeignKey("roles.id", ondelete="CASCADE"), nullable=False)
-    company_id = Column(Integer, ForeignKey("companies.id", ondelete="CASCADE"), nullable=False)
-
-    role_rel = relationship("Role", back_populates="company_associations")
-    company = relationship("Company")
+    role_id = Column(Integer, nullable=False)
+    company_id = Column(Integer, nullable=False)
 
 
 class Permission(Base):
     __tablename__ = "permissions"
     id = Column(Integer, primary_key=True, index=True)
+    permission_code = Column(String(100), unique=True, index=True, nullable=True)
     module = Column(String(50), index=True)  # sales, purchases, hr, inventory, assets, ledger, config, users, company, organisation
+    page_name = Column(String(50), nullable=True)
     action = Column(String(50), index=True)  # create, read, update, delete, approve, export, manage
     description = Column(String(255), nullable=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
+
+    @property
+    def permission_id(self):
+        return self.id
 
 
 class RolePermission(Base):
@@ -97,25 +125,42 @@ class RolePermission(Base):
     role_name = Column(String(50), index=True, nullable=True)
     role_id = Column(Integer, ForeignKey("roles.id", ondelete="CASCADE"), nullable=True)
     permission_id = Column(Integer, ForeignKey("permissions.id"))
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
 
     role_rel = relationship("Role", back_populates="permissions")
     permission = relationship("Permission")
 
 
 class UserCompanyPermission(Base):
-    __tablename__ = "user_company_permissions"
-    __table_args__ = (
-        UniqueConstraint("company_id", "user_id", "role_id", name="uq_ucp_comp_user_role"),
-    )
+    __tablename__ = "_archive_user_company_permissions"
     id = Column(Integer, primary_key=True, index=True)
-    company_id = Column(Integer, ForeignKey("companies.id"))
-    user_id = Column(Integer, ForeignKey("users.id"))
-    role_id = Column(Integer, ForeignKey("roles.id", ondelete="CASCADE"), nullable=True)
+    company_id = Column(Integer, nullable=False)
+    user_id = Column(Integer, nullable=False)
+    role_id = Column(Integer, nullable=True)
     permission_id = Column(Integer, nullable=True)
     is_granted = Column(Boolean, default=True)
 
+
+class UserRole(Base):
+    __tablename__ = "user_roles"
+    __table_args__ = (
+        UniqueConstraint("company_id", "user_id", "role_id", name="uq_user_company_role"),
+    )
+    user_role_id = Column(Integer, primary_key=True, index=True)
+    organization_id = Column(Integer, nullable=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id", ondelete="RESTRICT"), nullable=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    role_id = Column(Integer, ForeignKey("roles.id", ondelete="CASCADE"), nullable=True)
+    is_org_admin = Column(Boolean, default=False)
+    start_date = Column(DateTime, nullable=False, default=datetime.datetime.utcnow)
+    end_date = Column(DateTime, nullable=True)
+    status = Column(String(50), default="Active")
+    is_active = Column(Boolean, default=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
+
     company = relationship("Company")
-    user = relationship("User")
+    user = relationship("User", back_populates="user_roles")
     role = relationship("Role")
 
 
@@ -136,21 +181,27 @@ class AuditLog(Base):
 class User(Base):
     __tablename__ = "users"
     company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
+    organization_id = Column(Integer, nullable=True)
     offline_id = Column(String(255), nullable=True, index=True)
     id = Column(Integer, primary_key=True, index=True)
     username = Column(String(255), unique=True, index=True)
     hashed_password = Column(String(255))
+    password_hash = Column(String(255), nullable=True)
     name = Column(String(255), nullable=True)
+    email = Column(String(255), nullable=True)
     relevant_account_id = Column(Integer, nullable=True)
     designation = Column(String(255), nullable=True)
     phone = Column(String(255), nullable=True)
-    role = Column(String(255), default="User") # Admin, Manager, Accountant, Staff, User
+    role = Column(String(255), nullable=True) # Admin, Manager, Accountant, Staff, User
     is_global_admin = Column(Boolean, default=False)
     status = Column(String(50), default="Active")
+    last_login_at = Column(DateTime, nullable=True)
+    is_active = Column(Boolean, default=True)
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
 
     company = relationship("Company", back_populates="users")
+    user_roles = relationship("UserRole", back_populates="user", cascade="all, delete-orphan")
 
 
 class Employee(Base):

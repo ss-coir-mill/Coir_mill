@@ -7,7 +7,13 @@ import 'package:frontend/services/api_service.dart';
 import 'package:frontend/screens/admin/organization_management_screen.dart';
 import 'package:frontend/screens/admin/company_management_screen.dart';
 import 'package:frontend/screens/admin/role_management_screen.dart';
+import 'package:frontend/screens/admin/user_management_screen.dart';
 import 'package:frontend/screens/admin/audit_log_screen.dart';
+import 'package:frontend/screens/config_screen.dart';
+
+import 'package:frontend/screens/admin/role_permission_screen.dart';
+import 'package:frontend/screens/admin/permission_management_screen.dart';
+import 'package:frontend/screens/admin/user_role_assignment_screen.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -67,6 +73,38 @@ void main() {
     });
   });
 
+  group('Admin Role Permission Screen Tests', () {
+    testWidgets('Renders role permission matrix screen and app bar', (WidgetTester tester) async {
+      await tester.pumpWidget(createTestWidget(const RolePermissionScreen()));
+      await tester.pump();
+
+      expect(find.text('Role Permissions Matrix'), findsOneWidget);
+      expect(find.byType(RolePermissionScreen), findsOneWidget);
+    });
+
+    testWidgets('RolePermissionScreen renders on narrow mobile width without overflow', (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(360, 640);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      await tester.pumpWidget(createTestWidget(const RolePermissionScreen()));
+      await tester.pump();
+
+      expect(find.text('Role Permissions Matrix'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  });
+
+  group('Admin User Role Assignment Screen Tests', () {
+    testWidgets('Renders user role assignment screen and app bar', (WidgetTester tester) async {
+      await tester.pumpWidget(createTestWidget(const UserRoleAssignmentScreen()));
+      await tester.pump();
+
+      expect(find.text('User Role Assignments'), findsOneWidget);
+      expect(find.byType(UserRoleAssignmentScreen), findsOneWidget);
+    });
+  });
+
   group('Admin Audit Log Screen Tests', () {
     testWidgets('Renders audit log filters and search bar', (WidgetTester tester) async {
       await tester.pumpWidget(createTestWidget(const AuditLogScreen()));
@@ -78,4 +116,71 @@ void main() {
       expect(find.byIcon(Icons.search), findsOneWidget);
     });
   });
+
+  group('Admin User Profile & Management Screen Tests', () {
+    testWidgets('Renders UserManagementScreen with search, add button, and filter controls', (WidgetTester tester) async {
+      await tester.pumpWidget(createTestWidget(const UserManagementScreen()));
+      await tester.pump();
+
+      expect(find.text('User Profile Management'), findsOneWidget);
+      expect(find.text('Add User Profile'), findsOneWidget);
+      expect(find.byIcon(Icons.person_add), findsWidgets);
+      expect(find.byIcon(Icons.search), findsOneWidget);
+      expect(find.text('Organization'), findsOneWidget);
+      expect(find.text('Company'), findsOneWidget);
+    });
+
+    testWidgets('Renders CredentialsTab as modern embedded UserManagementScreen', (WidgetTester tester) async {
+      await tester.pumpWidget(createTestWidget(const Scaffold(body: CredentialsTab())));
+      await tester.pump();
+
+      expect(find.text('Add User Profile'), findsOneWidget);
+      expect(find.byIcon(Icons.person_add), findsWidgets);
+      expect(find.text('Organization'), findsOneWidget);
+      expect(find.text('Company'), findsOneWidget);
+    });
+
+    testWidgets('Add User Profile dialog does not render Company or Role fields', (WidgetTester tester) async {
+      await tester.pumpWidget(createTestWidget(const UserManagementScreen()));
+      await tester.pump();
+
+      await tester.tap(find.text('Add User Profile'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(find.text('Organization *'), findsOneWidget);
+      expect(find.text('Company *'), findsNothing);
+      expect(find.text('Role *'), findsNothing);
+    });
+  });
+
+  group('Admin Permission Management Screen Tests', () {
+    testWidgets('Renders permission management screen and app bar', (WidgetTester tester) async {
+      await tester.pumpWidget(createTestWidget(const PermissionManagementScreen()));
+      await tester.pump();
+
+      expect(find.text('Permissions'), findsOneWidget);
+      expect(find.byType(PermissionManagementScreen), findsOneWidget);
+    });
+  });
+
+  group('Settings & Configuration System Hierarchy Tests', () {
+    testWidgets('ConfigScreen System category contains all target architecture entities', (WidgetTester tester) async {
+      await tester.pumpWidget(createTestWidget(const ConfigScreen()));
+      await tester.pump();
+
+      // Tap on System ExpansionTile to expand it
+      await tester.tap(find.text('System'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Organization'), findsOneWidget);
+      expect(find.text('Companies'), findsOneWidget);
+      expect(find.text('Users'), findsOneWidget);
+      expect(find.text('Roles'), findsOneWidget);
+      expect(find.text('Permissions'), findsOneWidget);
+      expect(find.text('Role Permissions'), findsOneWidget);
+      expect(find.text('User Roles'), findsOneWidget);
+    });
+  });
 }
+

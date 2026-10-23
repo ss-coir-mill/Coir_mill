@@ -1,3 +1,4 @@
+import datetime
 from typing import Optional, List, Set, Callable
 from fastapi import Depends, HTTPException, status
 from sqlalchemy.orm import Session
@@ -50,34 +51,35 @@ class RBACService:
             # Cross-organization access denied for OrgAdmin
             return set()
 
-        # 3. Check Company Membership & Assigned Role
-        ucp = registry_db.query(models.UserCompanyPermission).filter(
-            models.UserCompanyPermission.company_id == company_id,
-            models.UserCompanyPermission.user_id == user_id
+        # 3. Check Company Membership & Assigned Role (evaluating canonical UserRole)
+        now = datetime.datetime.now(datetime.timezone.utc)
+        ur = registry_db.query(models.UserRole).filter(
+            models.UserRole.company_id == company_id,
+            models.UserRole.user_id == user_id,
+            models.UserRole.is_active == True,
+            models.UserRole.start_date <= now,
+            (models.UserRole.end_date.is_(None) | (models.UserRole.end_date >= now))
         ).first()
 
         assigned_role_name = None
-        assigned_role_id = None
+        assigned_role_id = ur.role_id if (ur and ur.role_id) else None
         assigned_role_scope = None
 
-        if ucp and ucp.role_id:
-            assigned_role_id = ucp.role_id
-            role_obj = registry_db.query(models.Role).filter(models.Role.id == ucp.role_id).first()
+        if assigned_role_id:
+            role_obj = registry_db.query(models.Role).filter(models.Role.id == assigned_role_id).first()
             if role_obj:
                 assigned_role_name = role_obj.name
                 assigned_role_scope = role_obj.scope
 
                 # Enforce Company-Level and Organisation-Level Scope Boundaries
                 if assigned_role_scope == "company":
-                    is_in_role_comps = registry_db.query(models.RoleCompany).filter(
-                        models.RoleCompany.role_id == role_obj.id,
-                        models.RoleCompany.company_id == company_id
-                    ).first() is not None
-                    if not is_in_role_comps and role_obj.company_id != company_id:
+                    if role_obj.company_id and role_obj.company_id != company_id:
                         # Role not authorized for this specific company
                         return set()
                 elif assigned_role_scope == "organisation":
-                    if target_company and role_obj.organisation_id and target_company.organisation_id != role_obj.organisation_id:
+                    target_org = target_company.organization_id if target_company else getattr(target_company, "organisation_id", None)
+                    role_org = role_obj.organization_id if role_obj.organization_id else getattr(role_obj, "organisation_id", None)
+                    if target_org and role_org and target_org != role_org:
                         # Role belongs to a different organisation
                         return set()
 

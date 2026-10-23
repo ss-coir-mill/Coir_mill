@@ -48,9 +48,11 @@ class DatabaseHelper {
     'expense_types', 'expenses', 'factory_assets', 'factory_maintenance_particulars',
     'factory_maintenance_records', 'gst_customers', 'gst_invoice_items', 'gst_invoices',
     'inventory_ledger', 'invoice_items', 'invoices', 'job_types', 'job_work_entries',
-    'payrolls', 'product_entries', 'product_types', 'products', 'ratio_configs',
-    'raw_material_purchases', 'spare_part_categories', 'spare_parts', 'transactions',
-    'unit_configs', 'user_company_permissions', 'vehicle_documents',
+    'organizations',
+    'payrolls', 'permissions', 'product_entries', 'product_types', 'products', 'ratio_configs',
+    'raw_material_purchases', 'role_permissions', 'roles',
+    'spare_part_categories', 'spare_parts', 'transactions',
+    'unit_configs', 'user_roles', 'users', 'vehicle_documents',
     'vehicle_maintenance_documents', 'vehicle_maintenance_particulars',
     'vehicle_maintenance_records', 'vehicles', 'vendors', 'wage_records',
   };
@@ -295,9 +297,10 @@ class DatabaseHelper {
     int? limit,
     int? offset,
   }) async {
+    final effectiveTable = table == 'organisations' ? 'organizations' : table;
     final db = await database;
-    return await db.query(
-      table,
+    final rows = await db.query(
+      effectiveTable,
       distinct: distinct,
       columns: columns,
       where: where,
@@ -308,11 +311,23 @@ class DatabaseHelper {
       limit: limit,
       offset: offset,
     );
+    if (table == 'organisations' || effectiveTable == 'organizations') {
+      return rows.map((r) {
+        final m = Map<String, dynamic>.from(r);
+        if (m.containsKey('organization_id') && !m.containsKey('id')) {
+          m['id'] = m['organization_id'];
+        }
+        if (m.containsKey('org_name') && !m.containsKey('name')) {
+          m['name'] = m['org_name'];
+        }
+        return m;
+      }).toList();
+    }
+    return rows;
   }
 
   Future<List<Map<String, dynamic>>> queryAll(String table) async {
-    final db = await database;
-    return await db.query(table);
+    return await query(table);
   }
 
   Future<Map<String, dynamic>?> queryById(String table, int id) async {

@@ -194,7 +194,7 @@ class _OrganizationManagementScreenState extends State<OrganizationManagementScr
                   TextField(
                     controller: nameCtrl,
                     decoration: const InputDecoration(
-                      labelText: 'Organisation Name *',
+                      labelText: 'Org Name *',
                       hintText: 'e.g. SS Coir Group',
                       border: OutlineInputBorder(),
                     ),
@@ -202,20 +202,9 @@ class _OrganizationManagementScreenState extends State<OrganizationManagementScr
                   const SizedBox(height: 12),
 
                   TextField(
-                    controller: codeCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Organisation Code *',
-                      hintText: 'e.g. SS_COIR_GROUP',
-                      border: OutlineInputBorder(),
-                    ),
-                    textCapitalization: TextCapitalization.characters,
-                  ),
-                  const SizedBox(height: 12),
-
-                  TextField(
                     controller: founderCtrl,
                     decoration: const InputDecoration(
-                      labelText: 'Founder / Managing Director Name',
+                      labelText: 'Founder Name',
                       hintText: 'e.g. Saravanan Ganesan',
                       prefixIcon: Icon(Icons.person_outline),
                       border: OutlineInputBorder(),
@@ -253,7 +242,7 @@ class _OrganizationManagementScreenState extends State<OrganizationManagementScr
                   TextField(
                     controller: addressCtrl,
                     decoration: const InputDecoration(
-                      labelText: 'Registered Address',
+                      labelText: 'Address',
                       prefixIcon: Icon(Icons.location_on_outlined),
                       border: OutlineInputBorder(),
                     ),
@@ -261,7 +250,6 @@ class _OrganizationManagementScreenState extends State<OrganizationManagementScr
                   ),
                   const SizedBox(height: 12),
 
-                  // Description moved to the end of form
                   TextField(
                     controller: descCtrl,
                     decoration: const InputDecoration(
@@ -283,13 +271,15 @@ class _OrganizationManagementScreenState extends State<OrganizationManagementScr
             ElevatedButton(
               onPressed: () async {
                 final name = nameCtrl.text.trim();
-                final code = codeCtrl.text.trim();
-                if (name.isEmpty || code.isEmpty) {
+                if (name.isEmpty) {
                   ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Name and Code are required.')),
+                    const SnackBar(content: Text('Organisation Name is required.')),
                   );
                   return;
                 }
+                final code = (isEdit && org?['code'] != null && org!['code'].toString().isNotEmpty)
+                    ? org!['code'].toString()
+                    : name.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_').toUpperCase();
                 Navigator.pop(ctx);
                 setState(() => _isLoading = true);
 

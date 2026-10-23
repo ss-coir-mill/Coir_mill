@@ -39,9 +39,7 @@ def list_roles(
             .filter(models.RolePermission.role_id == r.id)
             .all()
         )
-        r_comp_ids = [rc.company_id for rc in reg_db.query(models.RoleCompany).filter(models.RoleCompany.role_id == r.id).all()]
-        if not r_comp_ids and r.company_id:
-            r_comp_ids = [r.company_id]
+        r_comp_ids = [r.company_id] if r.company_id else []
 
         ro = schemas.RoleOut(
             id=r.id,
@@ -68,8 +66,8 @@ def create_role(
     reg_db: Session = Depends(get_registry_db)
 ):
     """Creates a custom role and assigns its initial permissions."""
-    # Check uniqueness of code
-    clean_code = role_in.code.strip().lower().replace(" ", "_")
+    import re, time
+    clean_code = (role_in.code or re.sub(r'[^A-Z0-9]', '', role_in.name.upper())[:20] or f"ROLE_{int(time.time())}").strip().lower().replace(" ", "_")
     existing = reg_db.query(models.Role).filter(
         (models.Role.code == clean_code) | (models.Role.name == role_in.name.strip())
     ).first()
@@ -81,7 +79,7 @@ def create_role(
 
     # Validate scope-specific requirements
     target_company_ids = role_in.company_ids or ([role_in.company_id] if role_in.company_id else [])
-    clean_scope = role_in.scope or "company"
+    clean_scope = role_in.scope or "organisation"
     target_org_id = role_in.organisation_id
 
     if clean_scope == "company":
@@ -138,12 +136,14 @@ def create_role(
 
     new_role = models.Role(
         name=role_in.name.strip(),
+        role_name=role_in.name.strip(),
         code=clean_code,
         scope=clean_scope,
         organisation_id=target_org_id,
         company_id=primary_company_id if clean_scope == "company" else None,
         description=role_in.description,
         status=role_in.status or "Active",
+        is_active=role_in.is_active if role_in.is_active is not None else True,
         is_system_role=False,
         created_at=now,
         updated_at=now
@@ -152,14 +152,8 @@ def create_role(
     reg_db.commit()
     reg_db.refresh(new_role)
 
-    # Link companies in role_companies if company-scoped
-    assigned_company_ids = []
-    if new_role.scope == "company" and target_company_ids:
-        for cid in target_company_ids:
-            rc = models.RoleCompany(role_id=new_role.id, company_id=cid)
-            reg_db.add(rc)
-            assigned_company_ids.append(cid)
-        reg_db.commit()
+    # Link companies if company-scoped
+    assigned_company_ids = target_company_ids if new_role.scope == "company" and target_company_ids else ([new_role.company_id] if new_role.company_id else [])
 
     # Assign permissions
     assigned_perms = []
@@ -225,9 +219,7 @@ def get_role(
         .filter(models.RolePermission.role_id == role.id)
         .all()
     )
-    r_comp_ids = [rc.company_id for rc in reg_db.query(models.RoleCompany).filter(models.RoleCompany.role_id == role.id).all()]
-    if not r_comp_ids and role.company_id:
-        r_comp_ids = [role.company_id]
+    r_comp_ids = [role.company_id] if role.company_id else []
 
     return schemas.RoleOut(
         id=role.id,
@@ -271,10 +263,8 @@ def update_role(
         if role.scope == "system":
             role.organisation_id = None
             role.company_id = None
-            reg_db.query(models.RoleCompany).filter(models.RoleCompany.role_id == role.id).delete()
         elif role.scope == "organisation":
             role.company_id = None
-            reg_db.query(models.RoleCompany).filter(models.RoleCompany.role_id == role.id).delete()
 
     if role_update.company_ids is not None and not role.is_system_role and role.scope == "company":
         if not role_update.company_ids:
@@ -292,9 +282,6 @@ def update_role(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=f"Cannot select company '{invalid_comp.name}' (ID {invalid_comp.id}) because it does not belong to the selected organisation."
                 )
-        reg_db.query(models.RoleCompany).filter(models.RoleCompany.role_id == role.id).delete()
-        for cid in role_update.company_ids:
-            reg_db.add(models.RoleCompany(role_id=role.id, company_id=cid))
         role.company_id = role_update.company_ids[0]
 
     role.updated_at = datetime.datetime.now(datetime.timezone.utc)
@@ -321,9 +308,7 @@ def update_role(
         .filter(models.RolePermission.role_id == role.id)
         .all()
     )
-    r_comp_ids = [rc.company_id for rc in reg_db.query(models.RoleCompany).filter(models.RoleCompany.role_id == role.id).all()]
-    if not r_comp_ids and role.company_id:
-        r_comp_ids = [role.company_id]
+    r_comp_ids = [role.company_id] if role.company_id else []
 
     AuditService.log(
         db=reg_db,
@@ -392,6 +377,7 @@ def delete_role(
     return {"status": "success", "message": f"Role '{role_name}' deleted."}
 
 @router.put("/{role_id}/permissions")
+@router.post("/{role_id}/permissions")
 def update_role_permissions(
     role_id: int,
     data: schemas.RolePermissionsUpdate,
