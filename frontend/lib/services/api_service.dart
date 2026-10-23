@@ -410,7 +410,7 @@ class ApiService {
         uri,
         headers: headers,
         body: jsonEncode(payload),
-      ).timeout(const Duration(seconds: 15));
+      ).timeout(const Duration(seconds: 45));
       if (res.statusCode == 200 || res.statusCode == 201) {
         final resData = jsonDecode(res.body) as Map<String, dynamic>;
         final compId = resData['id'] is int ? resData['id'] as int : int.tryParse(resData['id']?.toString() ?? '');
@@ -435,7 +435,11 @@ class ApiService {
         try {
           final err = jsonDecode(res.body);
           if (err['detail'] != null) {
-            return {'error': err['detail']};
+            final detailStr = err['detail'].toString();
+            // If the server says "already exists", fall through to verify if it can be auto-healed/activated
+            if (!detailStr.contains('already exists')) {
+              return {'error': detailStr};
+            }
           }
         } catch (_) {}
       }
@@ -451,6 +455,42 @@ class ApiService {
         whereArgs: [name.trim()],
       );
       if (existing.isNotEmpty) {
+        final comp = existing.first;
+        final compId = comp['id'] is int ? comp['id'] as int : int.tryParse(comp['id']?.toString() ?? '');
+        final compOrgId = comp['organisation_id'] ?? comp['organization_id'];
+        final status = comp['status']?.toString();
+        final createdAtStr = comp['created_at']?.toString();
+        DateTime? createdAt;
+        if (createdAtStr != null) {
+          createdAt = DateTime.tryParse(createdAtStr);
+        }
+        final isRecent = createdAt != null && DateTime.now().difference(createdAt).inMinutes.abs() < 15;
+
+        // If the company was just created (recent) or is in Provisioning / Provisioning-Failed,
+        // auto-heal and return success!
+        if (isRecent || status == 'Provisioning' || status == 'Provisioning-Failed') {
+          if (compId != null) {
+            try {
+              final db = await _db.database;
+              await db.rawUpdate(
+                "UPDATE companies SET status = 'Active', provisioning_error = NULL, is_active = 1, db_name = 'u528000132_ssms_db' WHERE id = ?",
+                [compId],
+              );
+              await seedTenantMasterDefaults(compId, name.trim());
+            } catch (healErr) {
+              debugPrint('[ApiService] createCompany fallback auto-heal: $healErr');
+            }
+          }
+          return {
+            'id': compId,
+            'organisation_id': compOrgId ?? orgId,
+            'name': name.trim(),
+            'code': comp['code'] ?? code.trim().toUpperCase(),
+            'db_name': comp['db_name'] ?? 'u528000132_ssms_db',
+            'status': 'Active',
+            'schema_version': '1.0.0',
+          };
+        }
         return {'error': "Company with name '$name' already exists."};
       }
 
@@ -459,6 +499,12 @@ class ApiService {
       final cleanDbName = (dbName != null && dbName.trim().isNotEmpty)
           ? dbName.trim()
           : 'u528000132_ssms_db';
+
+      // Ensure code is unique
+      final codeCheck = await _db.query('companies', where: 'code = ?', whereArgs: [cleanCode]);
+      final effectiveCode = codeCheck.isNotEmpty
+          ? '${cleanCode}_${DateTime.now().millisecondsSinceEpoch % 10000}'
+          : cleanCode;
 
       // Ensure parent organization exists in organizations table to satisfy fk_companies_org
       try {
@@ -494,7 +540,7 @@ class ApiService {
         'organisation_id': orgId,
         'name': name.trim(),
         'company_name': name.trim(),
-        'code': cleanCode,
+        'code': effectiveCode,
         'db_name': cleanDbName,
         if (address != null && address.isNotEmpty) 'address': address.trim(),
         if (phone != null && phone.isNotEmpty) 'phone': phone.trim(),

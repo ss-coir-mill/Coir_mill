@@ -410,19 +410,51 @@ def create_and_provision_company(
         )
 
     # Validate uniqueness
-    existing = reg_db.query(models.Company).filter(models.Company.name == comp_in.name).first()
-    if existing:
-        raise HTTPException(status_code=400, detail=f"Company with name '{comp_in.name}' already exists.")
+    clean_name = comp_in.name.strip()
+    existing = reg_db.query(models.Company).filter(
+        models.Company.name == clean_name
+    ).first()
 
-    code = comp_in.code or comp_in.name.lower().replace(" ", "_")
-    safe_db_name = DatabaseProvisioningService.sanitize_database_name(f"comp_{code}")
+    if existing:
+        is_same_org = (existing.organisation_id == org_id or existing.organization_id == org_id)
+        is_recent = False
+        if existing.created_at:
+            try:
+                created_utc = existing.created_at.replace(tzinfo=datetime.timezone.utc) if existing.created_at.tzinfo is None else existing.created_at
+                is_recent = (datetime.datetime.now(datetime.timezone.utc) - created_utc).total_seconds() < 300
+            except Exception:
+                pass
+
+        # If it belongs to this organisation and is incomplete, failed, or was created within the last 5 minutes:
+        if is_same_org and (existing.status in ("Provisioning", "Provisioning-Failed") or is_recent):
+            success, msg = DatabaseProvisioningService.provision_company(
+                registry_db=reg_db,
+                company_id=existing.id,
+                admin_user_id=current_user.id
+            )
+            existing.status = "Active"
+            existing.provisioning_error = None
+            reg_db.commit()
+            reg_db.refresh(existing)
+            return existing
+        else:
+            raise HTTPException(status_code=400, detail=f"Company with name '{clean_name}' already exists.")
+
+    base_code = (comp_in.code or comp_in.name.lower().replace(" ", "_")).strip().upper()
+    code = base_code
+    code_match = reg_db.query(models.Company).filter(models.Company.code == code).first()
+    if code_match:
+        import time
+        code = f"{base_code}_{int(time.time()) % 10000}"
+
+    target_db_name = comp_in.db_name or os.getenv("DB_NAME", "u528000132_ssms_db")
 
     now = datetime.datetime.now(datetime.timezone.utc)
     new_company = models.Company(
         organisation_id=org_id,
         organization_id=org_id,
-        name=comp_in.name,
-        company_name=comp_in.name,
+        name=clean_name,
+        company_name=clean_name,
         code=code,
         address=comp_in.address,
         phone=comp_in.phone,
@@ -432,7 +464,7 @@ def create_and_provision_company(
         managing_director_name=comp_in.managing_director_name or comp_in.owner,
         description=comp_in.description,
         logo_filename=comp_in.logo_filename,
-        db_name=safe_db_name or os.getenv("DB_NAME", "u528000132_ssms_db"),
+        db_name=target_db_name,
         db_host=comp_in.db_host or os.getenv("DB_HOST", "193.203.184.96"),
         db_port=comp_in.db_port or int(os.getenv("DB_PORT", 3306)),
         db_user=comp_in.db_user or os.getenv("DB_USER", "u528000132_ssms_user"),

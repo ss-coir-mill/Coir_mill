@@ -80,6 +80,8 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
     final descCtrl = TextEditingController();
     int selectedOrg = _selectedOrgId ?? (_organisations.isNotEmpty ? (_organisations.first['id'] as int) : 1);
 
+    bool isSubmitting = false;
+
     showDialog(
       context: context,
       builder: (ctx) => StatefulBuilder(
@@ -112,14 +114,17 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
                         child: Text(oname),
                       );
                     }).toList(),
-                    onChanged: (val) {
-                      if (val != null) setDialogState(() => selectedOrg = val);
-                    },
+                    onChanged: isSubmitting
+                        ? null
+                        : (val) {
+                            if (val != null) setDialogState(() => selectedOrg = val);
+                          },
                   ),
                   const SizedBox(height: 12),
 
                   TextField(
                     controller: nameCtrl,
+                    enabled: !isSubmitting,
                     decoration: const InputDecoration(
                       labelText: 'Company Name *',
                       hintText: 'e.g. SS Coir Exports',
@@ -130,6 +135,7 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
 
                   TextField(
                     controller: ownerCtrl,
+                    enabled: !isSubmitting,
                     decoration: const InputDecoration(
                       labelText: 'Managing Director Name',
                       border: OutlineInputBorder(),
@@ -142,6 +148,7 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
                       Expanded(
                         child: TextField(
                           controller: phoneCtrl,
+                          enabled: !isSubmitting,
                           decoration: const InputDecoration(
                             labelText: 'Phone',
                             border: OutlineInputBorder(),
@@ -152,6 +159,7 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
                       Expanded(
                         child: TextField(
                           controller: emailCtrl,
+                          enabled: !isSubmitting,
                           decoration: const InputDecoration(
                             labelText: 'Email',
                             border: OutlineInputBorder(),
@@ -164,6 +172,7 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
 
                   TextField(
                     controller: addressCtrl,
+                    enabled: !isSubmitting,
                     decoration: const InputDecoration(
                       labelText: 'Address',
                       border: OutlineInputBorder(),
@@ -174,6 +183,7 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
 
                   TextField(
                     controller: descCtrl,
+                    enabled: !isSubmitting,
                     decoration: const InputDecoration(
                       labelText: 'Description',
                       border: OutlineInputBorder(),
@@ -185,61 +195,76 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
             ),
           ),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+            TextButton(
+              onPressed: isSubmitting ? null : () => Navigator.pop(ctx),
+              child: const Text('Cancel'),
+            ),
             ElevatedButton(
-              onPressed: () async {
-                final name = nameCtrl.text.trim();
-                if (name.isEmpty) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Company Name is required.')),
-                  );
-                  return;
-                }
-                final code = name.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_').toUpperCase();
-                Navigator.pop(ctx);
-                setState(() => _isLoading = true);
+              onPressed: isSubmitting
+                  ? null
+                  : () async {
+                      final name = nameCtrl.text.trim();
+                      if (name.isEmpty) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('Company Name is required.')),
+                        );
+                        return;
+                      }
+                      setDialogState(() => isSubmitting = true);
+                      final code = name.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_').toUpperCase();
 
-                final res = await _api.createCompany(
-                  orgId: selectedOrg,
-                  name: name,
-                  code: code,
-                  address: addressCtrl.text.trim(),
-                  phone: phoneCtrl.text.trim(),
-                  email: emailCtrl.text.trim(),
-                  owner: ownerCtrl.text.trim(),
-                  managingDirectorName: ownerCtrl.text.trim(),
-                  description: descCtrl.text.trim(),
-                );
+                      final res = await _api.createCompany(
+                        orgId: selectedOrg,
+                        name: name,
+                        code: code,
+                        address: addressCtrl.text.trim(),
+                        phone: phoneCtrl.text.trim(),
+                        email: emailCtrl.text.trim(),
+                        owner: ownerCtrl.text.trim(),
+                        managingDirectorName: ownerCtrl.text.trim(),
+                        description: descCtrl.text.trim(),
+                      );
 
-                if (res != null && res.containsKey('error')) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text(res['error'].toString()), backgroundColor: Colors.red),
-                  );
-                } else if (res != null && res['status'] == 'Provisioning-Failed') {
-                  final compId = res['id'] is int ? res['id'] as int : int.tryParse(res['id']?.toString() ?? '');
-                  if (compId != null) {
-                    final retryRes = await _api.retryProvisionCompany(compId);
-                    if (retryRes != null && retryRes['status'] == 'Active') {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(content: Text('Company "$name" created and activated successfully!'), backgroundColor: Colors.teal),
-                      );
-                    } else {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: Text('Company created. Provisioning notice: ${retryRes?['provisioning_error'] ?? res['provisioning_error'] ?? 'Please retry'}'),
-                          backgroundColor: Colors.orange,
-                        ),
-                      );
-                    }
-                  }
-                } else {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text('Company "$name" created successfully!'), backgroundColor: Colors.teal),
-                  );
-                }
-                await _loadData();
-              },
-              child: const Text('Create Company'),
+                      if (ctx.mounted) {
+                        Navigator.pop(ctx);
+                      }
+                      setState(() => _isLoading = true);
+
+                      if (res != null && res.containsKey('error')) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(content: Text(res['error'].toString()), backgroundColor: Colors.red),
+                        );
+                      } else if (res != null && res['status'] == 'Provisioning-Failed') {
+                        final compId = res['id'] is int ? res['id'] as int : int.tryParse(res['id']?.toString() ?? '');
+                        if (compId != null) {
+                          final retryRes = await _api.retryProvisionCompany(compId);
+                          if (retryRes != null && retryRes['status'] == 'Active') {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text('Company "$name" created and activated successfully!'), backgroundColor: Colors.teal),
+                            );
+                          } else {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text('Company created. Provisioning notice: ${retryRes?['provisioning_error'] ?? res['provisioning_error'] ?? 'Please retry'}'),
+                                backgroundColor: Colors.orange,
+                              ),
+                            );
+                          }
+                        }
+                      } else {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(content: Text('Company "$name" created successfully!'), backgroundColor: Colors.teal),
+                        );
+                      }
+                      await _loadData();
+                    },
+              child: isSubmitting
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                    )
+                  : const Text('Create Company'),
             ),
           ],
         ),
