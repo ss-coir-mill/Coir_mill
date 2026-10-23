@@ -20,11 +20,9 @@ class _UserRoleAssignmentScreenState extends State<UserRoleAssignmentScreen> {
   List<Map<String, dynamic>> _users = [];
   List<Map<String, dynamic>> _companies = [];
   List<Map<String, dynamic>> _roles = [];
-  List<Map<String, dynamic>> _organisations = [];
 
   String _searchQuery = '';
   int? _filterCompanyId;
-  int? _filterOrgId;
 
   final DateFormat _dateFormat = DateFormat('yyyy-MM-dd');
 
@@ -45,14 +43,12 @@ class _UserRoleAssignmentScreenState extends State<UserRoleAssignmentScreen> {
       final users = await _api.getUsers();
       final companies = await _api.fetchCompanies();
       final roles = await _api.fetchRoles();
-      final orgs = await _api.fetchOrganisations();
 
       setState(() {
         _assignments = userRoles;
         _users = users.map((u) => Map<String, dynamic>.from(u as Map)).toList();
         _companies = companies;
         _roles = roles;
-        _organisations = orgs;
         _isLoading = false;
       });
     } catch (e) {
@@ -65,54 +61,140 @@ class _UserRoleAssignmentScreenState extends State<UserRoleAssignmentScreen> {
 
   void _showAddEditAssignmentDialog({Map<String, dynamic>? assignment}) {
     final isEdit = assignment != null;
-    int? selectedUserId = assignment != null
-        ? (assignment['user_id'] is int ? assignment['user_id'] as int : int.tryParse(assignment['user_id']?.toString() ?? ''))
-        : (_users.isNotEmpty ? (_users.first['id'] is int ? _users.first['id'] as int : int.parse(_users.first['id'].toString())) : null);
+
+    // ── Helper: derive org_id from a user record + assignments ─────────────
+    int? orgIdForUser(int? uid) {
+      if (uid == null) return null;
+      final u = _users.firstWhere(
+        (u) => (u['id'] is int ? u['id'] : int.tryParse(u['id']?.toString() ?? '')) == uid,
+        orElse: () => <String, dynamic>{},
+      );
+      // 1. user.organization_id
+      final rawUOrg = u['organization_id'] ?? u['org_id'];
+      if (rawUOrg != null) {
+        final orgId = int.tryParse(rawUOrg.toString());
+        if (orgId != null) return orgId;
+      }
+      // 2. derive from user.company_id → companies table
+      final rawUComp = u['company_id'];
+      final uCompId = rawUComp != null ? int.tryParse(rawUComp.toString()) : null;
+      if (uCompId != null) {
+        final comp = _companies.firstWhere(
+          (c) => (c['id'] is int ? c['id'] : int.tryParse(c['id'].toString())) == uCompId,
+          orElse: () => <String, dynamic>{},
+        );
+        final rawCOrg = comp['organization_id'] ?? comp['organisation_id'];
+        if (rawCOrg != null) return int.tryParse(rawCOrg.toString());
+      }
+      // 3. derive from existing user_roles assignment
+      for (final a in _assignments) {
+        final aUid = a['user_id'] is int ? a['user_id'] : int.tryParse(a['user_id']?.toString() ?? '');
+        if (aUid != uid) continue;
+        final aOrg = a['organization_id'] is int ? a['organization_id'] : int.tryParse(a['organization_id']?.toString() ?? '');
+        if (aOrg != null) return aOrg;
+        final aCid = a['company_id'] is int ? a['company_id'] : int.tryParse(a['company_id']?.toString() ?? '');
+        if (aCid != null) {
+          final comp = _companies.firstWhere(
+            (c) => (c['id'] is int ? c['id'] : int.tryParse(c['id'].toString())) == aCid,
+            orElse: () => <String, dynamic>{},
+          );
+          final rawCOrg = comp['organization_id'] ?? comp['organisation_id'];
+          if (rawCOrg != null) return int.tryParse(rawCOrg.toString());
+        }
+      }
+      return null;
+    }
+
+    // ── Helper: all active companies in the user's organization ─────────────
+    List<Map<String, dynamic>> companiesForUser(int? uid) {
+      if (uid == null) {
+        // No user selected — return all active companies
+        return _companies.where((c) {
+          final active = c['is_active'];
+          return active == null || active == 1 || active == true;
+        }).toList();
+      }
+
+      // Derive the user's organization_id
+      final userOrgId = orgIdForUser(uid);
+
+      if (userOrgId != null) {
+        // Return all active companies that belong to the user's organization
+        final orgComps = _companies.where((c) {
+          final raw = c['organization_id'] ?? c['organisation_id'];
+          final cOrg = raw != null ? int.tryParse(raw.toString()) : null;
+          if (cOrg != userOrgId) return false;
+          // Exclude inactive companies
+          final active = c['is_active'];
+          return active == null || active == 1 || active == true;
+        }).toList();
+        if (orgComps.isNotEmpty) return orgComps;
+      }
+
+      // Fallback: return all active companies
+      return _companies.where((c) {
+        final active = c['is_active'];
+        return active == null || active == 1 || active == true;
+      }).toList();
+    }
+
+    // ── Initial values ───────────────────────────────────────────────────────
+    int? selectedUserId;
+    if (assignment != null) {
+      final rawUid = assignment['user_id'];
+      selectedUserId = rawUid != null ? int.tryParse(rawUid.toString()) : null;
+    }
+    if (selectedUserId == null && _users.isNotEmpty) {
+      selectedUserId = _users.first['id'] is int
+          ? _users.first['id'] as int
+          : int.parse(_users.first['id'].toString());
+    }
+
+    var allowedCompanies = companiesForUser(selectedUserId);
+
+    int? selectedCompanyId;
+    if (assignment != null) {
+      final rawCid = assignment['company_id'];
+      selectedCompanyId = rawCid != null ? int.tryParse(rawCid.toString()) : null;
+    } else {
+      // New assignment: auto-select user's own company_id as default
+      final selUser = _users.firstWhere(
+        (u) => (u['id'] is int ? u['id'] : int.tryParse(u['id']?.toString() ?? '')) == selectedUserId,
+        orElse: () => <String, dynamic>{},
+      );
+      final rawUComp = selUser['company_id'];
+      final uCompId = rawUComp != null ? int.tryParse(rawUComp.toString()) : null;
+      if (uCompId != null &&
+          allowedCompanies.any((c) =>
+              (c['id'] is int ? c['id'] : int.tryParse(c['id'].toString())) == uCompId)) {
+        selectedCompanyId = uCompId;
+      }
+    }
+    // Ensure selectedCompanyId is within allowedCompanies; default to first allowed company
+    if (selectedCompanyId == null ||
+        !allowedCompanies.any((c) =>
+            (c['id'] is int ? c['id'] : int.tryParse(c['id'].toString())) == selectedCompanyId)) {
+      selectedCompanyId = allowedCompanies.isNotEmpty
+          ? (allowedCompanies.first['id'] is int
+              ? allowedCompanies.first['id'] as int
+              : int.tryParse(allowedCompanies.first['id'].toString()))
+          : null;
+    }
 
     int? selectedRoleId = assignment != null
         ? (assignment['role_id'] is int ? assignment['role_id'] as int : int.tryParse(assignment['role_id']?.toString() ?? ''))
         : (_roles.isNotEmpty ? (_roles.first['id'] is int ? _roles.first['id'] as int : int.tryParse(_roles.first['id'].toString())) : null);
-
-    List<Map<String, dynamic>> getCompaniesForUser(int? uid) {
-      if (uid == null) return _companies;
-      final u = _users.firstWhere(
-        (user) => (user['id'] is int ? user['id'] : int.tryParse(user['id']?.toString() ?? '')) == uid,
-        orElse: () => <String, dynamic>{},
-      );
-      final rawUOrg = u['organization_id'] ?? u['org_id'];
-      final uOrgId = rawUOrg != null ? int.tryParse(rawUOrg.toString()) : null;
-      if (uOrgId == null) return _companies;
-      final filtered = _companies.where((c) {
-        final rawCOrg = c['organization_id'] ?? c['organisation_id'];
-        final cOrgId = rawCOrg != null ? int.tryParse(rawCOrg.toString()) : null;
-        return cOrgId == null || cOrgId == uOrgId;
-      }).toList();
-      return filtered.isNotEmpty ? filtered : _companies;
-    }
-
-    var allowedCompanies = getCompaniesForUser(selectedUserId);
-
-    int? selectedCompanyId = assignment != null
-        ? (assignment['company_id'] is int ? assignment['company_id'] as int : int.tryParse(assignment['company_id']?.toString() ?? ''))
-        : (allowedCompanies.isNotEmpty
-            ? (allowedCompanies.first['id'] is int ? allowedCompanies.first['id'] as int : int.parse(allowedCompanies.first['id'].toString()))
-            : null);
 
     bool isOrgAdmin = assignment != null ? (assignment['is_org_admin'] == true || assignment['is_org_admin'] == 1) : false;
     bool isActive = assignment != null ? (assignment['is_active'] == true || assignment['is_active'] == 1) : true;
 
     DateTime startDate = DateTime.now();
     if (assignment?['start_date'] != null) {
-      try {
-        startDate = DateTime.parse(assignment!['start_date'].toString());
-      } catch (_) {}
+      try { startDate = DateTime.parse(assignment!['start_date'].toString()); } catch (_) {}
     }
-
     DateTime? endDate;
     if (assignment?['end_date'] != null) {
-      try {
-        endDate = DateTime.parse(assignment!['end_date'].toString());
-      } catch (_) {}
+      try { endDate = DateTime.parse(assignment!['end_date'].toString()); } catch (_) {}
     }
 
     final screenWidth = MediaQuery.of(context).size.width;
@@ -148,8 +230,9 @@ class _UserRoleAssignmentScreenState extends State<UserRoleAssignmentScreen> {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    // --- User Dropdown ---
-                    const Text('Select User *', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                    // ── Select User ─────────────────────────────────────────
+                    const Text('Select User *',
+                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
                     const SizedBox(height: 4),
                     DropdownButtonFormField<int>(
                       value: selectedUserId,
@@ -174,14 +257,24 @@ class _UserRoleAssignmentScreenState extends State<UserRoleAssignmentScreen> {
                           : (val) {
                               setDlgState(() {
                                 selectedUserId = val;
-                                allowedCompanies = getCompaniesForUser(val);
-                                if (!allowedCompanies.any((c) =>
-                                    (c['id'] is int ? c['id'] : int.tryParse(c['id'].toString())) ==
-                                    selectedCompanyId)) {
+                                // Re-derive org-scoped companies for the newly selected user
+                                allowedCompanies = companiesForUser(val);
+                                // Auto-select the user's own company_id if present in allowedCompanies
+                                final selUserMap = _users.firstWhere(
+                                  (u) => (u['id'] is int ? u['id'] : int.tryParse(u['id']?.toString() ?? '')) == val,
+                                  orElse: () => <String, dynamic>{},
+                                );
+                                final rawComp = selUserMap['company_id'];
+                                final prefCompId = rawComp != null ? int.tryParse(rawComp.toString()) : null;
+                                if (prefCompId != null &&
+                                    allowedCompanies.any((c) =>
+                                        (c['id'] is int ? c['id'] : int.tryParse(c['id'].toString())) == prefCompId)) {
+                                  selectedCompanyId = prefCompId;
+                                } else {
                                   selectedCompanyId = allowedCompanies.isNotEmpty
                                       ? (allowedCompanies.first['id'] is int
                                           ? allowedCompanies.first['id'] as int
-                                          : int.parse(allowedCompanies.first['id'].toString()))
+                                          : int.tryParse(allowedCompanies.first['id'].toString()))
                                       : null;
                                 }
                               });
@@ -189,7 +282,7 @@ class _UserRoleAssignmentScreenState extends State<UserRoleAssignmentScreen> {
                     ),
                     const SizedBox(height: 12),
 
-                    // --- Company Dropdown ---
+                    // ── Assign Company (auto-filtered by user's organization) ─
                     const Text('Assign Company *',
                         style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
                     const SizedBox(height: 4),
@@ -203,17 +296,19 @@ class _UserRoleAssignmentScreenState extends State<UserRoleAssignmentScreen> {
                       ),
                       items: allowedCompanies.map((c) {
                         final cid = c['id'] is int ? c['id'] as int : int.parse(c['id'].toString());
-                        final cname = c['name']?.toString() ?? 'Company #$cid';
+                        final cname = c['name']?.toString() ?? c['company_name']?.toString() ?? 'Company #$cid';
                         return DropdownMenuItem<int>(
                           value: cid,
                           child: Text(cname, overflow: TextOverflow.ellipsis),
                         );
                       }).toList(),
-                      onChanged: isEdit ? null : (val) => setDlgState(() => selectedCompanyId = val),
+                      onChanged: isEdit
+                          ? null
+                          : (val) => setDlgState(() => selectedCompanyId = val),
                     ),
                     const SizedBox(height: 12),
 
-                    // --- Role Dropdown ---
+                    // ── Assign Role ─────────────────────────────────────────
                     const Text('Assign Role *',
                         style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
                     const SizedBox(height: 4),
@@ -355,8 +450,8 @@ class _UserRoleAssignmentScreenState extends State<UserRoleAssignmentScreen> {
                   setState(() => _isLoading = true);
 
                   try {
-                    if (isEdit) {
-                      final urId = assignment!['user_role_id'] is int
+                    if (assignment != null) {
+                      final urId = assignment['user_role_id'] is int
                           ? assignment['user_role_id'] as int
                           : int.parse(assignment['user_role_id'].toString());
                       final res = await _api.updateUserRole(
@@ -380,6 +475,7 @@ class _UserRoleAssignmentScreenState extends State<UserRoleAssignmentScreen> {
                       final res = await _api.assignUserRole(
                         companyId: selectedCompanyId!,
                         userId: selectedUserId!,
+                        organizationId: orgIdForUser(selectedUserId),
                         roleId: selectedRoleId,
                         isOrgAdmin: isOrgAdmin,
                         startDate: startDate.toIso8601String(),
@@ -554,6 +650,7 @@ class _UserRoleAssignmentScreenState extends State<UserRoleAssignmentScreen> {
                           const SizedBox(height: 8),
                           Row(
                             children: [
+                              // Company Filter
                               Expanded(
                                 child: DropdownButtonFormField<int?>(
                                   value: _filterCompanyId,
@@ -573,9 +670,10 @@ class _UserRoleAssignmentScreenState extends State<UserRoleAssignmentScreen> {
                                     ),
                                     ..._companies.map((c) {
                                       final cid = c['id'] is int ? c['id'] as int : int.parse(c['id'].toString());
+                                      final cname = c['name']?.toString() ?? c['company_name']?.toString() ?? 'Company #$cid';
                                       return DropdownMenuItem<int?>(
                                         value: cid,
-                                        child: Text(c['name']?.toString() ?? 'Company #$cid'),
+                                        child: Text(cname),
                                       );
                                     }).toList(),
                                   ],
