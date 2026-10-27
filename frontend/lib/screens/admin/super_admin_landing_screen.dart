@@ -692,9 +692,6 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
     final totalOrgs = _organisations.length;
     final totalCompanies = _allCompanies.length;
     final activeCompanies = _allCompanies.where((c) => c['status'] == 'Active' || c['is_active'] == 1).length;
-    final selectedOrgName = _selectedOrg != null
-        ? (_selectedOrg!['name'] ?? _selectedOrg!['org_name'] ?? 'Selected').toString()
-        : null;
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -703,60 +700,55 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
         final orgCard = _buildKpiCard(
           title: 'Organizations',
           value: totalOrgs.toString(),
-          subtitle: 'Registered entities',
+          subtitle: 'Tap to view organizations ->',
           icon: Icons.corporate_fare,
           color: Colors.indigo,
+          onTap: () {
+            Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => SuperAdminOrganizationsPage(
+                  initialOrganisations: _organisations,
+                  initialCompanies: _allCompanies,
+                ),
+              ),
+            ).then((_) => _loadInitialData());
+          },
         );
 
         final compCard = _buildKpiCard(
-          title: 'Total Companies',
+          title: 'Companies',
           value: totalCompanies.toString(),
-          subtitle: '$activeCompanies active',
+          subtitle: '$activeCompanies active • Tap to view companies ->',
           icon: Icons.business,
           color: Colors.teal,
+          onTap: () {
+            Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => SuperAdminCompaniesPage(
+                  initialCompanies: _allCompanies,
+                  initialOrganisations: _organisations,
+                ),
+              ),
+            ).then((_) => _loadInitialData());
+          },
         );
 
-        final scopeCard = _buildKpiCard(
-          title: 'Selected Scope',
-          value: selectedOrgName ?? 'None (Unscoped)',
-          subtitle: selectedOrgName != null ? 'Ready to act as Org Admin' : 'Click an org to drill down',
-          icon: Icons.filter_center_focus,
-          color: selectedOrgName != null ? Colors.amber.shade800 : Colors.blueGrey,
-          isHighlight: selectedOrgName != null,
-        );
-
-        if (w >= 850) {
+        if (w >= 520) {
           return Row(
             children: [
               Expanded(child: orgCard),
               const SizedBox(width: 14),
               Expanded(child: compCard),
-              const SizedBox(width: 14),
-              Expanded(child: scopeCard),
-            ],
-          );
-        } else if (w >= 540) {
-          return Column(
-            children: [
-              Row(
-                children: [
-                  Expanded(child: orgCard),
-                  const SizedBox(width: 12),
-                  Expanded(child: compCard),
-                ],
-              ),
-              const SizedBox(height: 12),
-              scopeCard,
             ],
           );
         } else {
           return Column(
             children: [
               orgCard,
-              const SizedBox(height: 10),
+              const SizedBox(height: 12),
               compCard,
-              const SizedBox(height: 10),
-              scopeCard,
             ],
           );
         }
@@ -770,77 +762,110 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
     required String subtitle,
     required IconData icon,
     required Color color,
+    VoidCallback? onTap,
     bool isHighlight = false,
   }) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: isHighlight ? color.withValues(alpha: 0.5) : Colors.grey.shade200,
-          width: isHighlight ? 1.5 : 1.0,
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: isHighlight ? color.withValues(alpha: 0.08) : Colors.black.withValues(alpha: 0.03),
-            blurRadius: 8,
-            offset: const Offset(0, 2),
-          ),
-        ],
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(7),
-                decoration: BoxDecoration(
-                  color: color.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Icon(icon, color: color, size: 20),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  title,
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w600,
-                    color: Colors.grey.shade600,
-                  ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
+    return Material(
+      color: Colors.white,
+      borderRadius: BorderRadius.circular(14),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(14),
+        hoverColor: color.withValues(alpha: 0.04),
+        splashColor: color.withValues(alpha: 0.1),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: isHighlight ? color.withValues(alpha: 0.5) : Colors.grey.shade200,
+              width: isHighlight ? 1.5 : 1.0,
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: isHighlight ? color.withValues(alpha: 0.08) : Colors.black.withValues(alpha: 0.03),
+                blurRadius: 8,
+                offset: const Offset(0, 2),
               ),
             ],
           ),
-          const SizedBox(height: 10),
-          Text(
-            value,
-            style: const TextStyle(
-              fontSize: 22,
-              fontWeight: FontWeight.bold,
-              color: Color(0xFF0F172A),
-              letterSpacing: -0.5,
-            ),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: color.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Icon(icon, color: color, size: 22),
+                  ),
+                  if (onTap != null)
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: color.withValues(alpha: 0.08),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            'Open',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.bold,
+                              color: color,
+                            ),
+                          ),
+                          const SizedBox(width: 3),
+                          Icon(Icons.arrow_forward_ios, size: 10, color: color),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Text(
+                value,
+                style: const TextStyle(
+                  fontSize: 26,
+                  fontWeight: FontWeight.bold,
+                  color: Color(0xFF0F172A),
+                  letterSpacing: -0.5,
+                ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              const SizedBox(height: 4),
+              Text(
+                title,
+                style: const TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.bold,
+                  color: Color(0xFF1E293B),
+                ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              const SizedBox(height: 2),
+              Text(
+                subtitle,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  color: Colors.grey.shade600,
+                ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ],
           ),
-          const SizedBox(height: 3),
-          Text(
-            subtitle,
-            style: TextStyle(
-              fontSize: 11,
-              color: Colors.grey.shade500,
-            ),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-        ],
+        ),
       ),
     );
   }
@@ -1678,3 +1703,1338 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
     );
   }
 }
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 1. DEDICATED ORGANIZATIONS PAGE
+// ══════════════════════════════════════════════════════════════════════════════
+
+class SuperAdminOrganizationsPage extends StatefulWidget {
+  final List<Map<String, dynamic>>? initialOrganisations;
+  final List<Map<String, dynamic>>? initialCompanies;
+
+  const SuperAdminOrganizationsPage({
+    super.key,
+    this.initialOrganisations,
+    this.initialCompanies,
+  });
+
+  @override
+  State<SuperAdminOrganizationsPage> createState() => _SuperAdminOrganizationsPageState();
+}
+
+class _SuperAdminOrganizationsPageState extends State<SuperAdminOrganizationsPage> {
+  final ApiService _api = ApiService();
+  bool _isLoading = true;
+  String? _error;
+  List<Map<String, dynamic>> _organisations = [];
+  List<Map<String, dynamic>> _allCompanies = [];
+  Map<int, List<Map<String, dynamic>>> _orgCompaniesMap = {};
+  String _searchQuery = '';
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.initialOrganisations != null && widget.initialOrganisations!.isNotEmpty) {
+      _organisations = List<Map<String, dynamic>>.from(widget.initialOrganisations!);
+      _allCompanies = List<Map<String, dynamic>>.from(widget.initialCompanies ?? []);
+      _buildMap();
+      _isLoading = false;
+    } else {
+      _loadData();
+    }
+  }
+
+  void _buildMap() {
+    final map = <int, List<Map<String, dynamic>>>{};
+    for (final c in _allCompanies) {
+      final rawOid = c['organization_id'] ?? c['organisation_id'];
+      final oid = rawOid is int ? rawOid : int.tryParse(rawOid?.toString() ?? '');
+      if (oid != null) {
+        map.putIfAbsent(oid, () => []).add(c);
+      }
+    }
+    _orgCompaniesMap = map;
+  }
+
+  Future<void> _loadData() async {
+    setState(() {
+      _isLoading = true;
+      _error = null;
+    });
+    try {
+      final orgList = await _api.fetchOrganisations();
+      final compList = await _api.fetchCompanies();
+      if (mounted) {
+        setState(() {
+          _organisations = orgList;
+          _allCompanies = compList;
+          _buildMap();
+          _isLoading = false;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _error = 'Failed to load organizations: $e';
+          _isLoading = false;
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final filteredOrgs = _organisations.where((org) {
+      if (_searchQuery.trim().isEmpty) return true;
+      final q = _searchQuery.toLowerCase();
+      final name = (org['name'] ?? org['org_name'] ?? '').toString().toLowerCase();
+      final code = (org['code'] ?? '').toString().toLowerCase();
+      final founder = (org['founder_name'] ?? '').toString().toLowerCase();
+      return name.contains(q) || code.contains(q) || founder.contains(q);
+    }).toList();
+
+    return Scaffold(
+      backgroundColor: const Color(0xFFF8FAFC),
+      appBar: AppBar(
+        elevation: 0,
+        backgroundColor: const Color(0xFF1E293B),
+        title: const Text(
+          'Organizations',
+          style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold, color: Colors.white),
+        ),
+        actions: [
+          IconButton(
+            tooltip: 'Create Organization',
+            icon: const Icon(Icons.add_business, color: Colors.tealAccent),
+            onPressed: () {
+              OrganizationManagementScreen.showCreateEditDialog(
+                context,
+                onSaved: _loadData,
+              );
+            },
+          ),
+          IconButton(
+            tooltip: 'Manage Organizations',
+            icon: const Icon(Icons.settings_outlined, color: Colors.white70),
+            onPressed: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const OrganizationManagementScreen()),
+              ).then((_) => _loadData());
+            },
+          ),
+          IconButton(
+            tooltip: 'Refresh',
+            icon: const Icon(Icons.refresh, color: Colors.white70),
+            onPressed: _loadData,
+          ),
+        ],
+      ),
+      body: _isLoading
+          ? const Center(child: CircularProgressIndicator())
+          : _error != null
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24.0),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.warning_amber_rounded, size: 48, color: Colors.amber),
+                        const SizedBox(height: 12),
+                        Text(_error!, textAlign: TextAlign.center),
+                        const SizedBox(height: 16),
+                        ElevatedButton.icon(
+                          onPressed: _loadData,
+                          icon: const Icon(Icons.refresh),
+                          label: const Text('Retry'),
+                        ),
+                      ],
+                    ),
+                  ),
+                )
+              : RefreshIndicator(
+                  onRefresh: _loadData,
+                  child: ListView(
+                    padding: const EdgeInsets.all(16),
+                    children: [
+                      // Header Card
+                      Container(
+                        padding: const EdgeInsets.all(16),
+                        decoration: BoxDecoration(
+                          gradient: const LinearGradient(
+                            colors: [Color(0xFF0F172A), Color(0xFF1E293B)],
+                            begin: Alignment.topLeft,
+                            end: Alignment.bottomRight,
+                          ),
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: Row(
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.all(10),
+                              decoration: BoxDecoration(
+                                color: Colors.indigo.shade500.withValues(alpha: 0.25),
+                                shape: BoxShape.circle,
+                              ),
+                              child: const Icon(Icons.corporate_fare, color: Colors.tealAccent, size: 28),
+                            ),
+                            const SizedBox(width: 14),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    '${_organisations.length} Organizations Registered',
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 16,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 3),
+                                  const Text(
+                                    'Select an organization below to view and manage its companies.',
+                                    style: TextStyle(color: Colors.white70, fontSize: 12),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+
+                      // Search bar
+                      TextField(
+                        decoration: InputDecoration(
+                          hintText: 'Search organization by name, code, founder...',
+                          hintStyle: TextStyle(fontSize: 13, color: Colors.grey.shade400),
+                          prefixIcon: const Icon(Icons.search, size: 20),
+                          isDense: true,
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                          filled: true,
+                          fillColor: Colors.white,
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(10),
+                            borderSide: BorderSide(color: Colors.grey.shade300),
+                          ),
+                          enabledBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(10),
+                            borderSide: BorderSide(color: Colors.grey.shade200),
+                          ),
+                        ),
+                        onChanged: (val) => setState(() => _searchQuery = val),
+                      ),
+                      const SizedBox(height: 14),
+
+                      if (filteredOrgs.isEmpty)
+                        Container(
+                          padding: const EdgeInsets.all(32),
+                          alignment: Alignment.center,
+                          child: Column(
+                            children: [
+                              Icon(Icons.business_outlined, size: 48, color: Colors.grey.shade400),
+                              const SizedBox(height: 12),
+                              Text(
+                                _searchQuery.isEmpty ? 'No organizations registered yet.' : 'No matching organizations found.',
+                                style: TextStyle(fontSize: 14, color: Colors.grey.shade600),
+                              ),
+                              const SizedBox(height: 16),
+                              ElevatedButton.icon(
+                                style: ElevatedButton.styleFrom(backgroundColor: Colors.indigo, foregroundColor: Colors.white),
+                                onPressed: () {
+                                  OrganizationManagementScreen.showCreateEditDialog(context, onSaved: _loadData);
+                                },
+                                icon: const Icon(Icons.add),
+                                label: const Text('Create Organization'),
+                              ),
+                            ],
+                          ),
+                        )
+                      else
+                        ListView.separated(
+                          shrinkWrap: true,
+                          physics: const NeverScrollableScrollPhysics(),
+                          itemCount: filteredOrgs.length,
+                          separatorBuilder: (_, __) => const SizedBox(height: 10),
+                          itemBuilder: (context, idx) {
+                            final org = filteredOrgs[idx];
+                            final orgId = org['id'] is int ? org['id'] as int : int.tryParse(org['id']?.toString() ?? '0') ?? 0;
+                            final orgName = (org['name'] ?? org['org_name'] ?? 'Organization').toString();
+                            final code = (org['code'] ?? '').toString();
+                            final founder = (org['founder_name'] ?? '').toString();
+                            final comps = _orgCompaniesMap[orgId] ?? [];
+
+                            return Material(
+                              color: Colors.white,
+                              borderRadius: BorderRadius.circular(12),
+                              elevation: 1,
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(12),
+                                onTap: () {
+                                  Navigator.push(
+                                    context,
+                                    MaterialPageRoute(
+                                      builder: (_) => SuperAdminOrgCompaniesPage(
+                                        org: org,
+                                        allCompanies: _allCompanies,
+                                      ),
+                                    ),
+                                  ).then((_) => _loadData());
+                                },
+                                child: Padding(
+                                  padding: const EdgeInsets.all(14),
+                                  child: Row(
+                                    children: [
+                                      CircleAvatar(
+                                        radius: 22,
+                                        backgroundColor: Colors.indigo.shade50,
+                                        foregroundColor: Colors.indigo.shade700,
+                                        child: Text(
+                                          orgName.isNotEmpty ? orgName[0].toUpperCase() : 'O',
+                                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 14),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          children: [
+                                            Wrap(
+                                              crossAxisAlignment: WrapCrossAlignment.center,
+                                              spacing: 8,
+                                              runSpacing: 4,
+                                              children: [
+                                                Text(
+                                                  orgName,
+                                                  style: const TextStyle(
+                                                    fontSize: 15,
+                                                    fontWeight: FontWeight.bold,
+                                                    color: Color(0xFF0F172A),
+                                                  ),
+                                                  maxLines: 1,
+                                                  overflow: TextOverflow.ellipsis,
+                                                ),
+                                                if (code.isNotEmpty)
+                                                  Container(
+                                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                                    decoration: BoxDecoration(
+                                                      color: Colors.grey.shade100,
+                                                      borderRadius: BorderRadius.circular(4),
+                                                      border: Border.all(color: Colors.grey.shade300),
+                                                    ),
+                                                    child: Text(
+                                                      code,
+                                                      style: TextStyle(
+                                                        fontSize: 10.5,
+                                                        fontWeight: FontWeight.bold,
+                                                        color: Colors.grey.shade800,
+                                                      ),
+                                                    ),
+                                                  ),
+                                              ],
+                                            ),
+                                            const SizedBox(height: 5),
+                                            Wrap(
+                                              spacing: 10,
+                                              runSpacing: 4,
+                                              children: [
+                                                if (founder.isNotEmpty)
+                                                  Row(
+                                                    mainAxisSize: MainAxisSize.min,
+                                                    children: [
+                                                      Icon(Icons.person_outline, size: 13, color: Colors.grey.shade500),
+                                                      const SizedBox(width: 3),
+                                                      Text(
+                                                        founder,
+                                                        style: TextStyle(fontSize: 11.5, color: Colors.grey.shade600),
+                                                      ),
+                                                    ],
+                                                  ),
+                                                Container(
+                                                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                                  decoration: BoxDecoration(
+                                                    color: Colors.teal.shade50,
+                                                    borderRadius: BorderRadius.circular(10),
+                                                  ),
+                                                  child: Row(
+                                                    mainAxisSize: MainAxisSize.min,
+                                                    children: [
+                                                      Icon(Icons.business_center_outlined, size: 12, color: Colors.teal.shade800),
+                                                      const SizedBox(width: 4),
+                                                      Text(
+                                                        '${comps.length} ${comps.length == 1 ? "Company" : "Companies"}',
+                                                        style: TextStyle(
+                                                          fontSize: 11,
+                                                          color: Colors.teal.shade900,
+                                                          fontWeight: FontWeight.bold,
+                                                        ),
+                                                      ),
+                                                    ],
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                      IconButton(
+                                        tooltip: 'Edit Organization',
+                                        icon: const Icon(Icons.edit_outlined, size: 20, color: Colors.blueGrey),
+                                        onPressed: () {
+                                          OrganizationManagementScreen.showCreateEditDialog(
+                                            context,
+                                            org: org,
+                                            onSaved: _loadData,
+                                          );
+                                        },
+                                      ),
+                                      const Icon(Icons.arrow_forward_ios, size: 14, color: Colors.grey),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                    ],
+                  ),
+                ),
+    );
+  }
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 2. DEDICATED COMPANIES LIST FOR SPECIFIC ORGANIZATION
+// ══════════════════════════════════════════════════════════════════════════════
+
+class SuperAdminOrgCompaniesPage extends StatefulWidget {
+  final Map<String, dynamic> org;
+  final List<Map<String, dynamic>>? allCompanies;
+
+  const SuperAdminOrgCompaniesPage({
+    super.key,
+    required this.org,
+    this.allCompanies,
+  });
+
+  @override
+  State<SuperAdminOrgCompaniesPage> createState() => _SuperAdminOrgCompaniesPageState();
+}
+
+class _SuperAdminOrgCompaniesPageState extends State<SuperAdminOrgCompaniesPage> {
+  final ApiService _api = ApiService();
+  bool _isLoading = true;
+  List<Map<String, dynamic>> _companies = [];
+  String _searchQuery = '';
+
+  int get _orgId {
+    final raw = widget.org['id'] ?? widget.org['organisation_id'] ?? widget.org['organization_id'];
+    return raw is int ? raw : int.tryParse(raw?.toString() ?? '0') ?? 0;
+  }
+
+  String get _orgName {
+    return (widget.org['name'] ?? widget.org['org_name'] ?? 'Organization').toString();
+  }
+
+  String get _orgCode {
+    return (widget.org['code'] ?? '').toString();
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.allCompanies != null && widget.allCompanies!.isNotEmpty) {
+      _companies = widget.allCompanies!.where((c) {
+        final rawOid = c['organization_id'] ?? c['organisation_id'];
+        final oid = rawOid is int ? rawOid : int.tryParse(rawOid?.toString() ?? '');
+        return oid == _orgId;
+      }).toList();
+      _isLoading = false;
+    } else {
+      _loadCompanies();
+    }
+  }
+
+  Future<void> _loadCompanies() async {
+    setState(() => _isLoading = true);
+    try {
+      final list = await _api.fetchCompaniesForOrg(_orgId);
+      if (mounted) {
+        setState(() {
+          _companies = list;
+          _isLoading = false;
+        });
+      }
+    } catch (e) {
+      debugPrint('[SuperAdminOrgCompaniesPage] Error loading companies: $e');
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  Future<void> _actAsOrgAdminOrgWide() async {
+    final companyProvider = Provider.of<CompanyProvider>(context, listen: false);
+    await companyProvider.actAsOrgAdmin(_api, orgId: _orgId, orgName: _orgName);
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Acting as Org Admin for "$_orgName" (Org-Wide)'),
+          backgroundColor: Colors.teal.shade700,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      Navigator.pushAndRemoveUntil(
+        context,
+        MaterialPageRoute(builder: (_) => const DashboardScreen()),
+        (route) => false,
+      );
+    }
+  }
+
+  Future<void> _actAsOrgAdminInCompany(Map<String, dynamic> company) async {
+    final companyProvider = Provider.of<CompanyProvider>(context, listen: false);
+    final companyName = (company['name'] ?? 'Company').toString();
+    await companyProvider.actAsOrgAdmin(
+      _api,
+      orgId: _orgId,
+      orgName: _orgName,
+      company: company,
+    );
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Acting as Org Admin in "$companyName" ($_orgName)'),
+          backgroundColor: Colors.teal.shade700,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      Navigator.pushAndRemoveUntil(
+        context,
+        MaterialPageRoute(builder: (_) => const DashboardScreen()),
+        (route) => false,
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final filtered = _companies.where((c) {
+      if (_searchQuery.trim().isEmpty) return true;
+      final q = _searchQuery.toLowerCase();
+      final name = (c['name'] ?? '').toString().toLowerCase();
+      final code = (c['code'] ?? '').toString().toLowerCase();
+      return name.contains(q) || code.contains(q);
+    }).toList();
+
+    return Scaffold(
+      backgroundColor: const Color(0xFFF8FAFC),
+      appBar: AppBar(
+        elevation: 0,
+        backgroundColor: const Color(0xFF1E293B),
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              _orgName,
+              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.white),
+              overflow: TextOverflow.ellipsis,
+            ),
+            const Text(
+              'Organization Companies',
+              style: TextStyle(fontSize: 11, color: Colors.white70),
+            ),
+          ],
+        ),
+        actions: [
+          IconButton(
+            tooltip: 'Add Company',
+            icon: const Icon(Icons.add_business, color: Colors.tealAccent),
+            onPressed: () {
+              CompanySelectScreen.showAddCompanyDialog(
+                context,
+                defaultOrgId: _orgId,
+                onCompanyAdded: _loadCompanies,
+              );
+            },
+          ),
+          IconButton(
+            tooltip: 'Refresh',
+            icon: const Icon(Icons.refresh, color: Colors.white70),
+            onPressed: _loadCompanies,
+          ),
+        ],
+      ),
+      body: RefreshIndicator(
+        onRefresh: _loadCompanies,
+        child: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            // Org Scope Banner & Org-Wide Action
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  colors: [Colors.teal.shade700, Colors.teal.shade900],
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                ),
+                borderRadius: BorderRadius.circular(14),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.teal.withValues(alpha: 0.2),
+                    blurRadius: 10,
+                    offset: const Offset(0, 3),
+                  ),
+                ],
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.15),
+                          shape: BoxShape.circle,
+                        ),
+                        child: const Icon(Icons.admin_panel_settings, color: Colors.white, size: 24),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Wrap(
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              spacing: 8,
+                              children: [
+                                Text(
+                                  _orgName,
+                                  style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                if (_orgCode.isNotEmpty)
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                    decoration: BoxDecoration(
+                                      color: Colors.white.withValues(alpha: 0.2),
+                                      borderRadius: BorderRadius.circular(4),
+                                    ),
+                                    child: Text(
+                                      _orgCode,
+                                      style: const TextStyle(color: Colors.white, fontSize: 10.5, fontWeight: FontWeight.bold),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(height: 2),
+                            const Text(
+                              'Act as Org Admin across the entire organization:',
+                              style: TextStyle(color: Colors.white70, fontSize: 12),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.white,
+                      foregroundColor: Colors.teal.shade900,
+                      elevation: 1,
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                    ),
+                    onPressed: _actAsOrgAdminOrgWide,
+                    icon: const Icon(Icons.public, size: 16),
+                    label: const Text(
+                      'Work Org-Wide as Org Admin',
+                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 18),
+
+            // Companies header & Add button
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Expanded(
+                  child: Text(
+                    'Companies in $_orgName (${_companies.length})',
+                    style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Color(0xFF0F172A)),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                TextButton.icon(
+                  onPressed: () {
+                    CompanySelectScreen.showAddCompanyDialog(
+                      context,
+                      defaultOrgId: _orgId,
+                      onCompanyAdded: _loadCompanies,
+                    );
+                  },
+                  icon: const Icon(Icons.add_business, size: 16),
+                  label: const Text('Add Company', style: TextStyle(fontSize: 12)),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+
+            // Search filter
+            TextField(
+              decoration: InputDecoration(
+                hintText: 'Search companies in $_orgName...',
+                hintStyle: TextStyle(fontSize: 13, color: Colors.grey.shade400),
+                prefixIcon: const Icon(Icons.search, size: 20),
+                isDense: true,
+                contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                filled: true,
+                fillColor: Colors.white,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: BorderSide(color: Colors.grey.shade300),
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: BorderSide(color: Colors.grey.shade200),
+                ),
+              ),
+              onChanged: (val) => setState(() => _searchQuery = val),
+            ),
+            const SizedBox(height: 14),
+
+            if (_isLoading)
+              const Center(child: Padding(padding: EdgeInsets.all(32), child: CircularProgressIndicator()))
+            else if (filtered.isEmpty)
+              Container(
+                padding: const EdgeInsets.all(32),
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: Colors.grey.shade200),
+                ),
+                child: Column(
+                  children: [
+                    Icon(Icons.business_center_outlined, size: 48, color: Colors.grey.shade400),
+                    const SizedBox(height: 12),
+                    Text(
+                      _searchQuery.isEmpty ? 'No companies created in $_orgName yet.' : 'No matching companies found.',
+                      style: TextStyle(fontSize: 14, color: Colors.grey.shade600),
+                    ),
+                    const SizedBox(height: 16),
+                    ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(backgroundColor: Colors.teal, foregroundColor: Colors.white),
+                      onPressed: () {
+                        CompanySelectScreen.showAddCompanyDialog(
+                          context,
+                          defaultOrgId: _orgId,
+                          onCompanyAdded: _loadCompanies,
+                        );
+                      },
+                      icon: const Icon(Icons.add_business),
+                      label: const Text('Add Company'),
+                    ),
+                  ],
+                ),
+              )
+            else
+              ListView.separated(
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                itemCount: filtered.length,
+                separatorBuilder: (_, __) => const SizedBox(height: 10),
+                itemBuilder: (context, idx) {
+                  final company = filtered[idx];
+                  final compName = (company['name'] ?? 'Company').toString();
+                  final compCode = (company['code'] ?? '').toString();
+                  final status = (company['status'] ?? 'Active').toString();
+                  final isActive = status == 'Active' || company['is_active'] == 1;
+                  final dbName = (company['db_name'] ?? company['database_name'] ?? '').toString();
+                  final isIsolated = dbName.isNotEmpty && dbName != 'default';
+
+                  return Card(
+                    elevation: 1,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      side: BorderSide(color: Colors.grey.shade200),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.all(14),
+                      child: LayoutBuilder(
+                        builder: (context, box) {
+                          final isCompact = box.maxWidth < 440;
+
+                          final infoSection = Row(
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.all(8),
+                                decoration: BoxDecoration(
+                                  color: isActive ? Colors.teal.shade50 : Colors.red.shade50,
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: Icon(Icons.business, color: isActive ? Colors.teal : Colors.red, size: 22),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Wrap(
+                                      crossAxisAlignment: WrapCrossAlignment.center,
+                                      spacing: 6,
+                                      children: [
+                                        Text(
+                                          compName,
+                                          style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.bold, color: Color(0xFF0F172A)),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                        if (compCode.isNotEmpty)
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+                                            decoration: BoxDecoration(
+                                              color: Colors.grey.shade200,
+                                              borderRadius: BorderRadius.circular(4),
+                                            ),
+                                            child: Text(
+                                              compCode,
+                                              style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.grey.shade800),
+                                            ),
+                                          ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Wrap(
+                                      spacing: 6,
+                                      runSpacing: 4,
+                                      children: [
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                          decoration: BoxDecoration(
+                                            color: isIsolated ? Colors.blue.shade50 : Colors.teal.shade50,
+                                            borderRadius: BorderRadius.circular(4),
+                                          ),
+                                          child: Text(
+                                            isIsolated ? 'Dedicated DB ($dbName)' : 'Shared Cloud DB',
+                                            style: TextStyle(fontSize: 10, color: isIsolated ? Colors.blue.shade800 : Colors.teal.shade800, fontWeight: FontWeight.w600),
+                                          ),
+                                        ),
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                          decoration: BoxDecoration(
+                                            color: isActive ? Colors.green.shade50 : Colors.red.shade50,
+                                            borderRadius: BorderRadius.circular(4),
+                                          ),
+                                          child: Text(
+                                            status,
+                                            style: TextStyle(fontSize: 10, color: isActive ? Colors.green.shade800 : Colors.red.shade800, fontWeight: FontWeight.w600),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          );
+
+                          final actionBtn = ElevatedButton.icon(
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: Colors.teal.shade800,
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                            ),
+                            onPressed: () => _actAsOrgAdminInCompany(company),
+                            icon: const Icon(Icons.login, size: 15),
+                            label: const Text('Open Company', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                          );
+
+                          if (isCompact) {
+                            return Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                infoSection,
+                                const SizedBox(height: 10),
+                                actionBtn,
+                              ],
+                            );
+                          }
+
+                          return Row(
+                            children: [
+                              Expanded(child: infoSection),
+                              const SizedBox(width: 10),
+                              actionBtn,
+                            ],
+                          );
+                        },
+                      ),
+                    ),
+                  );
+                },
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 3. DEDICATED ALL COMPANIES PAGE
+// ══════════════════════════════════════════════════════════════════════════════
+
+class SuperAdminCompaniesPage extends StatefulWidget {
+  final List<Map<String, dynamic>>? initialCompanies;
+  final List<Map<String, dynamic>>? initialOrganisations;
+
+  const SuperAdminCompaniesPage({
+    super.key,
+    this.initialCompanies,
+    this.initialOrganisations,
+  });
+
+  @override
+  State<SuperAdminCompaniesPage> createState() => _SuperAdminCompaniesPageState();
+}
+
+class _SuperAdminCompaniesPageState extends State<SuperAdminCompaniesPage> {
+  final ApiService _api = ApiService();
+  bool _isLoading = true;
+  String? _error;
+  List<Map<String, dynamic>> _allCompanies = [];
+  List<Map<String, dynamic>> _organisations = [];
+  int? _filterOrgId;
+  String _searchQuery = '';
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.initialCompanies != null && widget.initialCompanies!.isNotEmpty) {
+      _allCompanies = List<Map<String, dynamic>>.from(widget.initialCompanies!);
+      _organisations = List<Map<String, dynamic>>.from(widget.initialOrganisations ?? []);
+      _isLoading = false;
+    } else {
+      _loadData();
+    }
+  }
+
+  Future<void> _loadData() async {
+    setState(() {
+      _isLoading = true;
+      _error = null;
+    });
+    try {
+      final compList = await _api.fetchCompanies();
+      final orgList = await _api.fetchOrganisations();
+      if (mounted) {
+        setState(() {
+          _allCompanies = compList;
+          _organisations = orgList;
+          _isLoading = false;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _error = 'Failed to load companies: $e';
+          _isLoading = false;
+        });
+      }
+    }
+  }
+
+  String _getOrgName(int? orgId) {
+    if (orgId == null) return 'Global';
+    final match = _organisations.firstWhere(
+      (o) => (o['id'] == orgId || o['organization_id'] == orgId),
+      orElse: () => {},
+    );
+    return (match['name'] ?? match['org_name'] ?? 'Org $orgId').toString();
+  }
+
+  Future<void> _openCompany(Map<String, dynamic> company) async {
+    final companyProvider = Provider.of<CompanyProvider>(context, listen: false);
+    final rawOid = company['organization_id'] ?? company['organisation_id'];
+    final orgId = rawOid is int ? rawOid : (int.tryParse(rawOid?.toString() ?? '1') ?? 1);
+    final orgName = _getOrgName(orgId);
+    final companyName = (company['name'] ?? 'Company').toString();
+
+    await companyProvider.actAsOrgAdmin(
+      _api,
+      orgId: orgId,
+      orgName: orgName,
+      company: company,
+    );
+
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Acting as Org Admin in "$companyName" ($orgName)'),
+          backgroundColor: Colors.teal.shade700,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      Navigator.pushAndRemoveUntil(
+        context,
+        MaterialPageRoute(builder: (_) => const DashboardScreen()),
+        (route) => false,
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final filtered = _allCompanies.where((c) {
+      final rawOid = c['organization_id'] ?? c['organisation_id'];
+      final oid = rawOid is int ? rawOid : int.tryParse(rawOid?.toString() ?? '');
+      if (_filterOrgId != null && oid != _filterOrgId) {
+        return false;
+      }
+      if (_searchQuery.trim().isEmpty) return true;
+      final q = _searchQuery.toLowerCase();
+      final name = (c['name'] ?? '').toString().toLowerCase();
+      final code = (c['code'] ?? '').toString().toLowerCase();
+      final orgName = _getOrgName(oid).toLowerCase();
+      return name.contains(q) || code.contains(q) || orgName.contains(q);
+    }).toList();
+
+    return Scaffold(
+      backgroundColor: const Color(0xFFF8FAFC),
+      appBar: AppBar(
+        elevation: 0,
+        backgroundColor: const Color(0xFF1E293B),
+        title: const Text(
+          'Companies',
+          style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold, color: Colors.white),
+        ),
+        actions: [
+          IconButton(
+            tooltip: 'Add Company',
+            icon: const Icon(Icons.add_business, color: Colors.tealAccent),
+            onPressed: () {
+              CompanySelectScreen.showAddCompanyDialog(
+                context,
+                defaultOrgId: _filterOrgId,
+                onCompanyAdded: _loadData,
+              );
+            },
+          ),
+          IconButton(
+            tooltip: 'Refresh',
+            icon: const Icon(Icons.refresh, color: Colors.white70),
+            onPressed: _loadData,
+          ),
+        ],
+      ),
+      body: _isLoading
+          ? const Center(child: CircularProgressIndicator())
+          : _error != null
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24.0),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.warning_amber_rounded, size: 48, color: Colors.amber),
+                        const SizedBox(height: 12),
+                        Text(_error!, textAlign: TextAlign.center),
+                        const SizedBox(height: 16),
+                        ElevatedButton.icon(onPressed: _loadData, icon: const Icon(Icons.refresh), label: const Text('Retry')),
+                      ],
+                    ),
+                  ),
+                )
+              : RefreshIndicator(
+                  onRefresh: _loadData,
+                  child: ListView(
+                    padding: const EdgeInsets.all(16),
+                    children: [
+                      // Header Summary
+                      Container(
+                        padding: const EdgeInsets.all(16),
+                        decoration: BoxDecoration(
+                          gradient: const LinearGradient(
+                            colors: [Color(0xFF0F172A), Color(0xFF115E59)],
+                            begin: Alignment.topLeft,
+                            end: Alignment.bottomRight,
+                          ),
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: Row(
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.all(10),
+                              decoration: BoxDecoration(
+                                color: Colors.teal.shade400.withValues(alpha: 0.25),
+                                shape: BoxShape.circle,
+                              ),
+                              child: const Icon(Icons.business, color: Colors.tealAccent, size: 28),
+                            ),
+                            const SizedBox(width: 14),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    '${_allCompanies.length} Companies Across All Organizations',
+                                    style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16),
+                                  ),
+                                  const SizedBox(height: 3),
+                                  const Text(
+                                    'Tap "Open Company" on any entity to act as Org Admin for that company.',
+                                    style: TextStyle(color: Colors.white70, fontSize: 12),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+
+                      // Search
+                      TextField(
+                        decoration: InputDecoration(
+                          hintText: 'Search by company name, code, or organization...',
+                          hintStyle: TextStyle(fontSize: 13, color: Colors.grey.shade400),
+                          prefixIcon: const Icon(Icons.search, size: 20),
+                          isDense: true,
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                          filled: true,
+                          fillColor: Colors.white,
+                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide(color: Colors.grey.shade300)),
+                          enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide(color: Colors.grey.shade200)),
+                        ),
+                        onChanged: (val) => setState(() => _searchQuery = val),
+                      ),
+                      const SizedBox(height: 12),
+
+                      // Filter chips by organization
+                      if (_organisations.isNotEmpty) ...[
+                        SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          child: Row(
+                            children: [
+                              Padding(
+                                padding: const EdgeInsets.only(right: 6),
+                                child: ChoiceChip(
+                                  label: Text('All Orgs (${_allCompanies.length})'),
+                                  selected: _filterOrgId == null,
+                                  onSelected: (_) => setState(() => _filterOrgId = null),
+                                ),
+                              ),
+                              ..._organisations.map((org) {
+                                final oid = org['id'] is int ? org['id'] as int : int.tryParse(org['id']?.toString() ?? '0') ?? 0;
+                                final oname = (org['name'] ?? org['org_name'] ?? 'Org').toString();
+                                final count = _allCompanies.where((c) {
+                                  final raw = c['organization_id'] ?? c['organisation_id'];
+                                  final cid = raw is int ? raw : int.tryParse(raw?.toString() ?? '');
+                                  return cid == oid;
+                                }).length;
+
+                                return Padding(
+                                  padding: const EdgeInsets.only(right: 6),
+                                  child: ChoiceChip(
+                                    label: Text('$oname ($count)'),
+                                    selected: _filterOrgId == oid,
+                                    onSelected: (sel) => setState(() => _filterOrgId = sel ? oid : null),
+                                  ),
+                                );
+                              }),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                      ],
+
+                      if (filtered.isEmpty)
+                        Container(
+                          padding: const EdgeInsets.all(32),
+                          alignment: Alignment.center,
+                          child: Column(
+                            children: [
+                              Icon(Icons.business_outlined, size: 48, color: Colors.grey.shade400),
+                              const SizedBox(height: 12),
+                              Text(
+                                _searchQuery.isEmpty ? 'No companies found.' : 'No matching companies found.',
+                                style: TextStyle(fontSize: 14, color: Colors.grey.shade600),
+                              ),
+                              const SizedBox(height: 16),
+                              ElevatedButton.icon(
+                                style: ElevatedButton.styleFrom(backgroundColor: Colors.teal, foregroundColor: Colors.white),
+                                onPressed: () {
+                                  CompanySelectScreen.showAddCompanyDialog(context, defaultOrgId: _filterOrgId, onCompanyAdded: _loadData);
+                                },
+                                icon: const Icon(Icons.add_business),
+                                label: const Text('Add Company'),
+                              ),
+                            ],
+                          ),
+                        )
+                      else
+                        ListView.separated(
+                          shrinkWrap: true,
+                          physics: const NeverScrollableScrollPhysics(),
+                          itemCount: filtered.length,
+                          separatorBuilder: (_, __) => const SizedBox(height: 10),
+                          itemBuilder: (context, idx) {
+                            final comp = filtered[idx];
+                            final compName = (comp['name'] ?? 'Company').toString();
+                            final compCode = (comp['code'] ?? '').toString();
+                            final rawOid = comp['organization_id'] ?? comp['organisation_id'];
+                            final oid = rawOid is int ? rawOid : int.tryParse(rawOid?.toString() ?? '');
+                            final orgName = _getOrgName(oid);
+                            final status = (comp['status'] ?? 'Active').toString();
+                            final isActive = status == 'Active' || comp['is_active'] == 1;
+                            final dbName = (comp['db_name'] ?? comp['database_name'] ?? '').toString();
+                            final isIsolated = dbName.isNotEmpty && dbName != 'default';
+
+                            return Card(
+                              elevation: 1,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(12),
+                                side: BorderSide(color: Colors.grey.shade200),
+                              ),
+                              child: Padding(
+                                padding: const EdgeInsets.all(14),
+                                child: LayoutBuilder(
+                                  builder: (context, box) {
+                                    final isCompact = box.maxWidth < 440;
+
+                                    final details = Row(
+                                      children: [
+                                        Container(
+                                          padding: const EdgeInsets.all(8),
+                                          decoration: BoxDecoration(
+                                            color: isActive ? Colors.teal.shade50 : Colors.red.shade50,
+                                            borderRadius: BorderRadius.circular(8),
+                                          ),
+                                          child: Icon(Icons.business, color: isActive ? Colors.teal : Colors.red, size: 22),
+                                        ),
+                                        const SizedBox(width: 12),
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                            children: [
+                                              Wrap(
+                                                crossAxisAlignment: WrapCrossAlignment.center,
+                                                spacing: 6,
+                                                children: [
+                                                  Text(
+                                                    compName,
+                                                    style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.bold, color: Color(0xFF0F172A)),
+                                                    maxLines: 1,
+                                                    overflow: TextOverflow.ellipsis,
+                                                  ),
+                                                  if (compCode.isNotEmpty)
+                                                    Container(
+                                                      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+                                                      decoration: BoxDecoration(
+                                                        color: Colors.grey.shade200,
+                                                        borderRadius: BorderRadius.circular(4),
+                                                      ),
+                                                      child: Text(
+                                                        compCode,
+                                                        style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.grey.shade800),
+                                                      ),
+                                                    ),
+                                                ],
+                                              ),
+                                              const SizedBox(height: 4),
+                                              Wrap(
+                                                spacing: 6,
+                                                runSpacing: 4,
+                                                children: [
+                                                  Container(
+                                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                                    decoration: BoxDecoration(
+                                                      color: Colors.indigo.shade50,
+                                                      borderRadius: BorderRadius.circular(4),
+                                                    ),
+                                                    child: Text(
+                                                      'Org: $orgName',
+                                                      style: TextStyle(fontSize: 10.5, color: Colors.indigo.shade800, fontWeight: FontWeight.w600),
+                                                    ),
+                                                  ),
+                                                  Container(
+                                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                                    decoration: BoxDecoration(
+                                                      color: isIsolated ? Colors.blue.shade50 : Colors.teal.shade50,
+                                                      borderRadius: BorderRadius.circular(4),
+                                                    ),
+                                                    child: Text(
+                                                      isIsolated ? 'Dedicated DB' : 'Shared DB',
+                                                      style: TextStyle(fontSize: 10, color: isIsolated ? Colors.blue.shade800 : Colors.teal.shade800, fontWeight: FontWeight.w600),
+                                                    ),
+                                                  ),
+                                                  Container(
+                                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                                    decoration: BoxDecoration(
+                                                      color: isActive ? Colors.green.shade50 : Colors.red.shade50,
+                                                      borderRadius: BorderRadius.circular(4),
+                                                    ),
+                                                    child: Text(
+                                                      status,
+                                                      style: TextStyle(fontSize: 10, color: isActive ? Colors.green.shade800 : Colors.red.shade800, fontWeight: FontWeight.w600),
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ],
+                                    );
+
+                                    final openBtn = ElevatedButton.icon(
+                                      style: ElevatedButton.styleFrom(
+                                        backgroundColor: Colors.teal.shade800,
+                                        foregroundColor: Colors.white,
+                                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+                                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                                      ),
+                                      onPressed: () => _openCompany(comp),
+                                      icon: const Icon(Icons.login, size: 15),
+                                      label: const Text('Open Company', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                                    );
+
+                                    if (isCompact) {
+                                      return Column(
+                                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                                        children: [
+                                          details,
+                                          const SizedBox(height: 10),
+                                          openBtn,
+                                        ],
+                                      );
+                                    }
+
+                                    return Row(
+                                      children: [
+                                        Expanded(child: details),
+                                        const SizedBox(width: 10),
+                                        openBtn,
+                                      ],
+                                    );
+                                  },
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                    ],
+                  ),
+                ),
+    );
+  }
+}
+

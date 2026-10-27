@@ -61,10 +61,45 @@ void main() {
 
       expect(find.text('Super Admin Command Center'), findsOneWidget);
       expect(find.text('GLOBAL SUPER ADMIN'), findsOneWidget);
-      expect(find.text('Organizations'), findsOneWidget);
-      expect(find.text('Total Companies'), findsOneWidget);
+      expect(find.text('Organizations'), findsWidgets);
+      expect(find.text('Companies'), findsWidgets);
       expect(find.text('1. Select Organization'), findsOneWidget);
       expect(find.text('SS Global Industries'), findsOneWidget);
+    });
+
+    testWidgets('Tapping Organizations count box button opens SuperAdminOrganizationsPage', (WidgetTester tester) async {
+      await tester.pumpWidget(createTestWidget());
+      await tester.pump(const Duration(milliseconds: 50));
+
+      // Tap on Organizations KPI count box
+      await tester.tap(find.text('Tap to view organizations ->'));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(SuperAdminOrganizationsPage), findsOneWidget);
+      expect(find.textContaining('Organizations Registered'), findsWidgets);
+      expect(find.text('SS Global Industries'), findsWidgets);
+
+      // Tapping on organization in the page opens SuperAdminOrgCompaniesPage
+      await tester.tap(find.text('SS Global Industries').first);
+      await tester.pumpAndSettle();
+
+      expect(find.byType(SuperAdminOrgCompaniesPage), findsOneWidget);
+      expect(find.text('Work Org-Wide as Org Admin'), findsOneWidget);
+      expect(find.text('SS Coir Mill Unit 1'), findsWidgets);
+      expect(find.text('Open Company'), findsOneWidget);
+    });
+
+    testWidgets('Tapping Companies count box button opens SuperAdminCompaniesPage', (WidgetTester tester) async {
+      await tester.pumpWidget(createTestWidget());
+      await tester.pump(const Duration(milliseconds: 50));
+
+      // Tap on Companies KPI count box
+      await tester.tap(find.textContaining('Tap to view companies'));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(SuperAdminCompaniesPage), findsOneWidget);
+      expect(find.text('SS Coir Mill Unit 1'), findsOneWidget);
+      expect(find.text('Open Company'), findsOneWidget);
     });
 
     testWidgets('Selecting an organization displays company drilldown and Org Admin actions', (WidgetTester tester) async {
@@ -79,13 +114,13 @@ void main() {
       await tester.pump(const Duration(milliseconds: 50));
 
       // Tap on the organization card
-      await tester.tap(find.text('SS Global Industries'));
+      await tester.tap(find.text('SS Global Industries').first);
       await tester.pump(const Duration(milliseconds: 100));
 
       expect(find.text('Act as Org Admin (Org-Wide)'), findsOneWidget);
       expect(find.text('Work Org-Wide'), findsOneWidget);
-      expect(find.text('SS Coir Mill Unit 1'), findsOneWidget);
-      expect(find.text('Act as Org Admin'), findsOneWidget);
+      expect(find.text('SS Coir Mill Unit 1'), findsWidgets);
+      expect(find.text('Act as Org Admin'), findsWidgets);
     });
 
     test('CompanyProvider actAsOrgAdmin org-wide updates org context and clears company', () async {
