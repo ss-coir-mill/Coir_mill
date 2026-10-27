@@ -430,26 +430,7 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
                         const SizedBox(height: 20),
                         _buildKpiStatsRow(),
                         const SizedBox(height: 24),
-                        if (isDesktop)
-                          Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Expanded(
-                                flex: 5,
-                                child: _buildOrganizationsPanel(filteredOrgs),
-                              ),
-                              const SizedBox(width: 20),
-                              Expanded(
-                                flex: 6,
-                                child: _buildCompanyHierarchyPanel(),
-                              ),
-                            ],
-                          )
-                        else ...[
-                          _buildOrganizationsPanel(filteredOrgs),
-                          const SizedBox(height: 24),
-                          _buildCompanyHierarchyPanel(),
-                        ],
+                        _buildQuickNavigationSection(),
                       ],
                     ),
                   ),
@@ -753,6 +734,197 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
           );
         }
       },
+    );
+  }
+
+  Widget _buildQuickNavigationSection() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Padding(
+          padding: EdgeInsets.only(left: 2, bottom: 12),
+          child: Text(
+            'System Management & Tools',
+            style: TextStyle(
+              fontSize: 16,
+              fontWeight: FontWeight.bold,
+              color: Color(0xFF0F172A),
+              letterSpacing: -0.2,
+            ),
+          ),
+        ),
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final isDesktop = constraints.maxWidth >= 720;
+            final isTablet = constraints.maxWidth >= 480;
+            final crossAxisCount = isDesktop ? 3 : (isTablet ? 2 : 1);
+
+            return GridView.count(
+              crossAxisCount: crossAxisCount,
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              mainAxisSpacing: 12,
+              crossAxisSpacing: 12,
+              childAspectRatio: isDesktop ? 2.4 : (isTablet ? 2.5 : 2.8),
+              children: [
+                _buildToolCard(
+                  title: 'Organizations Directory',
+                  subtitle: 'Manage client organizations & founders',
+                  icon: Icons.corporate_fare,
+                  color: Colors.indigo,
+                  onTap: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => SuperAdminOrganizationsPage(
+                          initialOrganisations: _organisations,
+                          initialCompanies: _allCompanies,
+                        ),
+                      ),
+                    ).then((_) => _loadInitialData());
+                  },
+                ),
+                _buildToolCard(
+                  title: 'Companies Directory',
+                  subtitle: 'Browse and open any company unit',
+                  icon: Icons.business,
+                  color: Colors.teal,
+                  onTap: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => SuperAdminCompaniesPage(
+                          initialCompanies: _allCompanies,
+                          initialOrganisations: _organisations,
+                        ),
+                      ),
+                    ).then((_) => _loadInitialData());
+                  },
+                ),
+                _buildToolCard(
+                  title: 'User Management',
+                  subtitle: 'Manage global & tenant user accounts',
+                  icon: Icons.people_outline,
+                  color: Colors.blue.shade700,
+                  onTap: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const UserManagementScreen()),
+                    );
+                  },
+                ),
+                _buildToolCard(
+                  title: 'Roles & Permissions',
+                  subtitle: 'Configure RBAC matrices & module access',
+                  icon: Icons.admin_panel_settings_outlined,
+                  color: Colors.deepPurple,
+                  onTap: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const RoleManagementScreen()),
+                    );
+                  },
+                ),
+                _buildToolCard(
+                  title: 'Audit & Activity Logs',
+                  subtitle: 'Inspect system events & security logs',
+                  icon: Icons.history,
+                  color: Colors.blueGrey,
+                  onTap: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const AuditLogScreen()),
+                    );
+                  },
+                ),
+                _buildToolCard(
+                  title: 'Global Dashboard',
+                  subtitle: 'Switch directly into financial reporting mode',
+                  icon: Icons.dashboard_outlined,
+                  color: Colors.amber.shade800,
+                  onTap: _continueInGlobalMode,
+                ),
+              ],
+            );
+          },
+        ),
+      ],
+    );
+  }
+
+  Widget _buildToolCard({
+    required String title,
+    required String subtitle,
+    required IconData icon,
+    required Color color,
+    required VoidCallback onTap,
+  }) {
+    return Material(
+      color: Colors.white,
+      borderRadius: BorderRadius.circular(12),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(12),
+        hoverColor: color.withValues(alpha: 0.05),
+        splashColor: color.withValues(alpha: 0.1),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: Colors.grey.shade200),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.02),
+                blurRadius: 6,
+                offset: const Offset(0, 2),
+              ),
+            ],
+          ),
+          child: Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: color.withValues(alpha: 0.1),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Icon(icon, color: color, size: 22),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Text(
+                      title,
+                      style: const TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.bold,
+                        color: Color(0xFF0F172A),
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitle,
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: Colors.grey.shade600,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
+                ),
+              ),
+              Icon(Icons.chevron_right, size: 18, color: Colors.grey.shade400),
+            ],
+          ),
+        ),
+      ),
     );
   }
 

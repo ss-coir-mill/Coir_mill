@@ -421,7 +421,7 @@ class _CustomScaffoldState extends State<CustomScaffold> {
                         borderRadius: BorderRadius.circular(10),
                       ),
                       child: Text(
-                        company.currentRole ?? "User",
+                        company.isSuperAdmin ? 'SuperAdmin' : (company.currentRole ?? "User"),
                         style: const TextStyle(
                           color: Colors.white,
                           fontSize: 11,
@@ -764,7 +764,7 @@ class _UserInfoButtonState extends State<_UserInfoButton> {
     final username = (_username.isNotEmpty ? _username : freshName).isNotEmpty
         ? (_username.isNotEmpty ? _username : freshName)
         : 'User';
-    final role = company.currentRole ?? 'User';
+    final role = company.isSuperAdmin ? 'SuperAdmin' : (company.currentRole ?? 'User');
     final isSuperAdmin = company.isSuperAdmin;
     final isOrgAdminUser = company.isOrgAdmin;
 
@@ -912,7 +912,7 @@ class _UserInfoButtonState extends State<_UserInfoButton> {
                           if (context.mounted) {
                             Navigator.pushAndRemoveUntil(
                               context,
-                              MaterialPageRoute(builder: (_) => const DashboardScreen()),
+                              MaterialPageRoute(builder: (_) => const SuperAdminLandingScreen()),
                               (route) => false,
                             );
                           }
