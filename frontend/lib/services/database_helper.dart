@@ -157,12 +157,12 @@ class DatabaseHelper {
     );
   }
 
-  static Future<int> _getCompanyId() async {
+  static Future<int?> _getCompanyId() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      return prefs.getInt('company_id') ?? 1;
+      return prefs.getInt('company_id');
     } catch (_) {
-      return 1;
+      return null;
     }
   }
 
@@ -348,13 +348,21 @@ class DatabaseHelper {
 
   Future<int> update(String table, Map<String, dynamic> data, int id) async {
     final db = await database;
-    return await db.update(table, data, where: 'id = ?', whereArgs: [id]);
+    final pk = (table.toLowerCase() == 'organizations' || table.toLowerCase() == 'organisations') ? 'organization_id' : 'id';
+    return await db.update(table, data, where: '$pk = ?', whereArgs: [id]);
   }
 
   Future<int> delete(String table, int id) async {
     final db = await database;
-    return await db.delete(table, where: 'id = ?', whereArgs: [id]);
+    final pk = (table.toLowerCase() == 'organizations' || table.toLowerCase() == 'organisations') ? 'organization_id' : 'id';
+    return await db.delete(table, where: '$pk = ?', whereArgs: [id]);
   }
+
+  Future<List<Map<String, dynamic>>> rawQuery(String sql, [List<Object?>? arguments]) async {
+    final db = await database;
+    return await db.rawQuery(sql, arguments);
+  }
+
 
   Future<void> populateInitialConfigDefaults([dynamic db]) async {
     try {
@@ -449,13 +457,13 @@ class CloudDatabaseExecutor {
   final MySQLConnectionPool? pool;
   final MySQLConnection? conn;
   final Map<String, Set<String>> tableColumns;
-  final int companyId;
+  final int? companyId;
 
   CloudDatabaseExecutor._({
     this.pool,
     this.conn,
     required this.tableColumns,
-    this.companyId = 1,
+    this.companyId,
   }) : assert(pool != null || conn != null);
 
   Future<IResultSet> _executeSql(
@@ -532,6 +540,11 @@ class CloudDatabaseExecutor {
     return val;
   }
 
+  String _resolveTable(String table) {
+    if (table.toLowerCase() == 'organisations') return 'organizations';
+    return table;
+  }
+
   /// Executes SELECT query directly against MySQL cloud database
   Future<List<Map<String, dynamic>>> query(
     String table, {
@@ -545,6 +558,7 @@ class CloudDatabaseExecutor {
     int? limit,
     int? offset,
   }) async {
+    table = _resolveTable(table);
     String sql = 'SELECT ';
     if (distinct == true) sql += 'DISTINCT ';
     if (columns != null && columns.isNotEmpty) {
@@ -566,6 +580,7 @@ class CloudDatabaseExecutor {
     if (isTenantTable &&
         table != 'companies' &&
         table != 'organisations' &&
+        table != 'organizations' &&
         table != 'permissions' &&
         table != 'role_permissions' &&
         table != 'roles' &&
@@ -573,7 +588,7 @@ class CloudDatabaseExecutor {
         table != 'users') {
       final hasExplicitCompany =
           where != null && where.toLowerCase().contains('company_id');
-      if (!hasExplicitCompany) {
+      if (!hasExplicitCompany && companyId != null) {
         whereParts.add('company_id = :comp_id');
         params['comp_id'] = companyId;
       }
@@ -606,6 +621,17 @@ class CloudDatabaseExecutor {
     }
 
     final res = await _executeSql(sql, params);
+    if (table == 'organizations') {
+      return res.rows.map((r) {
+        final m = Map<String, dynamic>.from(r.typedAssoc());
+        return {
+          ...m,
+          'id': m['organization_id'] ?? m['id'],
+          'name': m['org_name'] ?? m['name'],
+          'status': m['status'] ?? (m['is_active'] == 0 ? 'Inactive' : 'Active'),
+        };
+      }).toList();
+    }
     return res.rows
         .map((r) => Map<String, dynamic>.from(r.typedAssoc()))
         .toList();
@@ -618,7 +644,17 @@ class CloudDatabaseExecutor {
     String? nullColumnHack,
     dynamic conflictAlgorithm,
   }) async {
+    table = _resolveTable(table);
     final data = Map<String, dynamic>.from(values);
+
+    if (table == 'organizations') {
+      if (data.containsKey('name') && !data.containsKey('org_name')) {
+        data['org_name'] = data['name'];
+      }
+      if (data.containsKey('status') && !data.containsKey('is_active')) {
+        data['is_active'] = (data['status'].toString().toLowerCase() == 'active' ? 1 : 0);
+      }
+    }
 
     // Introspect table columns and strip unsupported keys
     final cols = tableColumns[table.toLowerCase()];
@@ -635,7 +671,7 @@ class CloudDatabaseExecutor {
     // Auto-populate company_id if table supports it
     final isTenant = (cols != null && cols.contains('company_id')) ||
         DatabaseHelper.knownTenantTables.contains(table.toLowerCase());
-    if (isTenant && !data.containsKey('company_id')) {
+    if (isTenant && !data.containsKey('company_id') && companyId != null) {
       data['company_id'] = companyId;
     }
 
@@ -670,8 +706,21 @@ class CloudDatabaseExecutor {
     List<Object?>? whereArgs,
     dynamic conflictAlgorithm,
   }) async {
+    table = _resolveTable(table);
     final data = Map<String, dynamic>.from(values);
     data.remove('id'); // Do not alter primary key
+
+    if (table == 'organizations') {
+      if (data.containsKey('name') && !data.containsKey('org_name')) {
+        data['org_name'] = data['name'];
+      }
+      if (data.containsKey('status') && !data.containsKey('is_active')) {
+        data['is_active'] = (data['status'].toString().toLowerCase() == 'active' ? 1 : 0);
+      }
+      if (where != null && where.contains('id =')) {
+        where = where.replaceAll('id =', 'organization_id =');
+      }
+    }
 
     final cols = tableColumns[table.toLowerCase()];
     if (cols != null && cols.isNotEmpty) {
@@ -699,6 +748,7 @@ class CloudDatabaseExecutor {
     if (isTenantTable &&
         table != 'companies' &&
         table != 'organisations' &&
+        table != 'organizations' &&
         table != 'permissions' &&
         table != 'role_permissions' &&
         table != 'roles' &&
@@ -706,7 +756,7 @@ class CloudDatabaseExecutor {
         table != 'users') {
       final hasExplicitCompany =
           where != null && where.toLowerCase().contains('company_id');
-      if (!hasExplicitCompany) {
+      if (!hasExplicitCompany && companyId != null) {
         whereParts.add('company_id = :comp_id');
         params['comp_id'] = companyId;
       }
@@ -732,6 +782,13 @@ class CloudDatabaseExecutor {
     String? where,
     List<Object?>? whereArgs,
   }) async {
+    table = _resolveTable(table);
+    if (table == 'organizations') {
+      if (where != null && where.contains('id =')) {
+        where = where.replaceAll('id =', 'organization_id =');
+      }
+    }
+
     final params = <String, dynamic>{};
     String sql = 'DELETE FROM `$table`';
     final whereParts = <String>[];
@@ -742,6 +799,7 @@ class CloudDatabaseExecutor {
     if (isTenantTable &&
         table != 'companies' &&
         table != 'organisations' &&
+        table != 'organizations' &&
         table != 'permissions' &&
         table != 'role_permissions' &&
         table != 'roles' &&
@@ -749,7 +807,7 @@ class CloudDatabaseExecutor {
         table != 'users') {
       final hasExplicitCompany =
           where != null && where.toLowerCase().contains('company_id');
-      if (!hasExplicitCompany) {
+      if (!hasExplicitCompany && companyId != null) {
         whereParts.add('company_id = :comp_id');
         params['comp_id'] = companyId;
       }
@@ -768,6 +826,7 @@ class CloudDatabaseExecutor {
     SyncService.notifyDataChanged();
     return res.affectedRows.toInt();
   }
+
 
   /// Executes raw SQL query directly on MySQL cloud database
   Future<List<Map<String, dynamic>>> rawQuery(

@@ -23,20 +23,21 @@ void main() {
       expect(companyProvider.isCompanyAdmin, isFalse);
     });
 
-    test('SuperAdmin and CompanyAdmin have universal permission access', () {
+    test('SuperAdmin has universal access while CompanyAdmin enforces deny-by-default without permissions', () {
       companyProvider.currentRole = 'SuperAdmin';
       expect(companyProvider.isSuperAdmin, isTrue);
       expect(companyProvider.isCompanyAdmin, isTrue);
       expect(companyProvider.hasPermission('billing', 'delete'), isTrue);
       expect(companyProvider.hasPermission('hr', 'create'), isTrue);
 
+      // CompanyAdmin without explicit permissions has no module access (deny-by-default)
       companyProvider.currentRole = 'CompanyAdmin';
+      companyProvider.userGlobalRole = null;
+      companyProvider.isGlobalAdmin = false;
+      expect(companyProvider.isSuperAdmin, isFalse);
       expect(companyProvider.isCompanyAdmin, isTrue);
-      expect(companyProvider.hasPermission('inventory', 'write'), isTrue);
-
-      companyProvider.currentRole = 'Manager';
-      expect(companyProvider.isCompanyAdmin, isTrue);
-      expect(companyProvider.hasPermission('ledger', 'read'), isTrue);
+      expect(companyProvider.hasPermission('inventory', 'write'), isFalse);
+      expect(companyProvider.hasPermission('ledger', 'read'), isFalse);
     });
 
     test('Granular permissions correctly checked for regular users', () {

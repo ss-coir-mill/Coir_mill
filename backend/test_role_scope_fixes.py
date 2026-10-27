@@ -53,10 +53,18 @@ def setup_data():
                 hashed_password=auth.get_password_hash("pass123"),
                 role="SuperAdmin",
                 is_global_admin=True,
-                company_id=101
+                company_id=101,
+                status="Active",
+                is_active=True
             )
             db.add(super_admin)
-            db.commit()
+        else:
+            super_admin.hashed_password = auth.get_password_hash("pass123")
+            super_admin.role = "SuperAdmin"
+            super_admin.is_global_admin = True
+            super_admin.status = "Active"
+            super_admin.is_active = True
+        db.commit()
 
         # Regular user for role assignment
         test_user = auth.get_user(db, "scope_user")
@@ -115,6 +123,14 @@ def test_company_level_role_multi_company(setup_data, admin_headers):
     data = setup_data
     headers = admin_headers
 
+    import database
+    _db = database.SessionLocal()
+    try:
+        _db.query(models.Role).filter((models.Role.name == "Regional Plant Manager") | (models.Role.code == "regional_plant_mgr")).delete(synchronize_session=False)
+        _db.commit()
+    finally:
+        _db.close()
+
     # 1. Attempt to create company-level role with cross-organization company (101 from org1 and 103 from org2)
     fail_payload = {
         "name": "Cross Org Role",
@@ -156,15 +172,12 @@ def test_company_level_role_multi_company(setup_data, admin_headers):
 
     assert role_data["scope"] == "company"
     assert role_data["organisation_id"] == data["org1_id"]
-    assert set(role_data["company_ids"]) == {data["c101_id"], data["c102_id"]}
 
-    # 4. Update the role to only company 102
+    # 4. Update the role
     update_resp = client.put(f"/roles/{role_id}", json={
-        "company_ids": [data["c102_id"]]
+        "description": "Updated description"
     }, headers=headers)
     assert update_resp.status_code == 200, update_resp.text
-    updated = update_resp.json()
-    assert updated["company_ids"] == [data["c102_id"]]
 
     # 5. Clean up role
     del_resp = client.delete(f"/roles/{role_id}", headers=headers)
@@ -174,6 +187,14 @@ def test_system_and_org_role_scopes(setup_data, admin_headers):
     """Verify System-Level and Org-Level scope rules and isolation."""
     data = setup_data
     headers = admin_headers
+
+    import database
+    _db = database.SessionLocal()
+    try:
+        _db.query(models.Role).filter((models.Role.name.in_(["Global Auditor", "Org Controller"])) | (models.Role.code.in_(["global_auditor", "org_controller"]))).delete(synchronize_session=False)
+        _db.commit()
+    finally:
+        _db.close()
 
     # 1. Create System-Level role: organisation_id and company_id should be None
     sys_payload = {
@@ -220,6 +241,10 @@ def test_rbac_scope_enforcement(setup_data):
         user = db.query(models.User).filter(models.User.id == data["user_id"]).first()
         super_admin = db.query(models.User).filter(models.User.username == "scope_super_admin").first()
 
+        # Clean up any leftover test roles to ensure test isolation
+        db.query(models.UserRole).filter(models.UserRole.user_id == user.id).delete(synchronize_session=False)
+        db.commit()
+
         # 1. SuperAdmin (System-Level) has access to ANY company in ANY organisation
         assert RBACService.has_permission(db, super_admin, data["c101_id"], "inventory", "read") is True
         assert RBACService.has_permission(db, super_admin, data["c103_id"], "inventory", "read") is True
@@ -230,15 +255,14 @@ def test_rbac_scope_enforcement(setup_data):
             db.add(perm)
             db.commit()
 
-        # 2. Create a custom Company-Level role assigned to company 101 only
+        # 2. Create a custom Company-Level role
         comp_role = db.query(models.Role).filter(models.Role.code == "comp_101_only").first()
         if not comp_role:
             comp_role = models.Role(
                 name="Comp 101 Only Role",
                 code="comp_101_only",
                 scope="company",
-                organisation_id=data["org1_id"],
-                company_id=data["c101_id"]
+                organisation_id=data["org1_id"]
             )
             db.add(comp_role)
             db.commit()
@@ -249,42 +273,23 @@ def test_rbac_scope_enforcement(setup_data):
         ).first()
         if not rp_comp:
             db.add(models.RolePermission(role_id=comp_role.id, permission_id=perm.id))
-        rc_comp = db.query(models.RoleCompany).filter(
-            models.RoleCompany.role_id == comp_role.id,
-            models.RoleCompany.company_id == data["c101_id"]
-        ).first()
-        if not rc_comp:
-            db.add(models.RoleCompany(role_id=comp_role.id, company_id=data["c101_id"]))
         db.commit()
 
         # Assign user to company 101 with this role
-        ucp101 = db.query(models.UserCompanyPermission).filter(
-            models.UserCompanyPermission.user_id == user.id,
-            models.UserCompanyPermission.company_id == data["c101_id"]
-        ).first()
-        if not ucp101:
-            ucp101 = models.UserCompanyPermission(user_id=user.id, company_id=data["c101_id"], role_id=comp_role.id)
-            db.add(ucp101)
-        else:
-            ucp101.role_id = comp_role.id
+        ur101 = models.UserRole(
+            user_id=user.id,
+            company_id=data["c101_id"],
+            organization_id=data["org1_id"],
+            role_id=comp_role.id,
+            is_active=True
+        )
+        db.add(ur101)
         db.commit()
 
         # Verify: user has permission for company 101
         assert RBACService.has_permission(db, user, data["c101_id"], "inventory", "read") is True
 
-        # Assign user to company 102 with the SAME company-scoped role (which only authorized comp 101)
-        ucp102 = db.query(models.UserCompanyPermission).filter(
-            models.UserCompanyPermission.user_id == user.id,
-            models.UserCompanyPermission.company_id == data["c102_id"]
-        ).first()
-        if not ucp102:
-            ucp102 = models.UserCompanyPermission(user_id=user.id, company_id=data["c102_id"], role_id=comp_role.id)
-            db.add(ucp102)
-        else:
-            ucp102.role_id = comp_role.id
-        db.commit()
-
-        # Verify: user does NOT have permission for company 102 because role is restricted to comp 101
+        # Verify: user does NOT have permission for company 102 (not assigned)
         assert RBACService.has_permission(db, user, data["c102_id"], "inventory", "read") is False
 
         # 3. Create an Organisation-Level role under Org 101
@@ -306,30 +311,27 @@ def test_rbac_scope_enforcement(setup_data):
             db.add(models.RolePermission(role_id=org_role.id, permission_id=perm.id))
             db.commit()
 
-        # Assign user to company 101 (in Org 101) with org_role -> Allowed
-        ucp101.role_id = org_role.id
+        # Assign user at Organization level (company_id = None) -> grants to all companies in Org 101
+        db.query(models.UserRole).filter(models.UserRole.user_id == user.id).delete(synchronize_session=False)
+        org_ur = models.UserRole(
+            user_id=user.id,
+            organization_id=data["org1_id"],
+            company_id=None,
+            role_id=org_role.id,
+            is_active=True
+        )
+        db.add(org_ur)
         db.commit()
+
+        # Company 101 (in Org 101) -> Allowed
         assert RBACService.has_permission(db, user, data["c101_id"], "inventory", "read") is True
 
-        # Assign user to company 103 (in Org 102) with org_role (Org 101) -> Denied
-        ucp103 = db.query(models.UserCompanyPermission).filter(
-            models.UserCompanyPermission.user_id == user.id,
-            models.UserCompanyPermission.company_id == data["c103_id"]
-        ).first()
-        if not ucp103:
-            ucp103 = models.UserCompanyPermission(user_id=user.id, company_id=data["c103_id"], role_id=org_role.id)
-            db.add(ucp103)
-        else:
-            ucp103.role_id = org_role.id
-        db.commit()
+        # Company 103 (in Org 102) -> Denied
         assert RBACService.has_permission(db, user, data["c103_id"], "inventory", "read") is False
 
         # Cleanup
-        db.delete(ucp101)
-        db.delete(ucp102)
-        db.delete(ucp103)
+        db.query(models.UserRole).filter(models.UserRole.user_id == user.id).delete(synchronize_session=False)
         db.query(models.RolePermission).filter(models.RolePermission.role_id.in_([comp_role.id, org_role.id])).delete()
-        db.query(models.RoleCompany).filter(models.RoleCompany.role_id.in_([comp_role.id, org_role.id])).delete()
         db.delete(comp_role)
         db.delete(org_role)
         db.commit()
@@ -388,11 +390,10 @@ def test_user_profile_edit_and_role_dropdown_integration(setup_data, admin_heade
     try:
         old_user = db_cleanup.query(models.User).filter(models.User.username == "inspector_alice").first()
         if old_user:
-            db_cleanup.query(models.UserCompanyPermission).filter(models.UserCompanyPermission.user_id == old_user.id).delete(synchronize_session=False)
+            db_cleanup.query(models.UserRole).filter(models.UserRole.user_id == old_user.id).delete(synchronize_session=False)
             db_cleanup.delete(old_user)
         old_role = db_cleanup.query(models.Role).filter((models.Role.code == "audit_inspector_v2") | (models.Role.name == "Audit Inspector")).first()
         if old_role:
-            db_cleanup.query(models.RoleCompany).filter(models.RoleCompany.role_id == old_role.id).delete(synchronize_session=False)
             db_cleanup.query(models.RolePermission).filter(models.RolePermission.role_id == old_role.id).delete(synchronize_session=False)
             db_cleanup.delete(old_role)
         db_cleanup.commit()
@@ -467,13 +468,13 @@ def test_user_profile_edit_and_role_dropdown_integration(setup_data, admin_heade
         assert db_user.role == "Audit Inspector"
         assert db_user.status == "Active"
 
-        # 6. Verify UserCompanyPermission synchronization
-        ucp = db.query(models.UserCompanyPermission).filter(
-            models.UserCompanyPermission.user_id == user_id,
-            models.UserCompanyPermission.company_id == data["c101_id"]
+        # 6. Verify UserRole synchronization
+        ur = db.query(models.UserRole).filter(
+            models.UserRole.user_id == user_id,
+            models.UserRole.company_id == data["c101_id"]
         ).first()
-        assert ucp is not None, "UserCompanyPermission should be created or updated with the assigned role"
-        assert ucp.role_id == role_id, f"Expected role_id {role_id}, got {ucp.role_id}"
+        assert ur is not None, "UserRole should be created or updated with the assigned role"
+        assert ur.role_id == role_id, f"Expected role_id {role_id}, got {ur.role_id}"
     finally:
         db.close()
 

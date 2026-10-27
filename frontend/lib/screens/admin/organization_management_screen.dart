@@ -5,7 +5,8 @@ import '../../services/api_service.dart';
 import '../../widgets/custom_scaffold.dart';
 
 class OrganizationManagementScreen extends StatefulWidget {
-  const OrganizationManagementScreen({Key? key}) : super(key: key);
+  final bool openAddDialog;
+  const OrganizationManagementScreen({super.key, this.openAddDialog = false});
 
   @override
   State<OrganizationManagementScreen> createState() => _OrganizationManagementScreenState();
@@ -17,6 +18,7 @@ class _OrganizationManagementScreenState extends State<OrganizationManagementScr
   String? _error;
   List<Map<String, dynamic>> _organisations = [];
   String _searchQuery = '';
+  bool _addDialogShown = false;
 
   @override
   void initState() {
@@ -35,6 +37,12 @@ class _OrganizationManagementScreenState extends State<OrganizationManagementScr
         _organisations = orgs;
         _isLoading = false;
       });
+      if (widget.openAddDialog && !_addDialogShown && mounted) {
+        _addDialogShown = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _showCreateEditDialog();
+        });
+      }
     } catch (e) {
       setState(() {
         _error = 'Failed to load organisations: $e';
@@ -46,7 +54,6 @@ class _OrganizationManagementScreenState extends State<OrganizationManagementScr
   void _showCreateEditDialog({Map<String, dynamic>? org}) {
     final isEdit = org != null;
     final nameCtrl = TextEditingController(text: org?['name']?.toString() ?? '');
-    final codeCtrl = TextEditingController(text: org?['code']?.toString() ?? '');
     final founderCtrl = TextEditingController(text: org?['founder_name']?.toString() ?? '');
     final phoneCtrl = TextEditingController(text: org?['phone']?.toString() ?? '');
     final emailCtrl = TextEditingController(text: org?['email']?.toString() ?? '');
@@ -277,8 +284,8 @@ class _OrganizationManagementScreenState extends State<OrganizationManagementScr
                   );
                   return;
                 }
-                final code = (isEdit && org?['code'] != null && org!['code'].toString().isNotEmpty)
-                    ? org!['code'].toString()
+                final code = (isEdit && org['code'] != null && org['code'].toString().isNotEmpty)
+                    ? org['code'].toString()
                     : name.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_').toUpperCase();
                 Navigator.pop(ctx);
                 setState(() => _isLoading = true);
@@ -294,8 +301,8 @@ class _OrganizationManagementScreenState extends State<OrganizationManagementScr
                 }
 
                 if (isEdit) {
-                  final orgId = org!['id'] as int;
-                  await _api.updateOrganisation(
+                  final orgId = org['id'] is int ? org['id'] as int : int.parse(org['id'].toString());
+                  final res = await _api.updateOrganisation(
                     orgId,
                     name: name,
                     code: code,
@@ -306,8 +313,25 @@ class _OrganizationManagementScreenState extends State<OrganizationManagementScr
                     email: emailCtrl.text.trim(),
                     address: addressCtrl.text.trim(),
                   );
+                  if (mounted) {
+                    if (res != null) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text("Organisation '$name' updated successfully."),
+                          backgroundColor: Colors.teal,
+                        ),
+                      );
+                    } else {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text("Failed to update organisation."),
+                          backgroundColor: Colors.red,
+                        ),
+                      );
+                    }
+                  }
                 } else {
-                  await _api.createOrganisation(
+                  final res = await _api.createOrganisation(
                     name: name,
                     code: code,
                     founderName: founderCtrl.text.trim(),
@@ -317,8 +341,26 @@ class _OrganizationManagementScreenState extends State<OrganizationManagementScr
                     email: emailCtrl.text.trim(),
                     address: addressCtrl.text.trim(),
                   );
+                  if (mounted) {
+                    if (res != null) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text("Organisation '$name' created successfully!"),
+                          backgroundColor: Colors.teal,
+                        ),
+                      );
+                    } else {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text("Failed to create organisation. Please check database connection."),
+                          backgroundColor: Colors.red,
+                        ),
+                      );
+                    }
+                  }
                 }
                 await _loadOrganisations();
+
               },
               child: Text(isEdit ? 'Save Changes' : 'Create Organisation'),
             ),

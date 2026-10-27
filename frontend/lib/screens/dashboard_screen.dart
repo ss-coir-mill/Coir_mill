@@ -35,64 +35,120 @@ class DashboardScreen extends StatelessWidget {
               children: [
                 _buildSyncDatabaseBanner(context),
                 const SizedBox(height: 14),
-                GridView.count(
-                  crossAxisCount: crossAxisCount,
-                  shrinkWrap: true,
-                  physics: const NeverScrollableScrollPhysics(),
-                  crossAxisSpacing: 12,
-                  mainAxisSpacing: 12,
-                  childAspectRatio: childAspectRatio,
-                  children: [
-                    _buildCard(
-                      context,
-                      "HR & Employees",
-                      Icons.people,
-                      const HrEmployeesScreen(),
-                      subtitle: "Staff, attendance & payroll",
-                      requiredModule: "hr",
-                    ),
-                    _buildCard(
-                      context,
-                      "Inventory Status",
-                      Icons.inventory,
-                      const InventoryScreen(),
-                      subtitle: "Raw materials & stock",
-                      requiredModule: "inventory",
-                    ),
-                    _buildCard(
-                      context,
-                      "Billing & Operations",
-                      Icons.point_of_sale,
-                      const BillingScreen(),
-                      subtitle: "Sales, GST invoices & purchases",
-                      requiredModule: "sales",
-                    ),
+                Builder(
+                  builder: (context) {
+                    final company = Provider.of<CompanyProvider>(context);
+                    final List<Widget> permittedCards = [];
 
-                    _buildCard(
-                      context,
-                      "Asset Management",
-                      Icons.precision_manufacturing,
-                      const AssetManagementScreen(),
-                      subtitle: "Vehicles, machinery & maintenance",
-                      requiredModule: "assets",
-                    ),
-                    _buildCard(
-                      context,
-                      "Daily Ledger",
-                      Icons.account_balance_wallet,
-                      const DailyLedgerScreen(),
-                      subtitle: "Central transactions",
-                      requiredModule: "ledger",
-                    ),
-                    _buildCard(
-                      context,
-                      "Settings & Config",
-                      Icons.settings,
-                      const ConfigScreen(),
-                      subtitle: "Company profile & configuration",
-                      requiredModule: "config",
-                    ),
-                  ],
+                    if (company.hasPermission('hr', 'read') || company.hasModuleAccess('hr')) {
+                      permittedCards.add(_buildCard(
+                        context,
+                        "HR & Employees",
+                        Icons.people,
+                        const HrEmployeesScreen(),
+                        subtitle: "Staff, attendance & payroll",
+                        requiredModule: "hr",
+                      ));
+                    }
+
+                    if (company.hasPermission('inventory', 'read') || company.hasModuleAccess('inventory')) {
+                      permittedCards.add(_buildCard(
+                        context,
+                        "Inventory Status",
+                        Icons.inventory,
+                        const InventoryScreen(),
+                        subtitle: "Raw materials & stock",
+                        requiredModule: "inventory",
+                      ));
+                    }
+
+                    if (company.hasPermission('sales', 'read') ||
+                        company.hasPermission('billing', 'read') ||
+                        company.hasPermission('purchases', 'read') ||
+                        company.hasModuleAccess('sales') ||
+                        company.hasModuleAccess('billing')) {
+                      permittedCards.add(_buildCard(
+                        context,
+                        "Billing & Operations",
+                        Icons.point_of_sale,
+                        const BillingScreen(),
+                        subtitle: "Sales, GST invoices & purchases",
+                        requiredModule: "sales",
+                      ));
+                    }
+
+                    if (company.hasPermission('assets', 'read') || company.hasModuleAccess('assets')) {
+                      permittedCards.add(_buildCard(
+                        context,
+                        "Asset Management",
+                        Icons.precision_manufacturing,
+                        const AssetManagementScreen(),
+                        subtitle: "Vehicles, machinery & maintenance",
+                        requiredModule: "assets",
+                      ));
+                    }
+
+                    if (company.hasPermission('ledger', 'read') || company.hasModuleAccess('ledger')) {
+                      permittedCards.add(_buildCard(
+                        context,
+                        "Daily Ledger",
+                        Icons.account_balance_wallet,
+                        const DailyLedgerScreen(),
+                        subtitle: "Central transactions",
+                        requiredModule: "ledger",
+                      ));
+                    }
+
+                    if (company.hasPermission('config', 'read') || company.hasModuleAccess('config') || company.isSuperAdmin) {
+                      permittedCards.add(_buildCard(
+                        context,
+                        "Settings & Config",
+                        Icons.settings,
+                        const ConfigScreen(),
+                        subtitle: "Company profile & configuration",
+                        requiredModule: "config",
+                      ));
+                    }
+
+                    if (permittedCards.isEmpty) {
+                      return Card(
+                        elevation: 1,
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 36),
+                          child: Center(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(Icons.shield_outlined, size: 54, color: Colors.grey.shade400),
+                                const SizedBox(height: 14),
+                                Text(
+                                  'No Permitted Home Modules',
+                                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.grey.shade800),
+                                ),
+                                const SizedBox(height: 6),
+                                Text(
+                                  'Your assigned role (${company.currentRole ?? "User"}) has no active permissions for home modules. Please contact an administrator.',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      );
+                    }
+
+                    return GridView.count(
+                      crossAxisCount: crossAxisCount,
+                      shrinkWrap: true,
+                      physics: const NeverScrollableScrollPhysics(),
+                      crossAxisSpacing: 12,
+                      mainAxisSpacing: 12,
+                      childAspectRatio: childAspectRatio,
+                      children: permittedCards,
+                    );
+                  },
                 ),
               ],
             ),

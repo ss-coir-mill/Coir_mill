@@ -101,7 +101,11 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     return Consumer<CompanyProvider>(
       builder: (context, company, _) {
         return MaterialApp(
-          title: company.companyName,
+          title: (company.currentCompanyId != null && company.companyName != 'Account Manager')
+              ? company.companyName
+              : ((company.currentOrgName != null && company.currentOrgName!.trim().isNotEmpty)
+                  ? company.currentOrgName!
+                  : 'Account Manager'),
           theme: ThemeData(
             colorScheme: ColorScheme.fromSeed(seedColor: Colors.teal),
             useMaterial3: true,

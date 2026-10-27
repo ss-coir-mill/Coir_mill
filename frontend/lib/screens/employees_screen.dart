@@ -5,6 +5,7 @@ import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
 import '../services/api_service.dart';
 import '../services/sync_service.dart';
+import '../providers/company_provider.dart';
 
 String getWageRateUnit(String wageType) {
   switch (wageType) {
@@ -430,18 +431,23 @@ class _EmployeesTabState extends State<EmployeesTab> {
 
   @override
   Widget build(BuildContext context) {
+    final companyProvider = Provider.of<CompanyProvider>(context);
+    final canCreate = companyProvider.hasPermission('hr', 'create') ||
+        companyProvider.hasPermission('hr', 'manage');
+
     return _isLoading
         ? const Center(child: CircularProgressIndicator())
         : Column(
             children: [
-              Padding(
-                padding: const EdgeInsets.all(8.0),
-                child: ElevatedButton.icon(
-                  onPressed: _showAddDialog,
-                  icon: const Icon(Icons.person_add),
-                  label: const Text('Add Employee'),
+              if (canCreate)
+                Padding(
+                  padding: const EdgeInsets.all(8.0),
+                  child: ElevatedButton.icon(
+                    onPressed: _showAddDialog,
+                    icon: const Icon(Icons.person_add),
+                    label: const Text('Add Employee'),
+                  ),
                 ),
-              ),
               Expanded(
                 child: _employees.isEmpty
                     ? const Center(
@@ -999,19 +1005,21 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                     child: const Text('Cancel'),
                   ),
                   const SizedBox(width: 12),
-                  ElevatedButton(
-                    onPressed: _isSaving ? null : _saveEmployeeInfo,
-                    style: ElevatedButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+                  if (Provider.of<CompanyProvider>(context, listen: false).hasPermission('hr', 'update') ||
+                      Provider.of<CompanyProvider>(context, listen: false).hasPermission('hr', 'manage'))
+                    ElevatedButton(
+                      onPressed: _isSaving ? null : _saveEmployeeInfo,
+                      style: ElevatedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+                      ),
+                      child: _isSaving
+                          ? const SizedBox(
+                              width: 20,
+                              height: 20,
+                              child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                            )
+                          : const Text('Save Information'),
                     ),
-                    child: _isSaving
-                        ? const SizedBox(
-                            width: 20,
-                            height: 20,
-                            child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                          )
-                        : const Text('Save Information'),
-                  ),
                 ],
               ),
             ],
@@ -1401,6 +1409,15 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
       child: Scaffold(
         appBar: AppBar(
           title: Text(_empData['name']?.toString().isNotEmpty == true ? _empData['name'].toString() : 'Employee'),
+          actions: [
+            if (Provider.of<CompanyProvider>(context, listen: false).hasPermission('hr', 'delete') ||
+                Provider.of<CompanyProvider>(context, listen: false).hasPermission('hr', 'manage'))
+              IconButton(
+                icon: const Icon(Icons.delete_outline, color: Colors.red),
+                tooltip: 'Remove Employee',
+                onPressed: _deleteEmployee,
+              ),
+          ],
           bottom: const TabBar(
             tabs: [
               Tab(text: 'Account Ledger'),

@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 import '../../services/api_service.dart';
+import '../../providers/company_provider.dart';
 import '../../widgets/custom_scaffold.dart';
 import 'organization_management_screen.dart';
 
@@ -38,6 +40,15 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
     try {
       final orgs = await _api.fetchOrganisations();
       _organisations = orgs;
+
+      if (_selectedOrgId == null && mounted) {
+        try {
+          final cp = Provider.of<CompanyProvider>(context, listen: false);
+          if (!cp.isSuperAdmin && cp.currentOrgId != null) {
+            _selectedOrgId = cp.currentOrgId;
+          }
+        } catch (_) {}
+      }
 
       if (_selectedOrgId != null) {
         _companies = await _api.fetchCompaniesForOrg(_selectedOrgId!);
@@ -95,11 +106,14 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
             ],
           ),
           content: SingleChildScrollView(
-            child: SizedBox(
-              width: 500,
+            child: Container(
+              constraints: const BoxConstraints(maxWidth: 500),
+              width: MediaQuery.of(ctx).size.width,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  if (Provider.of<CompanyProvider>(context, listen: false).isSuperAdmin ||
+                      Provider.of<CompanyProvider>(context, listen: false).hasPermission('organisation', 'manage'))
                   DropdownButtonFormField<int>(
                     value: selectedOrg,
                     decoration: const InputDecoration(
@@ -143,30 +157,57 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
                   ),
                   const SizedBox(height: 12),
 
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: phoneCtrl,
-                          enabled: !isSubmitting,
-                          decoration: const InputDecoration(
-                            labelText: 'Phone',
-                            border: OutlineInputBorder(),
+                  LayoutBuilder(
+                    builder: (context, fConstraints) {
+                      if (fConstraints.maxWidth < 360) {
+                        return Column(
+                          children: [
+                            TextField(
+                              controller: phoneCtrl,
+                              enabled: !isSubmitting,
+                              decoration: const InputDecoration(
+                                labelText: 'Phone',
+                                border: OutlineInputBorder(),
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+                            TextField(
+                              controller: emailCtrl,
+                              enabled: !isSubmitting,
+                              decoration: const InputDecoration(
+                                labelText: 'Email',
+                                border: OutlineInputBorder(),
+                              ),
+                            ),
+                          ],
+                        );
+                      }
+                      return Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: phoneCtrl,
+                              enabled: !isSubmitting,
+                              decoration: const InputDecoration(
+                                labelText: 'Phone',
+                                border: OutlineInputBorder(),
+                              ),
+                            ),
                           ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: TextField(
-                          controller: emailCtrl,
-                          enabled: !isSubmitting,
-                          decoration: const InputDecoration(
-                            labelText: 'Email',
-                            border: OutlineInputBorder(),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: TextField(
+                              controller: emailCtrl,
+                              enabled: !isSubmitting,
+                              decoration: const InputDecoration(
+                                labelText: 'Email',
+                                border: OutlineInputBorder(),
+                              ),
+                            ),
                           ),
-                        ),
-                      ),
-                    ],
+                        ],
+                      );
+                    },
                   ),
                   const SizedBox(height: 12),
 
@@ -297,11 +338,14 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
             ],
           ),
           content: SingleChildScrollView(
-            child: SizedBox(
-              width: 500,
+            child: Container(
+              constraints: const BoxConstraints(maxWidth: 500),
+              width: MediaQuery.of(ctx).size.width,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  if (Provider.of<CompanyProvider>(context, listen: false).isSuperAdmin ||
+                      Provider.of<CompanyProvider>(context, listen: false).hasPermission('organisation', 'manage'))
                   DropdownButtonFormField<int>(
                     value: currentOrg,
                     decoration: const InputDecoration(
@@ -340,22 +384,47 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
                   ),
                   const SizedBox(height: 12),
 
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: phoneCtrl,
-                          decoration: const InputDecoration(labelText: 'Phone', border: OutlineInputBorder()),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: TextField(
-                          controller: emailCtrl,
-                          decoration: const InputDecoration(labelText: 'Email', border: OutlineInputBorder()),
-                        ),
-                      ),
-                    ],
+                  LayoutBuilder(
+                    builder: (context, constraints) {
+                      if (constraints.maxWidth < 360) {
+                        return Column(
+                          children: [
+                            TextField(
+                              controller: phoneCtrl,
+                              decoration: const InputDecoration(
+                                labelText: 'Phone',
+                                border: OutlineInputBorder(),
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+                            TextField(
+                              controller: emailCtrl,
+                              decoration: const InputDecoration(
+                                labelText: 'Email',
+                                border: OutlineInputBorder(),
+                              ),
+                            ),
+                          ],
+                        );
+                      }
+                      return Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: phoneCtrl,
+                              decoration: const InputDecoration(labelText: 'Phone', border: OutlineInputBorder()),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: TextField(
+                              controller: emailCtrl,
+                              decoration: const InputDecoration(labelText: 'Email', border: OutlineInputBorder()),
+                            ),
+                          ),
+                        ],
+                      );
+                    },
                   ),
                   const SizedBox(height: 12),
 
@@ -412,6 +481,8 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
   Future<void> _deleteCompany(Map<String, dynamic> comp) async {
     final compId = comp['id'] is int ? comp['id'] as int : int.parse(comp['id'].toString());
     final compName = comp['name']?.toString() ?? 'Company';
+    final cp = Provider.of<CompanyProvider>(context, listen: false);
+    final isSuperAdmin = cp.isSuperAdmin || cp.isOrgAdmin || cp.canAddCompany;
 
     final confirm = await showDialog<bool>(
       context: context,
@@ -444,6 +515,9 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
       final res = await _api.deleteCompany(compId);
       if (!mounted) return;
       if (res['success'] == true) {
+        if (cp.currentCompanyId == compId) {
+          await cp.clearActiveCompany(_api);
+        }
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(res['message']?.toString() ?? 'Company deleted successfully.'),
@@ -475,7 +549,79 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
                     _toggleCompanyStatus(comp);
                   },
                 ),
+              if (isSuperAdmin)
+                ElevatedButton.icon(
+                  icon: const Icon(Icons.delete_forever, size: 18, color: Colors.white),
+                  label: const Text('Delete Company', style: TextStyle(color: Colors.white)),
+                  style: ElevatedButton.styleFrom(backgroundColor: Colors.red.shade800),
+                  onPressed: () async {
+                    Navigator.pop(ctx);
+                    await _forceDeleteCompany(comp);
+                  },
+                ),
             ],
+          ),
+        );
+      }
+      await _loadData();
+    }
+  }
+
+  Future<void> _forceDeleteCompany(Map<String, dynamic> comp) async {
+    final compId = comp['id'] is int ? comp['id'] as int : int.parse(comp['id'].toString());
+    final compName = comp['name']?.toString() ?? 'Company';
+    final cp = Provider.of<CompanyProvider>(context, listen: false);
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: const Row(
+          children: [
+            Icon(Icons.dangerous, color: Colors.red, size: 28),
+            SizedBox(width: 8),
+            Expanded(child: Text('Confirm Company Deletion')),
+          ],
+        ),
+        content: Text(
+          'WARNING: You are about to permanently delete "$compName" along with all associated historical records, transactions, invoices, and product data.\n\n'
+          'This action is irreversible and restricted strictly to system-level Super Admins.\n\n'
+          'Are you sure you want to permanently delete this company?',
+          style: const TextStyle(height: 1.4),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.red.shade900),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Permanently Delete', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed == true) {
+      setState(() => _isLoading = true);
+      final res = await _api.deleteCompany(compId, force: true);
+      if (!mounted) return;
+      if (res['success'] == true) {
+        if (cp.currentCompanyId == compId) {
+          await cp.clearActiveCompany(_api);
+        }
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(res['message']?.toString() ?? 'Company and all associated records deleted.'),
+            backgroundColor: Colors.teal,
+          ),
+        );
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(res['message']?.toString() ?? 'Failed to force delete company.'),
+            backgroundColor: Colors.red,
           ),
         );
       }
@@ -540,21 +686,26 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
       return n.contains(q) || cd.contains(q);
     }).toList();
 
+    final company = Provider.of<CompanyProvider>(context, listen: false);
+
     return CustomScaffold(
       title: 'Company Management',
       actions: [
-        IconButton(
-          icon: const Icon(Icons.corporate_fare),
-          tooltip: 'Manage Organisations',
-          onPressed: () {
-            Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (_) => const OrganizationManagementScreen(),
-              ),
-            ).then((_) => _loadData());
-          },
-        ),
+        if (company.isSuperAdmin ||
+            company.hasPermission('organisation', 'read') ||
+            company.hasPermission('organisation', 'manage'))
+          IconButton(
+            icon: const Icon(Icons.corporate_fare),
+            tooltip: 'Manage Organisations',
+            onPressed: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => const OrganizationManagementScreen(),
+                ),
+              ).then((_) => _loadData());
+            },
+          ),
       ],
       body: Padding(
         padding: const EdgeInsets.all(16.0),
@@ -568,22 +719,36 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
                 padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                 child: LayoutBuilder(
                   builder: (context, constraints) {
-                    final isCompact = constraints.maxWidth < 700;
+                    final isCompact = constraints.maxWidth < 768;
 
                     final orgSelector = DropdownButton<int?>(
                       value: _selectedOrgId,
-                      hint: const Text('All Organisations'),
+                      isExpanded: true,
+                      hint: const Text('All Organisations', overflow: TextOverflow.ellipsis),
                       underline: const SizedBox(),
                       items: [
-                        const DropdownMenuItem<int?>(
-                          value: null,
-                          child: Text('All Organisations', style: TextStyle(fontWeight: FontWeight.bold)),
-                        ),
-                        ..._organisations.map((o) {
+                        if (Provider.of<CompanyProvider>(context, listen: false).isSuperAdmin)
+                          const DropdownMenuItem<int?>(
+                            value: null,
+                            child: Text(
+                              'All Organisations',
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontWeight: FontWeight.bold),
+                            ),
+                          ),
+                        ..._organisations.where((o) {
+                          final cp = Provider.of<CompanyProvider>(context, listen: false);
+                          if (cp.isSuperAdmin || cp.currentOrgId == null) return true;
+                          final oid = o['id'] is int ? o['id'] as int : int.tryParse(o['id']?.toString() ?? '');
+                          return oid == cp.currentOrgId;
+                        }).map((o) {
                           final oid = o['id'] is int ? o['id'] as int : int.parse(o['id'].toString());
                           return DropdownMenuItem<int?>(
                             value: oid,
-                            child: Text(o['name']?.toString() ?? 'Org #$oid'),
+                            child: Text(
+                              o['name']?.toString() ?? 'Org #$oid',
+                              overflow: TextOverflow.ellipsis,
+                            ),
                           );
                         }),
                       ],
@@ -596,6 +761,9 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
                     if (isCompact) {
                       return Column(
                         children: [
+                          if (company.isSuperAdmin ||
+                              company.hasPermission('organisation', 'read') ||
+                              company.hasPermission('organisation', 'manage'))
                           Row(
                             children: [
                               Icon(Icons.apartment, size: 20, color: Theme.of(context).primaryColor),
@@ -640,9 +808,20 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
 
                     return Row(
                       children: [
-                        orgSelector,
-                        const SizedBox(width: 16),
+                        if (company.isSuperAdmin ||
+                            company.hasPermission('organisation', 'read') ||
+                            company.hasPermission('organisation', 'manage')) ...[
+                          Flexible(
+                            flex: 2,
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 240),
+                              child: orgSelector,
+                            ),
+                          ),
+                          const SizedBox(width: 16),
+                        ],
                         Expanded(
+                          flex: 3,
                           child: TextField(
                             decoration: const InputDecoration(
                               hintText: 'Search companies by name or code...',
@@ -715,7 +894,7 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
                                     padding: const EdgeInsets.all(16.0),
                                     child: LayoutBuilder(
                                       builder: (context, cardConstraints) {
-                                        final isNarrow = cardConstraints.maxWidth < 650;
+                                        final isNarrow = cardConstraints.maxWidth < 700;
 
                                         final cardHeader = Row(
                                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -829,7 +1008,17 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
                                                             children: [
                                                               Icon(Icons.info_outline, size: 13, color: Colors.grey.shade600),
                                                               const SizedBox(width: 4),
-                                                              Text(comp['description'].toString(), style: TextStyle(fontSize: 12, color: Colors.grey.shade700)),
+                                                              ConstrainedBox(
+                                                                constraints: BoxConstraints(
+                                                                  maxWidth: cardConstraints.maxWidth > 160 ? cardConstraints.maxWidth - 140 : 160,
+                                                                ),
+                                                                child: Text(
+                                                                  comp['description'].toString(),
+                                                                  style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
+                                                                  overflow: TextOverflow.ellipsis,
+                                                                  maxLines: 1,
+                                                                ),
+                                                              ),
                                                             ],
                                                           ),
                                                       ],
@@ -912,6 +1101,8 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
   }
 
   Widget _buildCompanyActions(Map<String, dynamic> comp, bool isActive, int compId) {
+    final isSuperAdmin = Provider.of<CompanyProvider>(context, listen: false).isSuperAdmin;
+
     return Wrap(
       spacing: 4,
       crossAxisAlignment: WrapCrossAlignment.center,
@@ -930,11 +1121,12 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
           tooltip: isActive ? 'Deactivate Company' : 'Activate Company',
           onPressed: () => _toggleCompanyStatus(comp),
         ),
-        IconButton(
-          icon: const Icon(Icons.delete_outline, size: 20, color: Colors.red),
-          tooltip: 'Delete Company',
-          onPressed: () => _deleteCompany(comp),
-        ),
+        if (isSuperAdmin)
+          IconButton(
+            icon: const Icon(Icons.delete_outline, size: 20, color: Colors.red),
+            tooltip: 'Delete Company',
+            onPressed: () => _deleteCompany(comp),
+          ),
       ],
     );
   }

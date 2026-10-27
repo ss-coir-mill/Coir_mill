@@ -123,6 +123,7 @@ class PermissionOut(BaseModel):
     action: str
     module: Optional[str] = None
     description: Optional[str] = None
+    permission_code: Optional[str] = None
 
     class Config:
         from_attributes = True
@@ -146,6 +147,8 @@ class RoleUpdate(BaseModel):
     description: Optional[str] = None
     status: Optional[str] = None
     scope: Optional[str] = None
+    organisation_id: Optional[int] = None
+    company_id: Optional[int] = None
     permission_ids: Optional[List[int]] = None
     company_ids: Optional[List[int]] = None
 
@@ -156,6 +159,23 @@ class RoleOut(RoleBase):
     updated_at: Optional[Union[datetime, str]] = None
     permissions: List[PermissionOut] = []
     company_ids: List[int] = []
+    assigned_users_count: int = 0
+    permissions_count: int = 0
+    organisation_name: Optional[str] = None
+    company_name: Optional[str] = None
+
+    class Config:
+        from_attributes = True
+
+class UserEffectivePermissionsOut(BaseModel):
+    user_id: int
+    username: str
+    company_id: int
+    company_name: Optional[str] = None
+    role_id: Optional[int] = None
+    role_name: Optional[str] = None
+    role_scope: Optional[str] = None
+    effective_permissions: List[str] = []
 
     class Config:
         from_attributes = True

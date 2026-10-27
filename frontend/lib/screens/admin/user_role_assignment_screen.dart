@@ -1,7 +1,9 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
+import 'package:provider/provider.dart';
 import '../../services/api_service.dart';
+import '../../providers/company_provider.dart';
 import '../../widgets/custom_scaffold.dart';
 
 class UserRoleAssignmentScreen extends StatefulWidget {
@@ -23,6 +25,7 @@ class _UserRoleAssignmentScreenState extends State<UserRoleAssignmentScreen> {
 
   String _searchQuery = '';
   int? _filterCompanyId;
+  int? _filterUserId;
 
   final DateFormat _dateFormat = DateFormat('yyyy-MM-dd');
 
@@ -59,51 +62,149 @@ class _UserRoleAssignmentScreenState extends State<UserRoleAssignmentScreen> {
     }
   }
 
-  void _showAddEditAssignmentDialog({Map<String, dynamic>? assignment}) {
-    final isEdit = assignment != null;
-
-    // ── Helper: derive org_id from a user record + assignments ─────────────
-    int? orgIdForUser(int? uid) {
-      if (uid == null) return null;
-      final u = _users.firstWhere(
-        (u) => (u['id'] is int ? u['id'] : int.tryParse(u['id']?.toString() ?? '')) == uid,
+  // ── Helper: derive org_id from a user record + assignments ─────────────
+  int? _orgIdForUser(int? uid) {
+    if (uid == null) return null;
+    final u = _users.firstWhere(
+      (u) => (u['id'] is int ? u['id'] : int.tryParse(u['id']?.toString() ?? '')) == uid,
+      orElse: () => <String, dynamic>{},
+    );
+    // 1. user.organization_id
+    final rawUOrg = u['organization_id'] ?? u['org_id'];
+    if (rawUOrg != null) {
+      final orgId = int.tryParse(rawUOrg.toString());
+      if (orgId != null) return orgId;
+    }
+    // 2. derive from user.company_id → companies table
+    final rawUComp = u['company_id'];
+    final uCompId = rawUComp != null ? int.tryParse(rawUComp.toString()) : null;
+    if (uCompId != null) {
+      final comp = _companies.firstWhere(
+        (c) => (c['id'] is int ? c['id'] : int.tryParse(c['id'].toString())) == uCompId,
         orElse: () => <String, dynamic>{},
       );
-      // 1. user.organization_id
-      final rawUOrg = u['organization_id'] ?? u['org_id'];
-      if (rawUOrg != null) {
-        final orgId = int.tryParse(rawUOrg.toString());
-        if (orgId != null) return orgId;
-      }
-      // 2. derive from user.company_id → companies table
-      final rawUComp = u['company_id'];
-      final uCompId = rawUComp != null ? int.tryParse(rawUComp.toString()) : null;
-      if (uCompId != null) {
+      final rawCOrg = comp['organization_id'] ?? comp['organisation_id'];
+      if (rawCOrg != null) return int.tryParse(rawCOrg.toString());
+    }
+    // 3. derive from existing user_roles assignment
+    for (final a in _assignments) {
+      final aUid = a['user_id'] is int ? a['user_id'] : int.tryParse(a['user_id']?.toString() ?? '');
+      if (aUid != uid) continue;
+      final aOrg = a['organization_id'] is int ? a['organization_id'] : int.tryParse(a['organization_id']?.toString() ?? '');
+      if (aOrg != null) return aOrg;
+      final aCid = a['company_id'] is int ? a['company_id'] : int.tryParse(a['company_id']?.toString() ?? '');
+      if (aCid != null) {
         final comp = _companies.firstWhere(
-          (c) => (c['id'] is int ? c['id'] : int.tryParse(c['id'].toString())) == uCompId,
+          (c) => (c['id'] is int ? c['id'] : int.tryParse(c['id'].toString())) == aCid,
           orElse: () => <String, dynamic>{},
         );
         final rawCOrg = comp['organization_id'] ?? comp['organisation_id'];
         if (rawCOrg != null) return int.tryParse(rawCOrg.toString());
       }
-      // 3. derive from existing user_roles assignment
-      for (final a in _assignments) {
-        final aUid = a['user_id'] is int ? a['user_id'] : int.tryParse(a['user_id']?.toString() ?? '');
-        if (aUid != uid) continue;
-        final aOrg = a['organization_id'] is int ? a['organization_id'] : int.tryParse(a['organization_id']?.toString() ?? '');
-        if (aOrg != null) return aOrg;
-        final aCid = a['company_id'] is int ? a['company_id'] : int.tryParse(a['company_id']?.toString() ?? '');
-        if (aCid != null) {
-          final comp = _companies.firstWhere(
-            (c) => (c['id'] is int ? c['id'] : int.tryParse(c['id'].toString())) == aCid,
-            orElse: () => <String, dynamic>{},
-          );
-          final rawCOrg = comp['organization_id'] ?? comp['organisation_id'];
-          if (rawCOrg != null) return int.tryParse(rawCOrg.toString());
-        }
-      }
-      return null;
     }
+    return null;
+  }
+
+  Future<void> _showEffectivePermissionsDialog(Map<String, dynamic> item) async {
+    final urId = item['user_role_id'] is int ? item['user_role_id'] as int : int.parse(item['user_role_id'].toString());
+    final uname = item['username'] ?? 'User';
+    final rname = item['role_name'] ?? 'Role';
+    final cname = item['company_name'] ?? 'Company';
+
+    showDialog(
+      context: context,
+      builder: (ctx) => FutureBuilder<List<Map<String, dynamic>>>(
+        future: _api.fetchUserRolePermissions(urId),
+        builder: (ctx, snapshot) {
+          final screenWidth = MediaQuery.of(context).size.width;
+          final dialogWidth = math.min(520.0, math.max(280.0, screenWidth - 48.0));
+
+          if (snapshot.connectionState == ConnectionState.waiting) {
+            return AlertDialog(
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+              title: Text('Permissions: $uname ($rname)'),
+              content: const SizedBox(
+                height: 120,
+                child: Center(child: CircularProgressIndicator()),
+              ),
+            );
+          }
+
+          final permissions = snapshot.data ?? [];
+          return AlertDialog(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            title: Row(
+              children: [
+                const Icon(Icons.security, color: Colors.teal),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Effective Permissions',
+                        style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                      ),
+                      Text(
+                        '$uname • $rname @ $cname',
+                        style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            content: SizedBox(
+              width: dialogWidth,
+              child: permissions.isEmpty
+                  ? const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 24),
+                      child: Center(
+                        child: Text('No active permissions granted for this assignment.'),
+                      ),
+                    )
+                  : SingleChildScrollView(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Granted permissions (${permissions.length}):',
+                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.grey.shade700),
+                          ),
+                          const SizedBox(height: 8),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: permissions.map((p) {
+                              final code = p['code']?.toString() ?? p['permission_code']?.toString() ?? p.toString();
+                              return Chip(
+                                label: Text(code, style: const TextStyle(fontSize: 11)),
+                                backgroundColor: Colors.teal.shade50,
+                                side: BorderSide(color: Colors.teal.shade200),
+                              );
+                            }).toList(),
+                          ),
+                        ],
+                      ),
+                    ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Close'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  void _showAddEditAssignmentDialog({Map<String, dynamic>? assignment}) {
+    final isEdit = assignment != null;
+    final orgIdForUser = _orgIdForUser;
 
     // ── Helper: all active companies in the user's organization ─────────────
     List<Map<String, dynamic>> companiesForUser(int? uid) {
@@ -138,22 +239,131 @@ class _UserRoleAssignmentScreenState extends State<UserRoleAssignmentScreen> {
       }).toList();
     }
 
+    // ── Helper: roles valid for the selected company + its org ──────────────
+    // Rules:
+    //   - system-scoped roles (SuperAdmin) → excluded from ordinary user role assignment
+    //   - org-scoped roles   → include if role.organization_id matches company's org (or role has no org)
+    //   - company-scoped     → include if role.company_id matches selectedCompanyId OR belongs to same org
+    //   - inactive roles     → excluded
+    List<Map<String, dynamic>> rolesForCompanyAndOrg(int? cid, int? userOrgId) {
+      final cp = Provider.of<CompanyProvider>(context, listen: false);
+
+      // Determine target organization ID from selected company, selected user, or current provider
+      int? targetOrgId = userOrgId;
+      if (cid != null) {
+        final comp = _companies.firstWhere(
+          (c) => (c['id'] is int ? c['id'] : int.tryParse(c['id'].toString())) == cid,
+          orElse: () => <String, dynamic>{},
+        );
+        final raw = comp['organization_id'] ?? comp['organisation_id'];
+        if (raw != null) {
+          targetOrgId = int.tryParse(raw.toString()) ?? targetOrgId;
+        }
+      }
+      targetOrgId ??= cp.currentOrgId;
+
+      return _roles.where((r) {
+        // Exclude inactive roles
+        final rActive = r['is_active'] ?? r['status'];
+        final isActive = rActive == null || rActive == 1 || rActive == true ||
+            rActive.toString().toLowerCase() == 'active';
+        if (!isActive) return false;
+
+        final rName = r['name']?.toString() ?? '';
+        final rCode = r['code']?.toString() ?? '';
+        final rScope = (r['scope'] ?? '').toString().toLowerCase();
+
+        // Never allow ordinary assignment of system-level SuperAdmin
+        if (rName == 'SuperAdmin' || rCode == 'super_admin' || (r['is_system_role'] == true && (rScope == 'system' || rScope == 'global'))) {
+          return false;
+        }
+
+        final rOrgId = r['organization_id'] is int
+            ? r['organization_id'] as int
+            : int.tryParse(r['organization_id']?.toString() ?? '');
+        final rCompId = r['company_id'] is int
+            ? r['company_id'] as int
+            : int.tryParse(r['company_id']?.toString() ?? '');
+
+        // Non-superadmins cannot assign system-level roles
+        if (!cp.isSuperAdmin && (rScope == 'system' || rScope == 'global')) {
+          return false;
+        }
+
+        // Company Admins cannot assign org-level roles
+        if (!cp.isSuperAdmin && !cp.isOrgAdmin && (rScope == 'organisation' || rScope == 'organization')) {
+          return false;
+        }
+
+        // Org-scoped — include if role belongs to this organization (or is a general org role)
+        if (rScope == 'organisation' || rScope == 'organization') {
+          return rOrgId == null || targetOrgId == null || rOrgId == targetOrgId;
+        }
+
+        // Company-scoped:
+        // A role is valid for this company if:
+        // 1. Directly matches selected company ID (rCompId == cid)
+        // 2. rCompId is null and role belongs to the organization (rOrgId == targetOrgId)
+        // 3. Role was created in another company belonging to the same organization
+        if (rScope == 'company') {
+          if (rCompId == null || rCompId == cid) return true;
+          if (rOrgId != null && targetOrgId != null && rOrgId == targetOrgId) return true;
+          if (targetOrgId != null) {
+            final roleComp = _companies.firstWhere(
+              (c) => (c['id'] is int ? c['id'] : int.tryParse(c['id'].toString())) == rCompId,
+              orElse: () => <String, dynamic>{},
+            );
+            final roleCompOrg = roleComp['organization_id'] ?? roleComp['organisation_id'];
+            if (roleCompOrg != null && int.tryParse(roleCompOrg.toString()) == targetOrgId) {
+              return true;
+            }
+          }
+          return false;
+        }
+
+        // Unknown scope — include if matches company or org
+        return rCompId == null || rCompId == cid || (rOrgId != null && rOrgId == targetOrgId);
+      }).toList();
+    }
+
+    final cp = Provider.of<CompanyProvider>(context, listen: false);
+    final visibleUsers = _users.where((u) {
+      if (cp.isSuperAdmin || cp.currentOrgId == null) return true;
+      final uid = u['id'] is int ? u['id'] as int : int.tryParse(u['id']?.toString() ?? '');
+      return orgIdForUser(uid) == cp.currentOrgId;
+    }).toList();
+
     // ── Initial values ───────────────────────────────────────────────────────
     int? selectedUserId;
     if (assignment != null) {
       final rawUid = assignment['user_id'];
       selectedUserId = rawUid != null ? int.tryParse(rawUid.toString()) : null;
     }
-    if (selectedUserId == null && _users.isNotEmpty) {
-      selectedUserId = _users.first['id'] is int
-          ? _users.first['id'] as int
-          : int.parse(_users.first['id'].toString());
+    if (selectedUserId == null && visibleUsers.isNotEmpty) {
+      selectedUserId = visibleUsers.first['id'] is int
+          ? visibleUsers.first['id'] as int
+          : int.parse(visibleUsers.first['id'].toString());
     }
 
     var allowedCompanies = companiesForUser(selectedUserId);
 
+    int? selectedRoleId = assignment != null
+        ? (assignment['role_id'] is int ? assignment['role_id'] as int : int.tryParse(assignment['role_id']?.toString() ?? ''))
+        : null; // New assignments: no default — require explicit role selection
+
+    final initialUserOrgId = orgIdForUser(selectedUserId);
+    final initialRoles = rolesForCompanyAndOrg(null, initialUserOrgId);
+    final initialRoleMap = initialRoles.firstWhere(
+      (r) => (r['id'] is int ? r['id'] : int.tryParse(r['id']?.toString() ?? '')) == selectedRoleId,
+      orElse: () => <String, dynamic>{},
+    );
+    final initialScope = (initialRoleMap['scope'] ?? '').toString().toLowerCase();
+    final isInitialOrgRole = initialScope == 'organisation' || initialScope == 'organization' || initialScope == 'system' || initialScope == 'global';
+
     int? selectedCompanyId;
-    if (assignment != null) {
+    if (isInitialOrgRole) {
+      selectedCompanyId = null;
+    } else if (assignment != null) {
       final rawCid = assignment['company_id'];
       selectedCompanyId = rawCid != null ? int.tryParse(rawCid.toString()) : null;
     } else {
@@ -169,23 +379,17 @@ class _UserRoleAssignmentScreenState extends State<UserRoleAssignmentScreen> {
               (c['id'] is int ? c['id'] : int.tryParse(c['id'].toString())) == uCompId)) {
         selectedCompanyId = uCompId;
       }
-    }
-    // Ensure selectedCompanyId is within allowedCompanies; default to first allowed company
-    if (selectedCompanyId == null ||
-        !allowedCompanies.any((c) =>
-            (c['id'] is int ? c['id'] : int.tryParse(c['id'].toString())) == selectedCompanyId)) {
-      selectedCompanyId = allowedCompanies.isNotEmpty
-          ? (allowedCompanies.first['id'] is int
-              ? allowedCompanies.first['id'] as int
-              : int.tryParse(allowedCompanies.first['id'].toString()))
-          : null;
+      if (selectedCompanyId == null ||
+          !allowedCompanies.any((c) =>
+              (c['id'] is int ? c['id'] : int.tryParse(c['id'].toString())) == selectedCompanyId)) {
+        selectedCompanyId = allowedCompanies.isNotEmpty
+            ? (allowedCompanies.first['id'] is int
+                ? allowedCompanies.first['id'] as int
+                : int.tryParse(allowedCompanies.first['id'].toString()))
+            : null;
+      }
     }
 
-    int? selectedRoleId = assignment != null
-        ? (assignment['role_id'] is int ? assignment['role_id'] as int : int.tryParse(assignment['role_id']?.toString() ?? ''))
-        : (_roles.isNotEmpty ? (_roles.first['id'] is int ? _roles.first['id'] as int : int.tryParse(_roles.first['id'].toString())) : null);
-
-    bool isOrgAdmin = assignment != null ? (assignment['is_org_admin'] == true || assignment['is_org_admin'] == 1) : false;
     bool isActive = assignment != null ? (assignment['is_active'] == true || assignment['is_active'] == 1) : true;
 
     DateTime startDate = DateTime.now();
@@ -242,7 +446,7 @@ class _UserRoleAssignmentScreenState extends State<UserRoleAssignmentScreen> {
                         border: OutlineInputBorder(),
                         contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
                       ),
-                      items: _users.map((u) {
+                      items: visibleUsers.map((u) {
                         final uid = u['id'] is int ? u['id'] as int : int.parse(u['id'].toString());
                         final uname = u['username']?.toString() ?? 'User #$uid';
                         final fullName = u['name']?.toString() ?? '';
@@ -257,11 +461,125 @@ class _UserRoleAssignmentScreenState extends State<UserRoleAssignmentScreen> {
                           : (val) {
                               setDlgState(() {
                                 selectedUserId = val;
-                                // Re-derive org-scoped companies for the newly selected user
                                 allowedCompanies = companiesForUser(val);
-                                // Auto-select the user's own company_id if present in allowedCompanies
+                                final uOrg = orgIdForUser(val);
+                                final uRoles = rolesForCompanyAndOrg(null, uOrg);
+                                // If selected role is not valid for new user's org, reset it
+                                if (selectedRoleId != null && !uRoles.any((r) =>
+                                    (r['id'] is int ? r['id'] : int.tryParse(r['id'].toString())) == selectedRoleId)) {
+                                  selectedRoleId = null;
+                                }
+                                final pickedRole = uRoles.firstWhere(
+                                  (r) => (r['id'] is int ? r['id'] : int.tryParse(r['id'].toString())) == selectedRoleId,
+                                  orElse: () => <String, dynamic>{},
+                                );
+                                final pScope = (pickedRole['scope'] ?? '').toString().toLowerCase();
+                                final isOrg = pScope == 'organisation' || pScope == 'organization' || pScope == 'system' || pScope == 'global';
+                                if (isOrg) {
+                                  selectedCompanyId = null;
+                                } else {
+                                  final selUserMap = _users.firstWhere(
+                                    (u) => (u['id'] is int ? u['id'] : int.tryParse(u['id']?.toString() ?? '')) == val,
+                                    orElse: () => <String, dynamic>{},
+                                  );
+                                  final rawComp = selUserMap['company_id'];
+                                  final prefCompId = rawComp != null ? int.tryParse(rawComp.toString()) : null;
+                                  if (prefCompId != null &&
+                                      allowedCompanies.any((c) =>
+                                          (c['id'] is int ? c['id'] : int.tryParse(c['id'].toString())) == prefCompId)) {
+                                    selectedCompanyId = prefCompId;
+                                  } else {
+                                    selectedCompanyId = allowedCompanies.isNotEmpty
+                                        ? (allowedCompanies.first['id'] is int
+                                            ? allowedCompanies.first['id'] as int
+                                            : int.tryParse(allowedCompanies.first['id'].toString()))
+                                        : null;
+                                  }
+                                }
+                              });
+                            },
+                    ),
+                    const SizedBox(height: 12),
+
+                    // ── Step 2: Assign Role (filtered by user's organization) ─
+                    const Text('Assign Role *',
+                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                    const SizedBox(height: 4),
+                    Builder(builder: (context) {
+                      final userOrgId = orgIdForUser(selectedUserId);
+                      final filteredRoles = rolesForCompanyAndOrg(null, userOrgId);
+                      final validRoleId = filteredRoles.any((r) =>
+                          (r['id'] is int ? r['id'] as int : int.tryParse(r['id'].toString())) == selectedRoleId)
+                          ? selectedRoleId
+                          : null;
+                      return DropdownButtonFormField<int>(
+                        value: validRoleId,
+                        isExpanded: true,
+                        hint: const Text('Select a role...', style: TextStyle(color: Colors.grey)),
+                        decoration: const InputDecoration(
+                          prefixIcon: Icon(Icons.shield, color: Colors.teal),
+                          border: OutlineInputBorder(),
+                          contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                        ),
+                        items: filteredRoles.map((r) {
+                          final rid = r['id'] is int ? r['id'] as int : int.parse(r['id'].toString());
+                          final rname = r['name']?.toString() ?? 'Role #$rid';
+                          final rscope = (r['scope'] ?? '').toString().toLowerCase();
+                          final isSys = rscope == 'system' || rscope == 'global';
+                          final isOrg = rscope == 'organisation' || rscope == 'organization';
+                          final badgeText = isSys ? 'System' : (isOrg ? 'Org Level' : 'Company');
+                          final badgeBg = isSys ? Colors.purple.shade50 : (isOrg ? Colors.indigo.shade50 : Colors.teal.shade50);
+                          final badgeBorder = isSys ? Colors.purple.shade200 : (isOrg ? Colors.indigo.shade200 : Colors.teal.shade200);
+                          final badgeFg = isSys ? Colors.purple.shade800 : (isOrg ? Colors.indigo.shade800 : Colors.teal.shade800);
+                          final icon = isSys ? Icons.public : (isOrg ? Icons.corporate_fare : Icons.domain);
+
+                          return DropdownMenuItem<int>(
+                            value: rid,
+                            child: Row(
+                              children: [
+                                Icon(icon, size: 16, color: badgeFg),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    rname,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    color: badgeBg,
+                                    borderRadius: BorderRadius.circular(4),
+                                    border: Border.all(color: badgeBorder, width: 0.8),
+                                  ),
+                                  child: Text(
+                                    badgeText,
+                                    style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: badgeFg),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          );
+                        }).toList(),
+                        onChanged: (val) {
+                          setDlgState(() {
+                            selectedRoleId = val;
+                            final pickedRole = filteredRoles.firstWhere(
+                              (r) => (r['id'] is int ? r['id'] : int.tryParse(r['id'].toString())) == val,
+                              orElse: () => <String, dynamic>{},
+                            );
+                            final rscope = (pickedRole['scope'] ?? '').toString().toLowerCase();
+                            final isOrg = rscope == 'organisation' || rscope == 'organization' || rscope == 'system' || rscope == 'global';
+                            if (isOrg) {
+                              selectedCompanyId = null;
+                            } else {
+                              if (selectedCompanyId == null ||
+                                  !allowedCompanies.any((c) =>
+                                      (c['id'] is int ? c['id'] : int.tryParse(c['id'].toString())) == selectedCompanyId)) {
                                 final selUserMap = _users.firstWhere(
-                                  (u) => (u['id'] is int ? u['id'] : int.tryParse(u['id']?.toString() ?? '')) == val,
+                                  (u) => (u['id'] is int ? u['id'] : int.tryParse(u['id']?.toString() ?? '')) == selectedUserId,
                                   orElse: () => <String, dynamic>{},
                                 );
                                 final rawComp = selUserMap['company_id'];
@@ -277,66 +595,301 @@ class _UserRoleAssignmentScreenState extends State<UserRoleAssignmentScreen> {
                                           : int.tryParse(allowedCompanies.first['id'].toString()))
                                       : null;
                                 }
-                              });
-                            },
-                    ),
+                              }
+                            }
+                          });
+                        },
+                      );
+                    }),
                     const SizedBox(height: 12),
 
-                    // ── Assign Company (auto-filtered by user's organization) ─
-                    const Text('Assign Company *',
-                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                    const SizedBox(height: 4),
-                    DropdownButtonFormField<int>(
-                      value: selectedCompanyId,
-                      isExpanded: true,
-                      decoration: const InputDecoration(
-                        prefixIcon: Icon(Icons.domain, color: Colors.teal),
-                        border: OutlineInputBorder(),
-                        contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-                      ),
-                      items: allowedCompanies.map((c) {
-                        final cid = c['id'] is int ? c['id'] as int : int.parse(c['id'].toString());
-                        final cname = c['name']?.toString() ?? c['company_name']?.toString() ?? 'Company #$cid';
-                        return DropdownMenuItem<int>(
-                          value: cid,
-                          child: Text(cname, overflow: TextOverflow.ellipsis),
+                    // ── Step 3: Assign Company (only for Company-level user/role) ─
+                    Builder(builder: (context) {
+                      final userOrgId = orgIdForUser(selectedUserId);
+                      final filteredRoles = rolesForCompanyAndOrg(null, userOrgId);
+                      final selectedRoleMap = filteredRoles.firstWhere(
+                        (r) => (r['id'] is int ? r['id'] as int : int.tryParse(r['id'].toString())) == selectedRoleId,
+                        orElse: () => <String, dynamic>{},
+                      );
+                      final rname = selectedRoleMap['name']?.toString() ?? 'Role';
+                      final rscope = (selectedRoleMap['scope'] ?? '').toString().toLowerCase();
+                      final isOrgScope = rscope == 'organisation' || rscope == 'organization';
+                      final isSysScope = rscope == 'system' || rscope == 'global';
+                      final isRoleSelected = selectedRoleId != null && selectedRoleMap.isNotEmpty;
+
+                      String? orgName;
+                      if (userOrgId != null) {
+                        final compWithOrg = _companies.firstWhere(
+                          (c) => (c['organization_id'] ?? c['organisation_id'])?.toString() == userOrgId.toString(),
+                          orElse: () => <String, dynamic>{},
                         );
-                      }).toList(),
-                      onChanged: isEdit
-                          ? null
-                          : (val) => setDlgState(() => selectedCompanyId = val),
-                    ),
-                    const SizedBox(height: 12),
+                        orgName = compWithOrg['organization_name']?.toString() ?? compWithOrg['organisation_name']?.toString() ?? 'Org #$userOrgId';
+                      }
 
-                    // ── Assign Role ─────────────────────────────────────────
-                    const Text('Assign Role *',
-                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                    const SizedBox(height: 4),
-                    DropdownButtonFormField<int>(
-                      value: selectedRoleId,
-                      isExpanded: true,
-                      decoration: const InputDecoration(
-                        prefixIcon: Icon(Icons.shield, color: Colors.teal),
-                        border: OutlineInputBorder(),
-                        contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-                      ),
-                      items: _roles.map((r) {
-                        final rid = r['id'] is int ? r['id'] as int : int.parse(r['id'].toString());
-                        final rname = r['name']?.toString() ?? 'Role #$rid';
-                        final rscope = r['scope']?.toString() ?? '';
-                        return DropdownMenuItem<int>(
-                          value: rid,
-                          child: Text(
-                            rscope.isNotEmpty ? '$rname ($rscope)' : rname,
-                            overflow: TextOverflow.ellipsis,
+                      if (!isRoleSelected) {
+                        return Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: Colors.blueGrey.shade50,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: Colors.blueGrey.shade200),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(Icons.info_outline, size: 16, color: Colors.blueGrey.shade700),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  'Select a role above to configure company assignment.',
+                                  style: TextStyle(fontSize: 12, color: Colors.blueGrey.shade800),
+                                ),
+                              ),
+                            ],
                           ),
                         );
-                      }).toList(),
-                      onChanged: (val) => setDlgState(() => selectedRoleId = val),
-                    ),
-                    const SizedBox(height: 14),
+                      }
 
-                    // --- Validity Period (Start / End Date) ---
+                      if (isOrgScope || isSysScope) {
+                        return Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                          decoration: BoxDecoration(
+                            color: isSysScope ? Colors.purple.shade50 : Colors.indigo.shade50,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: isSysScope ? Colors.purple.shade200 : Colors.indigo.shade200),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Icon(
+                                    isSysScope ? Icons.public : Icons.corporate_fare,
+                                    size: 18,
+                                    color: isSysScope ? Colors.purple.shade800 : Colors.indigo.shade800,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      isSysScope ? 'System-Wide Role: $rname' : 'Organization-Wide Role: $rname',
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 13,
+                                        color: isSysScope ? Colors.purple.shade900 : Colors.indigo.shade900,
+                                      ),
+                                    ),
+                                  ),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                    decoration: BoxDecoration(
+                                      color: Colors.white,
+                                      borderRadius: BorderRadius.circular(4),
+                                      border: Border.all(color: isSysScope ? Colors.purple.shade300 : Colors.indigo.shade300),
+                                    ),
+                                    child: Text(
+                                      isSysScope ? 'SYSTEM LEVEL' : 'ORG LEVEL',
+                                      style: TextStyle(
+                                        fontSize: 9,
+                                        fontWeight: FontWeight.bold,
+                                        color: isSysScope ? Colors.purple.shade800 : Colors.indigo.shade800,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                isSysScope
+                                    ? 'This role applies system-wide across all organizations and companies. No company assignment is required.'
+                                    : 'This role automatically applies across ALL companies in ${orgName ?? 'the organization'} (including present and future companies). No company assignment is required.',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: isSysScope ? Colors.purple.shade900 : Colors.indigo.shade900,
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                      }
+
+                      // Company-Level role: Render Assign Company dropdown
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text('Assign Company *',
+                              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                          const SizedBox(height: 4),
+                          DropdownButtonFormField<int>(
+                            value: selectedCompanyId,
+                            isExpanded: true,
+                            decoration: const InputDecoration(
+                              prefixIcon: Icon(Icons.domain, color: Colors.teal),
+                              border: OutlineInputBorder(),
+                              contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                            ),
+                            items: allowedCompanies.map((c) {
+                              final cid = c['id'] is int ? c['id'] as int : int.parse(c['id'].toString());
+                              final cname = c['name']?.toString() ?? c['company_name']?.toString() ?? 'Company #$cid';
+                              return DropdownMenuItem<int>(
+                                value: cid,
+                                child: Text(cname, overflow: TextOverflow.ellipsis),
+                              );
+                            }).toList(),
+                            onChanged: isEdit
+                                ? null
+                                : (val) => setDlgState(() => selectedCompanyId = val),
+                          ),
+                          if (selectedCompanyId != null) ...[
+                            const SizedBox(height: 4),
+                            Builder(builder: (context) {
+                              final comp = _companies.firstWhere(
+                                (c) => (c['id'] is int ? c['id'] : int.tryParse(c['id'].toString())) == selectedCompanyId,
+                                orElse: () => <String, dynamic>{},
+                              );
+                              final rawOrg = comp['organization_id'] ?? comp['organisation_id'];
+                              final compOrgName = comp['organization_name']?.toString() ?? comp['organisation_name']?.toString() ?? (rawOrg != null ? 'Org #$rawOrg' : null);
+                              final cpAssign = Provider.of<CompanyProvider>(context, listen: false);
+                              final hasOrgAccess = cpAssign.isSuperAdmin || cpAssign.hasPermission('organisation', 'read') || cpAssign.hasPermission('organisation', 'manage');
+                              final cid = comp['id'] ?? selectedCompanyId;
+                              return Padding(
+                                padding: const EdgeInsets.only(left: 2, top: 2),
+                                child: Text(
+                                  'Company ID: #$cid${(hasOrgAccess && compOrgName != null) ? ' • Organization: $compOrgName' : ''}',
+                                  style: TextStyle(fontSize: 11, color: Colors.teal.shade700, fontWeight: FontWeight.w500),
+                                ),
+                              );
+                            }),
+                          ],
+                        ],
+                      );
+                    }),
+                    const SizedBox(height: 12),
+
+                    // --- Role Scope & Details Card (derived from selected role) ---
+                    Builder(builder: (context) {
+                      final userOrgId = orgIdForUser(selectedUserId);
+                      final filteredRoles = rolesForCompanyAndOrg(null, userOrgId);
+                      final selectedRoleMap = filteredRoles.firstWhere(
+                        (r) => (r['id'] is int ? r['id'] as int : int.tryParse(r['id'].toString())) == selectedRoleId,
+                        orElse: () => <String, dynamic>{},
+                      );
+
+                      if (selectedRoleId == null || selectedRoleMap.isEmpty) {
+                        return const SizedBox.shrink();
+                      }
+
+                      final selComp = _companies.firstWhere(
+                        (c) => (c['id'] is int ? c['id'] : int.tryParse(c['id'].toString())) == selectedCompanyId,
+                        orElse: () => <String, dynamic>{},
+                      );
+                      final compName = selComp['name']?.toString() ?? selComp['company_name']?.toString() ?? 'Selected Company';
+                      final rawOrg = selComp['organization_id'] ?? selComp['organisation_id'] ?? userOrgId;
+                      final orgName = selComp['organization_name']?.toString() ?? (rawOrg != null ? 'Org #$rawOrg' : 'Organization');
+
+                      final rname = selectedRoleMap['name']?.toString() ?? 'Role';
+                      final rscope = (selectedRoleMap['scope'] ?? 'company').toString().toLowerCase();
+                      final isOrgScope = rscope == 'organisation' || rscope == 'organization';
+                      final isSysScope = rscope == 'system' || rscope == 'global';
+                      final rdesc = selectedRoleMap['description']?.toString() ?? '';
+                      final permsCount = selectedRoleMap['permissions_count'] ?? (selectedRoleMap['permissions'] as List?)?.length ?? 0;
+
+                      final chipColor = isSysScope
+                          ? Colors.purple.shade50
+                          : isOrgScope
+                              ? Colors.indigo.shade50
+                              : Colors.teal.shade50;
+                      final borderColor = isSysScope
+                          ? Colors.purple.shade300
+                          : isOrgScope
+                              ? Colors.indigo.shade300
+                              : Colors.teal.shade300;
+                      final textColor = isSysScope
+                          ? Colors.purple.shade800
+                          : isOrgScope
+                              ? Colors.indigo.shade800
+                              : Colors.teal.shade800;
+                      final icon = isSysScope
+                          ? Icons.public
+                          : isOrgScope
+                              ? Icons.corporate_fare
+                              : Icons.domain;
+
+                      return Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                        decoration: BoxDecoration(
+                          color: chipColor,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: borderColor),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Icon(icon, size: 18, color: textColor),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    rname,
+                                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: textColor),
+                                  ),
+                                ),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    color: Colors.white,
+                                    borderRadius: BorderRadius.circular(4),
+                                    border: Border.all(color: borderColor),
+                                  ),
+                                  child: Text(
+                                    isSysScope ? 'SYSTEM LEVEL' : (isOrgScope ? 'ORGANISATION LEVEL' : 'COMPANY LEVEL'),
+                                    style: TextStyle(fontSize: 9, fontWeight: FontWeight.bold, color: textColor),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            if (rdesc.isNotEmpty) ...[
+                              const SizedBox(height: 6),
+                              Text(
+                                rdesc,
+                                style: TextStyle(fontSize: 11, fontStyle: FontStyle.italic, color: textColor.withOpacity(0.9)),
+                              ),
+                            ],
+                            const SizedBox(height: 8),
+                            Wrap(
+                              spacing: 12,
+                              runSpacing: 4,
+                              children: [
+                                Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(Icons.business, size: 12, color: textColor.withOpacity(0.8)),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      isOrgScope
+                                          ? 'Applies to: All Companies ($orgName)'
+                                          : 'Applies to: $compName',
+                                      style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: textColor),
+                                    ),
+                                  ],
+                                ),
+                                Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(Icons.security, size: 12, color: textColor.withOpacity(0.8)),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      '$permsCount Permissions Assigned',
+                                      style: TextStyle(fontSize: 11, color: textColor),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      );
+                    }),
+
                     const Text('Validity Period', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
                     const SizedBox(height: 6),
                     Row(
@@ -406,19 +959,6 @@ class _UserRoleAssignmentScreenState extends State<UserRoleAssignmentScreen> {
                     ),
                     const SizedBox(height: 12),
 
-                    // --- Organization Admin Status Switch ---
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: const Text('Organization Administrator Access',
-                          style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
-                      subtitle: const Text(
-                          'Grants organization-level administrative oversight across companies in this organization.',
-                          style: TextStyle(fontSize: 11)),
-                      value: isOrgAdmin,
-                      activeColor: Colors.teal,
-                      onChanged: (val) => setDlgState(() => isOrgAdmin = val),
-                    ),
-
                     // --- Active / Inactive Status Switch ---
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
@@ -440,12 +980,38 @@ class _UserRoleAssignmentScreenState extends State<UserRoleAssignmentScreen> {
               ElevatedButton(
                 style: ElevatedButton.styleFrom(backgroundColor: Colors.teal, foregroundColor: Colors.white),
                 onPressed: () async {
-                  if (selectedUserId == null || selectedCompanyId == null) {
+                  if (selectedUserId == null) {
                     ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Please select both User and Company.')),
+                      const SnackBar(content: Text('Please select a User.')),
                     );
                     return;
                   }
+                  if (selectedRoleId == null) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text('Please select a Role for this assignment.'),
+                        backgroundColor: Colors.orange,
+                      ),
+                    );
+                    return;
+                  }
+
+                  final userOrgId = orgIdForUser(selectedUserId);
+                  final allRoles = rolesForCompanyAndOrg(null, userOrgId);
+                  final pickedRole = allRoles.firstWhere(
+                    (r) => (r['id'] is int ? r['id'] : int.tryParse(r['id'].toString())) == selectedRoleId,
+                    orElse: () => <String, dynamic>{},
+                  );
+                  final pickedScope = (pickedRole['scope'] ?? '').toString().toLowerCase();
+                  final isOrgLevel = pickedScope == 'organisation' || pickedScope == 'organization' || pickedScope == 'system' || pickedScope == 'global';
+
+                  if (!isOrgLevel && selectedCompanyId == null) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Please select a Company for this company-level role.')),
+                    );
+                    return;
+                  }
+
                   Navigator.pop(ctx);
                   setState(() => _isLoading = true);
 
@@ -457,7 +1023,6 @@ class _UserRoleAssignmentScreenState extends State<UserRoleAssignmentScreen> {
                       final res = await _api.updateUserRole(
                         urId,
                         roleId: selectedRoleId,
-                        isOrgAdmin: isOrgAdmin,
                         startDate: startDate.toIso8601String(),
                         endDate: endDate?.toIso8601String(),
                         isActive: isActive,
@@ -467,17 +1032,30 @@ class _UserRoleAssignmentScreenState extends State<UserRoleAssignmentScreen> {
                           const SnackBar(content: Text('Failed to update assignment.'), backgroundColor: Colors.red),
                         );
                       } else {
+                        try {
+                          await Provider.of<CompanyProvider>(context, listen: false).refreshProfile(_api);
+                        } catch (_) {}
                         ScaffoldMessenger.of(context).showSnackBar(
                           const SnackBar(content: Text('Assignment updated successfully.'), backgroundColor: Colors.teal),
                         );
                       }
                     } else {
+                      int? assignOrgId = orgIdForUser(selectedUserId);
+                      if (assignOrgId == null && selectedCompanyId != null) {
+                        final comp = _companies.firstWhere(
+                          (c) => (c['id'] is int ? c['id'] : int.tryParse(c['id'].toString())) == selectedCompanyId,
+                          orElse: () => <String, dynamic>{},
+                        );
+                        final rawOrg = comp['organization_id'] ?? comp['organisation_id'];
+                        if (rawOrg != null) assignOrgId = int.tryParse(rawOrg.toString());
+                      }
+                      assignOrgId ??= Provider.of<CompanyProvider>(context, listen: false).currentOrgId;
+
                       final res = await _api.assignUserRole(
-                        companyId: selectedCompanyId!,
+                        companyId: isOrgLevel ? null : selectedCompanyId,
                         userId: selectedUserId!,
-                        organizationId: orgIdForUser(selectedUserId),
+                        organizationId: assignOrgId,
                         roleId: selectedRoleId,
-                        isOrgAdmin: isOrgAdmin,
                         startDate: startDate.toIso8601String(),
                         endDate: endDate?.toIso8601String(),
                         isActive: isActive,
@@ -487,8 +1065,16 @@ class _UserRoleAssignmentScreenState extends State<UserRoleAssignmentScreen> {
                           const SnackBar(content: Text('Failed to create assignment.'), backgroundColor: Colors.red),
                         );
                       } else {
+                        try {
+                          await Provider.of<CompanyProvider>(context, listen: false).refreshProfile(_api);
+                        } catch (_) {}
                         ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('User assigned to company successfully.'), backgroundColor: Colors.teal),
+                          SnackBar(
+                            content: Text(isOrgLevel
+                                ? 'User assigned to all companies in the organization.'
+                                : 'User assigned to company successfully.'),
+                            backgroundColor: Colors.teal,
+                          ),
                         );
                       }
                     }
@@ -499,7 +1085,7 @@ class _UserRoleAssignmentScreenState extends State<UserRoleAssignmentScreen> {
                   }
                   await _loadAllData();
                 },
-                child: Text(isEdit ? 'Save Changes' : 'Assign Company'),
+                child: Text(isEdit ? 'Save Changes' : 'Save Assignment'),
               ),
             ],
           );
@@ -516,6 +1102,9 @@ class _UserRoleAssignmentScreenState extends State<UserRoleAssignmentScreen> {
     setState(() => _isLoading = true);
     final res = await _api.updateUserRole(urId, isActive: newStatus);
     if (res != null) {
+      try {
+        await Provider.of<CompanyProvider>(context, listen: false).refreshProfile(_api);
+      } catch (_) {}
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('Assignment set to ${newStatus ? "Active" : "Inactive"}.'),
@@ -555,6 +1144,9 @@ class _UserRoleAssignmentScreenState extends State<UserRoleAssignmentScreen> {
       setState(() => _isLoading = true);
       final ok = await _api.deleteUserRole(urId);
       if (ok) {
+        try {
+          await Provider.of<CompanyProvider>(context, listen: false).refreshProfile(_api);
+        } catch (_) {}
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Role assignment revoked successfully.'), backgroundColor: Colors.teal),
         );
@@ -569,10 +1161,40 @@ class _UserRoleAssignmentScreenState extends State<UserRoleAssignmentScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final cp = Provider.of<CompanyProvider>(context, listen: false);
+    final visibleUsers = _users.where((u) {
+      if (cp.isSuperAdmin || cp.currentOrgId == null) return true;
+      final uid = u['id'] is int ? u['id'] as int : int.tryParse(u['id']?.toString() ?? '');
+      return _orgIdForUser(uid) == cp.currentOrgId;
+    }).toList();
+
     final filtered = _assignments.where((a) {
+      if (!cp.isSuperAdmin && cp.currentOrgId != null) {
+        final aOrgId = a['organization_id'] is int ? a['organization_id'] : int.tryParse(a['organization_id']?.toString() ?? '');
+        if (aOrgId != null && aOrgId != cp.currentOrgId) return false;
+      }
+      if (!cp.isSuperAdmin && !cp.isOrgAdmin && cp.currentCompanyId != null) {
+        final aCompId = a['company_id'] is int ? a['company_id'] : int.tryParse(a['company_id']?.toString() ?? '');
+        if (aCompId != null && aCompId != cp.currentCompanyId) return false;
+      }
+      if (_filterUserId != null) {
+        final uid = a['user_id'] is int ? a['user_id'] : int.tryParse(a['user_id']?.toString() ?? '');
+        if (uid != _filterUserId) return false;
+      }
       if (_filterCompanyId != null) {
         final cid = a['company_id'] is int ? a['company_id'] : int.tryParse(a['company_id']?.toString() ?? '');
-        if (cid != _filterCompanyId) return false;
+        if (cid != _filterCompanyId) {
+          // If assignment is org-level (cid == null), show it if it belongs to the same org as _filterCompanyId
+          final aOrgId = a['organization_id'] is int ? a['organization_id'] : int.tryParse(a['organization_id']?.toString() ?? '');
+          final compMatch = _companies.firstWhere(
+            (c) => (c['id'] is int ? c['id'] : int.tryParse(c['id'].toString())) == _filterCompanyId,
+            orElse: () => <String, dynamic>{},
+          );
+          final rawCompOrg = compMatch['organization_id'] ?? compMatch['organisation_id'];
+          final compOrgId = rawCompOrg != null ? int.tryParse(rawCompOrg.toString()) : null;
+          final isOrgLevelForSameOrg = cid == null && aOrgId != null && compOrgId != null && aOrgId == compOrgId;
+          if (!isOrgLevelForSameOrg) return false;
+        }
       }
       if (_searchQuery.trim().isNotEmpty) {
         final q = _searchQuery.trim().toLowerCase();
@@ -650,6 +1272,37 @@ class _UserRoleAssignmentScreenState extends State<UserRoleAssignmentScreen> {
                           const SizedBox(height: 8),
                           Row(
                             children: [
+                              // User Filter
+                              Expanded(
+                                child: DropdownButtonFormField<int?>(
+                                  value: _filterUserId,
+                                  isExpanded: true,
+                                  decoration: InputDecoration(
+                                    labelText: 'Filter User',
+                                    isDense: true,
+                                    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                                    filled: true,
+                                    fillColor: Colors.white,
+                                  ),
+                                  items: [
+                                    const DropdownMenuItem<int?>(
+                                      value: null,
+                                      child: Text('All Users', style: TextStyle(fontWeight: FontWeight.bold)),
+                                    ),
+                                    ...visibleUsers.map((u) {
+                                      final uid = u['id'] is int ? u['id'] as int : int.parse(u['id'].toString());
+                                      final uname = u['username']?.toString() ?? 'User #$uid';
+                                      return DropdownMenuItem<int?>(
+                                        value: uid,
+                                        child: Text(uname, overflow: TextOverflow.ellipsis),
+                                      );
+                                    }).toList(),
+                                  ],
+                                  onChanged: (val) => setState(() => _filterUserId = val),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
                               // Company Filter
                               Expanded(
                                 child: DropdownButtonFormField<int?>(
@@ -673,7 +1326,7 @@ class _UserRoleAssignmentScreenState extends State<UserRoleAssignmentScreen> {
                                       final cname = c['name']?.toString() ?? c['company_name']?.toString() ?? 'Company #$cid';
                                       return DropdownMenuItem<int?>(
                                         value: cid,
-                                        child: Text(cname),
+                                        child: Text(cname, overflow: TextOverflow.ellipsis),
                                       );
                                     }).toList(),
                                   ],
@@ -702,7 +1355,7 @@ class _UserRoleAssignmentScreenState extends State<UserRoleAssignmentScreen> {
                                   Icon(Icons.assignment_ind_outlined, size: 64, color: Colors.grey.shade400),
                                   const SizedBox(height: 12),
                                   Text(
-                                    _searchQuery.isNotEmpty || _filterCompanyId != null
+                                    _searchQuery.isNotEmpty || _filterCompanyId != null || _filterUserId != null
                                         ? 'No assignments match the filters.'
                                         : 'No user role assignments found.',
                                     style: TextStyle(color: Colors.grey.shade600, fontSize: 15),
@@ -728,6 +1381,25 @@ class _UserRoleAssignmentScreenState extends State<UserRoleAssignmentScreen> {
                                 final isOrgAdmin = a['is_org_admin'] == true || a['is_org_admin'] == 1;
                                 final isActive = a['is_active'] == true || a['is_active'] == 1;
                                 final initial = uname.isNotEmpty ? uname[0].toUpperCase() : 'U';
+
+                                final roleId = a['role_id'] is int ? a['role_id'] as int : int.tryParse(a['role_id']?.toString() ?? '');
+                                final roleMap = _roles.firstWhere(
+                                  (r) => (r['id'] is int ? r['id'] : int.tryParse(r['id']?.toString() ?? '')) == roleId ||
+                                         r['name']?.toString().toLowerCase() == rname.toLowerCase(),
+                                  orElse: () => <String, dynamic>{},
+                                );
+                                final rscope = (roleMap['scope'] ?? (isOrgAdmin ? 'organisation' : 'company')).toString().toLowerCase();
+                                final isOrgScope = rscope == 'organisation' || rscope == 'organization';
+                                final isSysScope = rscope == 'system' || rscope == 'global';
+                                final permsCount = roleMap['permissions_count'] ?? (roleMap['permissions'] as List?)?.length ?? 0;
+
+                                final cid = a['company_id'] is int ? a['company_id'] as int : int.tryParse(a['company_id']?.toString() ?? '');
+                                final compMap = _companies.firstWhere(
+                                  (c) => (c['id'] is int ? c['id'] : int.tryParse(c['id'].toString())) == cid,
+                                  orElse: () => <String, dynamic>{},
+                                );
+                                final rawOrg = compMap['organization_id'] ?? compMap['organisation_id'] ?? a['organization_id'];
+                                final orgName = compMap['organization_name']?.toString() ?? (rawOrg != null ? 'Org #$rawOrg' : null);
 
                                 String dateText = 'Indefinite';
                                 if (a['start_date'] != null) {
@@ -778,19 +1450,36 @@ class _UserRoleAssignmentScreenState extends State<UserRoleAssignmentScreen> {
                                             style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.blue.shade900),
                                           ),
                                         ),
-                                        if (isOrgAdmin)
-                                          Container(
-                                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                            decoration: BoxDecoration(
-                                              color: Colors.purple.shade50,
-                                              borderRadius: BorderRadius.circular(6),
-                                              border: Border.all(color: Colors.purple.shade200),
-                                            ),
-                                            child: const Text(
-                                              'ORG ADMIN',
-                                              style: TextStyle(fontSize: 9, fontWeight: FontWeight.bold, color: Colors.purple),
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                          decoration: BoxDecoration(
+                                            color: isSysScope
+                                                ? Colors.purple.shade50
+                                                : isOrgScope
+                                                    ? Colors.indigo.shade50
+                                                    : Colors.teal.shade50,
+                                            borderRadius: BorderRadius.circular(6),
+                                            border: Border.all(
+                                              color: isSysScope
+                                                  ? Colors.purple.shade200
+                                                  : isOrgScope
+                                                      ? Colors.indigo.shade200
+                                                      : Colors.teal.shade200,
                                             ),
                                           ),
+                                          child: Text(
+                                            isSysScope ? 'SYSTEM' : (isOrgScope ? 'ORG LEVEL' : 'COMPANY LEVEL'),
+                                            style: TextStyle(
+                                              fontSize: 9,
+                                              fontWeight: FontWeight.bold,
+                                              color: isSysScope
+                                                  ? Colors.purple.shade800
+                                                  : isOrgScope
+                                                      ? Colors.indigo.shade800
+                                                      : Colors.teal.shade800,
+                                            ),
+                                          ),
+                                        ),
                                         Container(
                                           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                                           decoration: BoxDecoration(
@@ -813,14 +1502,38 @@ class _UserRoleAssignmentScreenState extends State<UserRoleAssignmentScreen> {
                                       padding: const EdgeInsets.only(top: 4.0),
                                       child: Wrap(
                                         spacing: 12,
-                                        runSpacing: 2,
+                                        runSpacing: 4,
                                         children: [
                                           Row(
                                             mainAxisSize: MainAxisSize.min,
                                             children: [
-                                              Icon(Icons.domain, size: 13, color: Colors.grey.shade600),
+                                              Icon(cid == null ? Icons.corporate_fare : Icons.domain, size: 13, color: Colors.grey.shade600),
                                               const SizedBox(width: 4),
-                                              Text(cname, style: TextStyle(fontSize: 12, color: Colors.grey.shade800)),
+                                              Text(
+                                                cid == null ? 'All Companies (${orgName ?? 'Org Level'})' : cname,
+                                                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: Colors.grey.shade800),
+                                              ),
+                                            ],
+                                          ),
+                                          Builder(builder: (context) {
+                                            final cpAssign = Provider.of<CompanyProvider>(context, listen: false);
+                                            final hasOrgAccess = cpAssign.isSuperAdmin || cpAssign.hasPermission('organisation', 'read') || cpAssign.hasPermission('organisation', 'manage');
+                                            if (!hasOrgAccess || orgName == null || cid == null) return const SizedBox.shrink();
+                                            return Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                Icon(Icons.corporate_fare, size: 13, color: Colors.grey.shade600),
+                                                const SizedBox(width: 4),
+                                                Text(orgName, style: TextStyle(fontSize: 11, color: Colors.grey.shade700)),
+                                              ],
+                                            );
+                                          }),
+                                          Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Icon(Icons.security, size: 13, color: Colors.grey.shade600),
+                                              const SizedBox(width: 4),
+                                              Text('$permsCount perms', style: TextStyle(fontSize: 11, color: Colors.grey.shade700)),
                                             ],
                                           ),
                                           Row(
@@ -837,11 +1550,22 @@ class _UserRoleAssignmentScreenState extends State<UserRoleAssignmentScreen> {
                                     trailing: PopupMenuButton<String>(
                                       icon: const Icon(Icons.more_vert),
                                       onSelected: (val) {
+                                        if (val == 'permissions') _showEffectivePermissionsDialog(a);
                                         if (val == 'edit') _showAddEditAssignmentDialog(assignment: a);
                                         if (val == 'status') _toggleStatus(a);
                                         if (val == 'delete') _deleteAssignment(a);
                                       },
                                       itemBuilder: (ctx) => [
+                                        const PopupMenuItem(
+                                          value: 'permissions',
+                                          child: Row(
+                                            children: [
+                                              Icon(Icons.security, color: Colors.teal, size: 18),
+                                              SizedBox(width: 8),
+                                              Text('View Permissions'),
+                                            ],
+                                          ),
+                                        ),
                                         const PopupMenuItem(
                                           value: 'edit',
                                           child: Row(

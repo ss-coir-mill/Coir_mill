@@ -30,6 +30,8 @@ class _LoginScreenState extends State<LoginScreen> {
     if (!mounted) return;
     setState(() => _isLoading = true);
     final apiService = Provider.of<ApiService>(context, listen: false);
+    final companyProvider = Provider.of<CompanyProvider>(context, listen: false);
+    companyProvider.clear();
     final error = await apiService.login(
       _usernameController.text.trim(),
       _passwordController.text,
@@ -38,7 +40,6 @@ class _LoginScreenState extends State<LoginScreen> {
     setState(() => _isLoading = false);
 
     if (error == null) {
-      final companyProvider = Provider.of<CompanyProvider>(context, listen: false);
       try {
         final profile = await apiService.fetchUserProfile();
         if (!mounted) return;
@@ -52,7 +53,10 @@ class _LoginScreenState extends State<LoginScreen> {
             isGlobalAdmin: profile['is_global_admin'] == true,
           );
 
-          if (companies.length == 1 &&
+          // Only auto-select single company for ordinary company-level users (never for SuperAdmin or OrgAdmin)
+          if (!companyProvider.isSuperAdmin &&
+              !companyProvider.isOrgAdmin &&
+              companies.length == 1 &&
               (companies.first['status'] == 'Active' || companies.first['status'] == null)) {
             await companyProvider.setActiveCompany(
               apiService,
@@ -66,6 +70,9 @@ class _LoginScreenState extends State<LoginScreen> {
               );
               return;
             }
+          } else if (companyProvider.isSuperAdmin) {
+            // For SuperAdmin, ensure context starts in clean Global state
+            await companyProvider.clearActiveContext(apiService);
           }
         }
       } catch (e) {

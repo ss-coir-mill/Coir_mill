@@ -21,4 +21,7 @@ env/
 # Scratch & temporary files
 out.txt
 frontend/lib_backup/
+backend/scratch/
+backend/backups/
+
 

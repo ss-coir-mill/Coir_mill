@@ -3,6 +3,8 @@ import 'package:provider/provider.dart';
 import 'package:intl/intl.dart';
 import '../services/transaction_service.dart';
 import '../services/api_service.dart';
+import '../providers/company_provider.dart';
+import 'access_denied_screen.dart';
 
 class DailyLedgerScreen extends StatefulWidget {
   const DailyLedgerScreen({super.key});
@@ -90,6 +92,14 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final companyProvider = Provider.of<CompanyProvider>(context);
+    if (!companyProvider.isSuperAdmin && !companyProvider.hasModuleAccess('ledger')) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Daily Ledger & Reports')),
+        body: const AccessDeniedScreen(module: 'Daily Ledger'),
+      );
+    }
+
     double totalDebit = 0;
     double totalCredit = 0;
     
@@ -179,11 +189,13 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                                   ),
                               ],
                             ),
-                            ElevatedButton.icon(
-                              icon: const Icon(Icons.add),
-                              label: const Text('Add Transaction'),
-                              onPressed: _showAddTransactionDialog,
-                            ),
+                            if (companyProvider.hasPermission('ledger', 'create') ||
+                                companyProvider.hasPermission('ledger', 'manage'))
+                              ElevatedButton.icon(
+                                icon: const Icon(Icons.add),
+                                label: const Text('Add Transaction'),
+                                onPressed: _showAddTransactionDialog,
+                              ),
                           ],
                         ),
                       ),
@@ -351,13 +363,16 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                     color: isDebit ? Colors.red : Colors.green,
                   ),
                 ),
-                const SizedBox(width: 8),
-                IconButton(
-                  icon: const Icon(Icons.edit, size: 20, color: Colors.grey),
-                  onPressed: () => _showEditTransactionDialog(txn),
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(),
-                ),
+                if (Provider.of<CompanyProvider>(context, listen: false).hasPermission('ledger', 'update') ||
+                    Provider.of<CompanyProvider>(context, listen: false).hasPermission('ledger', 'manage')) ...[
+                  const SizedBox(width: 8),
+                  IconButton(
+                    icon: const Icon(Icons.edit, size: 20, color: Colors.grey),
+                    onPressed: () => _showEditTransactionDialog(txn),
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(),
+                  ),
+                ],
               ],
             ),
             const Divider(),

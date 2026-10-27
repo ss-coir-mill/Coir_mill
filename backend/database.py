@@ -12,7 +12,7 @@ else:
     engine = create_engine(
         SQLALCHEMY_DATABASE_URL, 
         pool_pre_ping=True, 
-        pool_recycle=3600,
+        pool_recycle=60,
         connect_args={
             "connect_timeout": 60,
             "read_timeout": 60,

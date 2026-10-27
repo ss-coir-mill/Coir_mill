@@ -105,44 +105,64 @@ class DatabaseProvisioningService:
             company.provisioning_error = None
             company.updated_at = datetime.datetime.utcnow()
             
-            # Log audit event
-            audit = models.AuditLog(
-                organisation_id=company.organisation_id,
-                company_id=company.id,
-                user_id=admin_user_id,
-                action="COMPANY_PROVISIONED_SUCCESSFULLY",
-                entity_type="Company",
-                entity_id=str(company.id),
-                details=f"Database '{db_name}' provisioned and verified successfully."
-            )
-            registry_db.add(audit)
-            registry_db.commit()
+            # Log audit event safely
+            try:
+                audit = models.AuditLog(
+                    organisation_id=company.organisation_id or getattr(company, "organization_id", None),
+                    company_id=company.id,
+                    user_id=admin_user_id,
+                    action="COMPANY_PROVISIONED_SUCCESSFULLY",
+                    entity_type="Company",
+                    entity_id=str(company.id),
+                    details=f"Database '{db_name}' provisioned and verified successfully."
+                )
+                registry_db.add(audit)
+                registry_db.commit()
+            except Exception:
+                try:
+                    registry_db.rollback()
+                    c_rec = registry_db.query(models.Company).filter(models.Company.id == company_id).first()
+                    if c_rec:
+                        c_rec.status = "Active"
+                        c_rec.provisioning_error = None
+                        registry_db.commit()
+                except Exception:
+                    pass
 
             print(f"[ProvisioningService] Company {company.id} ('{company.name}') successfully provisioned.")
             return True, f"Company database '{db_name}' provisioned and activated successfully."
 
         except Exception as e:
+            try:
+                registry_db.rollback()
+            except Exception:
+                pass
             err_msg = str(e)
             # Sanitize error to avoid leaking credentials
             clean_err = re.sub(r':[^:@]+@', ':***@', err_msg)
             
-            company.status = "Provisioning-Failed"
-            company.provisioning_error = clean_err
-            company.updated_at = datetime.datetime.utcnow()
-            
-            audit = models.AuditLog(
-                organisation_id=company.organisation_id,
-                company_id=company.id,
-                user_id=admin_user_id,
-                action="COMPANY_PROVISIONING_FAILED",
-                entity_type="Company",
-                entity_id=str(company.id),
-                details=clean_err
-            )
-            registry_db.add(audit)
-            registry_db.commit()
+            try:
+                c_fail = registry_db.query(models.Company).filter(models.Company.id == company_id).first()
+                if c_fail:
+                    c_fail.status = "Provisioning-Failed"
+                    c_fail.provisioning_error = clean_err
+                    c_fail.updated_at = datetime.datetime.utcnow()
+                    
+                    audit = models.AuditLog(
+                        organisation_id=c_fail.organisation_id or getattr(c_fail, "organization_id", None),
+                        company_id=c_fail.id,
+                        user_id=admin_user_id,
+                        action="COMPANY_PROVISIONING_FAILED",
+                        entity_type="Company",
+                        entity_id=str(c_fail.id),
+                        details=clean_err
+                    )
+                    registry_db.add(audit)
+                    registry_db.commit()
+            except Exception:
+                pass
 
-            print(f"[ProvisioningService] Error provisioning company {company.id}: {clean_err}")
+            print(f"[ProvisioningService] Error provisioning company {company_id}: {clean_err}")
             return False, f"Provisioning failed: {clean_err}"
 
     @classmethod

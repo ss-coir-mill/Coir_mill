@@ -1,11 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:http/http.dart' as http;
 import '../services/api_service.dart';
 import '../services/sync_service.dart';
 import '../providers/company_provider.dart';
 import 'dashboard_screen.dart';
 import 'login_screen.dart';
 import 'access_specifier_screen.dart';
+import 'admin/organization_management_screen.dart';
 
 class CompanySelectScreen extends StatefulWidget {
   final bool isFirstLogin;
@@ -42,11 +44,28 @@ class CompanySelectScreen extends StatefulWidget {
     }
 
     final orgs = companyProvider.availableOrganisations;
+    if (orgs.isEmpty) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text("Please create an organisation first before adding a company."),
+          backgroundColor: Colors.orange,
+        ),
+      );
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => const OrganizationManagementScreen(openAddDialog: true),
+        ),
+      );
+      return;
+    }
+
     final nameCtrl = TextEditingController();
     final codeCtrl = TextEditingController();
     final dbNameCtrl = TextEditingController();
     bool isDedicatedDb = false;
-    int? selectedOrg = defaultOrgId ?? (orgs.isNotEmpty ? orgs.first['id'] as int? : 1);
+    int? selectedOrg = defaultOrgId ?? orgs.first['id'] as int?;
     bool isSubmitting = false;
     String? dialogError;
 
@@ -95,7 +114,7 @@ class CompanySelectScreen extends StatefulWidget {
                   style: const TextStyle(fontSize: 11, color: Colors.grey),
                 ),
                 const SizedBox(height: 14),
-                if (orgs.length > 1) ...[
+                if ((companyProvider.isSuperAdmin || companyProvider.hasPermission('organisation', 'manage')) && orgs.length > 1) ...[
                   DropdownButtonFormField<int>(
                     value: selectedOrg,
                     decoration: const InputDecoration(
@@ -296,7 +315,8 @@ class _CompanySelectScreenState extends State<CompanySelectScreen> {
         );
 
         if (orgs.isNotEmpty && _selectedOrgId == null) {
-          _selectedOrgId = orgs.first['id'] as int?;
+          // Keep null by default so all authorized companies across all organizations are displayed
+          _selectedOrgId = null;
         }
       } else {
         _errorMessage = "Could not load organisations. Please check server connection.";
@@ -458,6 +478,8 @@ class _CompanySelectScreenState extends State<CompanySelectScreen> {
   }
 
   void _logout() async {
+    final companyProvider = Provider.of<CompanyProvider>(context, listen: false);
+    companyProvider.clear();
     final apiService = Provider.of<ApiService>(context, listen: false);
     await apiService.logout();
     if (mounted) {
@@ -468,37 +490,224 @@ class _CompanySelectScreenState extends State<CompanySelectScreen> {
     }
   }
 
+  void _showServerSettingsDialog() {
+    final apiService = Provider.of<ApiService>(context, listen: false);
+    final urlController = TextEditingController(text: apiService.baseUrl);
+    String? testStatus;
+    bool isTesting = false;
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: const Row(
+            children: [
+              Icon(Icons.dns, color: Colors.teal),
+              SizedBox(width: 8),
+              Text("Server & Database Settings"),
+            ],
+          ),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  "Configure the cloud backend server connected to the Hostinger MySQL database:",
+                  style: TextStyle(fontSize: 13, color: Colors.grey),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: urlController,
+                  decoration: const InputDecoration(
+                    labelText: "Server URL",
+                    hintText: "https://coir-mill.onrender.com",
+                    border: OutlineInputBorder(),
+                    prefixIcon: Icon(Icons.link),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  children: [
+                    ActionChip(
+                      avatar: const Icon(Icons.cloud_done, size: 16, color: Colors.teal),
+                      label: const Text("Cloud (Hostinger Database)"),
+                      onPressed: () {
+                        setDialogState(() {
+                          urlController.text = "https://coir-mill.onrender.com";
+                          testStatus = null;
+                        });
+                      },
+                    ),
+                    ActionChip(
+                      label: const Text("Localhost"),
+                      onPressed: () {
+                        setDialogState(() {
+                          urlController.text = "http://127.0.0.1:8000";
+                          testStatus = null;
+                        });
+                      },
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                OutlinedButton.icon(
+                  onPressed: isTesting
+                      ? null
+                      : () async {
+                          setDialogState(() {
+                            isTesting = true;
+                            testStatus = "Testing connection to server...";
+                          });
+                          final testUrl = urlController.text.trim().replaceAll(RegExp(r'/+$'), '');
+                          final stopwatch = Stopwatch()..start();
+                          try {
+                            final testUri = Uri.parse('$testUrl/docs');
+                            final res = await http.get(testUri).timeout(const Duration(seconds: 15));
+                            stopwatch.stop();
+                            if (res.statusCode == 200) {
+                              setDialogState(() {
+                                isTesting = false;
+                                testStatus = "Success! Server reached (${stopwatch.elapsedMilliseconds}ms)";
+                              });
+                            } else {
+                              setDialogState(() {
+                                isTesting = false;
+                                testStatus = "Server responded with HTTP ${res.statusCode}";
+                              });
+                            }
+                          } catch (e) {
+                            stopwatch.stop();
+                            setDialogState(() {
+                              isTesting = false;
+                              testStatus = "Connection failed: $e";
+                            });
+                          }
+                        },
+                  icon: isTesting
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.network_check, size: 18),
+                  label: Text(isTesting ? "Checking..." : "Test Connection"),
+                ),
+                if (testStatus != null) ...[
+                  const SizedBox(height: 8),
+                  Container(
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: testStatus!.startsWith("Success")
+                          ? Colors.green.shade50
+                          : Colors.red.shade50,
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(
+                        color: testStatus!.startsWith("Success")
+                            ? Colors.green.shade300
+                            : Colors.red.shade300,
+                      ),
+                    ),
+                    child: Text(
+                      testStatus!,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: testStatus!.startsWith("Success")
+                            ? Colors.green.shade900
+                            : Colors.red.shade900,
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text("Cancel"),
+            ),
+            ElevatedButton(
+              onPressed: () async {
+                final newUrl = urlController.text.trim();
+                if (newUrl.isNotEmpty) {
+                  await apiService.setBaseUrl(newUrl);
+                  if (ctx.mounted) {
+                    Navigator.pop(ctx);
+                  }
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text("Server URL updated: $newUrl")),
+                    );
+                    _loadEntities();
+                  }
+                }
+              },
+              child: const Text("Save"),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final companyProvider = Provider.of<CompanyProvider>(context);
+    final api = Provider.of<ApiService>(context, listen: false);
     final orgs = companyProvider.availableOrganisations;
     final allCompanies = companyProvider.availableCompanies;
 
     // Filter companies by selected organization if applicable
     final companies = _selectedOrgId != null
-        ? allCompanies.where((c) => c['organisation_id'] == _selectedOrgId).toList()
+        ? allCompanies.where((c) {
+            final rawOrg = c['organisation_id'] ?? c['organization_id'];
+            final cidOrg = rawOrg is int ? rawOrg : int.tryParse(rawOrg?.toString() ?? '');
+            return cidOrg == _selectedOrgId;
+          }).toList()
         : allCompanies;
 
     final canAddCompany = companyProvider.canAddCompany;
+    final canViewOrgSelector = companyProvider.isSuperAdmin ||
+        companyProvider.hasPermission('organisation', 'read') ||
+        companyProvider.hasPermission('organisation', 'manage');
 
     return Scaffold(
       appBar: AppBar(
         title: const Text("Select Company"),
         centerTitle: true,
         actions: [
-          if (canAddCompany)
+          if (companyProvider.isSuperAdmin || companyProvider.hasPermission('organisation', 'manage'))
+            IconButton(
+              icon: const Icon(Icons.corporate_fare, color: Colors.teal),
+              tooltip: "Manage Organisations",
+              onPressed: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const OrganizationManagementScreen()),
+                ).then((_) => _loadEntities());
+              },
+            ),
+          if (canAddCompany && orgs.isNotEmpty)
             IconButton(
               icon: const Icon(Icons.add_business, color: Colors.teal),
               tooltip: "Add Company",
               onPressed: _showAddCompanyDialog,
             ),
           IconButton(
-            icon: const Icon(Icons.refresh),
+            icon: const Icon(Icons.dns, color: Colors.teal),
+            tooltip: "Server Settings",
+            onPressed: _showServerSettingsDialog,
+          ),
+          IconButton(
+            icon: const Icon(Icons.refresh, color: Colors.teal),
             tooltip: "Refresh List",
             onPressed: _loadEntities,
           ),
           IconButton(
-            icon: const Icon(Icons.logout),
+            icon: const Icon(Icons.logout, color: Colors.redAccent),
             tooltip: "Logout",
             onPressed: _logout,
           ),
@@ -527,13 +736,40 @@ class _CompanySelectScreenState extends State<CompanySelectScreen> {
                         Text(
                           _errorMessage!,
                           textAlign: TextAlign.center,
-                          style: const TextStyle(fontSize: 16),
+                          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          "If the cloud server was idle, it may take 15-20 seconds to boot up. Please tap Retry or configure server URL.",
+                          textAlign: TextAlign.center,
+                          style: TextStyle(fontSize: 13, color: Colors.grey.shade600),
                         ),
                         const SizedBox(height: 24),
-                        ElevatedButton.icon(
-                          onPressed: _loadEntities,
-                          icon: const Icon(Icons.refresh),
-                          label: const Text("Retry"),
+                        Wrap(
+                          spacing: 12,
+                          runSpacing: 8,
+                          alignment: WrapAlignment.center,
+                          children: [
+                            ElevatedButton.icon(
+                              onPressed: _loadEntities,
+                              icon: const Icon(Icons.refresh),
+                              label: const Text("Retry"),
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: Colors.teal,
+                                foregroundColor: Colors.white,
+                              ),
+                            ),
+                            OutlinedButton.icon(
+                              onPressed: _showServerSettingsDialog,
+                              icon: const Icon(Icons.dns),
+                              label: const Text("Server Settings"),
+                            ),
+                            OutlinedButton.icon(
+                              onPressed: _logout,
+                              icon: const Icon(Icons.logout, color: Colors.red),
+                              label: const Text("Logout"),
+                            ),
+                          ],
                         ),
                       ],
                     ),
@@ -544,8 +780,82 @@ class _CompanySelectScreenState extends State<CompanySelectScreen> {
                   child: ListView(
                     padding: const EdgeInsets.all(16),
                     children: [
-                      // Organisation selector if multiple
-                      if (orgs.length > 1) ...[
+                      // Show Super Admin Context Control ONLY for verified system SuperAdmin
+                      if (companyProvider.isSuperAdmin && companyProvider.isGlobalAdmin) ...[
+                        Card(
+                          elevation: 1,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10),
+                            side: BorderSide(color: Colors.purple.shade200),
+                          ),
+                          child: Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Row(
+                                  children: [
+                                    Icon(Icons.admin_panel_settings, color: Colors.purple, size: 20),
+                                    SizedBox(width: 8),
+                                    Text("Super Admin Context Control", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                                  ],
+                                ),
+                                const SizedBox(height: 4),
+                                const Text(
+                                  "Operate with unrestricted global access or scope into an authorized organization/company:",
+                                  style: TextStyle(fontSize: 11, color: Colors.grey),
+                                ),
+                                const SizedBox(height: 8),
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 6,
+                                  children: [
+                                    ElevatedButton.icon(
+                                      style: ElevatedButton.styleFrom(
+                                        backgroundColor: Colors.purple.shade700,
+                                        foregroundColor: Colors.white,
+                                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                      ),
+                                      icon: const Icon(Icons.public, size: 16),
+                                      label: const Text("Continue in Global Mode (Global / Global)", style: TextStyle(fontSize: 12)),
+                                      onPressed: () async {
+                                        await companyProvider.clearActiveContext(api);
+                                        if (!mounted) return;
+                                        Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const DashboardScreen()));
+                                      },
+                                    ),
+                                    if (_selectedOrgId != null) ...[
+                                      Builder(
+                                        builder: (ctx) {
+                                          final matched = orgs.firstWhere((o) => o['id'] == _selectedOrgId, orElse: () => {});
+                                          final orgName = matched['name']?.toString() ?? 'Selected Org';
+                                          return OutlinedButton.icon(
+                                            style: OutlinedButton.styleFrom(
+                                              foregroundColor: Colors.indigo.shade700,
+                                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                            ),
+                                            icon: const Icon(Icons.apartment, size: 16),
+                                            label: Text("Open '$orgName' at Org Level", style: const TextStyle(fontSize: 12)),
+                                            onPressed: () async {
+                                              await companyProvider.setActiveOrganisation(api, _selectedOrgId!, orgName);
+                                              if (!mounted) return;
+                                              Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const DashboardScreen()));
+                                            },
+                                          );
+                                        },
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                      ],
+
+                      // Organisation selector if multiple or SuperAdmin (only when user has organisation permissions)
+                      if (canViewOrgSelector && orgs.isNotEmpty && (orgs.length > 1 || companyProvider.isSuperAdmin)) ...[
                         Card(
                           elevation: 0,
                           color: Colors.teal.shade50,
@@ -557,16 +867,23 @@ class _CompanySelectScreenState extends State<CompanySelectScreen> {
                                 const SizedBox(width: 12),
                                 const Text("Organisation: ", style: TextStyle(fontWeight: FontWeight.bold)),
                                 Expanded(
-                                  child: DropdownButton<int>(
+                                  child: DropdownButton<int?>(
                                     value: _selectedOrgId,
                                     isExpanded: true,
                                     underline: const SizedBox.shrink(),
-                                    items: orgs.map((o) {
-                                      return DropdownMenuItem<int>(
-                                        value: o['id'] as int,
-                                        child: Text(o['name']?.toString() ?? ''),
-                                      );
-                                    }).toList(),
+                                    items: [
+                                      if (companyProvider.isSuperAdmin)
+                                        const DropdownMenuItem<int?>(
+                                          value: null,
+                                          child: Text("All Organisations"),
+                                        ),
+                                      ...orgs.map((o) {
+                                        return DropdownMenuItem<int?>(
+                                          value: o['id'] as int,
+                                          child: Text(o['name']?.toString() ?? ''),
+                                        );
+                                      }),
+                                    ],
                                     onChanged: (val) {
                                       setState(() => _selectedOrgId = val);
                                     },
@@ -633,14 +950,49 @@ class _CompanySelectScreenState extends State<CompanySelectScreen> {
                             padding: const EdgeInsets.all(32.0),
                             child: Column(
                               children: [
-                                Icon(Icons.business_center, size: 48, color: Colors.grey.shade400),
+                                Icon(
+                                  orgs.isEmpty ? Icons.apartment : Icons.business_center,
+                                  size: 48,
+                                  color: Colors.grey.shade400,
+                                ),
                                 const SizedBox(height: 12),
-                                const Text(
-                                  "No companies found for this organisation.",
-                                  style: TextStyle(fontWeight: FontWeight.bold),
+                                Text(
+                                  orgs.isEmpty
+                                      ? "No organisations found in the system."
+                                      : "No companies found for this organisation.",
+                                  style: const TextStyle(fontWeight: FontWeight.bold),
                                 ),
                                 const SizedBox(height: 6),
-                                if (canAddCompany)
+                                if (orgs.isEmpty && (companyProvider.isSuperAdmin || companyProvider.hasPermission('organisation', 'manage'))) ...[
+                                  const Text(
+                                    "Create your first organisation to get started.",
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(fontSize: 13, color: Colors.grey),
+                                  ),
+                                  const SizedBox(height: 16),
+                                  ElevatedButton.icon(
+                                    onPressed: () {
+                                      Navigator.push(
+                                        context,
+                                        MaterialPageRoute(
+                                          builder: (_) => const OrganizationManagementScreen(openAddDialog: true),
+                                        ),
+                                      ).then((_) => _loadEntities());
+                                    },
+                                    icon: const Icon(Icons.add_business),
+                                    label: const Text("Create First Organisation"),
+                                    style: ElevatedButton.styleFrom(
+                                      backgroundColor: Colors.teal,
+                                      foregroundColor: Colors.white,
+                                    ),
+                                  ),
+                                ] else if (orgs.isEmpty) ...[
+                                  const Text(
+                                    "No companies assigned to your account. Please contact an administrator.",
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(fontSize: 13, color: Colors.grey),
+                                  ),
+                                ] else if (canAddCompany)
                                   const Text(
                                     "Tap 'New Company' below to provision your first company database.",
                                     textAlign: TextAlign.center,
@@ -821,24 +1173,6 @@ class _CompanySelectScreenState extends State<CompanySelectScreen> {
                 spacing: 8,
                 runSpacing: 4,
                 children: [
-                  if (companyProvider.isCompanyAdmin || companyProvider.isSuperAdmin)
-                    TextButton.icon(
-                      style: TextButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                        foregroundColor: Colors.teal.shade800,
-                      ),
-                      icon: const Icon(Icons.admin_panel_settings, size: 16),
-                      label: const Text("Access & Roles", style: TextStyle(fontSize: 12)),
-                      onPressed: () {
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (_) => AccessSpecifierScreen(initialCompanyId: compId),
-                          ),
-                        );
-                      },
-                    ),
                   if (status == 'Failed')
                     TextButton.icon(
                       style: TextButton.styleFrom(

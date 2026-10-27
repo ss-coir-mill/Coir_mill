@@ -1,5 +1,6 @@
 from sqlalchemy import Column, Integer, String, Float, ForeignKey, DateTime, Boolean, Text, UniqueConstraint
-from sqlalchemy.orm import relationship, synonym
+from sqlalchemy.orm import relationship, synonym, validates
+from sqlalchemy.ext.hybrid import hybrid_property
 from database import Base
 import datetime
 
@@ -24,6 +25,18 @@ class Organization(Base):
     id = synonym("organization_id")
     name = synonym("org_name")
 
+    @hybrid_property
+    def profile_pic(self):
+        return self.logo_filename
+
+    @profile_pic.setter
+    def profile_pic(self, value):
+        self.logo_filename = value
+
+    @profile_pic.expression
+    def profile_pic(cls):
+        return cls.logo_filename
+
     @property
     def status(self):
         return "Active" if self.is_active else "Inactive"
@@ -41,9 +54,7 @@ class Company(Base):
     __tablename__ = "companies"
     id = Column(Integer, primary_key=True, index=True)
     organization_id = Column(Integer, ForeignKey("organizations.organization_id"), nullable=True)
-    organisation_id = Column(Integer, nullable=True)
     name = Column(String(255), unique=True, index=True)
-    company_name = Column(String(255), nullable=True)
     code = Column(String(50), unique=True, index=True, nullable=True)
     address = Column(String(255), nullable=True)
     phone = Column(String(255), nullable=True)
@@ -72,17 +83,43 @@ class Company(Base):
     def organisation(self):
         return self.organization
 
+    @hybrid_property
+    def organisation_id(self):
+        return self.organization_id
+
+    @organisation_id.setter
+    def organisation_id(self, value):
+        self.organization_id = value
+
+    @organisation_id.expression
+    def organisation_id(cls):
+        return cls.organization_id
+
+    @hybrid_property
+    def company_name(self):
+        return self.name
+
+    @company_name.setter
+    def company_name(self, value):
+        self.name = value
+
+    @company_name.expression
+    def company_name(cls):
+        return cls.name
+
+    @validates("status")
+    def _sync_comp_status(self, key, value):
+        self.is_active = (value == "Active" or value == 1 or value is True)
+        return value
+
 
 class Role(Base):
     __tablename__ = "roles"
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String(100), nullable=False)
-    role_name = Column(String(100), nullable=True)
     code = Column(String(50), unique=True, index=True, nullable=False)
     scope = Column(String(50), default="company", index=True)  # system, organisation, company
     organization_id = Column(Integer, ForeignKey("organizations.organization_id", ondelete="CASCADE"), nullable=True)
-    organisation_id = Column(Integer, nullable=True)
-    company_id = Column(Integer, ForeignKey("companies.id", ondelete="CASCADE"), nullable=True)
     description = Column(String(255), nullable=True)
     status = Column(String(50), default="Active")  # Active, Inactive
     is_active = Column(Boolean, default=True)
@@ -92,12 +129,43 @@ class Role(Base):
 
     permissions = relationship("RolePermission", back_populates="role_rel", cascade="all, delete-orphan")
 
+    @hybrid_property
+    def role_name(self):
+        return self.name
 
-class RoleCompany(Base):
-    __tablename__ = "_archive_role_companies"
-    id = Column(Integer, primary_key=True, index=True)
-    role_id = Column(Integer, nullable=False)
-    company_id = Column(Integer, nullable=False)
+    @role_name.setter
+    def role_name(self, value):
+        self.name = value
+
+    @role_name.expression
+    def role_name(cls):
+        return cls.name
+
+    @hybrid_property
+    def organisation_id(self):
+        return self.organization_id
+
+    @organisation_id.setter
+    def organisation_id(self, value):
+        self.organization_id = value
+
+    @hybrid_property
+    def company_id(self):
+        return None
+
+    @company_id.setter
+    def company_id(self, value):
+        pass
+
+    @validates("status")
+    def _sync_role_status(self, key, value):
+        self.is_active = (value == "Active" or value == 1 or value is True)
+        return value
+
+
+class RoleCompany:
+    """Deprecated legacy class - table dropped."""
+    pass
 
 
 class Permission(Base):
@@ -131,14 +199,9 @@ class RolePermission(Base):
     permission = relationship("Permission")
 
 
-class UserCompanyPermission(Base):
-    __tablename__ = "_archive_user_company_permissions"
-    id = Column(Integer, primary_key=True, index=True)
-    company_id = Column(Integer, nullable=False)
-    user_id = Column(Integer, nullable=False)
-    role_id = Column(Integer, nullable=True)
-    permission_id = Column(Integer, nullable=True)
-    is_granted = Column(Boolean, default=True)
+class UserCompanyPermission:
+    """Deprecated legacy class - table dropped."""
+    pass
 
 
 class UserRole(Base):
@@ -151,7 +214,6 @@ class UserRole(Base):
     company_id = Column(Integer, ForeignKey("companies.id", ondelete="RESTRICT"), nullable=True)
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     role_id = Column(Integer, ForeignKey("roles.id", ondelete="CASCADE"), nullable=True)
-    is_org_admin = Column(Boolean, default=False)
     start_date = Column(DateTime, nullable=False, default=datetime.datetime.utcnow)
     end_date = Column(DateTime, nullable=True)
     status = Column(String(50), default="Active")
@@ -159,9 +221,30 @@ class UserRole(Base):
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
 
+    @hybrid_property
+    def is_org_admin(self):
+        return bool(self.organization_id is not None and self.company_id is None)
+
+    @is_org_admin.setter
+    def is_org_admin(self, value):
+        pass
+
+    @is_org_admin.expression
+    def is_org_admin(cls):
+        return (cls.organization_id.isnot(None)) & (cls.company_id.is_(None))
+
     company = relationship("Company")
     user = relationship("User", back_populates="user_roles")
     role = relationship("Role")
+
+    @property
+    def id(self):
+        return self.user_role_id
+
+    @validates("status")
+    def _sync_user_role_status(self, key, value):
+        self.is_active = (value == "Active" or value == 1 or value is True)
+        return value
 
 
 class AuditLog(Base):
@@ -186,7 +269,6 @@ class User(Base):
     id = Column(Integer, primary_key=True, index=True)
     username = Column(String(255), unique=True, index=True)
     hashed_password = Column(String(255))
-    password_hash = Column(String(255), nullable=True)
     name = Column(String(255), nullable=True)
     email = Column(String(255), nullable=True)
     relevant_account_id = Column(Integer, nullable=True)
@@ -202,6 +284,23 @@ class User(Base):
 
     company = relationship("Company", back_populates="users")
     user_roles = relationship("UserRole", back_populates="user", cascade="all, delete-orphan")
+
+    @hybrid_property
+    def password_hash(self):
+        return self.hashed_password
+
+    @password_hash.setter
+    def password_hash(self, value):
+        self.hashed_password = value
+
+    @password_hash.expression
+    def password_hash(cls):
+        return cls.hashed_password
+
+    @validates("status")
+    def _sync_user_status(self, key, value):
+        self.is_active = (value == "Active" or value == 1 or value is True)
+        return value
 
 
 class Employee(Base):

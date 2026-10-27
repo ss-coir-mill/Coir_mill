@@ -10,12 +10,10 @@ import '../screens/hr_screen.dart';
 import '../screens/inventory_screen.dart';
 import '../screens/billing_screen.dart';
 import '../screens/login_screen.dart';
-import '../screens/asset_management_screen.dart';
 import '../screens/company_select_screen.dart';
-import '../screens/daily_ledger_screen.dart';
-import '../screens/admin/role_management_screen.dart';
 import '../screens/admin/organization_management_screen.dart';
 import '../screens/admin/company_management_screen.dart';
+import '../screens/admin/role_management_screen.dart';
 
 class CustomScaffold extends StatefulWidget {
   final Widget body;
@@ -23,6 +21,8 @@ class CustomScaffold extends StatefulWidget {
   final List<Widget>? actions;
   final PreferredSizeWidget? bottom;
   final VoidCallback? onRefresh;
+  final String? requiredModule;
+  final String? requiredAction;
 
   const CustomScaffold({
     super.key,
@@ -31,6 +31,8 @@ class CustomScaffold extends StatefulWidget {
     this.actions,
     this.bottom,
     this.onRefresh,
+    this.requiredModule,
+    this.requiredAction,
   });
 
   @override
@@ -74,13 +76,139 @@ class _CustomScaffoldState extends State<CustomScaffold> {
 
   void _logout(BuildContext context) async {
     final apiService = Provider.of<ApiService>(context, listen: false);
+    final companyProvider = Provider.of<CompanyProvider>(context, listen: false);
     await apiService.logout();
+    companyProvider.clear();
     if (context.mounted) {
-      Navigator.pushReplacement(
+      Navigator.pushAndRemoveUntil(
         context,
         MaterialPageRoute(builder: (context) => const LoginScreen()),
+        (route) => false,
       );
     }
+  }
+
+  bool _hasAccessToCurrentScreen(CompanyProvider company) {
+    if (widget.title == 'Dashboard') return true;
+    if (company.isSuperAdmin) return true;
+
+    if (widget.requiredModule != null) {
+      final act = widget.requiredAction ?? 'read';
+      return company.hasPermission(widget.requiredModule!, act) ||
+          company.hasModuleAccess(widget.requiredModule!);
+    }
+
+    switch (widget.title) {
+      case 'Inventory Status':
+        return company.hasPermission('inventory', 'read') ||
+            company.hasModuleAccess('inventory');
+      case 'Billing & Operations':
+        return company.hasPermission('sales', 'read') ||
+            company.hasPermission('purchases', 'read') ||
+            company.hasModuleAccess('sales') ||
+            company.hasModuleAccess('purchases');
+      case 'HR & Payroll':
+      case 'HR & Employees':
+        return company.hasPermission('hr', 'read') ||
+            company.hasModuleAccess('hr');
+      case 'Asset Management':
+        return company.hasPermission('assets', 'read') ||
+            company.hasModuleAccess('assets');
+      case 'Daily Ledger':
+        return company.hasPermission('ledger', 'read') ||
+            company.hasModuleAccess('ledger');
+      case 'Settings & Configuration':
+      case 'Settings & Config':
+        return company.hasPermission('config', 'read') ||
+            company.hasModuleAccess('config');
+      case 'Organisation Management':
+        return company.hasPermission('organisation', 'manage') ||
+            company.hasPermission('organisation', 'read');
+      case 'Company Management':
+        return company.hasPermission('company', 'manage') ||
+            company.hasPermission('company', 'read');
+      case 'Roles':
+      case 'Role & Permission':
+      case 'Role Permissions Matrix':
+        return company.hasPermission('roles', 'read') ||
+            company.hasPermission('users', 'manage');
+      case 'User Management':
+      case 'User Role Assignment':
+        return company.hasPermission('users', 'manage') ||
+            company.hasPermission('users', 'read');
+      case 'Audit Logs':
+        return company.hasPermission('company', 'manage') ||
+            company.hasPermission('organisation', 'manage');
+      default:
+        return true;
+    }
+  }
+
+  Widget _buildAccessDeniedView(BuildContext context, CompanyProvider company) {
+    final theme = Theme.of(context);
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 32.0, vertical: 24.0),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Container(
+              padding: const EdgeInsets.all(20),
+              decoration: BoxDecoration(
+                color: Colors.red.shade50,
+                shape: BoxShape.circle,
+              ),
+              child: Icon(
+                Icons.shield_outlined,
+                size: 64,
+                color: Colors.red.shade700,
+              ),
+            ),
+            const SizedBox(height: 24),
+            Text(
+              "Access Restricted",
+              style: theme.textTheme.headlineSmall?.copyWith(
+                fontWeight: FontWeight.bold,
+                color: Colors.grey.shade900,
+              ),
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 12),
+            Text(
+              "Your active role '${company.currentRole ?? "User"}' does not have sufficient permissions to access ${widget.title} in ${company.companyName}.",
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: Colors.grey.shade600,
+                height: 1.5,
+              ),
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 32),
+            ElevatedButton.icon(
+              onPressed: () {
+                Navigator.pushAndRemoveUntil(
+                  context,
+                  MaterialPageRoute(builder: (_) => const DashboardScreen()),
+                  (route) => false,
+                );
+              },
+              icon: const Icon(Icons.dashboard),
+              label: const Text("Return to Dashboard"),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: theme.colorScheme.primary,
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 24,
+                  vertical: 12,
+                ),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   @override
@@ -114,7 +242,11 @@ class _CustomScaffoldState extends State<CustomScaffold> {
                 crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
                   Text(
-                    company.companyName,
+                    (company.currentCompanyId != null && company.companyName != 'Account Manager')
+                        ? company.companyName
+                        : ((company.currentOrgName != null && company.currentOrgName!.trim().isNotEmpty)
+                            ? company.currentOrgName!
+                            : 'Account Manager'),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
@@ -137,8 +269,6 @@ class _CustomScaffoldState extends State<CustomScaffold> {
           ],
         ),
         actions: [
-          // ── Logged-in user info button ────────────────────────────────────
-          const _UserInfoButton(),
           ValueListenableBuilder<SyncStatus>(
             valueListenable: SyncService.syncStatus,
             builder: (context, status, _) {
@@ -177,7 +307,7 @@ class _CustomScaffoldState extends State<CustomScaffold> {
                 case SyncStatus.idle:
                 default:
                   icon = Icons.cloud_done;
-                  color = Colors.white;
+                  color = Colors.teal;
                   tooltip = "Cloud database connected. Tap to test connection.";
                   break;
               }
@@ -207,6 +337,39 @@ class _CustomScaffoldState extends State<CustomScaffold> {
             },
           ),
           ...?widget.actions,
+          // ── Super Admin-only Global Home button ─────────────────────────────
+          if (company.isSuperAdmin)
+            IconButton(
+              icon: const Icon(Icons.home, color: Colors.white),
+              tooltip: 'Global Home (Return to Global Context)',
+              onPressed: () async {
+                final apiService = Provider.of<ApiService>(context, listen: false);
+                await company.clearActiveContext(apiService);
+                if (context.mounted) {
+                  Navigator.pushAndRemoveUntil(
+                    context,
+                    MaterialPageRoute(builder: (_) => const DashboardScreen()),
+                    (route) => false,
+                  );
+                }
+              },
+            ),
+          // ── Switch Company button in app bar (multi-company or system-level SuperAdmin) ─
+          if (company.canSwitchCompany || company.isSuperAdmin)
+            IconButton(
+              icon: const Icon(Icons.swap_horiz, color: Colors.white),
+              tooltip: 'Switch Company',
+              onPressed: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (context) => const CompanySelectScreen(isFirstLogin: false),
+                  ),
+                );
+              },
+            ),
+          // ── Logged-in user info button (top right of app bar) ───────────────
+          const _UserInfoButton(),
         ],
         bottom: widget.bottom,
       ),
@@ -258,20 +421,39 @@ class _CustomScaffoldState extends State<CustomScaffold> {
                 ),
               ),
             ),
-            _buildDrawerItem(
-              icon: Icons.swap_horiz,
-              label: "Switch Company",
-              color: Colors.teal,
-              onTap: () {
-                Navigator.pop(context);
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (context) => const CompanySelectScreen(isFirstLogin: false),
-                  ),
-                );
-              },
-            ),
+            if (company.isSuperAdmin)
+              _buildDrawerItem(
+                icon: Icons.home,
+                label: "Global Home",
+                color: Colors.purple.shade700,
+                onTap: () async {
+                  Navigator.pop(context);
+                  final apiService = Provider.of<ApiService>(context, listen: false);
+                  await company.clearActiveContext(apiService);
+                  if (context.mounted) {
+                    Navigator.pushAndRemoveUntil(
+                      context,
+                      MaterialPageRoute(builder: (_) => const DashboardScreen()),
+                      (route) => false,
+                    );
+                  }
+                },
+              ),
+            if (company.canSwitchCompany || company.isSuperAdmin)
+              _buildDrawerItem(
+                icon: Icons.swap_horiz,
+                label: "Switch Company",
+                color: Colors.teal,
+                onTap: () {
+                  Navigator.pop(context);
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (context) => const CompanySelectScreen(isFirstLogin: false),
+                    ),
+                  );
+                },
+              ),
             if (company.canAddCompany)
               _buildDrawerItem(
                 icon: Icons.add_business,
@@ -282,93 +464,37 @@ class _CustomScaffoldState extends State<CustomScaffold> {
                   CompanySelectScreen.showAddCompanyDialog(context);
                 },
               ),
-            if (company.isCompanyAdmin || company.isSuperAdmin) ...[
+            if (company.isSuperAdmin || company.hasPermission('organisation', 'manage'))
               _buildDrawerItem(
-                icon: Icons.corporate_fare,
-                label: "Organization Management",
-                color: Colors.indigo,
+                icon: Icons.add_circle_outline,
+                label: "Add Organisation",
+                color: Colors.indigo.shade700,
                 onTap: () {
-                  Navigator.pop(context);
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (context) => const OrganizationManagementScreen(),
-                    ),
-                  );
+                  _navigate(context, const OrganizationManagementScreen(openAddDialog: true));
                 },
               ),
+            if (company.isSuperAdmin || company.hasPermission('organisation', 'read') || company.hasPermission('organisation', 'manage'))
+              _buildDrawerItem(
+                icon: Icons.corporate_fare,
+                label: "Organisation Management",
+                color: Colors.indigo,
+                onTap: () => _navigate(context, const OrganizationManagementScreen()),
+              ),
+            if (company.isSuperAdmin || company.hasPermission('company', 'manage') || company.hasPermission('company', 'read'))
               _buildDrawerItem(
                 icon: Icons.domain,
                 label: "Company Management",
                 color: Colors.teal.shade800,
-                onTap: () {
-                  Navigator.pop(context);
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (context) => const CompanyManagementScreen(),
-                    ),
-                  );
-                },
+                onTap: () => _navigate(context, const CompanyManagementScreen()),
               ),
+            if (company.isSuperAdmin || company.hasPermission('roles', 'read') || company.hasPermission('users', 'manage'))
               _buildDrawerItem(
                 icon: Icons.security,
-                label: "Role & Permission",
+                label: "Roles",
                 color: Colors.blueGrey,
-                onTap: () {
-                  Navigator.pop(context);
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (context) => const RoleManagementScreen(),
-                    ),
-                  );
-                },
+                onTap: () => _navigate(context, const RoleManagementScreen()),
               ),
-            ],
-            const Divider(),
-            _buildDrawerItem(
-              icon: Icons.dashboard,
-              label: "Dashboard",
-              onTap: () => _navigate(context, const DashboardScreen()),
-            ),
-            if (company.hasPermission('inventory', 'read'))
-              _buildDrawerItem(
-                icon: Icons.inventory,
-                label: "Inventory Status",
-                onTap: () => _navigate(context, const InventoryScreen()),
-              ),
-            if (company.hasPermission('sales', 'read') || company.hasPermission('billing', 'read'))
-              _buildDrawerItem(
-                icon: Icons.point_of_sale,
-                label: "Billing & Operations",
-                onTap: () => _navigate(context, const BillingScreen()),
-              ),
-            if (company.hasPermission('hr', 'read'))
-              _buildDrawerItem(
-                icon: Icons.people,
-                label: "HR & Employees",
-                onTap: () => _navigate(context, const HrEmployeesScreen()),
-              ),
-            if (company.hasPermission('assets', 'read'))
-              _buildDrawerItem(
-                icon: Icons.precision_manufacturing,
-                label: "Asset Management",
-                onTap: () => _navigate(
-                  context,
-                  const AssetManagementScreen(),
-                ),
-              ),
-            if (company.hasPermission('ledger', 'read'))
-              _buildDrawerItem(
-                icon: Icons.account_balance_wallet,
-                label: "Daily Ledger",
-                onTap: () => _navigate(
-                  context,
-                  const DailyLedgerScreen(),
-                ),
-              ),
-            if (company.hasPermission('config', 'read') || company.isCompanyAdmin)
+            if (company.hasPermission('config', 'read') || company.hasModuleAccess('config') || company.isSuperAdmin)
               _buildDrawerItem(
                 icon: Icons.settings,
                 label: "Settings & Config",
@@ -399,7 +525,9 @@ class _CustomScaffoldState extends State<CustomScaffold> {
             colorBlendMode: BlendMode.lighten,
             errorBuilder: (context, error, stackTrace) => const SizedBox.shrink(),
           ),
-          widget.body,
+          _hasAccessToCurrentScreen(company)
+              ? widget.body
+              : _buildAccessDeniedView(context, company),
         ],
       ),
       bottomNavigationBar: BottomAppBar(
@@ -574,14 +702,25 @@ class _UserInfoButtonState extends State<_UserInfoButton> {
     if (mounted) setState(() => _username = name);
   }
 
-  void _showUserInfoPanel(BuildContext context) {
+  Future<void> _showUserInfoPanel(BuildContext context) async {
+    final api = Provider.of<ApiService>(context, listen: false);
+    final freshName = await api.getSavedUsername();
+    if (mounted && freshName.isNotEmpty && freshName != _username) {
+      setState(() => _username = freshName);
+    }
+    if (!context.mounted) return;
+
     final company = Provider.of<CompanyProvider>(context, listen: false);
-    final username = _username.isNotEmpty ? _username : 'User';
-    final orgName = company.currentOrgName ?? 'N/A';
-    final companyName = company.companyName;
+    final username = (_username.isNotEmpty ? _username : freshName).isNotEmpty
+        ? (_username.isNotEmpty ? _username : freshName)
+        : 'User';
     final role = company.currentRole ?? 'User';
     final isSuperAdmin = company.isSuperAdmin;
     final isOrgAdminUser = company.isOrgAdmin;
+
+    // Dynamic Org and Company context resolution from authoritative CompanyProvider
+    final displayOrg = company.displayOrgName;
+    final displayCompany = company.displayCompanyName;
 
     Color roleBadgeColor;
     if (isSuperAdmin) {
@@ -677,16 +816,81 @@ class _UserInfoButtonState extends State<_UserInfoButton> {
                   const SizedBox(height: 20),
                   const Divider(height: 1),
                   const SizedBox(height: 16),
-                  _InfoRow(icon: Icons.person_outline,  label: 'Username',     value: username,     iconColor: Colors.blueGrey),
+                  _InfoRow(icon: Icons.person_outline,  label: 'Username',     value: username,       iconColor: Colors.blueGrey),
                   const SizedBox(height: 12),
-                  _InfoRow(icon: Icons.corporate_fare,  label: 'Organization', value: orgName,      iconColor: Colors.indigo),
+                  if (company.isSuperAdmin || company.hasPermission('organisation', 'read') || company.hasPermission('organisation', 'manage')) ...[
+                    _InfoRow(icon: Icons.corporate_fare,  label: 'Organization', value: displayOrg,     iconColor: Colors.indigo),
+                    const SizedBox(height: 12),
+                  ],
+                  _InfoRow(icon: Icons.domain,          label: 'Company',      value: displayCompany, iconColor: Colors.teal),
                   const SizedBox(height: 12),
-                  _InfoRow(icon: Icons.domain,          label: 'Company',      value: companyName,  iconColor: Colors.teal),
-                  const SizedBox(height: 12),
-                  _InfoRow(icon: Icons.shield_outlined, label: 'Role',         value: role,         iconColor: roleBadgeColor, valueColor: roleBadgeColor),
+                  _InfoRow(icon: Icons.shield_outlined, label: 'Role',         value: role,           iconColor: roleBadgeColor, valueColor: roleBadgeColor),
                   const SizedBox(height: 20),
                   const Divider(height: 1),
                   const SizedBox(height: 8),
+                  // ── Switch Company (for multi-company users or SuperAdmin) ───
+                  if (company.canSwitchCompany || company.isSuperAdmin)
+                    SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton.icon(
+                        onPressed: () {
+                          Navigator.pop(ctx);
+                          Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => const CompanySelectScreen(isFirstLogin: false),
+                            ),
+                          );
+                        },
+                        icon: const Icon(Icons.swap_horiz),
+                        label: const Text('Switch Company'),
+                      ),
+                    ),
+                  // ── Return to Global Home (for SuperAdmin) ───────────────
+                  if (company.isSuperAdmin)
+                    SizedBox(
+                      width: double.infinity,
+                      child: ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.purple.shade700,
+                          foregroundColor: Colors.white,
+                        ),
+                        onPressed: () async {
+                          Navigator.pop(ctx);
+                          final apiService = Provider.of<ApiService>(context, listen: false);
+                          await company.clearActiveContext(apiService);
+                          if (context.mounted) {
+                            Navigator.pushAndRemoveUntil(
+                              context,
+                              MaterialPageRoute(builder: (_) => const DashboardScreen()),
+                              (route) => false,
+                            );
+                          }
+                        },
+                        icon: const Icon(Icons.home),
+                        label: const Text('Return to Global Home'),
+                      ),
+                    ),
+                  if (company.isSuperAdmin) const SizedBox(height: 8),
+                  if (company.canSwitchCompany || company.isSuperAdmin) const SizedBox(height: 8),
+                  // ── Logout ────────────────────────────────────────────────
+                  SizedBox(
+                    width: double.infinity,
+                    child: ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.red.shade600,
+                        foregroundColor: Colors.white,
+                      ),
+                      onPressed: () {
+                        Navigator.pop(ctx);
+                        final scaffold = context.findAncestorStateOfType<_CustomScaffoldState>();
+                        scaffold?._logout(context);
+                      },
+                      icon: const Icon(Icons.logout),
+                      label: const Text('Logout'),
+                    ),
+                  ),
+                  const SizedBox(height: 4),
                   SizedBox(
                     width: double.infinity,
                     child: TextButton(
@@ -705,28 +909,74 @@ class _UserInfoButtonState extends State<_UserInfoButton> {
 
   @override
   Widget build(BuildContext context) {
-    final initial = _username.isNotEmpty ? _username[0].toUpperCase() : 'U';
+    final company = Provider.of<CompanyProvider>(context);
+    final isSuperAdmin = company.isSuperAdmin;
+    final isOrgAdminUser = company.isOrgAdmin;
+
+    Color roleColor;
+    if (isSuperAdmin) {
+      roleColor = Colors.purple;
+    } else if (isOrgAdminUser) {
+      roleColor = Colors.indigo;
+    } else {
+      roleColor = Colors.teal;
+    }
+
+    final displayOrg = company.displayOrgName;
+    final displayCompany = company.displayCompanyName;
+
+    final screenWidth = MediaQuery.of(context).size.width;
+
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 4),
-      child: Tooltip(
-        message: 'Logged in as: $_username',
-        child: InkWell(
-          borderRadius: BorderRadius.circular(20),
-          onTap: () => _showUserInfoPanel(context),
-          child: Padding(
-            padding: const EdgeInsets.all(6),
-            child: CircleAvatar(
-              radius: 16,
-              backgroundColor: Colors.white.withValues(alpha: 0.25),
-              child: Text(
-                initial,
-                style: const TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.bold,
-                  color: Colors.white,
+      padding: const EdgeInsets.only(right: 8.0),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(20),
+        onTap: () => _showUserInfoPanel(context),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          decoration: BoxDecoration(
+            color: Colors.white.withValues(alpha: 0.15),
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: Colors.white.withValues(alpha: 0.2)),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.account_circle, color: roleColor, size: 22),
+              if (screenWidth >= 650) ...[
+                const SizedBox(width: 6),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 160),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        displayOrg,
+                        style: const TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.white,
+                          height: 1.1,
+                        ),
+                        overflow: TextOverflow.ellipsis,
+                        maxLines: 1,
+                      ),
+                      Text(
+                        displayCompany,
+                        style: TextStyle(
+                          fontSize: 9,
+                          color: Colors.white.withValues(alpha: 0.85),
+                          height: 1.1,
+                        ),
+                        overflow: TextOverflow.ellipsis,
+                        maxLines: 1,
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-            ),
+              ],
+            ],
           ),
         ),
       ),

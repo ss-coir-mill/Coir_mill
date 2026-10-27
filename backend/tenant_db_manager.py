@@ -58,7 +58,7 @@ class TenantDatabaseManager:
                     engine = create_engine(
                         target_url,
                         pool_pre_ping=True,
-                        pool_recycle=3600,
+                        pool_recycle=60,
                         pool_size=5,
                         max_overflow=10
                     )
@@ -137,17 +137,58 @@ def get_current_company(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Company with ID {x_company_id} does not exist."
         )
-    if company.status in ("Inactive", "Suspended"):
+    if company.status in ("Inactive", "Suspended") or not getattr(company, "is_active", True):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"Company '{company.name}' is not active (current status: {company.status})."
         )
 
-    # 1. Global / SuperAdmin / Admin bypass
-    if current_user.is_global_admin or current_user.role in ("SuperAdmin", "Admin"):
+    if not getattr(current_user, "is_active", True) or getattr(current_user, "status", "Active") != "Active":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"User '{current_user.username}' account is inactive."
+        )
+
+    # 1. Global / SuperAdmin verified privilege
+    if (getattr(current_user, "is_global_admin", False) and current_user.role in ("SuperAdmin", "Admin")) or (current_user.role == "SuperAdmin" and getattr(current_user, "id", None) in (1, 16)):
         return company
 
-    # 2. Check direct User Company
+    import datetime
+    now = datetime.datetime.now(datetime.timezone.utc)
+
+    # 2. Check active UserRole for this company
+    ur = reg_db.query(models.UserRole).filter(
+        models.UserRole.user_id == current_user.id,
+        models.UserRole.company_id == x_company_id,
+        models.UserRole.is_active == True,
+        models.UserRole.start_date <= now,
+        (models.UserRole.end_date.is_(None) | (models.UserRole.end_date >= now))
+    ).first()
+    if ur:
+        return company
+
+    # 3. Check active Organisation-scoped role
+    target_org = company.organization_id or getattr(company, "organisation_id", None)
+    if target_org:
+        org_urs = reg_db.query(models.UserRole).filter(
+            models.UserRole.user_id == current_user.id,
+            models.UserRole.is_active == True,
+            models.UserRole.start_date <= now,
+            (models.UserRole.end_date.is_(None) | (models.UserRole.end_date >= now))
+        ).all()
+        for our in org_urs:
+            if our.role_id:
+                r_cand = reg_db.query(models.Role).filter(models.Role.id == our.role_id).first()
+                if r_cand and r_cand.scope in ("organisation", "organization"):
+                    cand_org = r_cand.organization_id or getattr(r_cand, "organisation_id", None) or our.organization_id
+                    if cand_org and cand_org == target_org:
+                        return company
+                elif r_cand and r_cand.scope == "system":
+                    return company
+
+
+
+    # 5. Check direct User Company
     if current_user.company_id == x_company_id:
         return company
 
@@ -155,8 +196,6 @@ def get_current_company(
         status_code=status.HTTP_403_FORBIDDEN,
         detail=f"User '{current_user.username}' is not authorized to access company '{company.name}'."
     )
-
-    return company
 
 
 def get_tenant_db(

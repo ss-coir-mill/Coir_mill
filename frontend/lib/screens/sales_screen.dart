@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../services/api_service.dart';
+import '../providers/company_provider.dart';
 
 import 'dart:convert';
 import 'gst_invoice_screen.dart';
@@ -1294,6 +1295,7 @@ class _SalesListTabState extends State<SalesListTab> {
   @override
   Widget build(BuildContext context) {
     if (_isLoading) return const Center(child: CircularProgressIndicator());
+    final company = Provider.of<CompanyProvider>(context);
 
     final filtered = _invoices.where((inv) {
       if (_selectedClientId != null && inv['client_id'] != _selectedClientId)
@@ -1344,19 +1346,20 @@ class _SalesListTabState extends State<SalesListTab> {
                   ),
                 ),
               const Spacer(),
-              ElevatedButton.icon(
-                onPressed: () => _showAddEditDialog(),
-                icon: const Icon(Icons.add),
-                label: const Text("New Sales Order"),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.blue,
-                  foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 8,
+              if (company.isSuperAdmin || company.hasPermission('sales', 'create'))
+                ElevatedButton.icon(
+                  onPressed: () => _showAddEditDialog(),
+                  icon: const Icon(Icons.add),
+                  label: const Text("New Sales Order"),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Colors.blue,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
                   ),
                 ),
-              ),
             ],
           ),
         ),
@@ -1555,43 +1558,47 @@ class _SalesListTabState extends State<SalesListTab> {
                                 title: Text("Details"),
                               ),
                             ),
-                            const PopupMenuItem(
-                              value: 'edit',
-                              child: ListTile(
-                                leading: Icon(Icons.edit),
-                                title: Text("Edit"),
-                              ),
-                            ),
-                            const PopupMenuItem(
-                              value: 'payment',
-                              child: ListTile(
-                                leading: Icon(
-                                  Icons.payments,
-                                  color: Colors.green,
-                                ),
-                                title: Text("Manage Payment"),
-                              ),
-                            ),
-                            const PopupMenuItem(
-                              value: 'create_gst',
-                              child: ListTile(
-                                leading: Icon(
-                                  Icons.receipt,
-                                  color: Colors.teal,
-                                ),
-                                title: Text("Create GST Invoice"),
-                              ),
-                            ),
-                            const PopupMenuItem(
-                              value: 'delete',
-                              child: ListTile(
-                                leading: Icon(Icons.delete, color: Colors.red),
-                                title: Text(
-                                  "Delete",
-                                  style: TextStyle(color: Colors.red),
+                            if (company.isSuperAdmin || company.hasPermission('sales', 'update'))
+                              const PopupMenuItem(
+                                value: 'edit',
+                                child: ListTile(
+                                  leading: Icon(Icons.edit),
+                                  title: Text("Edit"),
                                 ),
                               ),
-                            ),
+                            if (company.isSuperAdmin || company.hasPermission('sales', 'update'))
+                              const PopupMenuItem(
+                                value: 'payment',
+                                child: ListTile(
+                                  leading: Icon(
+                                    Icons.payments,
+                                    color: Colors.green,
+                                  ),
+                                  title: Text("Manage Payment"),
+                                ),
+                              ),
+                            if (company.isSuperAdmin || company.hasPermission('sales', 'create') || company.hasPermission('sales', 'update'))
+                              const PopupMenuItem(
+                                value: 'create_gst',
+                                child: ListTile(
+                                  leading: Icon(
+                                    Icons.receipt,
+                                    color: Colors.teal,
+                                  ),
+                                  title: Text("Create GST Invoice"),
+                                ),
+                              ),
+                            if (company.isSuperAdmin || company.hasPermission('sales', 'delete'))
+                              const PopupMenuItem(
+                                value: 'delete',
+                                child: ListTile(
+                                  leading: Icon(Icons.delete, color: Colors.red),
+                                  title: Text(
+                                    "Delete",
+                                    style: TextStyle(color: Colors.red),
+                                  ),
+                                ),
+                              ),
                           ],
                         ),
                       ),

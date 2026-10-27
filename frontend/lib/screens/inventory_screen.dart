@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../services/api_service.dart';
 import '../widgets/custom_scaffold.dart';
+import '../providers/company_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class InventoryScreen extends StatelessWidget {
@@ -264,12 +265,16 @@ class _StockTabState extends State<StockTab> {
                       ],
                     ],
                   ),
-                  const SizedBox(width: 6),
-                  IconButton(
-                    icon: const Icon(Icons.tune, color: Colors.blueGrey),
-                    tooltip: 'Adjust Stock / Reconcile',
-                    onPressed: () => _showAdjustStockDialog(p),
-                  ),
+                  if (Provider.of<CompanyProvider>(context, listen: false).hasPermission('inventory', 'update') ||
+                      Provider.of<CompanyProvider>(context, listen: false).hasPermission('inventory', 'manage') ||
+                      Provider.of<CompanyProvider>(context, listen: false).hasPermission('inventory', 'create')) ...[
+                    const SizedBox(width: 6),
+                    IconButton(
+                      icon: const Icon(Icons.tune, color: Colors.blueGrey),
+                      tooltip: 'Adjust Stock / Reconcile',
+                      onPressed: () => _showAdjustStockDialog(p),
+                    ),
+                  ],
                 ],
               ),
             ),

@@ -2,6 +2,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../services/api_service.dart';
+import '../../providers/company_provider.dart';
 import '../../widgets/custom_scaffold.dart';
 
 class UserManagementScreen extends StatefulWidget {
@@ -52,9 +53,28 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
     });
 
     try {
+      int? initialOrg = _selectedOrgFilter;
+      int? initialCompany = _selectedCompanyFilter;
+      bool isSuper = false;
+
+      if (mounted) {
+        try {
+          final cp = Provider.of<CompanyProvider>(context, listen: false);
+          isSuper = cp.isSuperAdmin;
+          if (!isSuper) {
+            if (cp.currentOrgId != null) {
+              initialOrg = cp.currentOrgId;
+            }
+            if (!cp.isOrgAdmin && cp.currentCompanyId != null) {
+              initialCompany = cp.currentCompanyId;
+            }
+          }
+        } catch (_) {}
+      }
+
       final futures = await Future.wait([
         _api.fetchOrganisations(),
-        _api.getUsers(),
+        _api.getUsers(organisationId: initialOrg, companyId: initialCompany),
         _api.fetchAccounts(),
         _api.fetchRoles().catchError((e) {
           debugPrint('[UserManagement] fetchRoles error: $e');
@@ -82,6 +102,10 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
         }
       }
 
+      if (!isSuper && initialOrg == null && orgs.isNotEmpty) {
+        initialOrg = orgs.first['id'] as int?;
+      }
+
       if (mounted) {
         setState(() {
           _organisations = orgs;
@@ -89,6 +113,8 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
           _roles = roles;
           _users = users;
           _accounts = accounts;
+          _selectedOrgFilter = initialOrg;
+          _selectedCompanyFilter = initialCompany;
           _isLoading = false;
         });
       }
@@ -103,7 +129,7 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
   }
 
   String _getOrgName(dynamic orgId) {
-    if (orgId == null) return 'SS Coir Group';
+    if (orgId == null) return 'Global';
     final idInt = orgId is int ? orgId : int.tryParse(orgId.toString());
     for (final o in _organisations) {
       if (o['id'] == idInt) {
@@ -114,7 +140,7 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
   }
 
   String _getCompanyName(dynamic compId) {
-    if (compId == null) return 'SS Coir Mill';
+    if (compId == null) return 'Global';
     final idInt = compId is int ? compId : int.tryParse(compId.toString());
     for (final c in _companies) {
       if (c['id'] == idInt) {
@@ -161,10 +187,25 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
 
       // Organisation filter
       if (_selectedOrgFilter != null) {
-        final uOrgId = userMap['organization_id'] is int
+        int? uOrgId = userMap['organization_id'] is int
             ? userMap['organization_id'] as int
             : int.tryParse(userMap['organization_id']?.toString() ?? '');
-        if (uOrgId != null && uOrgId != _selectedOrgFilter) {
+        if (uOrgId == null && userMap['company_id'] != null) {
+          final compId = userMap['company_id'] is int
+              ? userMap['company_id'] as int
+              : int.tryParse(userMap['company_id']?.toString() ?? '');
+          if (compId != null) {
+            final comp = _companies.firstWhere(
+              (c) => (c['id'] is int ? c['id'] : int.tryParse(c['id']?.toString() ?? '')) == compId,
+              orElse: () => <String, dynamic>{},
+            );
+            final rawCOrg = comp['organization_id'] ?? comp['organisation_id'];
+            if (rawCOrg != null) {
+              uOrgId = rawCOrg is int ? rawCOrg : int.tryParse(rawCOrg.toString());
+            }
+          }
+        }
+        if (uOrgId != _selectedOrgFilter) {
           return false;
         }
       }
@@ -174,7 +215,7 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
         final uCompId = userMap['company_id'] is int
             ? userMap['company_id'] as int
             : int.tryParse(userMap['company_id']?.toString() ?? '');
-        if (uCompId != null && uCompId != _selectedCompanyFilter) {
+        if (uCompId != _selectedCompanyFilter) {
           return false;
         }
       }
@@ -197,11 +238,20 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
   }) {
     final items = <DropdownMenuItem<String>>[];
     final seen = <String>{};
+    final cp = Provider.of<CompanyProvider>(context, listen: false);
 
     // Filter roles: SuperAdmin, OrgAdmin, or roles belonging to the selected company
     for (final r in _roles) {
       final name = r['name']?.toString() ?? '';
       if (name.isEmpty) continue;
+
+      // Do not allow ordinary administrators to create or assign system-level SuperAdmin
+      if (!cp.isSuperAdmin && (name == 'SuperAdmin' || r['code'] == 'super_admin' || r['is_system_role'] == true)) {
+        continue;
+      }
+      if (!cp.isSuperAdmin && !cp.isOrgAdmin && (name == 'OrgAdmin' || r['scope'] == 'organization')) {
+        continue;
+      }
 
       final scope = r['scope']?.toString() ?? '';
       final roleCompanyId = r['company_id'] is int
@@ -271,8 +321,17 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
     final desigCtrl = TextEditingController();
     bool obscurePassword = true;
 
-    int selectedOrg = _selectedOrgFilter ??
-        (_organisations.isNotEmpty ? (_organisations.first['id'] as int) : 1);
+    int selectedOrg = 1;
+    if (_organisations.isNotEmpty) {
+      final match = _organisations.firstWhere(
+        (o) {
+          final oid = o['id'] is int ? o['id'] : int.tryParse(o['id']?.toString() ?? '');
+          return oid == _selectedOrgFilter;
+        },
+        orElse: () => _organisations.first,
+      );
+      selectedOrg = match['id'] is int ? match['id'] : (int.tryParse(match['id']?.toString() ?? '1') ?? 1);
+    }
 
     showDialog(
       context: context,
@@ -329,7 +388,9 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                   children: [
                     const SizedBox(height: 8),
 
-                    // Organization Dropdown
+                    // Organization Dropdown (only visible if user has org manage permissions)
+                    if (Provider.of<CompanyProvider>(context, listen: false).isSuperAdmin ||
+                        Provider.of<CompanyProvider>(context, listen: false).hasPermission('organisation', 'manage'))
                     DropdownButtonFormField<int>(
                       value: selectedOrg,
                       isExpanded: true,
@@ -339,14 +400,21 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                         border: OutlineInputBorder(),
                         contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
                       ),
-                      items: _organisations.map((o) {
-                        final oid = o['id'] is int ? o['id'] as int : int.parse(o['id'].toString());
-                        final oname = o['name']?.toString() ?? 'Organization $oid';
-                        return DropdownMenuItem<int>(
-                          value: oid,
-                          child: Text(oname, overflow: TextOverflow.ellipsis),
-                        );
-                      }).toList(),
+                      items: _organisations.isNotEmpty
+                          ? _organisations.map((o) {
+                              final oid = o['id'] is int ? o['id'] as int : (int.tryParse(o['id']?.toString() ?? '1') ?? 1);
+                              final oname = o['name']?.toString() ?? 'Organization $oid';
+                              return DropdownMenuItem<int>(
+                                value: oid,
+                                child: Text(oname, overflow: TextOverflow.ellipsis),
+                              );
+                            }).toList()
+                          : const [
+                              DropdownMenuItem<int>(
+                                value: 1,
+                                child: Text('Default Organization', overflow: TextOverflow.ellipsis),
+                              ),
+                            ],
                       onChanged: (newOrg) {
                         if (newOrg != null) {
                           setDialogState(() {
@@ -514,7 +582,7 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                         );
                       },
                     ),
-                    ],
+                  ],
                 ),
               ),
             ),
@@ -563,11 +631,16 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                       'organization_id': selectedOrg,
                       'password': pass,
                       'hashed_password': pass,
+                      'role': 'User',
                       'phone': phoneCtrl.text.trim(),
                       'designation': desigCtrl.text.trim(),
                     });
 
                     if (mounted) {
+                      setState(() {
+                        _selectedOrgFilter = selectedOrg;
+                        _selectedCompanyFilter = null;
+                      });
                       messenger.showSnackBar(
                         const SnackBar(
                           content: Text('User profile created successfully'),
@@ -577,9 +650,10 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                     }
                   } catch (e) {
                     if (mounted) {
+                      final msg = e.toString().replaceFirst(RegExp(r'^Exception:\s*'), '');
                       messenger.showSnackBar(
                         SnackBar(
-                          content: Text('Failed to add user profile: $e'),
+                          content: Text('Failed to add user profile: $msg'),
                           backgroundColor: Colors.red,
                         ),
                       );
@@ -632,13 +706,6 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
           final screenWidth = MediaQuery.of(ctx).size.width;
           final dialogWidth = math.min(540.0, math.max(280.0, screenWidth - 48.0));
 
-          final availableCompanies = _companies.where((c) {
-            final orgId = c['organisation_id'] is int
-                ? c['organisation_id'] as int
-                : int.tryParse(c['organisation_id']?.toString() ?? '');
-            return orgId == selectedOrg;
-          }).toList();
-
           return AlertDialog(
             insetPadding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 24.0),
             contentPadding: const EdgeInsets.fromLTRB(20.0, 16.0, 20.0, 8.0),
@@ -687,7 +754,9 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                   children: [
                     const SizedBox(height: 8),
 
-                    // Organization Dropdown
+                    // Organization Dropdown (only visible if user has org manage permissions)
+                    if (Provider.of<CompanyProvider>(context, listen: false).isSuperAdmin ||
+                        Provider.of<CompanyProvider>(context, listen: false).hasPermission('organisation', 'manage'))
                     DropdownButtonFormField<int>(
                       value: selectedOrg,
                       isExpanded: true,
@@ -707,10 +776,77 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                       }).toList(),
                       onChanged: (newOrg) {
                         if (newOrg != null) {
-                          setDialogState(() => selectedOrg = newOrg);
+                          setDialogState(() {
+                            selectedOrg = newOrg;
+                            final newAvail = _companies.where((c) {
+                              final orgId = c['organisation_id'] is int
+                                  ? c['organisation_id'] as int
+                                  : int.tryParse(c['organisation_id']?.toString() ?? '');
+                              return orgId == newOrg;
+                            }).toList();
+                            selectedCompany = newAvail.isNotEmpty
+                                ? (newAvail.first['id'] is int
+                                    ? newAvail.first['id'] as int
+                                    : int.tryParse(newAvail.first['id'].toString()) ?? 1)
+                                : 1;
+                          });
                         }
                       },
                     ),
+                    const SizedBox(height: 12),
+
+                    // Company Dropdown (populated based on selected organization)
+                    Builder(builder: (context) {
+                      final availableCompanies = _companies.where((c) {
+                        final orgId = c['organisation_id'] is int
+                            ? c['organisation_id'] as int
+                            : int.tryParse(c['organisation_id']?.toString() ?? '');
+                        return orgId == selectedOrg;
+                      }).toList();
+
+                      final validCompanyId = availableCompanies.any((c) =>
+                          (c['id'] is int ? c['id'] as int : int.tryParse(c['id'].toString())) == selectedCompany)
+                          ? selectedCompany
+                          : (availableCompanies.isNotEmpty
+                              ? (availableCompanies.first['id'] is int
+                                  ? availableCompanies.first['id'] as int
+                                  : int.tryParse(availableCompanies.first['id'].toString()))
+                              : null);
+
+                      return DropdownButtonFormField<int>(
+                        value: validCompanyId,
+                        isExpanded: true,
+                        decoration: const InputDecoration(
+                          labelText: 'Company *',
+                          prefixIcon: Icon(Icons.domain, color: Colors.blue),
+                          border: OutlineInputBorder(),
+                          contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                        ),
+                        hint: Text(
+                          availableCompanies.isEmpty
+                              ? 'No companies for this organization'
+                              : 'Select Company',
+                          style: const TextStyle(color: Colors.grey),
+                        ),
+                        items: availableCompanies.map((c) {
+                          final cid = c['id'] is int ? c['id'] as int : int.parse(c['id'].toString());
+                          final cname = c['name']?.toString() ?? 'Company $cid';
+                          return DropdownMenuItem<int>(
+                            value: cid,
+                            child: Text(cname, overflow: TextOverflow.ellipsis),
+                          );
+                        }).toList(),
+                        onChanged: availableCompanies.isEmpty
+                            ? null
+                            : (newComp) {
+                                if (newComp != null) {
+                                  setDialogState(() {
+                                    selectedCompany = newComp;
+                                  });
+                                }
+                              },
+                      );
+                    }),
                     const SizedBox(height: 12),
 
                     // Full Name
@@ -903,6 +1039,7 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                       'name': fullNameCtrl.text.trim(),
                       'email': emailCtrl.text.trim().isNotEmpty ? emailCtrl.text.trim() : null,
                       'organization_id': selectedOrg,
+                      'company_id': selectedCompany,
                       'phone': phoneCtrl.text.trim(),
                       'designation': desigCtrl.text.trim(),
                     };
@@ -1367,7 +1504,10 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                     runSpacing: 8,
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
-                      // Organization Filter
+                      // Organization Filter (only for users with org read/manage permissions)
+                      if (Provider.of<CompanyProvider>(context, listen: false).isSuperAdmin ||
+                          Provider.of<CompanyProvider>(context, listen: false).hasPermission('organisation', 'read') ||
+                          Provider.of<CompanyProvider>(context, listen: false).hasPermission('organisation', 'manage'))
                       SizedBox(
                         width: 190,
                         child: DropdownButtonFormField<int?>(
@@ -1381,11 +1521,17 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                             isDense: true,
                           ),
                           items: [
-                            const DropdownMenuItem<int?>(
-                              value: null,
-                              child: Text('All Organizations', overflow: TextOverflow.ellipsis),
-                            ),
-                            ..._organisations.map((o) {
+                            if (Provider.of<CompanyProvider>(context, listen: false).isSuperAdmin)
+                              const DropdownMenuItem<int?>(
+                                value: null,
+                                child: Text('All Organizations', overflow: TextOverflow.ellipsis),
+                              ),
+                            ..._organisations.where((o) {
+                              final cp = Provider.of<CompanyProvider>(context, listen: false);
+                              if (cp.isSuperAdmin || cp.currentOrgId == null) return true;
+                              final oid = o['id'] is int ? o['id'] as int : int.tryParse(o['id']?.toString() ?? '');
+                              return oid == cp.currentOrgId;
+                            }).map((o) {
                               final oid = o['id'] is int ? o['id'] as int : int.parse(o['id'].toString());
                               return DropdownMenuItem<int?>(
                                 value: oid,
@@ -1398,6 +1544,7 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                               _selectedOrgFilter = val;
                               _selectedCompanyFilter = null; // reset company filter
                             });
+                            _loadData();
                           },
                         ),
                       ),
@@ -1434,7 +1581,10 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                               );
                             }),
                           ],
-                          onChanged: (val) => setState(() => _selectedCompanyFilter = val),
+                          onChanged: (val) {
+                            setState(() => _selectedCompanyFilter = val);
+                            _loadData();
+                          },
                         ),
                       ),
 

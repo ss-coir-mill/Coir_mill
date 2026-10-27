@@ -302,41 +302,80 @@ class _PermissionManagementScreenState extends State<PermissionManagementScreen>
                 )
               : Column(
                   children: [
-                    // Search & Actions Bar
+                    // Search & Actions Bar (Responsive)
                     Container(
                       padding: const EdgeInsets.all(12),
                       color: Colors.grey.shade50,
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: SizedBox(
-                              height: 40,
-                              child: TextField(
-                                decoration: InputDecoration(
-                                  hintText: 'Search page or action...',
-                                  prefixIcon: const Icon(Icons.search, size: 20),
-                                  contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 0),
-                                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                                  filled: true,
-                                  fillColor: Colors.white,
+                      child: LayoutBuilder(
+                        builder: (context, constraints) {
+                          if (constraints.maxWidth < 500) {
+                            return Column(
+                              children: [
+                                SizedBox(
+                                  height: 40,
+                                  child: TextField(
+                                    decoration: InputDecoration(
+                                      hintText: 'Search page or action...',
+                                      prefixIcon: const Icon(Icons.search, size: 20),
+                                      contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 0),
+                                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                                      filled: true,
+                                      fillColor: Colors.white,
+                                    ),
+                                    onChanged: (val) => setState(() => _searchQuery = val),
+                                  ),
                                 ),
-                                onChanged: (val) => setState(() => _searchQuery = val),
+                                const SizedBox(height: 8),
+                                SizedBox(
+                                  width: double.infinity,
+                                  child: ElevatedButton.icon(
+                                    style: ElevatedButton.styleFrom(
+                                      backgroundColor: Colors.teal,
+                                      foregroundColor: Colors.white,
+                                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                                    ),
+                                    onPressed: () => _showAddEditDialog(),
+                                    icon: const Icon(Icons.add, size: 18),
+                                    label: const Text('Add Permission'),
+                                  ),
+                                ),
+                              ],
+                            );
+                          }
+                          return Row(
+                            children: [
+                              Expanded(
+                                child: SizedBox(
+                                  height: 40,
+                                  child: TextField(
+                                    decoration: InputDecoration(
+                                      hintText: 'Search page or action...',
+                                      prefixIcon: const Icon(Icons.search, size: 20),
+                                      contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 0),
+                                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                                      filled: true,
+                                      fillColor: Colors.white,
+                                    ),
+                                    onChanged: (val) => setState(() => _searchQuery = val),
+                                  ),
+                                ),
                               ),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          ElevatedButton.icon(
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: Colors.teal,
-                              foregroundColor: Colors.white,
-                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                            ),
-                            onPressed: () => _showAddEditDialog(),
-                            icon: const Icon(Icons.add, size: 18),
-                            label: const Text('Add Permission'),
-                          ),
-                        ],
+                              const SizedBox(width: 8),
+                              ElevatedButton.icon(
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: Colors.teal,
+                                  foregroundColor: Colors.white,
+                                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                                ),
+                                onPressed: () => _showAddEditDialog(),
+                                icon: const Icon(Icons.add, size: 18),
+                                label: const Text('Add Permission'),
+                              ),
+                            ],
+                          );
+                        },
                       ),
                     ),
 
@@ -367,13 +406,15 @@ class _PermissionManagementScreenState extends State<PermissionManagementScreen>
                                         style: TextStyle(fontWeight: FontWeight.bold, color: Colors.teal.shade800),
                                       ),
                                     ),
-                                    title: Row(
+                                    title: Wrap(
+                                      spacing: 8,
+                                      runSpacing: 4,
+                                      crossAxisAlignment: WrapCrossAlignment.center,
                                       children: [
                                         Text(
                                           pageName.toString().toUpperCase(),
                                           style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
                                         ),
-                                        const SizedBox(width: 8),
                                         Container(
                                           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                                           decoration: BoxDecoration(
@@ -390,7 +431,6 @@ class _PermissionManagementScreenState extends State<PermissionManagementScreen>
                                             ),
                                           ),
                                         ),
-                                        const Spacer(),
                                         Text(
                                           'ID: $pid',
                                           style: TextStyle(fontSize: 11, color: Colors.grey.shade500),

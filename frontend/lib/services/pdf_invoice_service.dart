@@ -1533,7 +1533,7 @@ class PdfInvoiceService {
   }) async {
     final pdf = pw.Document();
 
-    final companyName = (company['company_name'] ?? 'SS Coir Mill').toString().trim();
+    final companyName = (company['company_name'] ?? company['name'] ?? 'Company').toString().trim();
     final companyAddress = (company['address'] ?? '').toString().trim();
     final companyPhone = (company['phone'] ?? '').toString().trim();
     final companyGstin = (company['gstin'] ?? '').toString().trim();

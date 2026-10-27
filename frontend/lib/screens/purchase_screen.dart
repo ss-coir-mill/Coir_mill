@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../services/api_service.dart';
+import '../providers/company_provider.dart';
 
 import 'dart:convert';
 import '../services/calculation_service.dart';
@@ -872,6 +873,7 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
   @override
   Widget build(BuildContext context) {
     if (_isLoading) return const Center(child: CircularProgressIndicator());
+    final company = Provider.of<CompanyProvider>(context);
 
     final filtered = _items.where((item) {
       if (_selectedVendorId != null && item['vendor_id'] != _selectedVendorId)
@@ -921,19 +923,20 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
                   ),
                 ),
               const Spacer(),
-              ElevatedButton.icon(
-                onPressed: () => _showAddEditDialog(),
-                icon: const Icon(Icons.add),
-                label: const Text("Add Purchase"),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.blue,
-                  foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 8,
+              if (company.isSuperAdmin || company.hasPermission('purchases', 'create'))
+                ElevatedButton.icon(
+                  onPressed: () => _showAddEditDialog(),
+                  icon: const Icon(Icons.add),
+                  label: const Text("Add Purchase"),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Colors.blue,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
                   ),
                 ),
-              ),
             ],
           ),
         ),
@@ -1014,33 +1017,36 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
                                 title: Text("Details"),
                               ),
                             ),
-                            const PopupMenuItem(
-                              value: 'edit',
-                              child: ListTile(
-                                leading: Icon(Icons.edit),
-                                title: Text("Edit"),
-                              ),
-                            ),
-                            const PopupMenuItem(
-                              value: 'payment',
-                              child: ListTile(
-                                leading: Icon(
-                                  Icons.payments,
-                                  color: Colors.green,
-                                ),
-                                title: Text("Manage Payment"),
-                              ),
-                            ),
-                            const PopupMenuItem(
-                              value: 'delete',
-                              child: ListTile(
-                                leading: Icon(Icons.delete, color: Colors.red),
-                                title: Text(
-                                  "Delete",
-                                  style: TextStyle(color: Colors.red),
+                            if (company.isSuperAdmin || company.hasPermission('purchases', 'update'))
+                              const PopupMenuItem(
+                                value: 'edit',
+                                child: ListTile(
+                                  leading: Icon(Icons.edit),
+                                  title: Text("Edit"),
                                 ),
                               ),
-                            ),
+                            if (company.isSuperAdmin || company.hasPermission('purchases', 'update'))
+                              const PopupMenuItem(
+                                value: 'payment',
+                                child: ListTile(
+                                  leading: Icon(
+                                    Icons.payments,
+                                    color: Colors.green,
+                                  ),
+                                  title: Text("Manage Payment"),
+                                ),
+                              ),
+                            if (company.isSuperAdmin || company.hasPermission('purchases', 'delete'))
+                              const PopupMenuItem(
+                                value: 'delete',
+                                child: ListTile(
+                                  leading: Icon(Icons.delete, color: Colors.red),
+                                  title: Text(
+                                    "Delete",
+                                    style: TextStyle(color: Colors.red),
+                                  ),
+                                ),
+                              ),
                           ],
                         ),
                       ),

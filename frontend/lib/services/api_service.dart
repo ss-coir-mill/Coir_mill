@@ -57,7 +57,7 @@ class ApiService {
 
   Future<int?> _getCompanyId() async {
     final prefs = await SharedPreferences.getInstance();
-    return prefs.getInt('company_id') ?? 1;
+    return prefs.getInt('company_id');
   }
 
   // Setup SharedPreferences
@@ -77,6 +77,13 @@ class ApiService {
     await prefs.remove('jwt_token');
     await prefs.remove('saved_username');
     await prefs.remove('saved_password');
+    await prefs.remove('company_id');
+    await prefs.remove('company_name');
+    await prefs.remove('company_code');
+    await prefs.remove('company_role');
+    await prefs.remove('company_permissions');
+    await prefs.remove('organisation_id');
+    await prefs.remove('organisation_name');
     token = null;
   }
 
@@ -89,100 +96,174 @@ class ApiService {
   // --- Multi-Tenant Organisation & Company Management ---
 
   Future<Map<String, dynamic>?> fetchUserProfile() async {
+    Map<String, dynamic>? httpProfile;
     try {
       await initBaseUrl();
       final headers = await _getHeaders();
       final uri = Uri.parse('$_baseUrl/auth/me');
-      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 4));
+      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 15));
       if (res.statusCode == 200) {
         final decoded = jsonDecode(res.body);
         if (decoded is Map<String, dynamic>) {
-          return decoded;
+          httpProfile = decoded;
         }
       }
     } catch (e) {
-      debugPrint('[ApiService] fetchUserProfile HTTP error: $e');
+      debugPrint('[ApiService] fetchUserProfile HTTP warning: $e');
     }
 
-    // Direct Database Fallback (Cloud MySQL)
+    // Direct Database Enrichment & Fallback (Cloud MySQL)
     try {
       final prefs = await SharedPreferences.getInstance();
-      final username = prefs.getString('saved_username') ?? 'admin';
+      final savedUser = prefs.getString('saved_username');
+      final username = httpProfile?['username']?.toString() ?? savedUser ?? 'admin';
       final userRows = await _db.query('users', where: 'username = ?', whereArgs: [username]);
-      final user = userRows.isNotEmpty ? userRows.first : {'id': 1, 'username': username, 'role': 'Admin'};
+      final user = userRows.isNotEmpty ? userRows.first : {'id': httpProfile?['id'] ?? 1, 'username': username, 'role': httpProfile?['role'] ?? 'User'};
+      final userId = user['id'] is int ? user['id'] as int : (int.tryParse(user['id']?.toString() ?? '1') ?? 1);
 
-      final orgRows = await _db.queryAll('organisations');
-      final compRows = await _db.queryAll('companies');
+      final userRole = user['role']?.toString() ?? httpProfile?['role']?.toString() ?? 'User';
+      final isGlobalSuperAdmin = (username.toLowerCase() == 'admin') ||
+          ((userRole == 'SuperAdmin' || user['role'] == 'SuperAdmin') &&
+           (user['is_global_admin'] == 1 || user['is_global_admin'] == true || httpProfile?['is_global_admin'] == true));
 
-      final effectiveOrgs = orgRows.isNotEmpty
-          ? orgRows
-          : [
-              {'id': 1, 'name': 'SS Coir Group', 'code': 'ss_coir_group', 'status': 'Active'}
-            ];
-
-      final effectiveComps = compRows.isNotEmpty
-          ? compRows
-          : [
-              {
-                'id': 1,
-                'name': 'SS Coir Mill',
-                'code': 'ss_coir_mill',
-                'organisation_id': 1,
-                'status': 'Active',
-                'role': 'CompanyAdmin',
-                'permissions': ['*']
-              }
-            ];
-
-      final userRole = user['role']?.toString() ?? 'User';
-      final isGlobalSuperAdmin = userRole == 'SuperAdmin' ||
-          user['is_global_admin'] == 1 ||
-          user['is_global_admin'] == true;
-
-      final companyDetails = <Map<String, dynamic>>[];
-      for (final c in effectiveComps) {
-        final compId = c['id'] is int
-            ? c['id'] as int
-            : int.tryParse(c['id']?.toString() ?? '1') ?? 1;
-
-        // Resolve user's assigned role in this specific company
-        String compRole = 'User';
-        if (isGlobalSuperAdmin) {
-          compRole = 'CompanyAdmin';
-        } else if (user['company_id'] == compId) {
-          compRole = user['role']?.toString() ?? 'User';
-        }
-
-        List<String> perms = [];
-        if (isGlobalSuperAdmin || compRole == 'CompanyAdmin' || compRole == 'Owner') {
-          perms = ['*'];
-        } else {
-          perms = await fetchUserEffectivePermissions(
-            compId,
-            (user['id'] is int ? user['id'] as int : 1),
-            compRole,
-          );
-        }
-
-        companyDetails.add({
-          ...c,
-          'role': compRole,
-          'permissions': perms,
-        });
+      // Query active user_roles for this user
+      List<Map<String, dynamic>> userRoleRows = [];
+      try {
+        final db = await _db.database;
+        userRoleRows = await db.rawQuery('''
+          SELECT ur.company_id, ur.role_id, ur.organization_id, r.name as role_name, r.code as role_code
+          FROM user_roles ur
+          LEFT JOIN roles r ON r.id = ur.role_id
+          WHERE ur.user_id = ? AND (ur.is_active = 1 OR ur.is_active IS NULL OR ur.status = 'Active')
+        ''', [userId]);
+      } catch (urErr) {
+        debugPrint('[ApiService] fetchUserProfile user_roles query warning: $urErr');
       }
 
+      final allComps = await _db.queryAll('companies');
+      final allOrgs = await _db.queryAll('organisations');
+
+      final urCompanyMap = <int, Map<String, dynamic>>{};
+      for (final ur in userRoleRows) {
+        final cid = ur['company_id'] is int ? ur['company_id'] as int : int.tryParse(ur['company_id']?.toString() ?? '');
+        if (cid != null) {
+          urCompanyMap[cid] = ur;
+        }
+
+        final rscope = (ur['role_scope'] ?? '').toString().toLowerCase();
+        final rname = (ur['role_name'] ?? '').toString();
+        final isOrgRole = rscope == 'organisation' || rscope == 'organization' || rname == 'Owner' || ur['is_org_admin'] == 1 || ur['is_org_admin'] == true;
+        if (isOrgRole || cid == null) {
+          final targetOrg = ur['organization_id'] ?? user['organization_id'];
+          if (targetOrg != null) {
+            for (final c in allComps) {
+              final rawOrg = c['organization_id'] ?? c['organisation_id'];
+              if (rawOrg != null && rawOrg.toString() == targetOrg.toString()) {
+                final cId = c['id'] is int ? c['id'] as int : int.tryParse(c['id']?.toString() ?? '');
+                if (cId != null && !urCompanyMap.containsKey(cId)) {
+                  urCompanyMap[cId] = ur;
+                }
+              }
+            }
+          }
+        }
+      }
+
+      // Build complete company list starting with any companies from HTTP
+      final compMap = <int, Map<String, dynamic>>{};
+      if (httpProfile?['companies'] is List) {
+        for (final item in httpProfile!['companies']) {
+          if (item is Map) {
+            final cid = item['id'] is int ? item['id'] as int : int.tryParse(item['id']?.toString() ?? '');
+            if (cid != null) compMap[cid] = Map<String, dynamic>.from(item);
+          }
+        }
+      }
+
+      // Add all assigned companies for this user from database
+      final primaryCompId = user['company_id'] is int ? user['company_id'] as int : int.tryParse(user['company_id']?.toString() ?? '');
+      for (final c in allComps) {
+        final compId = c['id'] is int ? c['id'] as int : int.tryParse(c['id']?.toString() ?? '');
+        if (compId == null) continue;
+
+        final isAssigned = isGlobalSuperAdmin || (primaryCompId != null && compId == primaryCompId) || urCompanyMap.containsKey(compId);
+        if (isAssigned) {
+          String compRole = 'User';
+          if (isGlobalSuperAdmin) {
+            compRole = 'CompanyAdmin';
+          } else if (urCompanyMap.containsKey(compId) && urCompanyMap[compId]!['role_name'] != null) {
+            compRole = urCompanyMap[compId]!['role_name'].toString();
+          } else if (primaryCompId == compId) {
+            compRole = userRole;
+          }
+
+          // Check if permissions need resolution
+          List<String> perms = [];
+          if (isGlobalSuperAdmin) {
+            perms = ['*'];
+          } else {
+            // For non-superadmin users, strictly load exact permissions configured for this role
+            // Ignore any cached wildcard '*' from legacy profile
+            if (compMap.containsKey(compId) && compMap[compId]!['permissions'] is List) {
+              final existingPerms = (compMap[compId]!['permissions'] as List).map((p) => p.toString()).toList();
+              if (existingPerms.isNotEmpty && !existingPerms.contains('*')) {
+                perms = existingPerms;
+              }
+            }
+            if (perms.isEmpty) {
+              perms = await fetchUserEffectivePermissions(compId, userId, compRole);
+            }
+          }
+
+          final rawOrgId = c['organization_id'] ?? c['organisation_id'];
+          final compOrgId = rawOrgId is int ? rawOrgId : int.tryParse(rawOrgId?.toString() ?? '1') ?? 1;
+
+          compMap[compId] = {
+            ...c,
+            'id': compId,
+            'organisation_id': compOrgId,
+            'organization_id': compOrgId,
+            'role': compRole,
+            'permissions': perms,
+          };
+        }
+      }
+
+      final seenOrgIds = <int>{};
+      for (final c in compMap.values) {
+        final oid = c['organisation_id'] ?? c['organization_id'];
+        if (oid is int) seenOrgIds.add(oid);
+      }
+      if (user['organization_id'] != null) {
+        final uoid = user['organization_id'] is int ? user['organization_id'] as int : int.tryParse(user['organization_id'].toString());
+        if (uoid != null) seenOrgIds.add(uoid);
+      }
+
+      final effectiveOrgs = allOrgs.where((o) {
+        final oid = o['id'] is int ? o['id'] as int : (o['organization_id'] is int ? o['organization_id'] as int : int.tryParse(o['id']?.toString() ?? ''));
+        return isGlobalSuperAdmin || (oid != null && seenOrgIds.contains(oid));
+      }).map((o) {
+        final oid = o['id'] is int ? o['id'] as int : (o['organization_id'] is int ? o['organization_id'] as int : int.tryParse(o['id']?.toString() ?? '1') ?? 1);
+        return {
+          ...o,
+          'id': oid,
+          'name': o['name'] ?? o['org_name'] ?? 'Organization',
+        };
+      }).toList();
+
       return {
-        'id': user['id'] ?? 1,
+        'id': userId,
         'username': user['username'] ?? username,
         'role': userRole,
         'is_global_admin': isGlobalSuperAdmin,
         'organisations': effectiveOrgs,
-        'companies': companyDetails,
+        'companies': compMap.values.toList(),
       };
-    } catch (dbErr) {
-      debugPrint('[ApiService] fetchUserProfile direct DB error: $dbErr');
+    } catch (e) {
+      debugPrint('[ApiService] fetchUserProfile direct DB error: $e');
     }
-    return null;
+
+    return httpProfile;
   }
 
   Future<List<Map<String, dynamic>>> fetchOrganisations() async {
@@ -190,11 +271,19 @@ class ApiService {
       await initBaseUrl();
       final headers = await _getHeaders();
       final uri = Uri.parse('$_baseUrl/organisations');
-      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 4));
+      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 15));
       if (res.statusCode == 200) {
         final decoded = jsonDecode(res.body);
         if (decoded is List) {
-          return decoded.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+          return decoded.map((e) {
+            final m = Map<String, dynamic>.from(e as Map);
+            return {
+              ...m,
+              'id': m['id'] ?? m['organization_id'],
+              'name': m['name'] ?? m['org_name'],
+              'status': m['status'] ?? (m['is_active'] == 0 || m['is_active'] == false ? 'Inactive' : 'Active'),
+            };
+          }).toList();
         }
       }
     } catch (e) {
@@ -202,14 +291,22 @@ class ApiService {
     }
 
     try {
-      final rows = await _db.queryAll('organisations');
-      if (rows.isNotEmpty) return rows;
+      final rows = await _db.queryAll('organizations');
+      if (rows.isNotEmpty) {
+        return rows.map((r) {
+          final m = Map<String, dynamic>.from(r);
+          return {
+            ...m,
+            'id': m['organization_id'] ?? m['id'],
+            'name': m['org_name'] ?? m['name'],
+            'status': m['is_active'] == 0 ? 'Inactive' : (m['status'] ?? 'Active'),
+          };
+        }).toList();
+      }
     } catch (e) {
       debugPrint('[ApiService] fetchOrganisations DB error: $e');
     }
-    return [
-      {'id': 1, 'name': 'SS Coir Group', 'code': 'ss_coir_group', 'status': 'Active'}
-    ];
+    return [];
   }
 
   Future<Map<String, dynamic>?> createOrganisation({
@@ -240,55 +337,53 @@ class ApiService {
         uri,
         headers: headers,
         body: jsonEncode(payload),
-      ).timeout(const Duration(seconds: 10));
+      ).timeout(const Duration(seconds: 15));
       if (res.statusCode == 200 || res.statusCode == 201) {
-        return jsonDecode(res.body) as Map<String, dynamic>;
+        final decoded = jsonDecode(res.body) as Map<String, dynamic>;
+        return {
+          'id': decoded['id'] ?? decoded['organization_id'],
+          'name': decoded['name'] ?? decoded['org_name'] ?? name.trim(),
+          'code': decoded['code'] ?? code.trim().toUpperCase(),
+          'status': decoded['status'] ?? 'Active',
+        };
+      } else {
+        debugPrint('[ApiService] createOrganisation HTTP ${res.statusCode}: ${res.body}');
       }
     } catch (e) {
-      debugPrint('[ApiService] createOrganisation error: $e');
+      debugPrint('[ApiService] createOrganisation HTTP error: $e');
     }
 
     try {
-      final id = await _db.insert('organisations', {
-        'name': name.trim(),
-        'code': code.trim().toUpperCase(),
+      final cleanCode = code.trim().toUpperCase().isNotEmpty
+          ? code.trim().toUpperCase()
+          : name.trim().replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_').toUpperCase();
+      final id = await _db.insert('organizations', {
+        'org_name': name.trim(),
+        'code': cleanCode,
         if (founderName != null && founderName.isNotEmpty) 'founder_name': founderName.trim(),
         if (logoFilename != null && logoFilename.isNotEmpty) 'logo_filename': logoFilename,
         if (description != null && description.isNotEmpty) 'description': description.trim(),
         if (phone != null && phone.isNotEmpty) 'phone': phone.trim(),
         if (email != null && email.isNotEmpty) 'email': email.trim(),
         if (address != null && address.isNotEmpty) 'address': address.trim(),
-        'status': 'Active',
+        'is_active': 1,
         'created_at': DateTime.now().toIso8601String(),
         'updated_at': DateTime.now().toIso8601String(),
       });
-      try {
-        await _db.insert('organizations', {
-          'organization_id': id,
-          'org_name': name.trim(),
-          'code': code.trim().toUpperCase(),
-          if (founderName != null && founderName.isNotEmpty) 'founder_name': founderName.trim(),
-          if (logoFilename != null && logoFilename.isNotEmpty) 'logo_filename': logoFilename,
-          if (description != null && description.isNotEmpty) 'description': description.trim(),
-          if (phone != null && phone.isNotEmpty) 'phone': phone.trim(),
-          if (email != null && email.isNotEmpty) 'email': email.trim(),
-          if (address != null && address.isNotEmpty) 'address': address.trim(),
-          'is_active': 1,
-          'created_at': DateTime.now().toIso8601String(),
-          'updated_at': DateTime.now().toIso8601String(),
-        });
-      } catch (_) {}
-      return {
-        'id': id,
-        'name': name.trim(),
-        'code': code.trim().toUpperCase(),
-        'status': 'Active',
-      };
+      if (id > 0) {
+        return {
+          'id': id,
+          'name': name.trim(),
+          'code': cleanCode,
+          'status': 'Active',
+        };
+      }
     } catch (e) {
       debugPrint('[ApiService] createOrganisation DB error: $e');
     }
     return null;
   }
+
 
   Future<List<Map<String, dynamic>>> fetchAccounts() async {
     try {
@@ -333,7 +428,7 @@ class ApiService {
       await initBaseUrl();
       final headers = await _getHeaders();
       final uri = Uri.parse('$_baseUrl/companies');
-      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 4));
+      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 25));
       if (res.statusCode == 200) {
         final decoded = jsonDecode(res.body);
         if (decoded is List) {
@@ -733,12 +828,58 @@ class ApiService {
     // Direct Cloud MySQL Fallback
     try {
       final db = await _db.database;
-      await db.update(
-        'users',
-        {'company_id': companyId, 'role': role},
-        where: 'id = ?',
-        whereArgs: [userId],
+      final now = DateTime.now().toIso8601String();
+      final compRows = await _db.query('companies', where: 'id = ?', whereArgs: [companyId]);
+      int? effectiveOrgId;
+      if (compRows.isNotEmpty) {
+        final raw = compRows.first['organization_id'] ?? compRows.first['organisation_id'];
+        effectiveOrgId = raw != null ? int.tryParse(raw.toString()) : 1;
+      }
+
+      int? roleId;
+      final roleRows = await _db.query('roles', where: 'name = ?', whereArgs: [role]);
+      if (roleRows.isNotEmpty) {
+        final rawRid = roleRows.first['id'];
+        roleId = rawRid is int ? rawRid : int.tryParse(rawRid?.toString() ?? '');
+      }
+
+      final existing = await _db.query(
+        'user_roles',
+        where: 'company_id = ? AND user_id = ?',
+        whereArgs: [companyId, userId],
       );
+
+      if (existing.isNotEmpty) {
+        final rawUrid = existing.first['user_role_id'];
+        final urId = rawUrid is int ? rawUrid : int.parse(rawUrid.toString());
+        await db.rawUpdate(
+          "UPDATE user_roles SET organization_id = ?, role_id = ?, is_active = 1, status = 'Active', updated_at = ? WHERE user_role_id = ?",
+          [effectiveOrgId, roleId, now, urId],
+        );
+      } else {
+        await _db.insert('user_roles', {
+          'organization_id': effectiveOrgId,
+          'company_id': companyId,
+          'user_id': userId,
+          if (roleId != null) 'role_id': roleId,
+          'start_date': now,
+          'status': 'Active',
+          'is_active': 1,
+          'created_at': now,
+          'updated_at': now,
+        });
+      }
+
+      // Update users table company_id if user has no primary company_id yet
+      final userRows = await _db.query('users', where: 'id = ?', whereArgs: [userId]);
+      if (userRows.isNotEmpty && userRows.first['company_id'] == null) {
+        await db.update(
+          'users',
+          {'company_id': companyId, 'role': role, if (effectiveOrgId != null) 'organization_id': effectiveOrgId},
+          where: 'id = ?',
+          whereArgs: [userId],
+        );
+      }
       return {'status': 'success', 'company_id': companyId, 'user_id': userId, 'role': role};
     } catch (e) {
       debugPrint('[ApiService] assignCompanyUser DB error: $e');
@@ -822,6 +963,30 @@ class ApiService {
     } catch (e) {
       debugPrint('[ApiService] createPermission error: $e');
     }
+
+    // Direct Cloud MySQL Fallback
+    try {
+      final db = await _db.database;
+      final mod = pageName.trim().toLowerCase();
+      final act = action.trim().toLowerCase();
+      final permCode = '$mod.$act';
+      final id = await db.insert('permissions', {
+        'page_name': pageName.trim(),
+        'module': mod,
+        'action': act,
+        'description': description ?? '$act operations on ${pageName.trim()}',
+        'permission_code': permCode,
+      });
+      return {
+        'id': id,
+        'page_name': pageName.trim(),
+        'module': mod,
+        'action': act,
+        'permission_code': permCode,
+      };
+    } catch (dbErr) {
+      debugPrint('[ApiService] createPermission DB error: $dbErr');
+    }
     return null;
   }
 
@@ -859,6 +1024,16 @@ class ApiService {
       if (res.statusCode == 200) return true;
     } catch (e) {
       debugPrint('[ApiService] deletePermission error: $e');
+    }
+
+    // Direct Cloud MySQL Fallback
+    try {
+      final db = await _db.database;
+      await db.delete('role_permissions', where: 'permission_id = ?', whereArgs: [permissionId]);
+      await db.delete('permissions', where: 'id = ?', whereArgs: [permissionId]);
+      return true;
+    } catch (dbErr) {
+      debugPrint('[ApiService] deletePermission DB fallback error: $dbErr');
     }
     return false;
   }
@@ -926,49 +1101,145 @@ class ApiService {
   }
 
   Future<List<String>> fetchUserEffectivePermissions(int companyId, int userId, String role) async {
-    if (role == 'SuperAdmin' || role == 'CompanyAdmin' || role == 'Owner') {
+    // Only verified system SuperAdmin has full wildcard '*'
+    if (role == 'SuperAdmin') {
       return ['*'];
+    }
+
+    // 1. Try HTTP API first for fastest and most consistent calculated permissions
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/users/$userId/effective-permissions?company_id=$companyId');
+      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 8));
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is Map<String, dynamic> && decoded['effective_permissions'] is List) {
+          final list = (decoded['effective_permissions'] as List).map((e) => e.toString()).toList();
+          if (list.isNotEmpty) return list;
+        }
+      }
+    } catch (e) {
+      debugPrint('[ApiService] fetchUserEffectivePermissions HTTP fallback: $e');
     }
 
     try {
       final db = await _db.database;
-      // 1. Resolve role for user in this company
+      // 2. Resolve role for user in this company from user_roles
       int? companyRoleId;
       try {
-        final ucpRows = await db.rawQuery('''
-          SELECT role_id FROM user_company_permissions
-          WHERE company_id = ? AND user_id = ?
+        final urRows = await db.rawQuery('''
+          SELECT role_id FROM user_roles
+          WHERE company_id = ? AND user_id = ? AND (is_active = 1 OR is_active IS NULL OR status = 'Active')
         ''', [companyId, userId]);
-        if (ucpRows.isNotEmpty && ucpRows.first['role_id'] != null) {
-          companyRoleId = int.tryParse(ucpRows.first['role_id'].toString());
+        if (urRows.isNotEmpty && urRows.first['role_id'] != null) {
+          companyRoleId = int.tryParse(urRows.first['role_id'].toString());
         }
       } catch (_) {}
 
+      // Fallback to org-wide role if company-specific assignment was not found
+      if (companyRoleId == null) {
+        try {
+          final orgUrRows = await db.rawQuery('''
+            SELECT role_id FROM user_roles
+            WHERE user_id = ? AND (company_id IS NULL OR company_id = 0)
+              AND (is_active = 1 OR is_active IS NULL OR status = 'Active')
+            LIMIT 1
+          ''', [userId]);
+          if (orgUrRows.isNotEmpty && orgUrRows.first['role_id'] != null) {
+            companyRoleId = int.tryParse(orgUrRows.first['role_id'].toString());
+          }
+        } catch (_) {}
+      }
+
+      // Fallback: lookup role ID by name
+      if (companyRoleId == null && role.isNotEmpty) {
+        try {
+          final rRows = await db.rawQuery('SELECT id FROM roles WHERE name = ? LIMIT 1', [role]);
+          if (rRows.isNotEmpty && rRows.first['id'] != null) {
+            companyRoleId = int.tryParse(rRows.first['id'].toString());
+          }
+        } catch (_) {}
+      }
+
       // Base permissions for the role
-      List<Map<String, dynamic>> roleRows;
+      List<Map<String, dynamic>> roleRows = [];
+      String resolvedRoleName = role;
       if (companyRoleId != null) {
         roleRows = await db.rawQuery('''
-          SELECT p.module, p.action
+          SELECT p.module, p.action, p.permission_code, p.page_name
           FROM permissions p
           JOIN role_permissions rp ON rp.permission_id = p.id
           WHERE rp.role_id = ?
         ''', [companyRoleId]);
-      } else {
+
+        if (roleRows.isEmpty) {
+          // Resolve role name if rp.role_id was not matched
+          final rNameRows = await db.rawQuery('SELECT name FROM roles WHERE id = ?', [companyRoleId]);
+          if (rNameRows.isNotEmpty && rNameRows.first['name'] != null) {
+            resolvedRoleName = rNameRows.first['name'].toString();
+          }
+        }
+      }
+
+      if (roleRows.isEmpty && resolvedRoleName.isNotEmpty) {
         roleRows = await db.rawQuery('''
-          SELECT p.module, p.action
+          SELECT p.module, p.action, p.permission_code, p.page_name
           FROM permissions p
           JOIN role_permissions rp ON rp.permission_id = p.id
           WHERE rp.role_name = ?
-        ''', [role]);
+        ''', [resolvedRoleName]);
       }
 
       final perms = <String>{};
       for (final r in roleRows) {
-        final m = r['module']?.toString();
-        final a = r['action']?.toString();
+        final m = r['module']?.toString()?.toLowerCase();
+        final a = r['action']?.toString()?.toLowerCase();
+        final code = r['permission_code']?.toString()?.toLowerCase();
+        final page = r['page_name']?.toString()?.toLowerCase()?.replaceAll(' ', '_');
         if (m != null && a != null) {
-          perms.add('$m.$a');
-          perms.add('$m:$a');
+          final modAliases = (m == 'organisation' || m == 'organization' || m == 'org')
+              ? ['organisation', 'organization']
+              : [m];
+          for (final mod in modAliases) {
+            perms.add('$mod.$a');
+            perms.add('$mod:$a');
+            if (a == 'read' || a == 'view' || a == 'list' || a == 'details_view') {
+              perms.add('$mod:read');
+              perms.add('$mod.read');
+              perms.add('$mod:view');
+              perms.add('$mod.view');
+              perms.add('$mod:list');
+              perms.add('$mod.list');
+              perms.add('$mod:details_view');
+              perms.add('$mod.details_view');
+            }
+            if (page != null && page.isNotEmpty) {
+              perms.add('$mod.$page:$a');
+              perms.add('$mod.$page.$a');
+              if (a == 'read' || a == 'view' || a == 'list' || a == 'details_view') {
+                perms.add('$mod.$page:read');
+                perms.add('$mod.$page.read');
+                perms.add('$mod.$page:view');
+                perms.add('$mod.$page.view');
+                perms.add('$mod.$page:list');
+                perms.add('$mod.$page.list');
+                perms.add('$mod.$page:details_view');
+                perms.add('$mod.$page.details_view');
+              }
+            }
+          }
+        }
+        if (code != null && code.isNotEmpty) {
+          perms.add(code);
+          perms.add(code.replaceAll('.', ':'));
+          if (code.startsWith('organisation.')) {
+            perms.add(code.replaceFirst('organisation.', 'organization.'));
+            perms.add(code.replaceFirst('organisation.', 'organization:'));
+          } else if (code.startsWith('organization.')) {
+            perms.add(code.replaceFirst('organization.', 'organisation.'));
+            perms.add(code.replaceFirst('organization.', 'organisation:'));
+          }
         }
       }
 
@@ -1017,12 +1288,12 @@ class ApiService {
     }
 
     try {
-      await _db.update('organisations', {
-        'name': name.trim(),
-        'code': code.trim().toUpperCase(),
+      await _db.update('organizations', {
+        'org_name': name.trim(),
+        if (code != null) 'code': code.trim().toUpperCase(),
         if (founderName != null) 'founder_name': founderName.trim(),
         if (logoFilename != null) 'logo_filename': logoFilename,
-        if (status != null) 'status': status,
+        if (status != null) 'is_active': (status.toLowerCase() == 'active' ? 1 : 0),
         if (description != null) 'description': description,
         if (phone != null) 'phone': phone,
         if (email != null) 'email': email,
@@ -1044,7 +1315,7 @@ class ApiService {
       final res = await http.delete(uri, headers: headers).timeout(const Duration(seconds: 10));
       if (res.statusCode == 200) {
         try {
-          await _db.delete('organisations', orgId);
+          await _db.delete('organizations', orgId);
         } catch (_) {}
         return {'success': true, 'message': 'Organisation deleted successfully.'};
       } else {
@@ -1056,9 +1327,25 @@ class ApiService {
         }
       }
     } catch (e) {
-      debugPrint('[ApiService] deleteOrganisation error: $e');
-      return {'success': false, 'message': e.toString()};
+      debugPrint('[ApiService] deleteOrganisation HTTP error: $e');
     }
+
+    // Direct Cloud MySQL fallback
+    try {
+      final db = await _db.database;
+      final comps = await db.query('companies', where: 'organisation_id = ?', whereArgs: [orgId]);
+      if (comps.isNotEmpty) {
+        return {'success': false, 'message': 'Cannot delete organisation with active companies.'};
+      }
+      final deleted = await _db.delete('organizations', orgId);
+      if (deleted > 0) {
+        return {'success': true, 'message': 'Organisation deleted successfully.'};
+      }
+    } catch (dbErr) {
+      debugPrint('[ApiService] deleteOrganisation DB error: $dbErr');
+      return {'success': false, 'message': 'Delete error: $dbErr'};
+    }
+    return {'success': false, 'message': 'Failed to delete organisation.'};
   }
 
   Future<bool> setOrganisationStatus(int orgId, String status) async {
@@ -1072,7 +1359,14 @@ class ApiService {
       debugPrint('[ApiService] setOrganisationStatus error: $e');
     }
     try {
-      await _db.update('organisations', {'status': status, 'updated_at': DateTime.now().toIso8601String()}, orgId);
+      await _db.update(
+        'organizations',
+        {
+          'is_active': status.toLowerCase() == 'active' ? 1 : 0,
+          'updated_at': DateTime.now().toIso8601String(),
+        },
+        orgId,
+      );
       return true;
     } catch (e) {
       debugPrint('[ApiService] setOrganisationStatus DB error: $e');
@@ -1149,12 +1443,12 @@ class ApiService {
     return null;
   }
 
-  Future<Map<String, dynamic>> deleteCompany(int companyId) async {
+  Future<Map<String, dynamic>> deleteCompany(int companyId, {bool force = false}) async {
     try {
       await initBaseUrl();
       final headers = await _getHeaders();
-      final uri = Uri.parse('$_baseUrl/companies/$companyId');
-      final res = await http.delete(uri, headers: headers).timeout(const Duration(seconds: 10));
+      final uri = Uri.parse('$_baseUrl/companies/$companyId${force ? '?force=true' : ''}');
+      final res = await http.delete(uri, headers: headers).timeout(const Duration(seconds: 15));
       if (res.statusCode == 200) {
         try {
           await _db.delete('companies', companyId);
@@ -1193,13 +1487,16 @@ class ApiService {
     return false;
   }
 
-  Future<List<Map<String, dynamic>>> fetchRoles({int? companyId}) async {
+  Future<List<Map<String, dynamic>>> fetchRoles({int? companyId, String? scope}) async {
     try {
       await initBaseUrl();
       final headers = await _getHeaders();
-      final query = companyId != null ? '?company_id=$companyId' : '';
+      final params = <String>[];
+      if (companyId != null) params.add('company_id=$companyId');
+      if (scope != null && scope.isNotEmpty) params.add('scope=$scope');
+      final query = params.isNotEmpty ? '?${params.join('&')}' : '';
       final uri = Uri.parse('$_baseUrl/roles$query');
-      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 6));
+      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 8));
       if (res.statusCode == 200) {
         final decoded = jsonDecode(res.body);
         if (decoded is List) {
@@ -1217,6 +1514,22 @@ class ApiService {
       debugPrint('[ApiService] fetchRoles DB error: $e');
     }
     return [];
+  }
+
+  Future<Map<String, dynamic>?> fetchUserEffectivePermissionsReport(int userId, {int? companyId}) async {
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final query = companyId != null ? '?company_id=$companyId' : '';
+      final uri = Uri.parse('$_baseUrl/users/$userId/effective-permissions$query');
+      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 8));
+      if (res.statusCode == 200) {
+        return jsonDecode(res.body) as Map<String, dynamic>;
+      }
+    } catch (e) {
+      debugPrint('[ApiService] fetchUserEffectivePermissionsReport error: $e');
+    }
+    return null;
   }
 
   Future<Map<String, dynamic>?> createRole({
@@ -1252,11 +1565,69 @@ class ApiService {
       final res = await http.post(uri, headers: headers, body: jsonEncode(payload)).timeout(const Duration(seconds: 10));
       if (res.statusCode == 200 || res.statusCode == 201) {
         return jsonDecode(res.body) as Map<String, dynamic>;
+      } else {
+        String errMsg = 'Status ${res.statusCode}';
+        try {
+          final errBody = jsonDecode(res.body);
+          if (errBody is Map && errBody['detail'] != null) {
+            errMsg = errBody['detail'].toString();
+          }
+        } catch (_) {}
+        debugPrint('[ApiService] createRole error response: $errMsg');
       }
     } catch (e) {
-      debugPrint('[ApiService] createRole error: $e');
+      debugPrint('[ApiService] createRole HTTP error: $e');
     }
-    return null;
+
+    // Direct Cloud MySQL Fallback
+    try {
+      final db = await _db.database;
+      final now = DateTime.now().toIso8601String();
+      final baseCode = (code != null && code.isNotEmpty)
+          ? code.trim().toLowerCase().replaceAll(RegExp(r'\s+'), '_')
+          : name.trim().toLowerCase().replaceAll(RegExp(r'\s+'), '_');
+      final uniqueCode = '${baseCode.length > 35 ? baseCode.substring(0, 35) : baseCode}_${DateTime.now().millisecondsSinceEpoch % 10000}';
+
+      final roleData = <String, dynamic>{
+        'name': name.trim(),
+        'role_name': name.trim(),
+        'code': uniqueCode,
+        'scope': scope,
+        'organisation_id': scope != 'system' ? organisationId : null,
+        'organization_id': scope != 'system' ? organisationId : null,
+        'company_id': scope == 'company' ? (companyId ?? (companyIds != null && companyIds.isNotEmpty ? companyIds.first : null)) : null,
+        'description': description?.trim(),
+        'status': (isActive ?? true) ? 'Active' : 'Inactive',
+        'is_system_role': scope == 'system' ? 1 : 0,
+        'is_active': (isActive ?? true) ? 1 : 0,
+        'created_at': now,
+        'updated_at': now,
+      };
+
+      final id = await db.insert('roles', roleData);
+
+      if (permissionIds != null && permissionIds.isNotEmpty) {
+        for (final pid in permissionIds) {
+          try {
+            await db.insert('role_permissions', {
+              'role_name': name.trim(),
+              'role_id': id,
+              'permission_id': pid,
+              'created_at': now,
+            });
+          } catch (_) {}
+        }
+      }
+
+      return {
+        'id': id,
+        ...roleData,
+        'permission_ids': permissionIds ?? [],
+      };
+    } catch (dbErr) {
+      debugPrint('[ApiService] createRole direct DB fallback error: $dbErr');
+      throw Exception('Failed to create role: $dbErr');
+    }
   }
 
   Future<Map<String, dynamic>?> updateRole(
@@ -1268,12 +1639,14 @@ class ApiService {
     String? description,
     String? status,
     String? scope,
+    int? companyId,
     List<int>? companyIds,
   }) async {
     try {
       await initBaseUrl();
       final headers = await _getHeaders();
       final uri = Uri.parse('$_baseUrl/roles/$roleId');
+      final effectiveCompIds = companyIds ?? (companyId != null ? [companyId] : null);
       final payload = {
         if (name != null) 'name': name.trim(),
         if (name != null) 'role_name': name.trim(),
@@ -1283,7 +1656,8 @@ class ApiService {
         if (description != null) 'description': description.trim(),
         if (status != null) 'status': status,
         if (scope != null) 'scope': scope,
-        if (companyIds != null) 'company_ids': companyIds,
+        if (companyId != null) 'company_id': companyId,
+        if (effectiveCompIds != null) 'company_ids': effectiveCompIds,
       };
       final res = await http.put(uri, headers: headers, body: jsonEncode(payload)).timeout(const Duration(seconds: 10));
       if (res.statusCode == 200) {
@@ -1291,6 +1665,32 @@ class ApiService {
       }
     } catch (e) {
       debugPrint('[ApiService] updateRole error: $e');
+    }
+
+    // Direct Cloud MySQL Fallback
+    try {
+      final db = await _db.database;
+      final now = DateTime.now().toIso8601String();
+      final updateData = <String, dynamic>{
+        if (name != null) 'name': name.trim(),
+        if (name != null) 'role_name': name.trim(),
+        if (code != null) 'code': code,
+        if (organisationId != null) 'organisation_id': organisationId,
+        if (organisationId != null) 'organization_id': organisationId,
+        if (scope != null) 'scope': scope,
+        if (companyId != null) 'company_id': companyId,
+        if (description != null) 'description': description.trim(),
+        if (status != null) 'status': status,
+        if (isActive != null) 'is_active': isActive ? 1 : 0,
+        'updated_at': now,
+      };
+      if (updateData.isNotEmpty) {
+        await db.update('roles', updateData, where: 'id = ?', whereArgs: [roleId]);
+        final updated = await db.query('roles', where: 'id = ?', whereArgs: [roleId], limit: 1);
+        if (updated.isNotEmpty) return updated.first;
+      }
+    } catch (dbErr) {
+      debugPrint('[ApiService] updateRole direct DB fallback error: $dbErr');
     }
     return null;
   }
@@ -1304,6 +1704,17 @@ class ApiService {
       if (res.statusCode == 200) return true;
     } catch (e) {
       debugPrint('[ApiService] deleteRole error: $e');
+    }
+
+    // Direct Cloud MySQL Fallback
+    try {
+      final db = await _db.database;
+      await db.delete('role_permissions', where: 'role_id = ?', whereArgs: [roleId]);
+      await db.delete('user_roles', where: 'role_id = ?', whereArgs: [roleId]);
+      await db.delete('roles', where: 'id = ?', whereArgs: [roleId]);
+      return true;
+    } catch (dbErr) {
+      debugPrint('[ApiService] deleteRole direct DB fallback error: $dbErr');
     }
     return false;
   }
@@ -1480,25 +1891,24 @@ class ApiService {
   }
 
   Future<Map<String, dynamic>?> assignUserRole({
-    required int companyId,
+    int? companyId,
     required int userId,
     int? organizationId,
     int? roleId,
-    bool isOrgAdmin = false,
     String? startDate,
     String? endDate,
     bool isActive = true,
   }) async {
+    // is_org_admin is now derived automatically from the role's scope on the backend
     try {
       await initBaseUrl();
       final headers = await _getHeaders();
       final uri = Uri.parse('$_baseUrl/user-roles');
       final payload = {
-        'company_id': companyId,
+        if (companyId != null) 'company_id': companyId,
         'user_id': userId,
         if (organizationId != null) 'organization_id': organizationId,
         if (roleId != null) 'role_id': roleId,
-        'is_org_admin': isOrgAdmin,
         if (startDate != null) 'start_date': startDate,
         if (endDate != null) 'end_date': endDate,
         'is_active': isActive,
@@ -1516,50 +1926,103 @@ class ApiService {
       final db = await _db.database;
       final now = DateTime.now().toIso8601String();
       int? effectiveOrgId = organizationId;
-      if (effectiveOrgId == null) {
+      if (effectiveOrgId == null && companyId != null) {
         final compRows = await _db.query('companies', where: 'id = ?', whereArgs: [companyId]);
         if (compRows.isNotEmpty) {
           final raw = compRows.first['organization_id'] ?? compRows.first['organisation_id'];
           effectiveOrgId = raw != null ? int.tryParse(raw.toString()) : 1;
         }
       }
+      effectiveOrgId ??= 1031;
 
-      final existing = await _db.query(
-        'user_roles',
-        where: 'company_id = ? AND user_id = ?',
-        whereArgs: [companyId, userId],
-      );
-
-      int userRoleId;
-      if (existing.isNotEmpty) {
-        userRoleId = existing.first['user_role_id'] is int
-            ? existing.first['user_role_id'] as int
-            : int.parse(existing.first['user_role_id'].toString());
-        await db.rawUpdate(
-          "UPDATE user_roles SET organization_id = ?, role_id = ?, is_org_admin = ?, start_date = ?, end_date = ?, is_active = ?, status = 'Active', updated_at = ? WHERE user_role_id = ?",
-          [effectiveOrgId, roleId, isOrgAdmin ? 1 : 0, startDate ?? now, endDate, isActive ? 1 : 0, now, userRoleId],
-        );
-      } else {
-        userRoleId = await _db.insert('user_roles', {
-          'organization_id': effectiveOrgId,
-          'company_id': companyId,
-          'user_id': userId,
-          if (roleId != null) 'role_id': roleId,
-          'is_org_admin': isOrgAdmin ? 1 : 0,
-          'start_date': startDate ?? now,
-          if (endDate != null) 'end_date': endDate,
-          'status': 'Active',
-          'is_active': isActive ? 1 : 0,
-          'created_at': now,
-          'updated_at': now,
-        });
+      // Check if role has org scope
+      bool isOrgRole = false;
+      if (roleId != null) {
+        final rRows = await _db.query('roles', where: 'id = ?', whereArgs: [roleId]);
+        if (rRows.isNotEmpty) {
+          final sc = (rRows.first['scope'] ?? '').toString().toLowerCase();
+          final nm = (rRows.first['name'] ?? '').toString();
+          if (sc == 'organisation' || sc == 'organization' || nm == 'Owner') {
+            isOrgRole = true;
+          }
+        }
       }
 
-      // Also ensure user's company_id and organization_id are synced
-      await db.rawUpdate(
-        "UPDATE users SET company_id = ?, organization_id = ? WHERE id = ?",
-        [companyId, effectiveOrgId, userId],
-      );
+      int userRoleId = 0;
+      if (isOrgRole || companyId == null) {
+        // Single-row Org-Level pattern: exactly 1 row with company_id = NULL
+        final orgExisting = await _db.query(
+          'user_roles',
+          where: 'user_id = ? AND company_id IS NULL',
+          whereArgs: [userId],
+        );
+        if (orgExisting.isNotEmpty) {
+          userRoleId = orgExisting.first['user_role_id'] is int
+              ? orgExisting.first['user_role_id'] as int
+              : int.parse(orgExisting.first['user_role_id'].toString());
+          await db.rawUpdate(
+            "UPDATE user_roles SET organization_id = ?, role_id = ?, is_active = ?, status = 'Active', updated_at = ? WHERE user_role_id = ?",
+            [effectiveOrgId, roleId, isActive ? 1 : 0, now, userRoleId],
+          );
+        } else {
+          userRoleId = await _db.insert('user_roles', {
+            'organization_id': effectiveOrgId,
+            'company_id': null,
+            'user_id': userId,
+            if (roleId != null) 'role_id': roleId,
+            'start_date': startDate ?? now,
+            if (endDate != null) 'end_date': endDate,
+            'status': 'Active',
+            'is_active': isActive ? 1 : 0,
+            'created_at': now,
+            'updated_at': now,
+          });
+        }
+        // Clean up redundant company-specific rows for this user in this org
+        try {
+          await db.rawDelete(
+            "DELETE FROM user_roles WHERE user_id = ? AND organization_id = ? AND company_id IS NOT NULL",
+            [userId, effectiveOrgId],
+          );
+        } catch (_) {}
+      } else {
+        final existing = await _db.query(
+          'user_roles',
+          where: 'company_id = ? AND user_id = ?',
+          whereArgs: [companyId, userId],
+        );
+
+        if (existing.isNotEmpty) {
+          userRoleId = existing.first['user_role_id'] is int
+              ? existing.first['user_role_id'] as int
+              : int.parse(existing.first['user_role_id'].toString());
+          await db.rawUpdate(
+            "UPDATE user_roles SET organization_id = ?, role_id = ?, start_date = ?, end_date = ?, is_active = ?, status = 'Active', updated_at = ? WHERE user_role_id = ?",
+            [effectiveOrgId, roleId, startDate ?? now, endDate, isActive ? 1 : 0, now, userRoleId],
+          );
+        } else {
+          userRoleId = await _db.insert('user_roles', {
+            if (effectiveOrgId != null) 'organization_id': effectiveOrgId,
+            'company_id': companyId,
+            'user_id': userId,
+            if (roleId != null) 'role_id': roleId,
+            'start_date': startDate ?? now,
+            if (endDate != null) 'end_date': endDate,
+            'status': 'Active',
+            'is_active': isActive ? 1 : 0,
+            'created_at': now,
+            'updated_at': now,
+          });
+        }
+      }
+
+      // Also ensure user's company_id and organization_id are synced if provided
+      if (companyId != null || effectiveOrgId != null) {
+        await db.rawUpdate(
+          "UPDATE users SET company_id = COALESCE(?, company_id), organization_id = COALESCE(?, organization_id) WHERE id = ?",
+          [companyId, effectiveOrgId, userId],
+        );
+      }
 
       return {
         'user_role_id': userRoleId,
@@ -1567,7 +2030,6 @@ class ApiService {
         'company_id': companyId,
         'user_id': userId,
         'role_id': roleId,
-        'is_org_admin': isOrgAdmin,
         'is_active': isActive,
         'status': 'Active',
       };
@@ -1580,18 +2042,17 @@ class ApiService {
   Future<Map<String, dynamic>?> updateUserRole(
     int userRoleId, {
     int? roleId,
-    bool? isOrgAdmin,
     String? startDate,
     String? endDate,
     bool? isActive,
   }) async {
+    // is_org_admin is now derived automatically from the role's scope on the backend
     try {
       await initBaseUrl();
       final headers = await _getHeaders();
       final uri = Uri.parse('$_baseUrl/user-roles/$userRoleId');
       final payload = {
         if (roleId != null) 'role_id': roleId,
-        if (isOrgAdmin != null) 'is_org_admin': isOrgAdmin,
         if (startDate != null) 'start_date': startDate,
         if (endDate != null) 'end_date': endDate,
         if (isActive != null) 'is_active': isActive,
@@ -1601,7 +2062,59 @@ class ApiService {
         return jsonDecode(res.body) as Map<String, dynamic>;
       }
     } catch (e) {
-      debugPrint('[ApiService] updateUserRole error: $e');
+      debugPrint('[ApiService] updateUserRole HTTP error: $e');
+    }
+
+    // Direct Cloud MySQL Fallback
+    try {
+      final db = await _db.database;
+      final now = DateTime.now().toIso8601String();
+      final existingRows = await _db.query('user_roles', where: 'user_role_id = ?', whereArgs: [userRoleId]);
+      if (existingRows.isNotEmpty) {
+        final existing = existingRows.first;
+        final targetUserId = existing['user_id'];
+        final targetOrgId = existing['organization_id'] ?? 1031;
+
+        // Check if roleId is org-scoped
+        bool isOrgRole = false;
+        if (roleId != null) {
+          final rRows = await _db.query('roles', where: 'id = ?', whereArgs: [roleId]);
+          if (rRows.isNotEmpty) {
+            final sc = (rRows.first['scope'] ?? '').toString().toLowerCase();
+            final nm = (rRows.first['name'] ?? '').toString();
+            if (sc == 'organisation' || sc == 'organization' || nm == 'Owner') isOrgRole = true;
+          }
+        }
+
+        if (isOrgRole && targetUserId != null) {
+          // Single-row Org-Level pattern: update the assignment to company_id = NULL
+          await db.rawUpdate(
+            "UPDATE user_roles SET company_id = NULL, organization_id = ?, role_id = COALESCE(?, role_id), is_active = COALESCE(?, is_active), updated_at = ? WHERE user_role_id = ?",
+            [targetOrgId, roleId, isActive != null ? (isActive ? 1 : 0) : null, now, userRoleId],
+          );
+          // Clean up any other redundant company-specific rows for this user under this org
+          try {
+            await db.rawDelete(
+              "DELETE FROM user_roles WHERE user_id = ? AND organization_id = ? AND user_role_id != ?",
+              [targetUserId, targetOrgId, userRoleId],
+            );
+          } catch (_) {}
+        } else {
+          await db.rawUpdate(
+            "UPDATE user_roles SET role_id = COALESCE(?, role_id), is_active = COALESCE(?, is_active), updated_at = ? WHERE user_role_id = ?",
+            [roleId, isActive != null ? (isActive ? 1 : 0) : null, now, userRoleId],
+          );
+        }
+
+        return {
+          'user_role_id': userRoleId,
+          'role_id': roleId ?? existing['role_id'],
+          'is_active': isActive ?? existing['is_active'],
+          'status': (isActive ?? existing['is_active']) == 1 ? 'Active' : 'Inactive',
+        };
+      }
+    } catch (e) {
+      debugPrint('[ApiService] updateUserRole DB fallback error: $e');
     }
     return null;
   }
@@ -1616,7 +2129,34 @@ class ApiService {
     } catch (e) {
       debugPrint('[ApiService] deleteUserRole error: $e');
     }
+
+    // Direct Cloud MySQL Fallback
+    try {
+      final db = await _db.database;
+      await db.delete('user_roles', where: 'user_role_id = ?', whereArgs: [userRoleId]);
+      return true;
+    } catch (dbErr) {
+      debugPrint('[ApiService] deleteUserRole direct DB fallback error: $dbErr');
+    }
     return false;
+  }
+
+  Future<List<Map<String, dynamic>>> fetchUserRolePermissions(int userRoleId) async {
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/user-roles/$userRoleId/permissions');
+      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 10));
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is List) {
+          return decoded.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+        }
+      }
+    } catch (e) {
+      debugPrint('[ApiService] fetchUserRolePermissions error: $e');
+    }
+    return [];
   }
 
 
@@ -1700,15 +2240,47 @@ class ApiService {
         }
       } catch (_) {}
     }
+    final companyId = prefs.getInt('company_id');
     return {
-      'company_id': prefs.getInt('company_id') ?? 1,
-      'company_name': prefs.getString('company_name') ?? 'Account Manager',
+      'company_id': companyId,
+      'company_name': companyId != null ? (prefs.getString('company_name') ?? 'Account Manager') : 'Account Manager',
       'company_code': prefs.getString('company_code'),
       'company_role': prefs.getString('company_role') ?? 'User',
       'organisation_id': prefs.getInt('organisation_id'),
       'organisation_name': prefs.getString('organisation_name'),
       'permissions': perms,
     };
+  }
+
+  Future<void> setActiveOrganisation({
+    required int id,
+    required String name,
+  }) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt('organisation_id', id);
+    await prefs.setString('organisation_name', name);
+  }
+
+  Future<void> clearActiveCompany() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove('company_id');
+    await prefs.remove('company_name');
+    await prefs.remove('company_code');
+    await prefs.remove('company_role');
+    await prefs.remove('company_permissions');
+    _configCache.clear();
+  }
+
+  Future<void> clearActiveContext() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove('company_id');
+    await prefs.remove('company_name');
+    await prefs.remove('company_code');
+    await prefs.remove('company_role');
+    await prefs.remove('company_permissions');
+    await prefs.remove('organisation_id');
+    await prefs.remove('organisation_name');
+    _configCache.clear();
   }
 
 
@@ -1797,11 +2369,15 @@ class ApiService {
     }
   }
 
-  Future<List<dynamic>> getUsers() async {
+  Future<List<dynamic>> getUsers({int? organisationId, int? companyId}) async {
     try {
       await initBaseUrl();
       final headers = await _getHeaders();
-      final uri = Uri.parse('$_baseUrl/auth/users');
+      final params = <String>[];
+      if (organisationId != null) params.add('organisation_id=$organisationId');
+      if (companyId != null) params.add('company_id=$companyId');
+      final query = params.isNotEmpty ? '?${params.join('&')}' : '';
+      final uri = Uri.parse('$_baseUrl/auth/users$query');
       final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 8));
       if (res.statusCode == 200) {
         final dynamic decoded = jsonDecode(res.body);
@@ -1840,6 +2416,7 @@ class ApiService {
       if (data['is_active'] != null) 'is_active': data['is_active'],
     };
 
+    String? httpError;
     try {
       final res = await http.post(
         uri,
@@ -1859,17 +2436,58 @@ class ApiService {
         } catch (_) {}
         return true;
       } else {
-        String errMsg = 'Failed to create user (Status ${res.statusCode})';
+        httpError = 'Failed to create user (Status ${res.statusCode})';
         try {
           final errBody = jsonDecode(res.body);
           if (errBody is Map && errBody['detail'] != null) {
-            errMsg = errBody['detail'].toString();
+            httpError = errBody['detail'].toString();
           }
         } catch (_) {}
-        throw Exception(errMsg);
+        // If username is already registered on backend, rethrow immediately
+        if (res.statusCode == 400 && httpError?.toLowerCase().contains('already') == true) {
+          throw Exception(httpError);
+        }
+        debugPrint('[ApiService] addUser HTTP error: $httpError. Falling back to direct DB...');
       }
     } catch (e) {
-      debugPrint('[ApiService] addUser error: $e');
+      if (e is Exception && e.toString().toLowerCase().contains('already')) {
+        rethrow;
+      }
+      debugPrint('[ApiService] addUser HTTP error: $e. Falling back to direct DB...');
+    }
+
+    // Direct Database Fallback (Cloud MySQL)
+    try {
+      final existing = await _db.query('users', where: 'username = ?', whereArgs: [uname]);
+      if (existing.isNotEmpty) {
+        throw Exception('Username "$uname" is already registered');
+      }
+
+      final rawPass = data['hashed_password'] ?? data['password'] ?? '';
+      final orgId = data['organization_id'] != null
+          ? (data['organization_id'] is int ? data['organization_id'] as int : int.tryParse(data['organization_id'].toString()) ?? 1)
+          : 1;
+
+      final dbUser = <String, dynamic>{
+        'username': uname,
+        'name': data['name'] ?? uname,
+        if (data['email'] != null) 'email': data['email'],
+        'organization_id': orgId,
+        if (data['company_id'] != null) 'company_id': data['company_id'],
+        if (data['relevant_account_id'] != null) 'relevant_account_id': data['relevant_account_id'],
+        'hashed_password': rawPass,
+        'password_hash': rawPass,
+        'designation': data['designation'] ?? '',
+        'phone': data['phone'] ?? '',
+        'role': data['role'] ?? 'User',
+        'status': data['status'] ?? 'Active',
+        'is_active': (data['status'] ?? 'Active') == 'Active' ? 1 : 0,
+      };
+
+      await _db.insert('users', dbUser);
+      return true;
+    } catch (dbErr) {
+      debugPrint('[ApiService] addUser direct DB error: $dbErr');
       rethrow;
     }
   }
@@ -1902,18 +2520,16 @@ class ApiService {
           await _db.update('users', localData, id);
         }
         return true;
-      } else {
-        String errMsg = 'Failed to update user (Status ${res.statusCode})';
-        try {
-          final errBody = jsonDecode(res.body);
-          if (errBody is Map && errBody['detail'] != null) {
-            errMsg = errBody['detail'].toString();
-          }
-        } catch (_) {}
-        throw Exception(errMsg);
       }
     } catch (e) {
-      debugPrint('[ApiService] updateUser error: $e');
+      debugPrint('[ApiService] updateUser HTTP error: $e. Falling back to direct DB...');
+    }
+
+    try {
+      await _db.update('users', localData, id);
+      return true;
+    } catch (dbErr) {
+      debugPrint('[ApiService] updateUser direct DB error: $dbErr');
       rethrow;
     }
   }
@@ -1928,18 +2544,16 @@ class ApiService {
       if (res.statusCode >= 200 && res.statusCode < 300) {
         await _db.delete('users', id);
         return true;
-      } else {
-        String errMsg = 'Failed to delete user (Status ${res.statusCode})';
-        try {
-          final errBody = jsonDecode(res.body);
-          if (errBody is Map && errBody['detail'] != null) {
-            errMsg = errBody['detail'].toString();
-          }
-        } catch (_) {}
-        throw Exception(errMsg);
       }
     } catch (e) {
-      debugPrint('[ApiService] deleteUser error: $e');
+      debugPrint('[ApiService] deleteUser HTTP error: $e. Falling back to direct DB...');
+    }
+
+    try {
+      await _db.delete('users', id);
+      return true;
+    } catch (dbErr) {
+      debugPrint('[ApiService] deleteUser direct DB error: $dbErr');
       rethrow;
     }
   }
@@ -1947,16 +2561,11 @@ class ApiService {
   // --- Config (Company) ---
   Future<Map<String, dynamic>?> getCompanyProfile() async {
     try {
-      final compId = await _getCompanyId() ?? 1;
+      final compId = await _getCompanyId();
+      if (compId == null) return null;
       final comp = await _db.queryById('companies', compId);
       if (comp != null) {
         final row = Map<String, dynamic>.from(comp);
-        row['company_name'] = row['company_name'] ?? row['name'] ?? '';
-        return row;
-      }
-      final allComps = await _db.queryAll('companies');
-      if (allComps.isNotEmpty) {
-        final row = Map<String, dynamic>.from(allComps.first);
         row['company_name'] = row['company_name'] ?? row['name'] ?? '';
         return row;
       }

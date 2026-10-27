@@ -93,8 +93,9 @@ class _AuditLogScreenState extends State<AuditLogScreen> {
             Text('Audit Event #${log['id']}'),
           ],
         ),
-        content: SizedBox(
-          width: 540,
+        content: Container(
+          constraints: const BoxConstraints(maxWidth: 540),
+          width: MediaQuery.of(ctx).size.width,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -319,15 +320,16 @@ class _AuditLogScreenState extends State<AuditLogScreen> {
                                       backgroundColor: Colors.blueGrey.shade50,
                                       child: const Icon(Icons.history, color: Colors.blueGrey, size: 22),
                                     ),
-                                    title: Row(
+                                    title: Wrap(
+                                      spacing: 8,
+                                      runSpacing: 4,
+                                      crossAxisAlignment: WrapCrossAlignment.center,
                                       children: [
                                         _buildActionBadge(action),
-                                        const SizedBox(width: 8),
                                         Text(
                                           '$entityType ${entityId.isNotEmpty ? '#$entityId' : ''}',
                                           style: const TextStyle(fontWeight: FontWeight.bold),
                                         ),
-                                        const Spacer(),
                                         Text(
                                           createdAt,
                                           style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
@@ -336,23 +338,37 @@ class _AuditLogScreenState extends State<AuditLogScreen> {
                                     ),
                                     subtitle: Padding(
                                       padding: const EdgeInsets.only(top: 4.0),
-                                      child: Row(
+                                      child: Wrap(
+                                        spacing: 12,
+                                        runSpacing: 4,
+                                        crossAxisAlignment: WrapCrossAlignment.center,
                                         children: [
-                                          Icon(Icons.person, size: 14, color: Colors.grey.shade600),
-                                          const SizedBox(width: 4),
-                                          Text(username, style: TextStyle(fontWeight: FontWeight.w600, color: Colors.grey.shade800)),
-                                          if (log['company_id'] != null) ...[
-                                            const SizedBox(width: 12),
-                                            Icon(Icons.domain, size: 14, color: Colors.grey.shade600),
-                                            const SizedBox(width: 4),
-                                            Text('Company #${log['company_id']}', style: TextStyle(fontSize: 12, color: Colors.grey.shade700)),
-                                          ],
-                                          if (log['organisation_id'] != null) ...[
-                                            const SizedBox(width: 12),
-                                            Icon(Icons.apartment, size: 14, color: Colors.grey.shade600),
-                                            const SizedBox(width: 4),
-                                            Text('Org #${log['organisation_id']}', style: TextStyle(fontSize: 12, color: Colors.grey.shade700)),
-                                          ],
+                                          Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Icon(Icons.person, size: 14, color: Colors.grey.shade600),
+                                              const SizedBox(width: 4),
+                                              Text(username, style: TextStyle(fontWeight: FontWeight.w600, color: Colors.grey.shade800)),
+                                            ],
+                                          ),
+                                          if (log['company_id'] != null)
+                                            Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                Icon(Icons.domain, size: 14, color: Colors.grey.shade600),
+                                                const SizedBox(width: 4),
+                                                Text('Company #${log['company_id']}', style: TextStyle(fontSize: 12, color: Colors.grey.shade700)),
+                                              ],
+                                            ),
+                                          if (log['organisation_id'] != null)
+                                            Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                Icon(Icons.apartment, size: 14, color: Colors.grey.shade600),
+                                                const SizedBox(width: 4),
+                                                Text('Org #${log['organisation_id']}', style: TextStyle(fontSize: 12, color: Colors.grey.shade700)),
+                                              ],
+                                            ),
                                         ],
                                       ),
                                     ),

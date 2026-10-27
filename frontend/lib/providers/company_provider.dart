@@ -20,40 +20,175 @@ class CompanyProvider extends ChangeNotifier {
 
   Set<String> get permissions => Set.unmodifiable(_permissions);
 
+  /// Strictly true ONLY for system-level administrators (system SuperAdmin, admin user).
+  /// Tenant/business roles like 'Owner', 'OrgAdmin', 'CompanyAdmin' are NOT system SuperAdmins.
   bool get isSuperAdmin =>
-      userGlobalRole == 'SuperAdmin' ||
-      currentRole == 'SuperAdmin' ||
-      isGlobalAdmin == true;
+      (userGlobalRole == 'SuperAdmin' || currentRole == 'SuperAdmin') ||
+      (isGlobalAdmin == true && (userGlobalRole == 'Admin' || currentRole == 'Admin'));
+
+  bool get isSystemAdmin => isSuperAdmin;
 
   bool get isOrgAdmin =>
       isSuperAdmin ||
-      currentRole == 'OrgAdmin' ||
-      userGlobalRole == 'OrgAdmin';
+      userGlobalRole == 'OrgAdmin' ||
+      currentRole == 'OrgAdmin';
 
   bool get isCompanyAdmin =>
       isSuperAdmin ||
       isOrgAdmin ||
+      userGlobalRole == 'CompanyAdmin' ||
       currentRole == 'CompanyAdmin' ||
-      currentRole == 'Manager' ||
+      currentRole == 'Admin' ||
       currentRole == 'Owner';
 
   bool get canAddCompany {
-    if (isSuperAdmin || isOrgAdmin) return true;
-    if (availableOrganisations.isNotEmpty) return true;
-    for (final c in availableCompanies) {
-      final r = (c['role'] ?? '').toString().toLowerCase();
-      if (r.contains('admin') || r.contains('owner') || r.contains('manager')) {
-        return true;
+    if (isSuperAdmin) return true;
+    return hasPermission('company', 'create') ||
+        hasPermission('company', 'manage') ||
+        hasPermission('organisation', 'manage');
+  }
+
+  bool get canSwitchCompany => availableCompanies.length > 1;
+
+  String get displayOrgName {
+    if (isSuperAdmin) {
+      return (currentOrgName != null && currentOrgName!.trim().isNotEmpty) ? currentOrgName! : 'Global';
+    } else {
+      if (currentOrgName != null && currentOrgName!.trim().isNotEmpty) return currentOrgName!;
+      if (availableOrganisations.isNotEmpty) return availableOrganisations.first['name']?.toString() ?? 'Organization';
+      return 'No Organization';
+    }
+  }
+
+  String get displayCompanyName {
+    if (isSuperAdmin) {
+      return (currentCompanyId != null && companyName != 'Account Manager') ? companyName : 'Global';
+    } else {
+      return (currentCompanyId != null && companyName != 'Account Manager') ? companyName : 'No Company';
+    }
+  }
+
+  void clear() {
+    currentCompanyId = null;
+    companyName = "Account Manager";
+    currentCompanyCode = null;
+    currentRole = "User";
+    currentOrgId = null;
+    currentOrgName = null;
+    logoFilename = null;
+    userGlobalRole = null;
+    isGlobalAdmin = false;
+    _permissions.clear();
+    availableCompanies = [];
+    availableOrganisations = [];
+    isInitialized = false;
+    notifyListeners();
+  }
+
+  bool hasPermission(String module, String action) {
+    if (isSuperAdmin) return true;
+
+    final mLower = module.toLowerCase().trim();
+    final aLower = action.toLowerCase().trim();
+    final isOrgModule = (mLower == 'organisation' || mLower == 'organization' || mLower == 'org');
+
+    // Wildcards are strictly restricted for organization module (only verified system SuperAdmin can bypass)
+    if (!isOrgModule) {
+      if (_permissions.contains('*') || _permissions.contains('*:*')) return true;
+      if (_permissions.contains('$module.*') || _permissions.contains('$module:*')) return true;
+      if (_permissions.contains('$module.$action') || _permissions.contains('$module:$action')) return true;
+    }
+
+    final isReadQuery = (aLower == 'read' || aLower == 'view' || aLower == 'list' || aLower == 'details_view');
+
+    // Module aliases
+    final moduleAliases = <String>{mLower};
+    if (mLower == 'sales' || mLower == 'billing') {
+      moduleAliases.addAll(['sales', 'billing']);
+    } else if (mLower == 'hr' || mLower == 'payroll') {
+      moduleAliases.addAll(['hr', 'payroll']);
+    } else if (mLower == 'ledger' || mLower == 'accounts' || mLower == 'finance') {
+      moduleAliases.addAll(['ledger', 'accounts', 'finance']);
+    } else if (mLower == 'assets' || mLower == 'vehicles' || mLower == 'machines') {
+      moduleAliases.addAll(['assets', 'vehicles', 'machines']);
+    } else if (isOrgModule) {
+      moduleAliases.addAll(['organisation', 'organization', 'org']);
+    }
+
+    for (final p in _permissions) {
+      final pLower = p.toLowerCase().trim();
+      if (!isOrgModule && (pLower == '*:*' || pLower == '*')) return true;
+
+      for (final mod in moduleAliases) {
+        if (pLower == '$mod:$aLower' ||
+            pLower == '$mod.$aLower' ||
+            pLower == '$mod:*' ||
+            pLower == '$mod.*') {
+          return true;
+        }
+
+        // Interoperability between read, view, and list actions
+        if (isReadQuery) {
+          if (pLower == '$mod:view' ||
+              pLower == '$mod.view' ||
+              pLower == '$mod:read' ||
+              pLower == '$mod.read' ||
+              pLower == '$mod:list' ||
+              pLower == '$mod.list' ||
+              pLower == '$mod:details_view' ||
+              pLower == '$mod.details_view') {
+            return true;
+          }
+          // Match granular page-level permissions e.g. sales.invoices:read or sales.invoices:view
+          if (pLower.startsWith('$mod.') || pLower.startsWith('$mod:')) {
+            if (pLower.endsWith(':read') ||
+                pLower.endsWith('.read') ||
+                pLower.endsWith(':view') ||
+                pLower.endsWith('.view') ||
+                pLower.endsWith(':list') ||
+                pLower.endsWith('.list') ||
+                pLower.endsWith(':details_view') ||
+                pLower.endsWith('.details_view')) {
+              return true;
+            }
+          }
+        }
       }
     }
     return false;
   }
 
-  bool hasPermission(String module, String action) {
-    if (isCompanyAdmin) return true;
-    if (_permissions.contains('*')) return true;
-    if (_permissions.contains('$module.*') || _permissions.contains('$module:*')) return true;
-    if (_permissions.contains('$module.$action') || _permissions.contains('$module:$action')) return true;
+  bool hasModuleAccess(String module) {
+    if (isSuperAdmin) return true;
+    final mLower = module.toLowerCase().trim();
+    final isOrgModule = (mLower == 'organisation' || mLower == 'organization' || mLower == 'org');
+
+    if (!isOrgModule) {
+      if (_permissions.contains('*') || _permissions.contains('*:*')) return true;
+      if (_permissions.contains('$mLower.*') || _permissions.contains('$mLower:*')) return true;
+    }
+
+    final moduleAliases = <String>{mLower};
+    if (mLower == 'sales' || mLower == 'billing') {
+      moduleAliases.addAll(['sales', 'billing']);
+    } else if (mLower == 'hr' || mLower == 'payroll') {
+      moduleAliases.addAll(['hr', 'payroll']);
+    } else if (mLower == 'ledger' || mLower == 'accounts' || mLower == 'finance') {
+      moduleAliases.addAll(['ledger', 'accounts', 'finance']);
+    } else if (mLower == 'assets' || mLower == 'vehicles' || mLower == 'machines') {
+      moduleAliases.addAll(['assets', 'vehicles', 'machines']);
+    } else if (isOrgModule) {
+      moduleAliases.addAll(['organisation', 'organization', 'org']);
+    }
+
+    for (final p in _permissions) {
+      final pLower = p.toLowerCase().trim();
+      for (final mod in moduleAliases) {
+        if (pLower.startsWith('$mod:') || pLower.startsWith('$mod.')) {
+          return true;
+        }
+      }
+    }
     return false;
   }
 
@@ -64,7 +199,9 @@ class CompanyProvider extends ChangeNotifier {
   Future<void> initFromPrefs(ApiService api) async {
     final info = await api.getActiveCompanyInfo();
     currentCompanyId = info['company_id'];
-    companyName = info['company_name'] ?? "Account Manager";
+    companyName = currentCompanyId != null
+        ? (info['company_name'] ?? "Account Manager")
+        : "Account Manager";
     currentCompanyCode = info['company_code'];
     currentRole = info['company_role'] ?? "User";
     currentOrgId = info['organisation_id'];
@@ -74,12 +211,25 @@ class CompanyProvider extends ChangeNotifier {
     final pList = info['permissions'];
     if (pList is List) {
       for (final p in pList) {
-        if (p != null) _permissions.add(p.toString());
+        if (p != null) {
+          final pStr = p.toString();
+          if (!isSuperAdmin && (pStr == '*' || pStr == '*:*')) {
+            continue; // Ignore stale wildcard for non-superadmin
+          }
+          _permissions.add(pStr);
+        }
       }
     }
 
     isInitialized = true;
-    await fetchCompanyInfo(api);
+    if (currentCompanyId != null) {
+      await fetchCompanyInfo(api);
+    }
+    try {
+      await refreshProfile(api);
+    } catch (e) {
+      debugPrint('[CompanyProvider] initFromPrefs refreshProfile fallback: $e');
+    }
     notifyListeners();
   }
 
@@ -123,11 +273,50 @@ class CompanyProvider extends ChangeNotifier {
         : int.tryParse(comp['organisation_id']?.toString() ?? '');
     currentOrgName = comp['organisation_name']?.toString();
 
+    // Look up parent organisation name if not populated
+    if (currentOrgId != null && (currentOrgName == null || currentOrgName!.trim().isEmpty)) {
+      final matchedOrg = availableOrganisations.firstWhere(
+        (o) => o['id'] == currentOrgId,
+        orElse: () => {},
+      );
+      if (matchedOrg.isNotEmpty) {
+        currentOrgName = matchedOrg['name']?.toString();
+      }
+    }
+
     final permsList = comp['permissions'];
     _permissions.clear();
-    if (permsList is List) {
+    if (permsList is List && permsList.isNotEmpty) {
       for (final p in permsList) {
-        if (p != null) _permissions.add(p.toString());
+        if (p != null) {
+          final pStr = p.toString();
+          if (!isSuperAdmin && (pStr == '*' || pStr == '*:*')) {
+            continue;
+          }
+          _permissions.add(pStr);
+        }
+      }
+    }
+
+    // Dynamic resolution fallback: If permissions are empty for non-superadmin, resolve directly
+    if (_permissions.isEmpty && !isSuperAdmin && currentCompanyId != null) {
+      try {
+        final profile = await api.fetchUserProfile();
+        final userId = profile?['id'] is int
+            ? profile!['id'] as int
+            : (int.tryParse(profile?['id']?.toString() ?? '1') ?? 1);
+        final resolved = await api.fetchUserEffectivePermissions(
+          currentCompanyId!,
+          userId,
+          currentRole ?? 'User',
+        );
+        for (final p in resolved) {
+          if (p != '*' && p != '*:*') {
+            _permissions.add(p);
+          }
+        }
+      } catch (e) {
+        debugPrint('[CompanyProvider] setActiveCompany dynamic resolution fallback error: $e');
       }
     }
 
@@ -150,11 +339,54 @@ class CompanyProvider extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> setActiveOrganisation(ApiService api, int orgId, String orgName) async {
+    currentOrgId = orgId;
+    currentOrgName = orgName;
+    await api.setActiveOrganisation(id: orgId, name: orgName);
+
+    // If current company does not belong to newly selected organisation, clear company selection
+    if (currentCompanyId != null) {
+      final currentMatch = availableCompanies.firstWhere(
+        (c) => c['id'] == currentCompanyId,
+        orElse: () => {},
+      );
+      if (currentMatch.isEmpty || currentMatch['organisation_id'] != orgId) {
+        await clearActiveCompany(api);
+      }
+    }
+    notifyListeners();
+  }
+
+  Future<void> clearActiveCompany(ApiService api) async {
+    currentCompanyId = null;
+    companyName = "Account Manager";
+    currentCompanyCode = null;
+    currentRole = "User";
+    logoFilename = null;
+    _permissions.clear();
+    await api.clearActiveCompany();
+    notifyListeners();
+  }
+
+  Future<void> clearActiveContext(ApiService api) async {
+    currentCompanyId = null;
+    companyName = "Account Manager";
+    currentCompanyCode = null;
+    currentRole = "User";
+    currentOrgId = null;
+    currentOrgName = null;
+    logoFilename = null;
+    _permissions.clear();
+    await api.clearActiveContext();
+    notifyListeners();
+  }
+
   Future<void> fetchCompanyInfo(ApiService api) async {
+    if (currentCompanyId == null) return;
     try {
       final profile = await api.getCompanyProfile();
       if (profile != null) {
-        final profileName = profile['company_name'];
+        final profileName = profile['company_name'] ?? profile['name'];
         if (profileName != null && profileName.toString().trim().isNotEmpty) {
           companyName = profileName.toString();
         }
@@ -171,7 +403,12 @@ class CompanyProvider extends ChangeNotifier {
     if (profile != null) {
       final comps = (profile['companies'] as List<dynamic>?) ?? [];
       final orgs = (profile['organisations'] as List<dynamic>?) ?? [];
-      setAvailableEntities(orgs: orgs, companies: comps);
+      setAvailableEntities(
+        orgs: orgs,
+        companies: comps,
+        userRole: profile['role']?.toString(),
+        isGlobalAdmin: profile['is_global_admin'] == true,
+      );
 
       if (currentCompanyId != null) {
         final currentMatch = comps.firstWhere(
@@ -179,6 +416,7 @@ class CompanyProvider extends ChangeNotifier {
           orElse: () => null,
         );
         if (currentMatch != null) {
+          companyName = currentMatch['name']?.toString() ?? currentMatch['company_name']?.toString() ?? companyName;
           currentRole = currentMatch['role']?.toString() ?? currentRole;
           final permsList = currentMatch['permissions'];
           _permissions.clear();
@@ -187,6 +425,16 @@ class CompanyProvider extends ChangeNotifier {
               if (p != null) _permissions.add(p.toString());
             }
           }
+          final pOrgId = currentMatch['organisation_id'];
+          if (pOrgId != null) {
+            currentOrgId = pOrgId is int ? pOrgId : int.tryParse(pOrgId.toString());
+            final matchedOrg = orgs.firstWhere((o) => o['id'] == currentOrgId, orElse: () => null);
+            if (matchedOrg != null) {
+              currentOrgName = matchedOrg['name']?.toString();
+            }
+          }
+        } else if (!isSuperAdmin) {
+          await clearActiveCompany(api);
         }
       }
       notifyListeners();

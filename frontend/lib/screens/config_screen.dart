@@ -94,105 +94,126 @@ class ConfigScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final company = Provider.of<CompanyProvider>(context);
+    final isSys = company.isSuperAdmin;
+    final isOrg = company.isOrgAdmin;
+
+    final systemItems = <Widget>[
+      if (isSys || company.hasPermission('organisation', 'read') || company.hasPermission('organisation', 'manage'))
+        _buildConfigItem(
+          'Organization',
+          Icons.corporate_fare,
+          () => Navigator.push(
+            context,
+            MaterialPageRoute(builder: (_) => const OrganizationManagementScreen()),
+          ),
+        ),
+      if (isSys || company.hasPermission('company', 'read') || company.hasPermission('company', 'manage'))
+        _buildConfigItem(
+          'Companies',
+          Icons.domain,
+          () => Navigator.push(
+            context,
+            MaterialPageRoute(builder: (_) => const CompanyManagementScreen()),
+          ),
+        ),
+      if (isSys || company.hasPermission('users', 'read') || company.hasPermission('users', 'manage'))
+        _buildConfigItem(
+          'Users',
+          Icons.people,
+          () => Navigator.push(
+            context,
+            MaterialPageRoute(builder: (_) => const UserManagementScreen()),
+          ),
+        ),
+      if (isSys || company.hasPermission('roles', 'read') || company.hasPermission('roles', 'manage'))
+        _buildConfigItem(
+          'Roles',
+          Icons.shield,
+          () => Navigator.push(
+            context,
+            MaterialPageRoute(builder: (_) => const RoleManagementScreen()),
+          ),
+        ),
+      if (isSys || company.hasPermission('permissions', 'read'))
+        _buildConfigItem(
+          'Permissions',
+          Icons.vpn_key,
+          () => Navigator.push(
+            context,
+            MaterialPageRoute(builder: (_) => const PermissionManagementScreen()),
+          ),
+        ),
+      if (isSys || company.hasPermission('roles', 'read') || company.hasPermission('permissions', 'read'))
+        _buildConfigItem(
+          'Role Permissions',
+          Icons.lock_person,
+          () => Navigator.push(
+            context,
+            MaterialPageRoute(builder: (_) => const RolePermissionScreen()),
+          ),
+        ),
+      if (isSys || company.hasPermission('users', 'manage') || company.hasPermission('roles', 'manage'))
+        _buildConfigItem(
+          'User Roles',
+          Icons.assignment_ind,
+          () => Navigator.push(
+            context,
+            MaterialPageRoute(builder: (_) => const UserRoleAssignmentScreen()),
+          ),
+        ),
+      if (isSys || isOrg || company.hasPermission('audit', 'read'))
+        _buildConfigItem(
+          'Audit Trail & Logs',
+          Icons.history_edu,
+          () => Navigator.push(
+            context,
+            MaterialPageRoute(builder: (_) => const AuditLogScreen()),
+          ),
+        ),
+      if (company.canSwitchCompany)
+        _buildConfigItem(
+          'Switch Company',
+          Icons.swap_horiz,
+          () => Navigator.push(
+            context,
+            MaterialPageRoute(builder: (_) => const CompanySelectScreen(isFirstLogin: false)),
+          ),
+        ),
+      _buildConfigItem(
+        'Display Prefs',
+        Icons.settings_display,
+        () => _push(context, 'Display Prefs', const DisplayPrefsTab()),
+      ),
+      if (isSys)
+        _buildConfigItem(
+          'Cloud Database & Sync',
+          Icons.cloud_sync,
+          () => _push(
+            context,
+            'Cloud Database & Sync',
+            const CloudSyncTab(),
+          ),
+        ),
+    ];
+
     return CustomScaffold(
       title: 'Settings & Configuration',
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          _buildCategoryCard(
-            context,
-            'System',
-            'Organization, Companies, Users, Roles, and Access Control',
-            Icons.settings_system_daydream,
-            [
-              _buildConfigItem(
-                'Organization',
-                Icons.corporate_fare,
-                () => Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => const OrganizationManagementScreen()),
-                ),
-              ),
-              _buildConfigItem(
-                'Companies',
-                Icons.domain,
-                () => Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => const CompanyManagementScreen()),
-                ),
-              ),
-              _buildConfigItem(
-                'Users',
-                Icons.people,
-                () => Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => const UserManagementScreen()),
-                ),
-              ),
-              _buildConfigItem(
-                'Roles',
-                Icons.shield,
-                () => Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => const RoleManagementScreen()),
-                ),
-              ),
-              _buildConfigItem(
-                'Permissions',
-                Icons.vpn_key,
-                () => Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => const PermissionManagementScreen()),
-                ),
-              ),
-              _buildConfigItem(
-                'Role Permissions',
-                Icons.lock_person,
-                () => Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => const RolePermissionScreen()),
-                ),
-              ),
-              _buildConfigItem(
-                'User Roles',
-                Icons.assignment_ind,
-                () => Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => const UserRoleAssignmentScreen()),
-                ),
-              ),
-              _buildConfigItem(
-                'Audit Trail & Logs',
-                Icons.history_edu,
-                () => Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => const AuditLogScreen()),
-                ),
-              ),
-              _buildConfigItem(
-                'Switch Company',
-                Icons.swap_horiz,
-                () => Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => const CompanySelectScreen(isFirstLogin: false)),
-                ),
-              ),
-              _buildConfigItem(
-                'Display Prefs',
-                Icons.settings_display,
-                () => _push(context, 'Display Prefs', const DisplayPrefsTab()),
-              ),
-              _buildConfigItem(
-                'Cloud Database & Sync',
-                Icons.cloud_sync,
-                () => _push(
-                  context,
-                  'Cloud Database & Sync',
-                  const CloudSyncTab(),
-                ),
-              ),
-            ],
-          ),
+          if (systemItems.isNotEmpty) ...[
+            Builder(builder: (context) {
+              final hasOrgAccess = isSys || company.hasPermission('organisation', 'read') || company.hasPermission('organisation', 'manage');
+              return _buildCategoryCard(
+                context,
+                'System',
+                hasOrgAccess ? 'Organization, Companies, Users, Roles, and Access Control' : 'Companies, Users, Roles, and Access Control',
+                Icons.settings_system_daydream,
+                systemItems,
+              );
+            }),
+          ],
           _buildCategoryCard(
             context,
             'Product',

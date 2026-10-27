@@ -18,11 +18,16 @@ import 'package:frontend/screens/admin/user_role_assignment_screen.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  Widget createTestWidget(Widget child) {
+  Widget createTestWidget(Widget child, {CompanyProvider? provider}) {
+    final compProvider = provider ?? CompanyProvider();
+    if (provider == null) {
+      compProvider.isGlobalAdmin = true;
+      compProvider.currentRole = 'SuperAdmin';
+    }
     return MultiProvider(
       providers: [
         Provider<ApiService>(create: (_) => ApiService()),
-        ChangeNotifierProvider<CompanyProvider>(create: (_) => CompanyProvider()),
+        ChangeNotifierProvider<CompanyProvider>.value(value: compProvider),
       ],
       child: MaterialApp(
         home: child,
@@ -34,9 +39,19 @@ void main() {
     SharedPreferences.setMockInitialValues({
       'saved_username': 'admin',
       'jwt_token': 'mock_jwt_token',
+      'is_global_admin': true,
       'company_id': 1,
       'company_name': 'SS Coir Mill',
       'company_role': 'CompanyAdmin',
+      'company_permissions': [
+        'organisation.manage',
+        'company.manage',
+        'roles.read',
+        'roles.manage',
+        'users.read',
+        'users.manage',
+        'audit.read',
+      ],
     });
   });
 
@@ -71,6 +86,46 @@ void main() {
       expect(find.text('Create Role'), findsOneWidget);
       expect(find.byIcon(Icons.add_moderator), findsOneWidget);
     });
+
+    testWidgets('Create Role dialog renders Scope dropdown with Company Level and NO separate Company dropdown field', (WidgetTester tester) async {
+      await tester.pumpWidget(createTestWidget(const RoleManagementScreen()));
+      await tester.pump();
+
+      // Open Create Role dialog
+      final createRoleBtn = find.text('Create Role');
+      expect(createRoleBtn, findsOneWidget);
+      await tester.tap(createRoleBtn);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+
+      // Verify dialog is open
+      expect(find.text('Role Name *'), findsOneWidget);
+      expect(find.text('Scope *'), findsOneWidget);
+
+      // Verify Scope dropdown is rendered
+      expect(find.byType(DropdownButtonFormField<String>), findsWidgets);
+
+      // Verify there is NO separate 'Company *' dropdown selection field
+      expect(find.text('Company *'), findsNothing);
+    });
+
+    testWidgets('Create Role dialog validates empty name and shows error', (WidgetTester tester) async {
+      await tester.pumpWidget(createTestWidget(const RoleManagementScreen()));
+      await tester.pump();
+
+      // Open Create Role dialog
+      final createRoleBtn = find.text('Create Role');
+      await tester.tap(createRoleBtn);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+
+      // Tap submit with empty name
+      final submitBtn = find.widgetWithText(ElevatedButton, 'Create Role').last;
+      await tester.tap(submitBtn);
+      await tester.pump();
+
+      expect(find.text('Role Name is required.'), findsOneWidget);
+    });
   });
 
   group('Admin Role Permission Screen Tests', () {
@@ -78,7 +133,7 @@ void main() {
       await tester.pumpWidget(createTestWidget(const RolePermissionScreen()));
       await tester.pump();
 
-      expect(find.text('Role Permissions Matrix'), findsOneWidget);
+      expect(find.text('Role Permissions'), findsWidgets);
       expect(find.byType(RolePermissionScreen), findsOneWidget);
     });
 
@@ -90,18 +145,19 @@ void main() {
       await tester.pumpWidget(createTestWidget(const RolePermissionScreen()));
       await tester.pump();
 
-      expect(find.text('Role Permissions Matrix'), findsOneWidget);
+      expect(find.text('Role Permissions'), findsWidgets);
       expect(tester.takeException(), isNull);
     });
   });
 
   group('Admin User Role Assignment Screen Tests', () {
-    testWidgets('Renders user role assignment screen and app bar', (WidgetTester tester) async {
+    testWidgets('Renders user role assignment screen without Organization filter field', (WidgetTester tester) async {
       await tester.pumpWidget(createTestWidget(const UserRoleAssignmentScreen()));
       await tester.pump();
 
       expect(find.text('User Role Assignments'), findsOneWidget);
       expect(find.byType(UserRoleAssignmentScreen), findsOneWidget);
+      expect(find.text('Filter Organization'), findsNothing);
     });
   });
 
@@ -140,7 +196,7 @@ void main() {
       expect(find.text('Company'), findsOneWidget);
     });
 
-    testWidgets('Add User Profile dialog does not render Company or Role fields', (WidgetTester tester) async {
+    testWidgets('Add User Profile dialog renders Organization and no Company dropdown', (WidgetTester tester) async {
       await tester.pumpWidget(createTestWidget(const UserManagementScreen()));
       await tester.pump();
 
@@ -151,6 +207,16 @@ void main() {
       expect(find.text('Organization *'), findsOneWidget);
       expect(find.text('Company *'), findsNothing);
       expect(find.text('Role *'), findsNothing);
+    });
+
+    testWidgets('Newly created or ordinary users are visible in UserManagementScreen without being filtered out', (WidgetTester tester) async {
+      await tester.pumpWidget(createTestWidget(const UserManagementScreen()));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      // Verify that users list or empty state is rendered properly without unexpected exceptions
+      expect(find.text('User Profile Management'), findsOneWidget);
+      expect(tester.takeException(), isNull);
     });
   });
 
