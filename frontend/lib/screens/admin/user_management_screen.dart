@@ -779,9 +779,10 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                           setDialogState(() {
                             selectedOrg = newOrg;
                             final newAvail = _companies.where((c) {
-                              final orgId = c['organisation_id'] is int
-                                  ? c['organisation_id'] as int
-                                  : int.tryParse(c['organisation_id']?.toString() ?? '');
+                              final rawOrg = c['organization_id'] ?? c['organisation_id'];
+                              final orgId = rawOrg is int
+                                  ? rawOrg
+                                  : int.tryParse(rawOrg?.toString() ?? '');
                               return orgId == newOrg;
                             }).toList();
                             selectedCompany = newAvail.isNotEmpty
@@ -798,9 +799,10 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                     // Company Dropdown (populated based on selected organization)
                     Builder(builder: (context) {
                       final availableCompanies = _companies.where((c) {
-                        final orgId = c['organisation_id'] is int
-                            ? c['organisation_id'] as int
-                            : int.tryParse(c['organisation_id']?.toString() ?? '');
+                        final rawOrg = c['organization_id'] ?? c['organisation_id'];
+                        final orgId = rawOrg is int
+                            ? rawOrg
+                            : int.tryParse(rawOrg?.toString() ?? '');
                         return orgId == selectedOrg;
                       }).toList();
 
@@ -1508,85 +1510,104 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                       if (Provider.of<CompanyProvider>(context, listen: false).isSuperAdmin ||
                           Provider.of<CompanyProvider>(context, listen: false).hasPermission('organisation', 'read') ||
                           Provider.of<CompanyProvider>(context, listen: false).hasPermission('organisation', 'manage'))
-                      SizedBox(
-                        width: 190,
-                        child: DropdownButtonFormField<int?>(
-                          value: _selectedOrgFilter,
-                          isExpanded: true,
-                          decoration: InputDecoration(
-                            labelText: 'Organization',
-                            prefixIcon: const Icon(Icons.corporate_fare, size: 16),
-                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                            contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-                            isDense: true,
+                      Builder(builder: (context) {
+                        final cp = Provider.of<CompanyProvider>(context, listen: false);
+                        final visibleOrgs = _organisations.where((o) {
+                          if (cp.isSuperAdmin || cp.currentOrgId == null) return true;
+                          final oid = o['id'] is int ? o['id'] as int : int.tryParse(o['id']?.toString() ?? '');
+                          return oid == cp.currentOrgId;
+                        }).toList();
+
+                        final validOrgValue = visibleOrgs.any((o) {
+                          final oid = o['id'] is int ? o['id'] as int : int.tryParse(o['id']?.toString() ?? '');
+                          return oid == _selectedOrgFilter;
+                        }) ? _selectedOrgFilter : null;
+
+                        return SizedBox(
+                          width: 190,
+                          child: DropdownButtonFormField<int?>(
+                            value: validOrgValue,
+                            isExpanded: true,
+                            decoration: InputDecoration(
+                              labelText: 'Organization',
+                              prefixIcon: const Icon(Icons.corporate_fare, size: 16),
+                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                              contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                              isDense: true,
+                            ),
+                            items: [
+                              if (cp.isSuperAdmin)
+                                const DropdownMenuItem<int?>(
+                                  value: null,
+                                  child: Text('All Organizations', overflow: TextOverflow.ellipsis),
+                                ),
+                              ...visibleOrgs.map((o) {
+                                final oid = o['id'] is int ? o['id'] as int : int.parse(o['id'].toString());
+                                return DropdownMenuItem<int?>(
+                                  value: oid,
+                                  child: Text(o['name']?.toString() ?? 'Org $oid', overflow: TextOverflow.ellipsis),
+                                );
+                              }),
+                            ],
+                            onChanged: (val) {
+                              setState(() {
+                                _selectedOrgFilter = val;
+                                _selectedCompanyFilter = null; // reset company filter
+                              });
+                              _loadData();
+                            },
                           ),
-                          items: [
-                            if (Provider.of<CompanyProvider>(context, listen: false).isSuperAdmin)
-                              const DropdownMenuItem<int?>(
-                                value: null,
-                                child: Text('All Organizations', overflow: TextOverflow.ellipsis),
-                              ),
-                            ..._organisations.where((o) {
-                              final cp = Provider.of<CompanyProvider>(context, listen: false);
-                              if (cp.isSuperAdmin || cp.currentOrgId == null) return true;
-                              final oid = o['id'] is int ? o['id'] as int : int.tryParse(o['id']?.toString() ?? '');
-                              return oid == cp.currentOrgId;
-                            }).map((o) {
-                              final oid = o['id'] is int ? o['id'] as int : int.parse(o['id'].toString());
-                              return DropdownMenuItem<int?>(
-                                value: oid,
-                                child: Text(o['name']?.toString() ?? 'Org $oid', overflow: TextOverflow.ellipsis),
-                              );
-                            }),
-                          ],
-                          onChanged: (val) {
-                            setState(() {
-                              _selectedOrgFilter = val;
-                              _selectedCompanyFilter = null; // reset company filter
-                            });
-                            _loadData();
-                          },
-                        ),
-                      ),
+                        );
+                      }),
 
                       // Company Filter
-                      SizedBox(
-                        width: 190,
-                        child: DropdownButtonFormField<int?>(
-                          value: _selectedCompanyFilter,
-                          isExpanded: true,
-                          decoration: InputDecoration(
-                            labelText: 'Company',
-                            prefixIcon: const Icon(Icons.domain, size: 16),
-                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                            contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-                            isDense: true,
-                          ),
-                          items: [
-                            const DropdownMenuItem<int?>(
-                              value: null,
-                              child: Text('All Companies', overflow: TextOverflow.ellipsis),
+                      Builder(builder: (context) {
+                        final visibleComps = _companies.where((c) {
+                          if (_selectedOrgFilter == null) return true;
+                          final rawOrg = c['organization_id'] ?? c['organisation_id'];
+                          final oId = rawOrg is int
+                              ? rawOrg
+                              : int.tryParse(rawOrg?.toString() ?? '');
+                          return oId == _selectedOrgFilter;
+                        }).toList();
+
+                        final validCompanyValue = visibleComps.any((c) {
+                          final cid = c['id'] is int ? c['id'] as int : int.tryParse(c['id']?.toString() ?? '');
+                          return cid == _selectedCompanyFilter;
+                        }) ? _selectedCompanyFilter : null;
+
+                        return SizedBox(
+                          width: 190,
+                          child: DropdownButtonFormField<int?>(
+                            value: validCompanyValue,
+                            isExpanded: true,
+                            decoration: InputDecoration(
+                              labelText: 'Company',
+                              prefixIcon: const Icon(Icons.domain, size: 16),
+                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                              contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                              isDense: true,
                             ),
-                            ..._companies.where((c) {
-                              if (_selectedOrgFilter == null) return true;
-                              final oId = c['organisation_id'] is int
-                                  ? c['organisation_id'] as int
-                                  : int.tryParse(c['organisation_id']?.toString() ?? '');
-                              return oId == _selectedOrgFilter;
-                            }).map((c) {
-                              final cid = c['id'] is int ? c['id'] as int : int.parse(c['id'].toString());
-                              return DropdownMenuItem<int?>(
-                                value: cid,
-                                child: Text(c['name']?.toString() ?? 'Company $cid', overflow: TextOverflow.ellipsis),
-                              );
-                            }),
-                          ],
-                          onChanged: (val) {
-                            setState(() => _selectedCompanyFilter = val);
-                            _loadData();
-                          },
-                        ),
-                      ),
+                            items: [
+                              const DropdownMenuItem<int?>(
+                                value: null,
+                                child: Text('All Companies', overflow: TextOverflow.ellipsis),
+                              ),
+                              ...visibleComps.map((c) {
+                                final cid = c['id'] is int ? c['id'] as int : int.parse(c['id'].toString());
+                                return DropdownMenuItem<int?>(
+                                  value: cid,
+                                  child: Text(c['name']?.toString() ?? 'Company $cid', overflow: TextOverflow.ellipsis),
+                                );
+                              }),
+                            ],
+                            onChanged: (val) {
+                              setState(() => _selectedCompanyFilter = val);
+                              _loadData();
+                            },
+                          ),
+                        );
+                      }),
 
                       // Status Filter
                       SizedBox(

@@ -718,8 +718,17 @@ class _UserRoleAssignmentScreenState extends State<UserRoleAssignmentScreen> {
                           const Text('Assign Company *',
                               style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
                           const SizedBox(height: 4),
-                          DropdownButtonFormField<int>(
-                            value: selectedCompanyId,
+                          Builder(builder: (context) {
+                            final validCompId = allowedCompanies.any((c) =>
+                                (c['id'] is int ? c['id'] : int.tryParse(c['id'].toString())) == selectedCompanyId)
+                                ? selectedCompanyId
+                                : (allowedCompanies.isNotEmpty
+                                    ? (allowedCompanies.first['id'] is int
+                                        ? allowedCompanies.first['id'] as int
+                                        : int.tryParse(allowedCompanies.first['id'].toString()))
+                                    : null);
+                            return DropdownButtonFormField<int>(
+                              value: validCompId,
                             isExpanded: true,
                             decoration: const InputDecoration(
                               prefixIcon: Icon(Icons.domain, color: Colors.teal),
@@ -737,7 +746,8 @@ class _UserRoleAssignmentScreenState extends State<UserRoleAssignmentScreen> {
                             onChanged: isEdit
                                 ? null
                                 : (val) => setDlgState(() => selectedCompanyId = val),
-                          ),
+                          );
+                        }),
                           if (selectedCompanyId != null) ...[
                             const SizedBox(height: 4),
                             Builder(builder: (context) {
@@ -1274,64 +1284,76 @@ class _UserRoleAssignmentScreenState extends State<UserRoleAssignmentScreen> {
                             children: [
                               // User Filter
                               Expanded(
-                                child: DropdownButtonFormField<int?>(
-                                  value: _filterUserId,
-                                  isExpanded: true,
-                                  decoration: InputDecoration(
-                                    labelText: 'Filter User',
-                                    isDense: true,
-                                    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                                    filled: true,
-                                    fillColor: Colors.white,
-                                  ),
-                                  items: [
-                                    const DropdownMenuItem<int?>(
-                                      value: null,
-                                      child: Text('All Users', style: TextStyle(fontWeight: FontWeight.bold)),
+                                child: Builder(builder: (context) {
+                                  final validUId = visibleUsers.any((u) =>
+                                      (u['id'] is int ? u['id'] : int.tryParse(u['id'].toString())) == _filterUserId)
+                                      ? _filterUserId
+                                      : null;
+                                  return DropdownButtonFormField<int?>(
+                                    value: validUId,
+                                    isExpanded: true,
+                                    decoration: InputDecoration(
+                                      labelText: 'Filter User',
+                                      isDense: true,
+                                      contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                                      filled: true,
+                                      fillColor: Colors.white,
                                     ),
-                                    ...visibleUsers.map((u) {
-                                      final uid = u['id'] is int ? u['id'] as int : int.parse(u['id'].toString());
-                                      final uname = u['username']?.toString() ?? 'User #$uid';
-                                      return DropdownMenuItem<int?>(
-                                        value: uid,
-                                        child: Text(uname, overflow: TextOverflow.ellipsis),
-                                      );
-                                    }).toList(),
-                                  ],
-                                  onChanged: (val) => setState(() => _filterUserId = val),
-                                ),
+                                    items: [
+                                      const DropdownMenuItem<int?>(
+                                        value: null,
+                                        child: Text('All Users', style: TextStyle(fontWeight: FontWeight.bold)),
+                                      ),
+                                      ...visibleUsers.map((u) {
+                                        final uid = u['id'] is int ? u['id'] as int : int.parse(u['id'].toString());
+                                        final uname = u['username']?.toString() ?? 'User #$uid';
+                                        return DropdownMenuItem<int?>(
+                                          value: uid,
+                                          child: Text(uname, overflow: TextOverflow.ellipsis),
+                                        );
+                                      }).toList(),
+                                    ],
+                                    onChanged: (val) => setState(() => _filterUserId = val),
+                                  );
+                                }),
                               ),
                               const SizedBox(width: 8),
                               // Company Filter
                               Expanded(
-                                child: DropdownButtonFormField<int?>(
-                                  value: _filterCompanyId,
-                                  isExpanded: true,
-                                  decoration: InputDecoration(
-                                    labelText: 'Filter Company',
-                                    isDense: true,
-                                    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                                    filled: true,
-                                    fillColor: Colors.white,
-                                  ),
-                                  items: [
-                                    const DropdownMenuItem<int?>(
-                                      value: null,
-                                      child: Text('All Companies', style: TextStyle(fontWeight: FontWeight.bold)),
+                                child: Builder(builder: (context) {
+                                  final validCId = _companies.any((c) =>
+                                      (c['id'] is int ? c['id'] : int.tryParse(c['id'].toString())) == _filterCompanyId)
+                                      ? _filterCompanyId
+                                      : null;
+                                  return DropdownButtonFormField<int?>(
+                                    value: validCId,
+                                    isExpanded: true,
+                                    decoration: InputDecoration(
+                                      labelText: 'Filter Company',
+                                      isDense: true,
+                                      contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                                      filled: true,
+                                      fillColor: Colors.white,
                                     ),
-                                    ..._companies.map((c) {
-                                      final cid = c['id'] is int ? c['id'] as int : int.parse(c['id'].toString());
-                                      final cname = c['name']?.toString() ?? c['company_name']?.toString() ?? 'Company #$cid';
-                                      return DropdownMenuItem<int?>(
-                                        value: cid,
-                                        child: Text(cname, overflow: TextOverflow.ellipsis),
-                                      );
-                                    }).toList(),
-                                  ],
-                                  onChanged: (val) => setState(() => _filterCompanyId = val),
-                                ),
+                                    items: [
+                                      const DropdownMenuItem<int?>(
+                                        value: null,
+                                        child: Text('All Companies', style: TextStyle(fontWeight: FontWeight.bold)),
+                                      ),
+                                      ..._companies.map((c) {
+                                        final cid = c['id'] is int ? c['id'] as int : int.parse(c['id'].toString());
+                                        final cname = c['name']?.toString() ?? c['company_name']?.toString() ?? 'Company #$cid';
+                                        return DropdownMenuItem<int?>(
+                                          value: cid,
+                                          child: Text(cname, overflow: TextOverflow.ellipsis),
+                                        );
+                                      }).toList(),
+                                    ],
+                                    onChanged: (val) => setState(() => _filterCompanyId = val),
+                                  );
+                                }),
                               ),
                               const SizedBox(width: 8),
                               IconButton(
