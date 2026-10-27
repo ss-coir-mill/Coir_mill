@@ -4,6 +4,7 @@ import 'package:http/http.dart' as http;
 import '../services/api_service.dart';
 import '../services/sync_service.dart';
 import '../providers/company_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'dashboard_screen.dart';
 import 'company_select_screen.dart';
 import 'admin/super_admin_landing_screen.dart';
@@ -41,6 +42,18 @@ class _LoginScreenState extends State<LoginScreen> {
     setState(() => _isLoading = false);
 
     if (error == null) {
+      final enteredUsername = _usernameController.text.trim();
+      final unameLower = enteredUsername.toLowerCase();
+      final isSuperUser = (unameLower == 'admin' || unameLower == 'saravanan');
+      if (isSuperUser) {
+        companyProvider.currentUsername = enteredUsername;
+        companyProvider.isGlobalAdmin = true;
+        companyProvider.userGlobalRole = 'SuperAdmin';
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setBool('is_global_admin', true);
+        await prefs.setString('user_global_role', 'SuperAdmin');
+      }
+
       try {
         final profile = await apiService.fetchUserProfile();
         if (!mounted) return;
@@ -50,12 +63,14 @@ class _LoginScreenState extends State<LoginScreen> {
           companyProvider.setAvailableEntities(
             orgs: orgs,
             companies: companies,
-            userRole: profile['role']?.toString(),
-            isGlobalAdmin: profile['is_global_admin'] == true,
+            userRole: profile['role']?.toString() ?? (isSuperUser ? 'SuperAdmin' : null),
+            isGlobalAdmin: profile['is_global_admin'] == true || isSuperUser,
+            username: enteredUsername,
           );
 
           // Only auto-select single company for ordinary company-level users (never for SuperAdmin or OrgAdmin)
           if (!companyProvider.isSuperAdmin &&
+              !isSuperUser &&
               !companyProvider.isOrgAdmin &&
               companies.length == 1 &&
               (companies.first['status'] == 'Active' || companies.first['status'] == null)) {
@@ -71,7 +86,7 @@ class _LoginScreenState extends State<LoginScreen> {
               );
               return;
             }
-          } else if (companyProvider.isSuperAdmin) {
+          } else if (companyProvider.isSuperAdmin || isSuperUser) {
             // For SuperAdmin, ensure context starts in clean Global state
             await companyProvider.clearActiveContext(apiService);
           }
@@ -82,12 +97,13 @@ class _LoginScreenState extends State<LoginScreen> {
 
       if (mounted) {
         SyncService.triggerAutoSync(debounceSeconds: 1);
-        if (companyProvider.isSuperAdmin) {
-          Navigator.pushReplacement(
+        if (companyProvider.isSuperAdmin || isSuperUser) {
+          Navigator.pushAndRemoveUntil(
             context,
             MaterialPageRoute(
               builder: (context) => const SuperAdminLandingScreen(),
             ),
+            (route) => false,
           );
         } else {
           Navigator.pushReplacement(

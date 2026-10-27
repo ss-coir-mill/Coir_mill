@@ -433,28 +433,10 @@ class _CustomScaffoldState extends State<CustomScaffold> {
                 ),
               ),
             ),
-            if (company.isSuperAdmin)
+            if (company.isSuperAdmin) ...[
               _buildDrawerItem(
-                icon: Icons.home,
-                label: "Global Home",
-                color: Colors.purple.shade700,
-                onTap: () async {
-                  Navigator.pop(context);
-                  final apiService = Provider.of<ApiService>(context, listen: false);
-                  await company.clearActiveContext(apiService);
-                  if (context.mounted) {
-                    Navigator.pushAndRemoveUntil(
-                      context,
-                      MaterialPageRoute(builder: (_) => const DashboardScreen()),
-                      (route) => false,
-                    );
-                  }
-                },
-              ),
-            if (company.isSuperAdmin)
-              _buildDrawerItem(
-                icon: Icons.shield,
-                label: "Super Admin Command Center",
+                icon: Icons.hub,
+                label: "Super Admin Landing Page",
                 color: Colors.amber.shade800,
                 onTap: () {
                   Navigator.pop(context);
@@ -466,6 +448,47 @@ class _CustomScaffoldState extends State<CustomScaffold> {
                   );
                 },
               ),
+              _buildDrawerItem(
+                icon: Icons.corporate_fare,
+                label: "Manage Organizations",
+                color: Colors.indigo.shade700,
+                onTap: () {
+                  Navigator.pop(context);
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (context) => const OrganizationManagementScreen(),
+                    ),
+                  );
+                },
+              ),
+              _buildDrawerItem(
+                icon: Icons.add_business,
+                label: "Create Organization",
+                color: Colors.teal.shade700,
+                onTap: () {
+                  Navigator.pop(context);
+                  OrganizationManagementScreen.showCreateEditDialog(context);
+                },
+              ),
+              _buildDrawerItem(
+                icon: Icons.home,
+                label: "Global Home",
+                color: Colors.purple.shade700,
+                onTap: () async {
+                  Navigator.pop(context);
+                  final apiService = Provider.of<ApiService>(context, listen: false);
+                  await company.clearActiveContext(apiService);
+                  if (context.mounted) {
+                    Navigator.pushAndRemoveUntil(
+                      context,
+                      MaterialPageRoute(builder: (_) => const SuperAdminLandingScreen()),
+                      (route) => false,
+                    );
+                  }
+                },
+              ),
+            ],
             if (company.canSwitchCompany || company.isSuperAdmin)
               _buildDrawerItem(
                 icon: Icons.swap_horiz,

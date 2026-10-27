@@ -291,6 +291,17 @@ class _CompanySelectScreenState extends State<CompanySelectScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        final compProvider = Provider.of<CompanyProvider>(context, listen: false);
+        if (compProvider.isSuperAdmin && widget.isFirstLogin) {
+          Navigator.pushReplacement(
+            context,
+            MaterialPageRoute(builder: (_) => const SuperAdminLandingScreen()),
+          );
+        }
+      }
+    });
     _loadEntities();
   }
 
@@ -314,6 +325,14 @@ class _CompanySelectScreenState extends State<CompanySelectScreen> {
           userRole: profile['role']?.toString(),
           isGlobalAdmin: profile['is_global_admin'] == true,
         );
+
+        if (companyProvider.isSuperAdmin && mounted) {
+          Navigator.pushReplacement(
+            context,
+            MaterialPageRoute(builder: (_) => const SuperAdminLandingScreen()),
+          );
+          return;
+        }
 
         if (orgs.isNotEmpty && _selectedOrgId == null) {
           // Keep null by default so all authorized companies across all organizations are displayed
@@ -691,7 +710,17 @@ class _CompanySelectScreenState extends State<CompanySelectScreen> {
                 );
               },
             ),
-          if (companyProvider.isSuperAdmin || companyProvider.hasPermission('organisation', 'manage'))
+          if (companyProvider.isSuperAdmin || companyProvider.hasPermission('organisation', 'manage')) ...[
+            IconButton(
+              icon: const Icon(Icons.add_business, color: Colors.tealAccent),
+              tooltip: "Create Organization",
+              onPressed: () {
+                OrganizationManagementScreen.showCreateEditDialog(
+                  context,
+                  onSaved: _loadEntities,
+                );
+              },
+            ),
             IconButton(
               icon: const Icon(Icons.corporate_fare, color: Colors.teal),
               tooltip: "Manage Organisations",
@@ -702,6 +731,7 @@ class _CompanySelectScreenState extends State<CompanySelectScreen> {
                 ).then((_) => _loadEntities());
               },
             ),
+          ],
           if (canAddCompany && orgs.isNotEmpty)
             IconButton(
               icon: const Icon(Icons.add_business, color: Colors.teal),
@@ -824,12 +854,53 @@ class _CompanySelectScreenState extends State<CompanySelectScreen> {
                                   children: [
                                     ElevatedButton.icon(
                                       style: ElevatedButton.styleFrom(
+                                        backgroundColor: Colors.teal.shade800,
+                                        foregroundColor: Colors.white,
+                                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                      ),
+                                      icon: const Icon(Icons.hub, size: 16),
+                                      label: const Text("Super Admin Landing Page", style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                                      onPressed: () {
+                                        Navigator.push(context, MaterialPageRoute(builder: (_) => const SuperAdminLandingScreen()));
+                                      },
+                                    ),
+                                    ElevatedButton.icon(
+                                      style: ElevatedButton.styleFrom(
+                                        backgroundColor: Colors.indigo,
+                                        foregroundColor: Colors.white,
+                                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                      ),
+                                      icon: const Icon(Icons.add_business, size: 16),
+                                      label: const Text("Create Organization", style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                                      onPressed: () {
+                                        OrganizationManagementScreen.showCreateEditDialog(
+                                          context,
+                                          onSaved: _loadEntities,
+                                        );
+                                      },
+                                    ),
+                                    OutlinedButton.icon(
+                                      style: OutlinedButton.styleFrom(
+                                        foregroundColor: Colors.indigo.shade800,
+                                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                      ),
+                                      icon: const Icon(Icons.corporate_fare, size: 16),
+                                      label: const Text("Manage Organizations", style: TextStyle(fontSize: 12)),
+                                      onPressed: () {
+                                        Navigator.push(
+                                          context,
+                                          MaterialPageRoute(builder: (_) => const OrganizationManagementScreen()),
+                                        ).then((_) => _loadEntities());
+                                      },
+                                    ),
+                                    ElevatedButton.icon(
+                                      style: ElevatedButton.styleFrom(
                                         backgroundColor: Colors.purple.shade700,
                                         foregroundColor: Colors.white,
                                         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                                       ),
                                       icon: const Icon(Icons.public, size: 16),
-                                      label: const Text("Continue in Global Mode (Global / Global)", style: TextStyle(fontSize: 12)),
+                                      label: const Text("Continue in Global Mode", style: TextStyle(fontSize: 12)),
                                       onPressed: () async {
                                         await companyProvider.clearActiveContext(api);
                                         if (!mounted) return;

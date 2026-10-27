@@ -735,7 +735,7 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
               Expanded(child: scopeCard),
             ],
           );
-        } else {
+        } else if (w >= 540) {
           return Column(
             children: [
               Row(
@@ -746,6 +746,16 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
                 ],
               ),
               const SizedBox(height: 12),
+              scopeCard,
+            ],
+          );
+        } else {
+          return Column(
+            children: [
+              orgCard,
+              const SizedBox(height: 10),
+              compCard,
+              const SizedBox(height: 10),
               scopeCard,
             ],
           );
@@ -1216,70 +1226,69 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           // Header with Organization Scope
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Expanded(
-                child: Row(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(8),
-                      decoration: BoxDecoration(
-                        color: Colors.teal.shade100,
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: const Icon(Icons.apartment, color: Colors.teal, size: 22),
+          LayoutBuilder(
+            builder: (context, headerBox) {
+              final isNarrow = headerBox.maxWidth < 440;
+              final titleSection = Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: Colors.teal.shade100,
+                      borderRadius: BorderRadius.circular(8),
                     ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Wrap(
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            spacing: 6,
-                            runSpacing: 2,
-                            children: [
-                              Text(
-                                orgName,
-                                style: const TextStyle(
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.bold,
-                                  color: Color(0xFF0F172A),
-                                ),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
+                    child: const Icon(Icons.apartment, color: Colors.teal, size: 22),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Wrap(
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          spacing: 6,
+                          runSpacing: 2,
+                          children: [
+                            Text(
+                              orgName,
+                              style: const TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.bold,
+                                color: Color(0xFF0F172A),
                               ),
-                              if (orgCode.isNotEmpty)
-                                Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                  decoration: BoxDecoration(
-                                    color: Colors.teal.shade50,
-                                    borderRadius: BorderRadius.circular(4),
-                                    border: Border.all(color: Colors.teal.shade200),
-                                  ),
-                                  child: Text(
-                                    orgCode,
-                                    style: TextStyle(
-                                      fontSize: 10.5,
-                                      fontWeight: FontWeight.bold,
-                                      color: Colors.teal.shade900,
-                                    ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            if (orgCode.isNotEmpty)
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: Colors.teal.shade50,
+                                  borderRadius: BorderRadius.circular(4),
+                                  border: Border.all(color: Colors.teal.shade200),
+                                ),
+                                child: Text(
+                                  orgCode,
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.bold,
+                                    color: Colors.teal.shade900,
                                   ),
                                 ),
-                            ],
-                          ),
-                          const Text(
-                            'Active Organization Scope',
-                            style: TextStyle(fontSize: 11, color: Colors.grey),
-                          ),
-                        ],
-                      ),
+                              ),
+                          ],
+                        ),
+                        const Text(
+                          'Active Organization Scope',
+                          style: TextStyle(fontSize: 11, color: Colors.grey),
+                        ),
+                      ],
                     ),
-                  ],
-                ),
-              ),
-              Row(
+                  ),
+                ],
+              );
+
+              final actionSection = Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   OutlinedButton.icon(
@@ -1316,8 +1325,28 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
                     onPressed: () => setState(() => _selectedOrg = null),
                   ),
                 ],
-              ),
-            ],
+              );
+
+              if (isNarrow) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    titleSection,
+                    const SizedBox(height: 8),
+                    actionSection,
+                  ],
+                );
+              }
+
+              return Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Expanded(child: titleSection),
+                  const SizedBox(width: 8),
+                  actionSection,
+                ],
+              );
+            },
           ),
           const SizedBox(height: 16),
 

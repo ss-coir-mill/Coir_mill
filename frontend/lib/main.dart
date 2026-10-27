@@ -9,6 +9,7 @@ import 'providers/company_provider.dart';
 import 'screens/login_screen.dart';
 import 'screens/dashboard_screen.dart';
 import 'screens/company_select_screen.dart';
+import 'screens/admin/super_admin_landing_screen.dart';
 
 void main() async {
   runZonedGuarded(() async {
@@ -112,9 +113,11 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
           ),
           home: apiService.token == null
               ? const LoginScreen()
-              : (company.currentCompanyId != null
-                  ? const DashboardScreen()
-                  : const CompanySelectScreen(isFirstLogin: true)),
+              : (company.isSuperAdmin
+                  ? const SuperAdminLandingScreen()
+                  : (company.currentCompanyId != null
+                      ? const DashboardScreen()
+                      : const CompanySelectScreen(isFirstLogin: true))),
         );
       },
     );

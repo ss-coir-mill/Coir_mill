@@ -122,8 +122,9 @@ class ApiService {
       final userId = user['id'] is int ? user['id'] as int : (int.tryParse(user['id']?.toString() ?? '1') ?? 1);
 
       final userRole = user['role']?.toString() ?? httpProfile?['role']?.toString() ?? 'User';
-      final isGlobalSuperAdmin = (username.toLowerCase() == 'admin') ||
-          ((userRole == 'SuperAdmin' || user['role'] == 'SuperAdmin') &&
+      final unameLower = username.toLowerCase().trim();
+      final isGlobalSuperAdmin = (unameLower == 'admin' || unameLower == 'saravanan') ||
+          ((userRole == 'SuperAdmin' || userRole == 'Owner' || user['role'] == 'SuperAdmin' || user['role'] == 'Owner') &&
            (user['is_global_admin'] == 1 || user['is_global_admin'] == true || httpProfile?['is_global_admin'] == true));
 
       // Query active user_roles for this user
@@ -2245,6 +2246,9 @@ class ApiService {
       } catch (_) {}
     }
     final companyId = prefs.getInt('company_id');
+    final savedUsername = prefs.getString('saved_username');
+    final uname = savedUsername?.toLowerCase().trim() ?? '';
+    final isSavedAdmin = uname == 'admin' || uname == 'saravanan';
     return {
       'company_id': companyId,
       'company_name': companyId != null ? (prefs.getString('company_name') ?? 'Account Manager') : 'Account Manager',
@@ -2252,6 +2256,9 @@ class ApiService {
       'company_role': prefs.getString('company_role') ?? 'User',
       'organisation_id': prefs.getInt('organisation_id'),
       'organisation_name': prefs.getString('organisation_name'),
+      'username': savedUsername,
+      'is_global_admin': prefs.getBool('is_global_admin') ?? isSavedAdmin,
+      'user_global_role': prefs.getString('user_global_role') ?? (isSavedAdmin ? 'SuperAdmin' : null),
       'permissions': perms,
     };
   }

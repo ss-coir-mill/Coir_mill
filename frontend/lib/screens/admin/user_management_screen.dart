@@ -391,36 +391,48 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                     // Organization Dropdown (only visible if user has org manage permissions)
                     if (Provider.of<CompanyProvider>(context, listen: false).isSuperAdmin ||
                         Provider.of<CompanyProvider>(context, listen: false).hasPermission('organisation', 'manage'))
-                    DropdownButtonFormField<int>(
-                      value: selectedOrg,
-                      isExpanded: true,
-                      decoration: const InputDecoration(
-                        labelText: 'Organization *',
-                        prefixIcon: Icon(Icons.corporate_fare, color: Colors.teal),
-                        border: OutlineInputBorder(),
-                        contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-                      ),
-                      items: _organisations.isNotEmpty
-                          ? _organisations.map((o) {
-                              final oid = o['id'] is int ? o['id'] as int : (int.tryParse(o['id']?.toString() ?? '1') ?? 1);
-                              final oname = o['name']?.toString() ?? 'Organization $oid';
-                              return DropdownMenuItem<int>(
-                                value: oid,
-                                child: Text(oname, overflow: TextOverflow.ellipsis),
-                              );
-                            }).toList()
-                          : const [
-                              DropdownMenuItem<int>(
-                                value: 1,
-                                child: Text('Default Organization', overflow: TextOverflow.ellipsis),
-                              ),
-                            ],
-                      onChanged: (newOrg) {
-                        if (newOrg != null) {
-                          setDialogState(() {
-                            selectedOrg = newOrg;
-                          });
+                    Builder(
+                      builder: (context) {
+                        final seen = <int>{};
+                        final orgItems = <DropdownMenuItem<int>>[];
+                        for (final o in _organisations) {
+                          final oid = o['id'] is int ? o['id'] as int : (int.tryParse(o['id']?.toString() ?? '1') ?? 1);
+                          if (!seen.contains(oid)) {
+                            seen.add(oid);
+                            final oname = o['name']?.toString() ?? 'Organization $oid';
+                            orgItems.add(DropdownMenuItem<int>(
+                              value: oid,
+                              child: Text(oname, overflow: TextOverflow.ellipsis),
+                            ));
+                          }
                         }
+                        if (orgItems.isEmpty) {
+                          orgItems.add(const DropdownMenuItem<int>(
+                            value: 1,
+                            child: Text('Default Organization', overflow: TextOverflow.ellipsis),
+                          ));
+                          seen.add(1);
+                        }
+                        final effectiveValue = seen.contains(selectedOrg) ? selectedOrg : seen.first;
+
+                        return DropdownButtonFormField<int>(
+                          value: effectiveValue,
+                          isExpanded: true,
+                          decoration: const InputDecoration(
+                            labelText: 'Organization *',
+                            prefixIcon: Icon(Icons.corporate_fare, color: Colors.teal),
+                            border: OutlineInputBorder(),
+                            contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                          ),
+                          items: orgItems,
+                          onChanged: (newOrg) {
+                            if (newOrg != null) {
+                              setDialogState(() {
+                                selectedOrg = newOrg;
+                              });
+                            }
+                          },
+                        );
                       },
                     ),
                     const SizedBox(height: 12),
