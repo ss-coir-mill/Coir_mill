@@ -14,6 +14,7 @@ import '../screens/company_select_screen.dart';
 import '../screens/admin/organization_management_screen.dart';
 import '../screens/admin/company_management_screen.dart';
 import '../screens/admin/role_management_screen.dart';
+import '../screens/admin/super_admin_landing_screen.dart';
 
 class CustomScaffold extends StatefulWidget {
   final Widget body;
@@ -337,23 +338,34 @@ class _CustomScaffoldState extends State<CustomScaffold> {
             },
           ),
           ...?widget.actions,
-          // ── Super Admin-only Global Home button ─────────────────────────────
-          if (company.isSuperAdmin)
+          // ── Super Admin Command Center button ─────────────────────────────
+          if (company.isSuperAdmin) ...[
+            IconButton(
+              icon: const Icon(Icons.hub_outlined, color: Colors.tealAccent),
+              tooltip: 'Super Admin Command Center',
+              onPressed: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const SuperAdminLandingScreen()),
+                );
+              },
+            ),
             IconButton(
               icon: const Icon(Icons.home, color: Colors.white),
-              tooltip: 'Global Home (Return to Global Context)',
+              tooltip: 'Global Home (Super Admin Landing)',
               onPressed: () async {
                 final apiService = Provider.of<ApiService>(context, listen: false);
                 await company.clearActiveContext(apiService);
                 if (context.mounted) {
                   Navigator.pushAndRemoveUntil(
                     context,
-                    MaterialPageRoute(builder: (_) => const DashboardScreen()),
+                    MaterialPageRoute(builder: (_) => const SuperAdminLandingScreen()),
                     (route) => false,
                   );
                 }
               },
             ),
+          ],
           // ── Switch Company button in app bar (multi-company or system-level SuperAdmin) ─
           if (company.canSwitchCompany || company.isSuperAdmin)
             IconButton(
@@ -437,6 +449,21 @@ class _CustomScaffoldState extends State<CustomScaffold> {
                       (route) => false,
                     );
                   }
+                },
+              ),
+            if (company.isSuperAdmin)
+              _buildDrawerItem(
+                icon: Icons.shield,
+                label: "Super Admin Command Center",
+                color: Colors.amber.shade800,
+                onTap: () {
+                  Navigator.pop(context);
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (context) => const SuperAdminLandingScreen(),
+                    ),
+                  );
                 },
               ),
             if (company.canSwitchCompany || company.isSuperAdmin)

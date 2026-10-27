@@ -6,6 +6,7 @@ import '../services/sync_service.dart';
 import '../providers/company_provider.dart';
 import 'dashboard_screen.dart';
 import 'company_select_screen.dart';
+import 'admin/super_admin_landing_screen.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({Key? key}) : super(key: key);
@@ -81,12 +82,21 @@ class _LoginScreenState extends State<LoginScreen> {
 
       if (mounted) {
         SyncService.triggerAutoSync(debounceSeconds: 1);
-        Navigator.pushReplacement(
-          context,
-          MaterialPageRoute(
-            builder: (context) => const CompanySelectScreen(isFirstLogin: true),
-          ),
-        );
+        if (companyProvider.isSuperAdmin) {
+          Navigator.pushReplacement(
+            context,
+            MaterialPageRoute(
+              builder: (context) => const SuperAdminLandingScreen(),
+            ),
+          );
+        } else {
+          Navigator.pushReplacement(
+            context,
+            MaterialPageRoute(
+              builder: (context) => const CompanySelectScreen(isFirstLogin: true),
+            ),
+          );
+        }
       }
     } else if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(

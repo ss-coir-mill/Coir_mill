@@ -412,6 +412,10 @@ class ApiService {
     }
 
     try {
+      try {
+        final rows = await _db.query('companies', where: 'organization_id = ?', whereArgs: [orgId]);
+        if (rows.isNotEmpty) return rows;
+      } catch (_) {}
       final rows = await _db.query('companies', where: 'organisation_id = ?', whereArgs: [orgId]);
       return rows;
     } catch (e) {

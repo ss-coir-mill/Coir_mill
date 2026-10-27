@@ -268,10 +268,16 @@ class CompanyProvider extends ChangeNotifier {
         "Account Manager";
     currentCompanyCode = comp['code']?.toString();
     currentRole = comp['role']?.toString() ?? 'User';
-    currentOrgId = comp['organisation_id'] is int
-        ? comp['organisation_id']
-        : int.tryParse(comp['organisation_id']?.toString() ?? '');
-    currentOrgName = comp['organisation_name']?.toString();
+    final rawCompOrgId = comp['organization_id'] ?? comp['organisation_id'];
+    if (rawCompOrgId != null) {
+      currentOrgId = rawCompOrgId is int
+          ? rawCompOrgId as int
+          : int.tryParse(rawCompOrgId.toString());
+    }
+    final rawCompOrgName = comp['organization_name'] ?? comp['organisation_name'];
+    if (rawCompOrgName != null && rawCompOrgName.toString().trim().isNotEmpty) {
+      currentOrgName = rawCompOrgName.toString();
+    }
 
     // Look up parent organisation name if not populated
     if (currentOrgId != null && (currentOrgName == null || currentOrgName!.trim().isEmpty)) {
@@ -350,11 +356,46 @@ class CompanyProvider extends ChangeNotifier {
         (c) => c['id'] == currentCompanyId,
         orElse: () => {},
       );
-      if (currentMatch.isEmpty || currentMatch['organisation_id'] != orgId) {
+      final matchOrg = currentMatch['organization_id'] ?? currentMatch['organisation_id'];
+      if (currentMatch.isEmpty || matchOrg != orgId) {
         await clearActiveCompany(api);
       }
     }
     notifyListeners();
+  }
+
+  /// Allows a SuperAdmin or authorized administrator to act as Org Admin for a specific organization.
+  /// If [company] is provided, sets context directly to that company.
+  /// If [company] is null, acts Org-wide across all companies in the organization.
+  Future<void> actAsOrgAdmin(
+    ApiService api, {
+    required int orgId,
+    required String orgName,
+    Map<String, dynamic>? company,
+  }) async {
+    currentOrgId = orgId;
+    currentOrgName = orgName;
+    await api.setActiveOrganisation(id: orgId, name: orgName);
+
+    if (company != null) {
+      final compWithOrg = {
+        ...company,
+        'organization_id': orgId,
+        'organisation_id': orgId,
+        'organization_name': orgName,
+        'organisation_name': orgName,
+      };
+      await setActiveCompany(api, compWithOrg);
+    } else {
+      currentCompanyId = null;
+      companyName = "All Companies ($orgName)";
+      currentCompanyCode = null;
+      currentRole = isSuperAdmin ? "SuperAdmin" : "OrgAdmin";
+      logoFilename = null;
+      _permissions.clear();
+      await api.clearActiveCompany();
+      notifyListeners();
+    }
   }
 
   Future<void> clearActiveCompany(ApiService api) async {

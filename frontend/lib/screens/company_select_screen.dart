@@ -8,6 +8,7 @@ import 'dashboard_screen.dart';
 import 'login_screen.dart';
 import 'access_specifier_screen.dart';
 import 'admin/organization_management_screen.dart';
+import 'admin/super_admin_landing_screen.dart';
 
 class CompanySelectScreen extends StatefulWidget {
   final bool isFirstLogin;
@@ -679,6 +680,17 @@ class _CompanySelectScreenState extends State<CompanySelectScreen> {
         title: const Text("Select Company"),
         centerTitle: true,
         actions: [
+          if (companyProvider.isSuperAdmin)
+            IconButton(
+              icon: const Icon(Icons.shield, color: Colors.amber),
+              tooltip: "Super Admin Command Center",
+              onPressed: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const SuperAdminLandingScreen()),
+                );
+              },
+            ),
           if (companyProvider.isSuperAdmin || companyProvider.hasPermission('organisation', 'manage'))
             IconButton(
               icon: const Icon(Icons.corporate_fare, color: Colors.teal),
