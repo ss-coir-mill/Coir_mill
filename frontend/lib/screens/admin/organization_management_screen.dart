@@ -8,50 +8,12 @@ class OrganizationManagementScreen extends StatefulWidget {
   final bool openAddDialog;
   const OrganizationManagementScreen({super.key, this.openAddDialog = false});
 
-  @override
-  State<OrganizationManagementScreen> createState() => _OrganizationManagementScreenState();
-}
-
-class _OrganizationManagementScreenState extends State<OrganizationManagementScreen> {
-  final ApiService _api = ApiService();
-  bool _isLoading = true;
-  String? _error;
-  List<Map<String, dynamic>> _organisations = [];
-  String _searchQuery = '';
-  bool _addDialogShown = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _loadOrganisations();
-  }
-
-  Future<void> _loadOrganisations() async {
-    setState(() {
-      _isLoading = true;
-      _error = null;
-    });
-    try {
-      final orgs = await _api.fetchOrganisations();
-      setState(() {
-        _organisations = orgs;
-        _isLoading = false;
-      });
-      if (widget.openAddDialog && !_addDialogShown && mounted) {
-        _addDialogShown = true;
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) _showCreateEditDialog();
-        });
-      }
-    } catch (e) {
-      setState(() {
-        _error = 'Failed to load organisations: $e';
-        _isLoading = false;
-      });
-    }
-  }
-
-  void _showCreateEditDialog({Map<String, dynamic>? org}) {
+  static Future<void> showCreateEditDialog(
+    BuildContext context, {
+    Map<String, dynamic>? org,
+    VoidCallback? onSaved,
+  }) async {
+    final api = ApiService();
     final isEdit = org != null;
     final nameCtrl = TextEditingController(text: org?['name']?.toString() ?? '');
     final founderCtrl = TextEditingController(text: org?['founder_name']?.toString() ?? '');
@@ -288,11 +250,10 @@ class _OrganizationManagementScreenState extends State<OrganizationManagementScr
                     ? org['code'].toString()
                     : name.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_').toUpperCase();
                 Navigator.pop(ctx);
-                setState(() => _isLoading = true);
 
                 String? finalLogo;
                 if (pickedImageFile != null) {
-                  final uploadRes = await _api.uploadDocument(pickedImageFile!.path);
+                  final uploadRes = await api.uploadDocument(pickedImageFile!.path);
                   finalLogo = uploadRes?['file_url'] ?? uploadRes?['storage_path'] ?? uploadRes?['file_path'] ?? uploadRes?['filename'] ?? pickedImageFile!.path;
                 } else if (logoRemoved) {
                   finalLogo = null;
@@ -302,7 +263,7 @@ class _OrganizationManagementScreenState extends State<OrganizationManagementScr
 
                 if (isEdit) {
                   final orgId = org['id'] is int ? org['id'] as int : int.parse(org['id'].toString());
-                  final res = await _api.updateOrganisation(
+                  final res = await api.updateOrganisation(
                     orgId,
                     name: name,
                     code: code,
@@ -313,7 +274,7 @@ class _OrganizationManagementScreenState extends State<OrganizationManagementScr
                     email: emailCtrl.text.trim(),
                     address: addressCtrl.text.trim(),
                   );
-                  if (mounted) {
+                  if (context.mounted) {
                     if (res != null) {
                       ScaffoldMessenger.of(context).showSnackBar(
                         SnackBar(
@@ -331,7 +292,7 @@ class _OrganizationManagementScreenState extends State<OrganizationManagementScr
                     }
                   }
                 } else {
-                  final res = await _api.createOrganisation(
+                  final res = await api.createOrganisation(
                     name: name,
                     code: code,
                     founderName: founderCtrl.text.trim(),
@@ -341,7 +302,7 @@ class _OrganizationManagementScreenState extends State<OrganizationManagementScr
                     email: emailCtrl.text.trim(),
                     address: addressCtrl.text.trim(),
                   );
-                  if (mounted) {
+                  if (context.mounted) {
                     if (res != null) {
                       ScaffoldMessenger.of(context).showSnackBar(
                         SnackBar(
@@ -359,14 +320,64 @@ class _OrganizationManagementScreenState extends State<OrganizationManagementScr
                     }
                   }
                 }
-                await _loadOrganisations();
-
+                onSaved?.call();
               },
               child: Text(isEdit ? 'Save Changes' : 'Create Organisation'),
             ),
           ],
         ),
       ),
+    );
+  }
+
+  @override
+  State<OrganizationManagementScreen> createState() => _OrganizationManagementScreenState();
+}
+
+class _OrganizationManagementScreenState extends State<OrganizationManagementScreen> {
+  final ApiService _api = ApiService();
+  bool _isLoading = true;
+  String? _error;
+  List<Map<String, dynamic>> _organisations = [];
+  String _searchQuery = '';
+  bool _addDialogShown = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadOrganisations();
+  }
+
+  Future<void> _loadOrganisations() async {
+    setState(() {
+      _isLoading = true;
+      _error = null;
+    });
+    try {
+      final orgs = await _api.fetchOrganisations();
+      setState(() {
+        _organisations = orgs;
+        _isLoading = false;
+      });
+      if (widget.openAddDialog && !_addDialogShown && mounted) {
+        _addDialogShown = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _showCreateEditDialog();
+        });
+      }
+    } catch (e) {
+      setState(() {
+        _error = 'Failed to load organisations: $e';
+        _isLoading = false;
+      });
+    }
+  }
+
+  void _showCreateEditDialog({Map<String, dynamic>? org}) {
+    OrganizationManagementScreen.showCreateEditDialog(
+      context,
+      org: org,
+      onSaved: _loadOrganisations,
     );
   }
 

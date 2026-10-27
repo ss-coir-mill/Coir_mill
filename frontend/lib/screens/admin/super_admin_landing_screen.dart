@@ -267,27 +267,33 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
               child: const Icon(Icons.shield, color: Colors.tealAccent, size: 22),
             ),
             const SizedBox(width: 10),
-            const Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  'Super Admin Command Center',
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold,
-                    color: Colors.white,
-                    letterSpacing: 0.3,
+            const Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    'Super Admin Command Center',
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.white,
+                      letterSpacing: 0.3,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                   ),
-                ),
-                Text(
-                  'Global Administrative Workspace',
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: Colors.white70,
+                  Text(
+                    'Global Administrative Workspace',
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: Colors.white70,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ],
         ),
@@ -313,11 +319,19 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
             icon: const Icon(Icons.settings_outlined, color: Colors.white),
             onSelected: (val) {
               switch (val) {
+                case 'create_org':
+                  OrganizationManagementScreen.showCreateEditDialog(
+                    context,
+                    onSaved: _loadInitialData,
+                  );
+                  break;
                 case 'orgs':
-                  Navigator.push(context, MaterialPageRoute(builder: (_) => const OrganizationManagementScreen()));
+                  Navigator.push(context, MaterialPageRoute(builder: (_) => const OrganizationManagementScreen()))
+                      .then((_) => _loadInitialData());
                   break;
                 case 'companies':
-                  Navigator.push(context, MaterialPageRoute(builder: (_) => const CompanyManagementScreen()));
+                  Navigator.push(context, MaterialPageRoute(builder: (_) => const CompanyManagementScreen()))
+                      .then((_) => _loadInitialData());
                   break;
                 case 'users':
                   Navigator.push(context, MaterialPageRoute(builder: (_) => const UserManagementScreen()));
@@ -331,6 +345,16 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
               }
             },
             itemBuilder: (_) => [
+              const PopupMenuItem(
+                value: 'create_org',
+                child: Row(
+                  children: [
+                    Icon(Icons.add_business, color: Colors.teal, size: 18),
+                    SizedBox(width: 8),
+                    Text('Create Organization'),
+                  ],
+                ),
+              ),
               const PopupMenuItem(
                 value: 'orgs',
                 child: Row(
@@ -488,24 +512,69 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
         children: [
           LayoutBuilder(
             builder: (context, heroBox) {
-              final isCompact = heroBox.maxWidth < 650;
-              final button = ElevatedButton.icon(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.white,
-                  foregroundColor: const Color(0xFF0F172A),
-                  elevation: 2,
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                ),
-                onPressed: _continueInGlobalMode,
-                icon: const Icon(Icons.public, size: 18),
-                label: const Text(
-                  'Global Dashboard',
-                  style: TextStyle(fontWeight: FontWeight.bold),
-                ),
+              final actionButtons = Wrap(
+                spacing: 10,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.tealAccent.shade400,
+                      foregroundColor: const Color(0xFF0F172A),
+                      elevation: 2,
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                    onPressed: () {
+                      OrganizationManagementScreen.showCreateEditDialog(
+                        context,
+                        onSaved: _loadInitialData,
+                      );
+                    },
+                    icon: const Icon(Icons.add_business, size: 18),
+                    label: const Text(
+                      'Create Organization',
+                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                    ),
+                  ),
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: Colors.white,
+                      side: const BorderSide(color: Colors.white38),
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                    onPressed: () {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(builder: (_) => const OrganizationManagementScreen()),
+                      ).then((_) => _loadInitialData());
+                    },
+                    icon: const Icon(Icons.corporate_fare, size: 18, color: Colors.tealAccent),
+                    label: const Text(
+                      'Manage Organizations',
+                      style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                    ),
+                  ),
+                  ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.white,
+                      foregroundColor: const Color(0xFF0F172A),
+                      elevation: 2,
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                    onPressed: _continueInGlobalMode,
+                    icon: const Icon(Icons.public, size: 18),
+                    label: const Text(
+                      'Global Dashboard',
+                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                    ),
+                  ),
+                ],
               );
 
-              final content = Column(
+              return Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Wrap(
@@ -549,12 +618,16 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
                             children: [
                               const Icon(Icons.domain_verification, size: 14, color: Colors.tealAccent),
                               const SizedBox(width: 4),
-                              Text(
-                                'Acting in: $currentOrg',
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontWeight: FontWeight.w600,
-                                  fontSize: 11,
+                              Flexible(
+                                child: Text(
+                                  'Acting in: $currentOrg',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.w600,
+                                    fontSize: 11,
+                                  ),
+                                  overflow: TextOverflow.ellipsis,
+                                  maxLines: 1,
                                 ),
                               ),
                             ],
@@ -574,33 +647,15 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
                   const SizedBox(height: 6),
                   const Text(
                     'As Global Admin, you are not bound to any single company or organization. '
-                    'Select an organization below to oversee its hierarchy, inspect companies, and act as Organization Admin.',
+                    'Create, edit, and oversee organizations below, inspect company hierarchies, or select an entity to act as Organization Admin.',
                     style: TextStyle(
                       fontSize: 13,
                       color: Colors.white70,
                       height: 1.4,
                     ),
                   ),
-                ],
-              );
-
-              if (isCompact) {
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    content,
-                    const SizedBox(height: 14),
-                    SizedBox(width: double.infinity, child: button),
-                  ],
-                );
-              }
-
-              return Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(child: content),
-                  const SizedBox(width: 16),
-                  button,
+                  const SizedBox(height: 16),
+                  actionButtons,
                 ],
               );
             },
@@ -798,41 +853,87 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              const Expanded(
-                child: Row(
-                  children: [
-                    Icon(Icons.corporate_fare, color: Colors.indigo, size: 22),
-                    SizedBox(width: 8),
-                    Flexible(
-                      child: Text(
-                        '1. Select Organization',
-                        style: TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.bold,
-                          color: Color(0xFF0F172A),
-                        ),
-                        overflow: TextOverflow.ellipsis,
+          LayoutBuilder(
+            builder: (context, panelConstraints) {
+              final isNarrow = panelConstraints.maxWidth < 520;
+              final headerTitle = const Row(
+                children: [
+                  Icon(Icons.corporate_fare, color: Colors.indigo, size: 22),
+                  SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      '1. Select Organization',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold,
+                        color: Color(0xFF0F172A),
                       ),
+                      overflow: TextOverflow.ellipsis,
                     ),
+                  ),
+                ],
+              );
+
+              final headerActions = Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    onPressed: () {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(builder: (_) => const OrganizationManagementScreen()),
+                      ).then((_) => _loadInitialData());
+                    },
+                    icon: const Icon(Icons.settings_outlined, size: 14),
+                    label: const Text('Manage', style: TextStyle(fontSize: 11.5)),
+                  ),
+                  ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.indigo,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      elevation: 0,
+                    ),
+                    onPressed: () {
+                      OrganizationManagementScreen.showCreateEditDialog(
+                        context,
+                        onSaved: _loadInitialData,
+                      );
+                    },
+                    icon: const Icon(Icons.add, size: 14),
+                    label: const Text('Create Org', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold)),
+                  ),
+                ],
+              );
+
+              if (isNarrow) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    headerTitle,
+                    const SizedBox(height: 8),
+                    headerActions,
                   ],
-                ),
-              ),
-              TextButton.icon(
-                onPressed: () {
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (_) => const OrganizationManagementScreen(openAddDialog: true),
-                    ),
-                  ).then((_) => _loadInitialData());
-                },
-                icon: const Icon(Icons.add, size: 16),
-                label: const Text('Add Org', style: TextStyle(fontSize: 12)),
-              ),
-            ],
+                );
+              }
+
+              return Row(
+                children: [
+                  Expanded(child: headerTitle),
+                  const SizedBox(width: 8),
+                  headerActions,
+                ],
+              );
+            },
           ),
           const SizedBox(height: 4),
           const Text(
@@ -932,22 +1033,22 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Row(
+                              Wrap(
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                spacing: 6,
+                                runSpacing: 2,
                                 children: [
-                                  Flexible(
-                                    child: Text(
-                                      orgName,
-                                      style: TextStyle(
-                                        fontSize: 14,
-                                        fontWeight: FontWeight.bold,
-                                        color: isSelected ? Colors.teal.shade900 : const Color(0xFF0F172A),
-                                      ),
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
+                                  Text(
+                                    orgName,
+                                    style: TextStyle(
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.bold,
+                                      color: isSelected ? Colors.teal.shade900 : const Color(0xFF0F172A),
                                     ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
                                   ),
-                                  if (code.isNotEmpty) ...[
-                                    const SizedBox(width: 6),
+                                  if (code.isNotEmpty)
                                     Container(
                                       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                                       decoration: BoxDecoration(
@@ -963,7 +1064,6 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
                                         ),
                                       ),
                                     ),
-                                  ],
                                 ],
                               ),
                               const SizedBox(height: 3),
@@ -1004,27 +1104,46 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
                             ],
                           ),
                         ),
-                        if (isSelected)
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                            decoration: BoxDecoration(
-                              color: Colors.teal,
-                              borderRadius: BorderRadius.circular(12),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            IconButton(
+                              tooltip: 'Edit Organization',
+                              icon: const Icon(Icons.edit_outlined, size: 18, color: Colors.blueGrey),
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(),
+                              onPressed: () {
+                                OrganizationManagementScreen.showCreateEditDialog(
+                                  context,
+                                  org: org,
+                                  onSaved: _loadInitialData,
+                                );
+                              },
                             ),
-                            child: const Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(Icons.check, size: 12, color: Colors.white),
-                                SizedBox(width: 4),
-                                Text(
-                                  'Selected',
-                                  style: TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
+                            const SizedBox(width: 8),
+                            if (isSelected)
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                decoration: BoxDecoration(
+                                  color: Colors.teal,
+                                  borderRadius: BorderRadius.circular(12),
                                 ),
-                              ],
-                            ),
-                          )
-                        else
-                          Icon(Icons.chevron_right, color: Colors.grey.shade400, size: 20),
+                                child: const Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(Icons.check, size: 12, color: Colors.white),
+                                    SizedBox(width: 4),
+                                    Text(
+                                      'Selected',
+                                      style: TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
+                                    ),
+                                  ],
+                                ),
+                              )
+                            else
+                              Icon(Icons.chevron_right, color: Colors.grey.shade400, size: 20),
+                          ],
+                        ),
                       ],
                     ),
                   ),
@@ -1116,22 +1235,22 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Row(
+                          Wrap(
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            spacing: 6,
+                            runSpacing: 2,
                             children: [
-                              Flexible(
-                                child: Text(
-                                  orgName,
-                                  style: const TextStyle(
-                                    fontSize: 17,
-                                    fontWeight: FontWeight.bold,
-                                    color: Color(0xFF0F172A),
-                                  ),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
+                              Text(
+                                orgName,
+                                style: const TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.bold,
+                                  color: Color(0xFF0F172A),
                                 ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                               ),
-                              if (orgCode.isNotEmpty) ...[
-                                const SizedBox(width: 6),
+                              if (orgCode.isNotEmpty)
                                 Container(
                                   padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                                   decoration: BoxDecoration(
@@ -1148,7 +1267,6 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
                                     ),
                                   ),
                                 ),
-                              ],
                             ],
                           ),
                           const Text(
@@ -1161,10 +1279,43 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
                   ],
                 ),
               ),
-              IconButton(
-                tooltip: 'Clear selection',
-                icon: const Icon(Icons.close, size: 20, color: Colors.grey),
-                onPressed: () => setState(() => _selectedOrg = null),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: Colors.teal.shade800,
+                      side: BorderSide(color: Colors.teal.shade200),
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    onPressed: () {
+                      OrganizationManagementScreen.showCreateEditDialog(
+                        context,
+                        org: _selectedOrg,
+                        onSaved: () async {
+                          await _loadInitialData();
+                          if (_selectedOrg != null) {
+                            final updated = _organisations.firstWhere(
+                              (o) => (o['id'] ?? o['org_id']).toString() == orgId.toString(),
+                              orElse: () => _selectedOrg!,
+                            );
+                            setState(() => _selectedOrg = updated);
+                          }
+                        },
+                      );
+                    },
+                    icon: const Icon(Icons.edit_outlined, size: 14),
+                    label: const Text('Edit Org', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold)),
+                  ),
+                  const SizedBox(width: 4),
+                  IconButton(
+                    tooltip: 'Clear selection',
+                    icon: const Icon(Icons.close, size: 20, color: Colors.grey),
+                    onPressed: () => setState(() => _selectedOrg = null),
+                  ),
+                ],
               ),
             ],
           ),
@@ -1394,22 +1545,22 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Row(
+                                Wrap(
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  spacing: 6,
+                                  runSpacing: 2,
                                   children: [
-                                    Flexible(
-                                      child: Text(
-                                        compName,
-                                        style: const TextStyle(
-                                          fontSize: 13.5,
-                                          fontWeight: FontWeight.bold,
-                                          color: Color(0xFF0F172A),
-                                        ),
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
+                                    Text(
+                                      compName,
+                                      style: const TextStyle(
+                                        fontSize: 13.5,
+                                        fontWeight: FontWeight.bold,
+                                        color: Color(0xFF0F172A),
                                       ),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
                                     ),
-                                    if (compCode.isNotEmpty) ...[
-                                      const SizedBox(width: 6),
+                                    if (compCode.isNotEmpty)
                                       Container(
                                         padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
                                         decoration: BoxDecoration(
@@ -1425,7 +1576,6 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
                                           ),
                                         ),
                                       ),
-                                    ],
                                   ],
                                 ),
                                 const SizedBox(height: 5),

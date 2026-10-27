@@ -1347,12 +1347,16 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                             children: [
                               const Icon(Icons.corporate_fare, size: 13, color: Colors.blueGrey),
                               const SizedBox(width: 4),
-                              Text(
-                                'Organization: $orgName',
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w600,
-                                  color: Colors.blueGrey.shade800,
+                              Flexible(
+                                child: Text(
+                                  'Organization: $orgName',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                    color: Colors.blueGrey.shade800,
+                                  ),
+                                  overflow: TextOverflow.ellipsis,
+                                  maxLines: 1,
                                 ),
                               ),
                             ],
