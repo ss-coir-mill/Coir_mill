@@ -14,9 +14,9 @@ else:
         pool_pre_ping=True, 
         pool_recycle=60,
         connect_args={
-            "connect_timeout": 60,
-            "read_timeout": 60,
-            "write_timeout": 60
+            "connect_timeout": 10,
+            "read_timeout": 30,
+            "write_timeout": 30
         }
     )
 

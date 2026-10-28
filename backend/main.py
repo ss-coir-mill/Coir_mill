@@ -18,57 +18,73 @@ from routers import (
     document_router, organisation_router, role_router, audit_router
 )
 
-# 1. Automated Schema Reconciliation: ensures all model tables & columns exist in DB
-try:
-    schema_reconciler.reconcile_schema(engine)
-except Exception as e:
-    print(f"[main] Note during schema reconciliation: {e}")
+def init_db_safely():
+    print("[main] Verifying database connectivity...")
+    try:
+        from sqlalchemy import text
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+        print("[main] Database connection established successfully.")
+    except Exception as conn_err:
+        print(f"[main] WARNING: Could not connect to database: {conn_err}")
+        print("[main] NOTE: If hosted on Hostinger, ensure Remote MySQL allows '%' in Hostinger hPanel -> Databases -> Remote MySQL.")
+        print("[main] Server will proceed starting to bind to $PORT for health checks.")
+        return False
 
-# 2. Sequential migrations
-import migrate_wage_payroll
-try:
-    migrate_wage_payroll.migrate()
-except Exception:
-    pass
+    # 1. Automated Schema Reconciliation: ensures all model tables & columns exist in DB
+    try:
+        schema_reconciler.reconcile_schema(engine)
+    except Exception as e:
+        print(f"[main] Note during schema reconciliation: {e}")
 
-import migrate_purchase_payment
-try:
-    migrate_purchase_payment.migrate()
-except Exception:
-    pass
+    # 2. Sequential migrations
+    try:
+        import migrate_wage_payroll
+        migrate_wage_payroll.migrate()
+    except Exception:
+        pass
 
-import migrate_registry
-try:
-    migrate_registry.migrate_registry(engine)
-except Exception:
-    pass
+    try:
+        import migrate_purchase_payment
+        migrate_purchase_payment.migrate()
+    except Exception:
+        pass
 
-import migrate_consolidation
-try:
-    migrate_consolidation.migrate_consolidation()
-except Exception:
-    pass
+    try:
+        import migrate_registry
+        migrate_registry.migrate_registry(engine)
+    except Exception:
+        pass
 
-import migrate_org_company_credentials
-try:
-    migrate_org_company_credentials.migrate()
-except Exception:
-    pass
+    try:
+        import migrate_consolidation
+        migrate_consolidation.migrate_consolidation()
+    except Exception:
+        pass
 
-import migrate_master_restructure
-try:
-    migrate_master_restructure.run_master_restructure_migration()
-except Exception:
-    pass
+    try:
+        import migrate_org_company_credentials
+        migrate_org_company_credentials.migrate()
+    except Exception:
+        pass
 
-# 3. Create Default Admin safely
-db = SessionLocal()
-try:
-    auth.setup_default_admin(db)
-except Exception as e:
-    print(f"[main] Note setting up default admin: {e}")
-finally:
-    db.close()
+    try:
+        import migrate_master_restructure
+        migrate_master_restructure.run_master_restructure_migration()
+    except Exception:
+        pass
+
+    # 3. Create Default Admin safely
+    try:
+        db = SessionLocal()
+        auth.setup_default_admin(db)
+        db.close()
+    except Exception as e:
+        print(f"[main] Note setting up default admin: {e}")
+
+    return True
+
+init_db_safely()
 
 app = FastAPI(title="Account Manager API")
 
@@ -106,7 +122,18 @@ def read_root():
 
 @app.get("/health")
 def health_check():
-    return {"status": "healthy", "service": "Account Manager API"}
+    db_status = "connected"
+    try:
+        from sqlalchemy import text
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+    except Exception as e:
+        db_status = f"unreachable: {e}"
+    return {
+        "status": "healthy",
+        "service": "Account Manager API",
+        "database": db_status
+    }
 
 
 
