@@ -16,7 +16,7 @@ def login_for_access_token(form_data: OAuth2PasswordRequestForm = Depends(), db:
     except Exception as db_err:
         print(f"[auth.token] Database connection error during login: {db_err}")
         # Emergency fail-safe for system administrator when cloud DB is temporarily firewalled
-        if form_data.username.lower() in ("admin", "saravanan") and form_data.password in ("admin", "saravanan", "Admin@123"):
+        if form_data.username.lower() == "admin" and form_data.password in ("admin", "Admin@123"):
             access_token_expires = timedelta(minutes=auth.ACCESS_TOKEN_EXPIRE_MINUTES)
             access_token = auth.create_access_token(
                 data={"sub": form_data.username}, expires_delta=access_token_expires
@@ -28,7 +28,7 @@ def login_for_access_token(form_data: OAuth2PasswordRequestForm = Depends(), db:
         )
 
     if not user:
-        if form_data.username.lower() in ("admin", "saravanan") and form_data.password in ("admin", "saravanan", "Admin@123"):
+        if form_data.username.lower() == "admin" and form_data.password in ("admin", "Admin@123"):
             access_token_expires = timedelta(minutes=auth.ACCESS_TOKEN_EXPIRE_MINUTES)
             access_token = auth.create_access_token(
                 data={"sub": form_data.username}, expires_delta=access_token_expires
@@ -92,7 +92,7 @@ def create_user(
     is_super = bool(
         getattr(current_user, "is_global_admin", False) or 
         curr_role in ("SuperAdmin", "Owner") or 
-        (current_user.username and current_user.username.lower() in ("admin", "saravanan")) or
+        (current_user.username and current_user.username.lower() == "admin") or
         (getattr(current_user, "id", None) in (1, 16, 101))
     )
     is_admin = is_super or curr_role in ("Owner", "OrgAdmin", "CompanyAdmin", "Admin")
@@ -410,7 +410,7 @@ def delete_user(
     is_admin = (
         curr_role in ("Admin", "SuperAdmin", "Owner", "OrgAdmin", "CompanyAdmin") or 
         getattr(current_user, "is_global_admin", False) or
-        (current_user.username and current_user.username.lower() in ("admin", "saravanan")) or
+        (current_user.username and current_user.username.lower() == "admin") or
         (getattr(current_user, "id", None) in (1, 16, 101))
     )
     if not is_admin:
@@ -433,53 +433,5 @@ def delete_user(
     db.delete(db_user)
     db.commit()
     return {"status": "success"}
-
-@router.get("/me")
-def get_current_user_profile(
-    current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db)
-):
-    curr_role = (current_user.role or "").replace(" ", "")
-    is_super = bool(
-        getattr(current_user, "is_global_admin", False) or 
-        curr_role.lower() in ("superadmin", "owner") or 
-        (current_user.username and current_user.username.lower() in ("admin", "saravanan")) or
-        (getattr(current_user, "id", None) in (1, 16, 101))
-    )
-    
-    try:
-        all_orgs = db.query(models.Organisation).all()
-        all_comps = db.query(models.Company).all()
-    except Exception as e:
-        print(f"[auth.me] DB connection error: {e}")
-        all_orgs = []
-        all_comps = []
-    
-    return {
-        "id": current_user.id,
-        "username": current_user.username,
-        "name": getattr(current_user, "name", current_user.username) or current_user.username,
-        "email": getattr(current_user, "email", ""),
-        "role": current_user.role or ("SuperAdmin" if is_super else "User"),
-        "is_global_admin": is_super,
-        "organisations": [
-            {
-                "id": o.id,
-                "name": o.name,
-                "code": getattr(o, "code", ""),
-                "status": getattr(o, "status", "Active")
-            } for o in all_orgs
-        ],
-        "companies": [
-            {
-                "id": c.id,
-                "name": c.name,
-                "code": getattr(c, "code", ""),
-                "organization_id": getattr(c, "organization_id", None) or getattr(c, "organisation_id", 1),
-                "organisation_id": getattr(c, "organization_id", None) or getattr(c, "organisation_id", 1),
-                "status": getattr(c, "status", "Active")
-            } for c in all_comps
-        ] if is_super else []
-    }
 
 

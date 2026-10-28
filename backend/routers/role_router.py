@@ -19,7 +19,7 @@ def _is_system_admin(user: models.User) -> bool:
         return True
     if user.role in ("SuperAdmin", "Owner"):
         return True
-    if user.username and user.username.lower() in ("admin", "saravanan"):
+    if user.username and user.username.lower() == "admin":
         return True
     if user.role == "Admin" and (getattr(user, "is_global_admin", False) or user.id in (1, 16, 101)):
         return True

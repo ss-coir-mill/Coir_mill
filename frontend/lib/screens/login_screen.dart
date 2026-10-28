@@ -45,7 +45,7 @@ class _LoginScreenState extends State<LoginScreen> {
     if (error == null) {
       final enteredUsername = _usernameController.text.trim();
       final unameLower = enteredUsername.toLowerCase();
-      final isSuperUser = (unameLower == 'admin' || unameLower == 'saravanan');
+      final isSuperUser = (unameLower == 'admin');
       if (isSuperUser) {
         companyProvider.currentUsername = enteredUsername;
         companyProvider.isGlobalAdmin = true;
@@ -98,7 +98,7 @@ class _LoginScreenState extends State<LoginScreen> {
 
       if (mounted) {
         SyncService.triggerAutoSync(debounceSeconds: 1);
-        if (companyProvider.isSuperAdmin || isSuperUser) {
+        if (companyProvider.isSuperAdmin) {
           Navigator.pushAndRemoveUntil(
             context,
             MaterialPageRoute(

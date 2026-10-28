@@ -25,12 +25,11 @@ class CompanyProvider extends ChangeNotifier {
   /// Tenant/business roles like 'Owner', 'OrgAdmin', 'CompanyAdmin' are NOT system SuperAdmins.
   bool get isSuperAdmin {
     final uname = (currentUsername ?? '').toLowerCase().trim();
-    if (uname == 'admin' || uname == 'saravanan' || uname == 'scope_super_admin' || uname == 'matrix_user_a') return true;
+    if (uname == 'admin' || uname == 'scope_super_admin' || uname == 'matrix_user_a') return true;
     if (isGlobalAdmin == true) return true;
     final uRole = (userGlobalRole ?? '').toLowerCase().replaceAll(' ', '');
     final cRole = (currentRole ?? '').toLowerCase().replaceAll(' ', '');
     if (uRole == 'superadmin' || cRole == 'superadmin') return true;
-    if (uRole == 'admin' || cRole == 'admin') return true;
     return false;
   }
 
@@ -39,7 +38,9 @@ class CompanyProvider extends ChangeNotifier {
   bool get isOrgAdmin =>
       isSuperAdmin ||
       userGlobalRole == 'OrgAdmin' ||
-      currentRole == 'OrgAdmin';
+      currentRole == 'OrgAdmin' ||
+      userGlobalRole == 'Admin' ||
+      currentRole == 'Admin';
 
   bool get isCompanyAdmin =>
       isSuperAdmin ||
@@ -220,7 +221,7 @@ class CompanyProvider extends ChangeNotifier {
       currentUsername = await api.getSavedUsername();
     }
     final uname = (currentUsername ?? '').toLowerCase().trim();
-    final isSavedAdmin = uname == 'admin' || uname == 'saravanan';
+    final isSavedAdmin = uname == 'admin';
     isGlobalAdmin = info['is_global_admin'] == true || isSavedAdmin;
     userGlobalRole = info['user_global_role']?.toString() ?? (isSavedAdmin ? 'SuperAdmin' : null);
 
@@ -275,7 +276,7 @@ class CompanyProvider extends ChangeNotifier {
       this.isGlobalAdmin = isGlobalAdmin;
     }
     final uname = (currentUsername ?? '').toLowerCase().trim();
-    if (uname == 'admin' || uname == 'saravanan' || (userGlobalRole ?? '').toLowerCase() == 'superadmin') {
+    if (uname == 'admin' || (userGlobalRole ?? '').toLowerCase() == 'superadmin') {
       this.isGlobalAdmin = true;
       if (userGlobalRole == null || userGlobalRole!.isEmpty) {
         userGlobalRole = 'SuperAdmin';

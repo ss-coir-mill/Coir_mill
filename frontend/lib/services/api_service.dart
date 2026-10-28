@@ -123,7 +123,7 @@ class ApiService {
 
       final userRole = user['role']?.toString() ?? httpProfile?['role']?.toString() ?? 'User';
       final unameLower = username.toLowerCase().trim();
-      final isGlobalSuperAdmin = (unameLower == 'admin' || unameLower == 'saravanan') ||
+      final isGlobalSuperAdmin = (unameLower == 'admin') ||
           ((userRole == 'SuperAdmin' || userRole == 'Owner' || user['role'] == 'SuperAdmin' || user['role'] == 'Owner') &&
            (user['is_global_admin'] == 1 || user['is_global_admin'] == true || httpProfile?['is_global_admin'] == true));
 
@@ -2248,7 +2248,7 @@ class ApiService {
     final companyId = prefs.getInt('company_id');
     final savedUsername = prefs.getString('saved_username');
     final uname = savedUsername?.toLowerCase().trim() ?? '';
-    final isSavedAdmin = uname == 'admin' || uname == 'saravanan';
+    final isSavedAdmin = uname == 'admin';
     return {
       'company_id': companyId,
       'company_name': companyId != null ? (prefs.getString('company_name') ?? 'Account Manager') : 'Account Manager',

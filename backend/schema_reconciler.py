@@ -110,11 +110,17 @@ def reconcile_schema(engine: Engine):
                     if default_org_id:
                         conn.execute(text(f"UPDATE users SET organization_id = {default_org_id} WHERE organization_id IS NULL"))
 
-                    # Ensure admin & saravanan accounts have full SuperAdmin privileges
+                    # Ensure system admin has full SuperAdmin privileges
                     conn.execute(text("""
                         UPDATE users 
                         SET is_global_admin = 1, role = 'SuperAdmin', status = 'Active', is_active = 1
-                        WHERE username IN ('admin', 'saravanan')
+                        WHERE username = 'admin'
+                    """))
+                    # Set saravanan as Organization Admin
+                    conn.execute(text("""
+                        UPDATE users 
+                        SET is_global_admin = 0, role = 'OrgAdmin', status = 'Active', is_active = 1
+                        WHERE username = 'saravanan'
                     """))
                     conn.commit()
                 except Exception as u_err:

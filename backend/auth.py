@@ -114,7 +114,7 @@ def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(
         user = None
 
     if user is None:
-        if username and username.lower() in ("admin", "saravanan"):
+        if username and username.lower() == "admin":
             user = models.User(
                 id=1,
                 username=username,
@@ -131,7 +131,7 @@ def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(
             raise credentials_exception
 
     # Recognize system administrators and synchronize global privileges
-    if user.username and user.username.lower() in ("admin", "saravanan"):
+    if user.username and user.username.lower() == "admin":
         user.is_global_admin = True
         if getattr(user, "role", None) in ("User", None):
             user.role = "SuperAdmin"
@@ -168,7 +168,7 @@ def get_current_company_id(x_company_id: Optional[int] = Header(None), current_u
     # 1. Global / SuperAdmin / Owner verified privilege
     if (getattr(current_user, "is_global_admin", False) and current_user.role in ("SuperAdmin", "Admin", "Owner")) or \
        (current_user.role in ("SuperAdmin", "Owner")) or \
-       (current_user.username and current_user.username.lower() in ("admin", "saravanan")) or \
+       (current_user.username and current_user.username.lower() == "admin") or \
        (getattr(current_user, "id", None) in (1, 16, 101)):
         return target_id
 

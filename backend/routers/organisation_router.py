@@ -257,7 +257,7 @@ def create_organisation(
     current_user: models.User = Depends(auth.get_current_user),
     reg_db: Session = Depends(get_registry_db)
 ):
-    if not (getattr(current_user, "is_global_admin", False) or current_user.role in ("SuperAdmin", "Admin", "Owner", "OrgAdmin") or (current_user.username and current_user.username.lower() in ("admin", "saravanan"))):
+    if not (getattr(current_user, "is_global_admin", False) or current_user.role in ("SuperAdmin", "Admin", "Owner", "OrgAdmin") or (current_user.username and current_user.username.lower() == "admin")) :
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Permission denied: Only Administrators can create an organisation."
@@ -375,7 +375,7 @@ def delete_organisation(
     reg_db: Session = Depends(get_registry_db)
 ):
     """Deletes an organisation after enforcing Admin role and dependency checks."""
-    if not (getattr(current_user, "is_global_admin", False) or current_user.role in ("SuperAdmin", "Admin", "Owner", "OrgAdmin") or (current_user.username and current_user.username.lower() in ("admin", "saravanan"))):
+    if not (getattr(current_user, "is_global_admin", False) or current_user.role in ("SuperAdmin", "Admin", "Owner", "OrgAdmin") or (current_user.username and current_user.username.lower() == "admin")):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Permission denied: Only Admins can delete an organisation."
@@ -724,7 +724,7 @@ def delete_company(
     is_authorized = bool(
         getattr(current_user, "is_global_admin", False) or 
         current_user.role in ("SuperAdmin", "Admin", "Owner", "OrgAdmin") or 
-        (current_user.username and current_user.username.lower() in ("admin", "saravanan"))
+        (current_user.username and current_user.username.lower() == "admin")
     )
     if not is_authorized:
         raise HTTPException(
@@ -1147,7 +1147,7 @@ def delete_permission(
     current_user: models.User = Depends(auth.get_current_user),
     reg_db: Session = Depends(get_registry_db)
 ):
-    if not (getattr(current_user, "is_global_admin", False) or current_user.role in ("SuperAdmin", "Admin", "Owner", "OrgAdmin") or (current_user.username and current_user.username.lower() in ("admin", "saravanan"))):
+    if not (getattr(current_user, "is_global_admin", False) or current_user.role in ("SuperAdmin", "Admin", "Owner", "OrgAdmin") or (current_user.username and current_user.username.lower() == "admin")):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Permission denied: Only Admins can delete a permission."
@@ -1277,7 +1277,7 @@ def assign_user_role(
         is_admin_assigner = bool(
             getattr(current_user, "is_global_admin", False) or 
             current_user.role in ("SuperAdmin", "Admin", "Owner") or 
-            (current_user.username and current_user.username.lower() in ("admin", "saravanan"))
+            (current_user.username and current_user.username.lower() == "admin")
         )
         if is_admin_assigner or u_org == 1:
             target_user.organization_id = c_org
