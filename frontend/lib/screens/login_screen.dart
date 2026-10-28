@@ -208,14 +208,30 @@ class _LoginScreenState extends State<LoginScreen> {
                           final testUrl = urlController.text.trim().replaceAll(RegExp(r'/+$'), '');
                           final stopwatch = Stopwatch()..start();
                           try {
-                            final uri = Uri.parse('$testUrl/sync/tables');
-                            final res = await http.get(uri).timeout(const Duration(seconds: 25));
+                            final uri = Uri.parse('$testUrl/health');
+                            final res = await http.get(uri).timeout(const Duration(seconds: 15));
                             stopwatch.stop();
                             if (res.statusCode == 200) {
-                              setDialogState(() {
-                                isTesting = false;
-                                testStatus = "Success! Connected to Hostinger MySQL via $testUrl (${stopwatch.elapsedMilliseconds}ms)";
-                              });
+                              try {
+                                final data = jsonDecode(res.body);
+                                final dbStatus = data['database']?.toString() ?? 'connected';
+                                if (dbStatus == 'connected') {
+                                  setDialogState(() {
+                                    isTesting = false;
+                                    testStatus = "Success! Web server & Hostinger MySQL connected (${stopwatch.elapsedMilliseconds}ms)";
+                                  });
+                                } else {
+                                  setDialogState(() {
+                                    isTesting = false;
+                                    testStatus = "Warning: Web server reachable, but MySQL timed out ($dbStatus)";
+                                  });
+                                }
+                              } catch (_) {
+                                setDialogState(() {
+                                  isTesting = false;
+                                  testStatus = "Success! Server reachable (${stopwatch.elapsedMilliseconds}ms)";
+                                });
+                              }
                             } else {
                               setDialogState(() {
                                 isTesting = false;

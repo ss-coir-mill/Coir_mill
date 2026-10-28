@@ -135,5 +135,15 @@ def health_check():
         "database": db_status
     }
 
+@app.get("/debug-ip")
+def get_render_ip():
+    import urllib.request
+    try:
+        with urllib.request.urlopen("https://api.ipify.org", timeout=5) as r:
+            outbound_ip = r.read().decode().strip()
+    except Exception as e:
+        outbound_ip = f"Error: {e}"
+    return {"render_outbound_ip": outbound_ip}
+
 
 
