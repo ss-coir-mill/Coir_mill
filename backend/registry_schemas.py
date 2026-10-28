@@ -276,8 +276,11 @@ class UserRoleOut(UserRoleBase):
 class UserProfileOut(BaseModel):
     id: int
     username: str
+    name: Optional[str] = None
+    email: Optional[str] = None
     designation: Optional[str] = None
     phone: Optional[str] = None
+    profile_pic: Optional[str] = None
     role: str
     is_global_admin: bool = False
     organisations: List[OrganisationOut] = []

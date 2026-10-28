@@ -84,6 +84,7 @@ class ApiService {
     await prefs.remove('company_permissions');
     await prefs.remove('organisation_id');
     await prefs.remove('organisation_name');
+    await prefs.remove('user_profile_pic');
     token = null;
   }
 
@@ -106,6 +107,11 @@ class ApiService {
         final decoded = jsonDecode(res.body);
         if (decoded is Map<String, dynamic>) {
           httpProfile = decoded;
+          final pPic = decoded['profile_pic'];
+          if (pPic != null && pPic.toString().isNotEmpty) {
+            final prefs = await SharedPreferences.getInstance();
+            await prefs.setString('user_profile_pic', pPic.toString());
+          }
         }
       }
     } catch (e) {
@@ -2259,6 +2265,7 @@ class ApiService {
       'username': savedUsername,
       'is_global_admin': prefs.getBool('is_global_admin') ?? isSavedAdmin,
       'user_global_role': prefs.getString('user_global_role') ?? (isSavedAdmin ? 'SuperAdmin' : null),
+      'user_profile_pic': prefs.getString('user_profile_pic'),
       'permissions': perms,
     };
   }
@@ -2644,6 +2651,94 @@ class ApiService {
     final compId = await _getCompanyId() ?? 1;
     await _db.update('companies', {'logo_filename': filePath}, compId);
     return true;
+  }
+
+  /// Resolves any relative media URL (like /uploads/avatars/...) to an absolute URL using current _baseUrl.
+  String resolveMediaUrl(String? path) {
+    if (path == null || path.trim().isEmpty) return '';
+    final trimmed = path.trim();
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+      return trimmed;
+    }
+    final cleanPath = trimmed.startsWith('/') ? trimmed : '/$trimmed';
+    return '$_baseUrl$cleanPath';
+  }
+
+  /// Uploads user profile picture to backend and caches it locally.
+  Future<String?> uploadProfilePicture(String localFilePath) async {
+    try {
+      final file = File(localFilePath);
+      if (!file.existsSync()) return null;
+
+      await initBaseUrl();
+      final uri = Uri.parse('$_baseUrl/auth/profile/picture');
+      final prefs = await SharedPreferences.getInstance();
+      final token = prefs.getString('jwt_token') ?? '';
+
+      final request = http.MultipartRequest('POST', uri);
+      request.headers['Authorization'] = 'Bearer $token';
+      request.files.add(await http.MultipartFile.fromPath('file', localFilePath));
+
+      final streamedRes = await request.send().timeout(const Duration(seconds: 35));
+      final res = await http.Response.fromStream(streamedRes);
+
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        if (data is Map<String, dynamic> && data['profile_pic'] != null) {
+          final picUrl = data['profile_pic'].toString();
+          await prefs.setString('user_profile_pic', picUrl);
+
+          // Attempt local database update if table exists
+          try {
+            final savedUsername = prefs.getString('saved_username');
+            if (savedUsername != null && savedUsername.isNotEmpty) {
+              final db = await _db.database;
+              await db.rawUpdate(
+                'UPDATE users SET profile_pic = ? WHERE username = ?',
+                [picUrl, savedUsername],
+              );
+            }
+          } catch (dbErr) {
+            debugPrint('[ApiService] update users table profile_pic note: $dbErr');
+          }
+
+          return picUrl;
+        }
+      } else {
+        debugPrint('[ApiService] uploadProfilePicture failed: ${res.statusCode} ${res.body}');
+      }
+    } catch (e) {
+      debugPrint('[ApiService] Error uploading profile picture: $e');
+    }
+    return null;
+  }
+
+  /// Removes current user's profile picture.
+  Future<bool> deleteProfilePicture() async {
+    try {
+      await initBaseUrl();
+      final uri = Uri.parse('$_baseUrl/auth/profile/picture');
+      final headers = await _getHeaders();
+      final res = await http.delete(uri, headers: headers).timeout(const Duration(seconds: 15));
+      if (res.statusCode == 200) {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.remove('user_profile_pic');
+        try {
+          final savedUsername = prefs.getString('saved_username');
+          if (savedUsername != null && savedUsername.isNotEmpty) {
+            final db = await _db.database;
+            await db.rawUpdate(
+              'UPDATE users SET profile_pic = NULL WHERE username = ?',
+              [savedUsername],
+            );
+          }
+        } catch (_) {}
+        return true;
+      }
+    } catch (e) {
+      debugPrint('[ApiService] Error deleting profile picture: $e');
+    }
+    return false;
   }
 
   /// Uploads document to central backend storage and returns metadata containing remote URL/path

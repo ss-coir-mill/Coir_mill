@@ -213,8 +213,11 @@ def get_current_user_profile(
     return schemas.UserProfileOut(
         id=current_user.id,
         username=current_user.username,
+        name=getattr(current_user, 'name', None),
+        email=getattr(current_user, 'email', None),
         designation=current_user.designation,
         phone=current_user.phone,
+        profile_pic=getattr(current_user, 'profile_pic', None),
         role=current_user.role,
         is_global_admin=is_verified_super,
         organisations=[schemas.OrganisationOut.from_orm(o) for o in organisations],

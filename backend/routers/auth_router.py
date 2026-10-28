@@ -1,4 +1,7 @@
-from fastapi import APIRouter, Depends, HTTPException, status, Body, Query
+from fastapi import APIRouter, Depends, HTTPException, status, Body, Query, UploadFile, File
+import os
+import shutil
+import time
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
 from sqlalchemy import or_
@@ -333,6 +336,8 @@ def update_user(
         db_user.designation = user_data["designation"]
     if "phone" in user_data:
         db_user.phone = user_data["phone"]
+    if "profile_pic" in user_data:
+        db_user.profile_pic = user_data["profile_pic"]
     if "role" in user_data and user_data["role"]:
         if not is_admin:
             raise HTTPException(status_code=403, detail="Only administrators can change roles")
@@ -435,3 +440,73 @@ def delete_user(
     return {"status": "success"}
 
 
+
+
+@router.post("/profile/picture")
+def upload_profile_picture(
+    file: UploadFile = File(...),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db)
+):
+    """
+    Uploads and updates the profile picture for the authenticated user.
+    """
+    allowed_exts = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
+    _, ext = os.path.splitext(file.filename or "")
+    ext = ext.lower()
+    if ext not in allowed_exts:
+        ext = ".jpg"
+
+    os.makedirs("uploads/avatars", exist_ok=True)
+    filename = f"avatar_{current_user.id}_{int(time.time())}{ext}"
+    file_path = os.path.join("uploads", "avatars", filename)
+
+    # Clean up previous avatar file if exists
+    if current_user.profile_pic and current_user.profile_pic.startswith("/uploads/avatars/"):
+        old_path = current_user.profile_pic.lstrip("/")
+        if os.path.exists(old_path):
+            try:
+                os.remove(old_path)
+            except Exception:
+                pass
+
+    with open(file_path, "wb+") as buffer:
+        shutil.copyfileobj(file.file, buffer)
+
+    relative_url = f"/uploads/avatars/{filename}"
+    current_user.profile_pic = relative_url
+    db.commit()
+    db.refresh(current_user)
+
+    return {
+        "status": "success",
+        "profile_pic": relative_url,
+        "message": "Profile picture updated successfully"
+    }
+
+
+@router.delete("/profile/picture")
+def delete_profile_picture(
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db)
+):
+    """
+    Removes the profile picture for the authenticated user.
+    """
+    if current_user.profile_pic and current_user.profile_pic.startswith("/uploads/avatars/"):
+        old_path = current_user.profile_pic.lstrip("/")
+        if os.path.exists(old_path):
+            try:
+                os.remove(old_path)
+            except Exception:
+                pass
+
+    current_user.profile_pic = None
+    db.commit()
+    db.refresh(current_user)
+
+    return {
+        "status": "success",
+        "profile_pic": None,
+        "message": "Profile picture removed successfully"
+    }

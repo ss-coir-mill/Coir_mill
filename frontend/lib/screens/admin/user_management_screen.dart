@@ -1295,6 +1295,7 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
           final compName = _getCompanyName(user['company_id']);
           final accountName = _getAccountName(user['relevant_account_id']);
           final role = user['role']?.toString() ?? 'User';
+          final picUrl = user['profile_pic']?.toString();
 
           return Card(
             margin: const EdgeInsets.symmetric(vertical: 5),
@@ -1311,14 +1312,20 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                   CircleAvatar(
                     radius: 22,
                     backgroundColor: Colors.teal.shade50,
-                    child: Text(
-                      initial,
-                      style: TextStyle(
-                        color: Colors.teal.shade800,
-                        fontWeight: FontWeight.bold,
-                        fontSize: 18,
-                      ),
-                    ),
+                    backgroundImage: (picUrl != null && picUrl.isNotEmpty)
+                        ? NetworkImage(Provider.of<ApiService>(context, listen: false).resolveMediaUrl(picUrl))
+                        : null,
+                    onBackgroundImageError: (picUrl != null && picUrl.isNotEmpty) ? (_, __) {} : null,
+                    child: (picUrl == null || picUrl.isEmpty)
+                        ? Text(
+                            initial,
+                            style: TextStyle(
+                              color: Colors.teal.shade800,
+                              fontWeight: FontWeight.bold,
+                              fontSize: 18,
+                            ),
+                          )
+                        : null,
                   ),
                   const SizedBox(width: 12),
 

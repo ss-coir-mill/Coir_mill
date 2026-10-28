@@ -9,6 +9,7 @@ class UserBase(BaseModel):
     relevant_account_id: Optional[int] = None
     designation: Optional[str] = None
     phone: Optional[str] = None
+    profile_pic: Optional[str] = None
     role: Optional[str] = None
     status: Optional[str] = "Active"
     company_id: Optional[int] = None

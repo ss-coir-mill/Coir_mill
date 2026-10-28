@@ -274,6 +274,7 @@ class User(Base):
     relevant_account_id = Column(Integer, nullable=True)
     designation = Column(String(255), nullable=True)
     phone = Column(String(255), nullable=True)
+    profile_pic = Column(String(500), nullable=True)
     role = Column(String(255), nullable=True) # Admin, Manager, Accountant, Staff, User
     is_global_admin = Column(Boolean, default=False)
     status = Column(String(50), default="Active")

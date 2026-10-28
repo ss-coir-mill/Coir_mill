@@ -9,6 +9,7 @@ class CompanyProvider extends ChangeNotifier {
   int? currentOrgId;
   String? currentOrgName;
   String? logoFilename;
+  String? userProfilePic;
 
   String? currentUsername;
   String? userGlobalRole;
@@ -205,6 +206,13 @@ class CompanyProvider extends ChangeNotifier {
     return logoFilename;
   }
 
+  String? get profilePicUrl => userProfilePic;
+
+  void updateProfilePic(String? newPicUrl) {
+    userProfilePic = newPicUrl;
+    notifyListeners();
+  }
+
   Future<void> initFromPrefs(ApiService api) async {
     final info = await api.getActiveCompanyInfo();
     currentCompanyId = info['company_id'];
@@ -224,6 +232,7 @@ class CompanyProvider extends ChangeNotifier {
     final isSavedAdmin = uname == 'admin';
     isGlobalAdmin = info['is_global_admin'] == true || isSavedAdmin;
     userGlobalRole = info['user_global_role']?.toString() ?? (isSavedAdmin ? 'SuperAdmin' : null);
+    userProfilePic = info['user_profile_pic']?.toString();
 
     _permissions.clear();
     final pList = info['permissions'];
@@ -257,9 +266,13 @@ class CompanyProvider extends ChangeNotifier {
     String? userRole,
     bool? isGlobalAdmin,
     String? username,
+    String? profilePic,
   }) {
     if (username != null) {
       currentUsername = username;
+    }
+    if (profilePic != null) {
+      userProfilePic = profilePic;
     }
     if (orgs != null) {
       availableOrganisations =
@@ -473,11 +486,16 @@ class CompanyProvider extends ChangeNotifier {
     if (profile != null) {
       final comps = (profile['companies'] as List<dynamic>?) ?? [];
       final orgs = (profile['organisations'] as List<dynamic>?) ?? [];
+      final pic = profile['profile_pic']?.toString();
+      if (pic != null && pic.isNotEmpty) {
+        userProfilePic = pic;
+      }
       setAvailableEntities(
         orgs: orgs,
         companies: comps,
         userRole: profile['role']?.toString(),
         isGlobalAdmin: profile['is_global_admin'] == true,
+        profilePic: pic,
       );
 
       if (currentCompanyId != null) {

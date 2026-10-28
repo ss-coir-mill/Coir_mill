@@ -50,6 +50,7 @@ dependencies:
   dropdown_search: 5.0.6
   intl: ^0.20.3
   connectivity_plus: ^7.3.2
+  bcrypt: ^1.2.0
 
 dev_dependencies:
   flutter_test:

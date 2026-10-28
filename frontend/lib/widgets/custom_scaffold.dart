@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 import '../services/api_service.dart';
 import '../services/sync_service.dart';
@@ -752,6 +753,156 @@ class _UserInfoButtonState extends State<_UserInfoButton> {
     if (mounted) setState(() => _username = name);
   }
 
+  Future<void> _showPhotoOptionsDialog(
+    BuildContext bottomSheetContext,
+    void Function(bool loading) setLoading,
+    CompanyProvider company,
+    ApiService api,
+  ) async {
+    showModalBottomSheet(
+      context: bottomSheetContext,
+      backgroundColor: Theme.of(context).cardColor,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (optCtx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 36,
+                height: 4,
+                margin: const EdgeInsets.only(bottom: 16),
+                decoration: BoxDecoration(
+                  color: Colors.grey.shade300,
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+              const Text(
+                'Profile Photo',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+              ),
+              const SizedBox(height: 12),
+              ListTile(
+                leading: CircleAvatar(
+                  backgroundColor: Colors.blue.shade100,
+                  child: const Icon(Icons.camera_alt, color: Colors.blue, size: 20),
+                ),
+                title: const Text('Take Photo with Camera'),
+                onTap: () async {
+                  Navigator.pop(optCtx);
+                  await _pickAndUploadProfilePic(
+                    ImageSource.camera,
+                    setLoading,
+                    company,
+                    api,
+                  );
+                },
+              ),
+              ListTile(
+                leading: CircleAvatar(
+                  backgroundColor: Colors.purple.shade100,
+                  child: const Icon(Icons.photo_library, color: Colors.purple, size: 20),
+                ),
+                title: const Text('Choose from Gallery'),
+                onTap: () async {
+                  Navigator.pop(optCtx);
+                  await _pickAndUploadProfilePic(
+                    ImageSource.gallery,
+                    setLoading,
+                    company,
+                    api,
+                  );
+                },
+              ),
+              if (company.userProfilePic != null && company.userProfilePic!.isNotEmpty)
+                ListTile(
+                  leading: CircleAvatar(
+                    backgroundColor: Colors.red.shade100,
+                    child: const Icon(Icons.delete_outline, color: Colors.red, size: 20),
+                  ),
+                  title: const Text('Remove Profile Photo', style: TextStyle(color: Colors.red)),
+                  onTap: () async {
+                    Navigator.pop(optCtx);
+                    setLoading(true);
+                    final ok = await api.deleteProfilePicture();
+                    if (ok) {
+                      company.updateProfilePic(null);
+                      if (context.mounted) {
+                        setState(() {});
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text('Profile picture removed'),
+                            backgroundColor: Colors.blueGrey,
+                          ),
+                        );
+                      }
+                    }
+                    setLoading(false);
+                  },
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _pickAndUploadProfilePic(
+    ImageSource source,
+    void Function(bool loading) setLoading,
+    CompanyProvider company,
+    ApiService api,
+  ) async {
+    try {
+      final picker = ImagePicker();
+      final picked = await picker.pickImage(
+        source: source,
+        imageQuality: 85,
+        maxWidth: 1024,
+        maxHeight: 1024,
+      );
+      if (picked == null) return;
+
+      setLoading(true);
+      final uploadedUrl = await api.uploadProfilePicture(picked.path);
+      if (uploadedUrl != null) {
+        company.updateProfilePic(uploadedUrl);
+        if (context.mounted) {
+          setState(() {});
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Profile picture updated successfully!'),
+              backgroundColor: Colors.teal,
+            ),
+          );
+        }
+      } else {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Failed to upload profile picture. Please try again.'),
+              backgroundColor: Colors.red,
+            ),
+          );
+        }
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Error choosing image: $e'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+    } finally {
+      setLoading(false);
+    }
+  }
+
   Future<void> _showUserInfoPanel(BuildContext context) async {
     final api = Provider.of<ApiService>(context, listen: false);
     final freshName = await api.getSavedUsername();
@@ -786,83 +937,179 @@ class _UserInfoButtonState extends State<_UserInfoButton> {
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (ctx) {
-        return Container(
-          decoration: BoxDecoration(
-            color: Theme.of(context).scaffoldBackgroundColor,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.15),
-                blurRadius: 20,
-                offset: const Offset(0, -4),
-              ),
-            ],
-          ),
-          child: SafeArea(
-            top: false,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(24, 20, 24, 28),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                    width: 40,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: Colors.grey.shade300,
-                      borderRadius: BorderRadius.circular(2),
-                    ),
+        bool isUploadingAvatar = false;
+
+        return StatefulBuilder(
+          builder: (sheetCtx, setSheetState) {
+            final picUrl = company.userProfilePic;
+            final resolvedPicUrl = api.resolveMediaUrl(picUrl);
+
+            return Container(
+              decoration: BoxDecoration(
+                color: Theme.of(context).scaffoldBackgroundColor,
+                borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.15),
+                    blurRadius: 20,
+                    offset: const Offset(0, -4),
                   ),
-                  const SizedBox(height: 20),
-                  Row(
+                ],
+              ),
+              child: SafeArea(
+                top: false,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(24, 20, 24, 28),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
                     children: [
-                      CircleAvatar(
-                        radius: 30,
-                        backgroundColor: Theme.of(context).primaryColor,
-                        child: Text(
-                          username.isNotEmpty ? username[0].toUpperCase() : 'U',
-                          style: const TextStyle(
-                            fontSize: 26,
-                            fontWeight: FontWeight.bold,
-                            color: Colors.white,
-                          ),
+                      Container(
+                        width: 40,
+                        height: 4,
+                        decoration: BoxDecoration(
+                          color: Colors.grey.shade300,
+                          borderRadius: BorderRadius.circular(2),
                         ),
                       ),
-                      const SizedBox(width: 16),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              username,
-                              style: const TextStyle(
-                                fontSize: 18,
-                                fontWeight: FontWeight.bold,
-                              ),
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                            const SizedBox(height: 4),
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
-                              decoration: BoxDecoration(
-                                color: roleBadgeColor.withValues(alpha: 0.12),
-                                borderRadius: BorderRadius.circular(20),
-                                border: Border.all(color: roleBadgeColor.withValues(alpha: 0.4)),
-                              ),
-                              child: Text(
-                                role,
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w600,
-                                  color: roleBadgeColor,
+                      const SizedBox(height: 20),
+                      Row(
+                        children: [
+                          Stack(
+                            clipBehavior: Clip.none,
+                            children: [
+                              GestureDetector(
+                                onTap: isUploadingAvatar
+                                    ? null
+                                    : () => _showPhotoOptionsDialog(sheetCtx, (l) => setSheetState(() => isUploadingAvatar = l), company, api),
+                                child: CircleAvatar(
+                                  radius: 34,
+                                  backgroundColor: Theme.of(context).primaryColor,
+                                  backgroundImage: (picUrl != null && picUrl.isNotEmpty)
+                                      ? NetworkImage(resolvedPicUrl)
+                                      : null,
+                                  child: isUploadingAvatar
+                                      ? const SizedBox(
+                                          width: 24,
+                                          height: 24,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2.5,
+                                            valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                                          ),
+                                        )
+                                      : ((picUrl == null || picUrl.isEmpty)
+                                          ? Text(
+                                              username.isNotEmpty ? username[0].toUpperCase() : 'U',
+                                              style: const TextStyle(
+                                                fontSize: 26,
+                                                fontWeight: FontWeight.bold,
+                                                color: Colors.white,
+                                              ),
+                                            )
+                                          : null),
                                 ),
                               ),
+                              Positioned(
+                                bottom: -2,
+                                right: -2,
+                                child: GestureDetector(
+                                  onTap: isUploadingAvatar
+                                      ? null
+                                      : () => _showPhotoOptionsDialog(sheetCtx, (l) => setSheetState(() => isUploadingAvatar = l), company, api),
+                                  child: Container(
+                                    padding: const EdgeInsets.all(5),
+                                    decoration: BoxDecoration(
+                                      color: Theme.of(context).primaryColor,
+                                      shape: BoxShape.circle,
+                                      border: Border.all(
+                                        color: Theme.of(context).scaffoldBackgroundColor,
+                                        width: 2,
+                                      ),
+                                      boxShadow: [
+                                        BoxShadow(
+                                          color: Colors.black.withValues(alpha: 0.25),
+                                          blurRadius: 4,
+                                          offset: const Offset(0, 2),
+                                        ),
+                                      ],
+                                    ),
+                                    child: const Icon(
+                                      Icons.camera_alt,
+                                      size: 13,
+                                      color: Colors.white,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(width: 16),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  username,
+                                  style: const TextStyle(
+                                    fontSize: 18,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                const SizedBox(height: 4),
+                                Row(
+                                  children: [
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                                      decoration: BoxDecoration(
+                                        color: roleBadgeColor.withValues(alpha: 0.12),
+                                        borderRadius: BorderRadius.circular(20),
+                                        border: Border.all(color: roleBadgeColor.withValues(alpha: 0.4)),
+                                      ),
+                                      child: Text(
+                                        role,
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w600,
+                                          color: roleBadgeColor,
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    InkWell(
+                                      borderRadius: BorderRadius.circular(12),
+                                      onTap: isUploadingAvatar
+                                          ? null
+                                          : () => _showPhotoOptionsDialog(sheetCtx, (l) => setSheetState(() => isUploadingAvatar = l), company, api),
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Icon(
+                                              Icons.edit_outlined,
+                                              size: 13,
+                                              color: Theme.of(context).primaryColor,
+                                            ),
+                                            const SizedBox(width: 3),
+                                            Text(
+                                              (picUrl != null && picUrl.isNotEmpty) ? 'Edit Photo' : 'Add Photo',
+                                              style: TextStyle(
+                                                fontSize: 11,
+                                                fontWeight: FontWeight.w600,
+                                                color: Theme.of(context).primaryColor,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
                             ),
-                          ],
-                        ),
+                          ),
+                        ],
                       ),
-                    ],
-                  ),
                   const SizedBox(height: 20),
                   const Divider(height: 1),
                   const SizedBox(height: 16),
@@ -955,11 +1202,14 @@ class _UserInfoButtonState extends State<_UserInfoButton> {
         );
       },
     );
-  }
+  },
+);
+}
 
   @override
   Widget build(BuildContext context) {
     final company = Provider.of<CompanyProvider>(context);
+    final api = Provider.of<ApiService>(context, listen: false);
     final isSuperAdmin = company.isSuperAdmin;
     final isOrgAdminUser = company.isOrgAdmin;
 
@@ -992,7 +1242,21 @@ class _UserInfoButtonState extends State<_UserInfoButton> {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(Icons.account_circle, color: roleColor, size: 22),
+              Builder(
+                builder: (ctx) {
+                  final pic = company.userProfilePic;
+                  if (pic != null && pic.trim().isNotEmpty) {
+                    final resolved = api.resolveMediaUrl(pic);
+                    return CircleAvatar(
+                      radius: 11,
+                      backgroundColor: roleColor.withValues(alpha: 0.2),
+                      backgroundImage: NetworkImage(resolved),
+                      onBackgroundImageError: (_, __) {},
+                    );
+                  }
+                  return Icon(Icons.account_circle, color: roleColor, size: 22);
+                },
+              ),
               if (screenWidth >= 650) ...[
                 const SizedBox(width: 6),
                 ConstrainedBox(

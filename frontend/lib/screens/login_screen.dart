@@ -67,6 +67,7 @@ class _LoginScreenState extends State<LoginScreen> {
             userRole: profile['role']?.toString() ?? (isSuperUser ? 'SuperAdmin' : null),
             isGlobalAdmin: profile['is_global_admin'] == true || isSuperUser,
             username: enteredUsername,
+            profilePic: profile['profile_pic']?.toString(),
           );
 
           // Only auto-select single company for ordinary company-level users (never for SuperAdmin or OrgAdmin)
