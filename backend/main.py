@@ -149,82 +149,88 @@ def get_render_ip():
 def debug_db():
     import socket
     import time
+    import traceback
     
-    url_obj = engine.url
-    safe_url = str(url_obj)
-    if url_obj.password:
-        safe_url = safe_url.replace(url_obj.password, "******")
+    try:
+        url_obj = engine.url
+        safe_url = str(url_obj)
+        if url_obj.password:
+            safe_url = safe_url.replace(url_obj.password, "******")
+            
+        host = url_obj.host
+        port = url_obj.port or 3306
         
-    host = url_obj.host
-    port = url_obj.port or 3306
-    
-    # 1. Test raw TCP socket connection
-    sock_result = None
-    sock_time_ms = None
-    stopwatch = time.time()
-    try:
-        s = socket.create_connection((host, port), timeout=6)
-        sock_time_ms = round((time.time() - stopwatch) * 1000, 2)
-        s.close()
-        sock_result = f"TCP socket connected in {sock_time_ms}ms"
-    except Exception as se:
-        sock_time_ms = round((time.time() - stopwatch) * 1000, 2)
-        sock_result = f"TCP socket failed after {sock_time_ms}ms: {se}"
+        # 1. Test raw TCP socket connection
+        sock_result = None
+        stopwatch = time.time()
+        try:
+            s = socket.create_connection((host, port), timeout=3)
+            sock_time_ms = round((time.time() - stopwatch) * 1000, 2)
+            s.close()
+            sock_result = f"TCP socket connected in {sock_time_ms}ms"
+        except Exception as se:
+            sock_time_ms = round((time.time() - stopwatch) * 1000, 2)
+            sock_result = f"TCP socket failed after {sock_time_ms}ms: {se}"
 
-    # Current outbound IP
-    import urllib.request
-    current_outbound_ip = None
-    try:
-        with urllib.request.urlopen("https://api.ipify.org", timeout=5) as r:
-            current_outbound_ip = r.read().decode().strip()
-    except Exception as e:
-        current_outbound_ip = f"Error: {e}"
+        # Current outbound IP
+        import urllib.request
+        current_outbound_ip = None
+        try:
+            with urllib.request.urlopen("https://api.ipify.org", timeout=3) as r:
+                current_outbound_ip = r.read().decode().strip()
+        except Exception as e:
+            current_outbound_ip = f"Error: {e}"
 
-    # Test DNS resolution
-    dns_resolved = None
-    try:
-        dns_resolved = socket.gethostbyname("srv1493.hstgr.io")
-    except Exception as de:
-        dns_resolved = f"DNS error: {de}"
+        # Test DNS resolution
+        dns_resolved = None
+        try:
+            dns_resolved = socket.gethostbyname("srv1493.hstgr.io")
+        except Exception as de:
+            dns_resolved = f"DNS error: {de}"
 
-    # Also test srv1493.hstgr.io direct TCP socket connection
-    hostname_socket_test = None
-    try:
-        s2 = socket.create_connection(("srv1493.hstgr.io", 3306), timeout=6)
-        s2.close()
-        hostname_socket_test = "TCP socket to srv1493.hstgr.io SUCCESS!"
-    except Exception as he:
-        hostname_socket_test = f"Failed: {he}"
+        # Also test srv1493.hstgr.io direct TCP socket connection
+        hostname_socket_test = None
+        try:
+            s2 = socket.create_connection(("srv1493.hstgr.io", 3306), timeout=3)
+            s2.close()
+            hostname_socket_test = "TCP socket to srv1493.hstgr.io SUCCESS!"
+        except Exception as he:
+            hostname_socket_test = f"Failed: {he}"
 
-    # Test pymysql connection directly
-    pymysql_result = None
-    try:
-        import pymysql
-        conn = pymysql.connect(
-            host=host,
-            user=url_obj.username,
-            password=url_obj.password,
-            database=url_obj.database,
-            port=port,
-            connect_timeout=6
-        )
-        pymysql_result = f"MySQL connect OK! Version: {conn.server_version}"
-        conn.close()
-    except Exception as pe:
-        pymysql_result = f"MySQL connect failed: {pe}"
+        # Test pymysql connection directly
+        pymysql_result = None
+        try:
+            import pymysql
+            conn = pymysql.connect(
+                host=host,
+                user=url_obj.username,
+                password=url_obj.password,
+                database=url_obj.database,
+                port=port,
+                connect_timeout=3
+            )
+            pymysql_result = f"MySQL connect OK! Version: {conn.server_version}"
+            conn.close()
+        except Exception as pe:
+            pymysql_result = f"MySQL connect failed: {pe}"
 
-    return {
-        "current_render_outbound_ip": current_outbound_ip,
-        "configured_url": safe_url,
-        "host": host,
-        "port": port,
-        "dns_resolved": dns_resolved,
-        "username": url_obj.username,
-        "database": url_obj.database,
-        "tcp_socket_test": sock_result,
-        "hostname_socket_test": hostname_socket_test,
-        "pymysql_test": pymysql_result
-    }
+        return {
+            "current_render_outbound_ip": current_outbound_ip,
+            "configured_url": safe_url,
+            "host": host,
+            "port": port,
+            "dns_resolved": dns_resolved,
+            "username": url_obj.username,
+            "database": url_obj.database,
+            "tcp_socket_test": sock_result,
+            "hostname_socket_test": hostname_socket_test,
+            "pymysql_test": pymysql_result
+        }
+    except Exception as ex:
+        return {
+            "debug_error": str(ex),
+            "traceback": traceback.format_exc()
+        }
 
 
 
