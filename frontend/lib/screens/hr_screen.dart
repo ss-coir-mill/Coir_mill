@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
+import 'dart:math' as math;
 import 'package:provider/provider.dart';
 import '../services/api_service.dart';
 import '../widgets/custom_scaffold.dart';
@@ -888,10 +889,12 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
     return ((date.difference(firstMonday).inDays) / 7).floor() + 2;
   }
 
-  /// User-friendly calendar dialog to easily redirect and pick months & years
+  /// User-friendly calendar dialog to easily redirect and pick months & years, with Weekly & Monthly options
   Future<void> _showMonthYearPicker(BuildContext context) async {
+    String selectedViewMode = _viewType;
     int selectedYear = _currentDate.year;
     int selectedMonth = _currentDate.month;
+    DateTime selectedDate = _currentDate;
     final now = DateTime.now();
 
     final List<String> monthShort = [
@@ -907,10 +910,31 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
           builder: (dialogCtx, setDialogState) {
             final theme = Theme.of(context);
 
+            // Compute weeks for selected year & month if in Weekly mode
+            List<Map<String, dynamic>> weeksInMonth = [];
+            if (selectedViewMode == 'Weekly') {
+              final daysInMonth = DateUtils.getDaysInMonth(selectedYear, selectedMonth);
+              DateTime ptr = DateTime(selectedYear, selectedMonth, 1);
+              int weekIdx = 1;
+              while (ptr.month == selectedMonth) {
+                final startDay = ptr.day;
+                final endDay = math.min(startDay + 6, daysInMonth);
+                final weekLabel = "Week $weekIdx ($startDay-$endDay ${monthShort[selectedMonth - 1]})";
+                final wDate = DateTime(selectedYear, selectedMonth, startDay);
+                weeksInMonth.add({
+                  'label': weekLabel,
+                  'date': wDate,
+                  'index': weekIdx,
+                });
+                weekIdx++;
+                ptr = ptr.add(const Duration(days: 7));
+              }
+            }
+
             return AlertDialog(
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
               titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
-              contentPadding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
+              contentPadding: const EdgeInsets.fromLTRB(20, 14, 20, 12),
               actionsPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
               title: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -927,7 +951,7 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                       ),
                       const SizedBox(width: 12),
                       const Text(
-                        'Select Month & Year',
+                        'Redirect Calendar',
                         style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
                       ),
                     ],
@@ -940,187 +964,267 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                 ],
               ),
               content: SizedBox(
-                width: 360,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    // Year selector banner with previous/next buttons and quick dropdown
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                      decoration: BoxDecoration(
-                        color: theme.primaryColor.withOpacity(0.06),
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(color: theme.primaryColor.withOpacity(0.2)),
-                      ),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          IconButton(
-                            icon: const Icon(Icons.chevron_left),
-                            tooltip: 'Previous Year',
-                            onPressed: () {
-                              setDialogState(() {
-                                if (selectedYear > 2015) selectedYear--;
-                              });
-                            },
+                width: 380,
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      // Weekly / Monthly Option Switcher inside the Dialog
+                      Container(
+                        width: double.infinity,
+                        margin: const EdgeInsets.only(bottom: 14),
+                        child: SegmentedButton<String>(
+                          style: const ButtonStyle(
+                            visualDensity: VisualDensity.compact,
                           ),
-                          DropdownButtonHideUnderline(
-                            child: DropdownButton<int>(
-                              value: selectedYear,
-                              icon: const Icon(Icons.arrow_drop_down),
-                              style: TextStyle(
-                                fontSize: 18,
-                                fontWeight: FontWeight.bold,
-                                color: theme.primaryColor,
+                          segments: const [
+                            ButtonSegment(
+                              value: 'Monthly',
+                              icon: Icon(Icons.calendar_view_month, size: 16),
+                              label: Text('Monthly View'),
+                            ),
+                            ButtonSegment(
+                              value: 'Weekly',
+                              icon: Icon(Icons.view_week, size: 16),
+                              label: Text('Weekly View'),
+                            ),
+                          ],
+                          selected: {selectedViewMode},
+                          onSelectionChanged: (val) {
+                            setDialogState(() {
+                              selectedViewMode = val.first;
+                            });
+                          },
+                        ),
+                      ),
+
+                      // Year selector banner with previous/next buttons and quick dropdown
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: theme.primaryColor.withOpacity(0.06),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: theme.primaryColor.withOpacity(0.2)),
+                        ),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            IconButton(
+                              icon: const Icon(Icons.chevron_left),
+                              tooltip: 'Previous Year',
+                              onPressed: () {
+                                setDialogState(() {
+                                  if (selectedYear > 2015) selectedYear--;
+                                });
+                              },
+                            ),
+                            DropdownButtonHideUnderline(
+                              child: DropdownButton<int>(
+                                value: selectedYear,
+                                icon: const Icon(Icons.arrow_drop_down),
+                                style: TextStyle(
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.bold,
+                                  color: theme.primaryColor,
+                                ),
+                                items: List.generate(21, (i) => 2020 + i).map((y) {
+                                  return DropdownMenuItem<int>(
+                                    value: y,
+                                    child: Text(
+                                      '$y',
+                                      style: const TextStyle(fontWeight: FontWeight.bold),
+                                    ),
+                                  );
+                                }).toList(),
+                                onChanged: (newYear) {
+                                  if (newYear != null) {
+                                    setDialogState(() => selectedYear = newYear);
+                                  }
+                                },
                               ),
-                              items: List.generate(21, (i) => 2020 + i).map((y) {
-                                return DropdownMenuItem<int>(
-                                  value: y,
-                                  child: Text(
-                                    '$y',
-                                    style: const TextStyle(fontWeight: FontWeight.bold),
+                            ),
+                            IconButton(
+                              icon: const Icon(Icons.chevron_right),
+                              tooltip: 'Next Year',
+                              onPressed: () {
+                                setDialogState(() {
+                                  if (selectedYear < 2040) selectedYear++;
+                                });
+                              },
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+
+                      // 12 Months Grid
+                      GridView.builder(
+                        shrinkWrap: true,
+                        physics: const NeverScrollableScrollPhysics(),
+                        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: 3,
+                          mainAxisSpacing: 8,
+                          crossAxisSpacing: 8,
+                          childAspectRatio: 2.2,
+                        ),
+                        itemCount: 12,
+                        itemBuilder: (ctx, idx) {
+                          final monthNum = idx + 1;
+                          final isSelected = (selectedMonth == monthNum);
+                          final isThisMonth = (now.year == selectedYear && now.month == monthNum);
+
+                          return Material(
+                            color: isSelected
+                                ? theme.primaryColor
+                                : (isThisMonth ? theme.primaryColor.withOpacity(0.12) : Colors.grey.shade100),
+                            borderRadius: BorderRadius.circular(12),
+                            elevation: isSelected ? 2 : 0,
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(12),
+                              onTap: () {
+                                setDialogState(() {
+                                  selectedMonth = monthNum;
+                                  selectedDate = DateTime(selectedYear, selectedMonth, 1);
+                                });
+                              },
+                              child: Container(
+                                alignment: Alignment.center,
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(12),
+                                  border: Border.all(
+                                    color: isSelected
+                                        ? theme.primaryColor
+                                        : (isThisMonth ? theme.primaryColor.withOpacity(0.5) : Colors.grey.shade300),
+                                    width: isSelected || isThisMonth ? 1.5 : 0.8,
                                   ),
+                                ),
+                                child: Column(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    Text(
+                                      monthShort[idx],
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 14,
+                                        color: isSelected
+                                            ? Colors.white
+                                            : (isThisMonth ? theme.primaryColor : Colors.black87),
+                                      ),
+                                    ),
+                                    if (isThisMonth)
+                                      Text(
+                                        'Current',
+                                        style: TextStyle(
+                                          fontSize: 9,
+                                          fontWeight: FontWeight.w600,
+                                          color: isSelected ? Colors.white.withOpacity(0.9) : theme.primaryColor,
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+
+                      // If Weekly mode: Show selectable weeks for the selected month
+                      if (selectedViewMode == 'Weekly' && weeksInMonth.isNotEmpty) ...[
+                        const SizedBox(height: 14),
+                        const Align(
+                          alignment: Alignment.centerLeft,
+                          child: Text(
+                            'Select Week:',
+                            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.blueGrey),
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: weeksInMonth.map((w) {
+                            final wDate = w['date'] as DateTime;
+                            final isWeekSelected = (selectedDate.year == wDate.year &&
+                                selectedDate.month == wDate.month &&
+                                (selectedDate.day - wDate.day).abs() < 4);
+
+                            return ChoiceChip(
+                              label: Text(w['label']),
+                              selected: isWeekSelected,
+                              selectedColor: theme.primaryColor.withOpacity(0.2),
+                              labelStyle: TextStyle(
+                                fontSize: 11,
+                                fontWeight: isWeekSelected ? FontWeight.bold : FontWeight.normal,
+                                color: isWeekSelected ? theme.primaryColor : Colors.black87,
+                              ),
+                              onSelected: (selected) {
+                                if (selected) {
+                                  setDialogState(() {
+                                    selectedDate = wDate;
+                                  });
+                                }
+                              },
+                            );
+                          }).toList(),
+                        ),
+                      ],
+
+                      const SizedBox(height: 14),
+
+                      // Quick Shortcuts: "This Month / Week" & "Exact Date"
+                      Row(
+                        children: [
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(vertical: 8),
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                              ),
+                              icon: const Icon(Icons.today, size: 16),
+                              label: Text(
+                                selectedViewMode == 'Weekly' ? 'Current Week' : 'Current Month',
+                                style: const TextStyle(fontSize: 12),
+                              ),
+                              onPressed: () {
+                                setDialogState(() {
+                                  selectedYear = now.year;
+                                  selectedMonth = now.month;
+                                  selectedDate = now;
+                                });
+                              },
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(vertical: 8),
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                              ),
+                              icon: const Icon(Icons.event, size: 16),
+                              label: const Text('Exact Date', style: TextStyle(fontSize: 12)),
+                              onPressed: () async {
+                                final picked = await showDatePicker(
+                                  context: context,
+                                  initialDate: selectedDate,
+                                  firstDate: DateTime(2020),
+                                  lastDate: DateTime(2040),
                                 );
-                              }).toList(),
-                              onChanged: (newYear) {
-                                if (newYear != null) {
-                                  setDialogState(() => selectedYear = newYear);
+                                if (picked != null) {
+                                  Navigator.pop(dialogCtx);
+                                  setState(() {
+                                    _viewType = selectedViewMode;
+                                    _currentDate = picked;
+                                  });
+                                  _loadData();
                                 }
                               },
                             ),
                           ),
-                          IconButton(
-                            icon: const Icon(Icons.chevron_right),
-                            tooltip: 'Next Year',
-                            onPressed: () {
-                              setDialogState(() {
-                                if (selectedYear < 2040) selectedYear++;
-                              });
-                            },
-                          ),
                         ],
                       ),
-                    ),
-                    const SizedBox(height: 16),
-
-                    // 12 Months Grid
-                    GridView.builder(
-                      shrinkWrap: true,
-                      physics: const NeverScrollableScrollPhysics(),
-                      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                        crossAxisCount: 3,
-                        mainAxisSpacing: 10,
-                        crossAxisSpacing: 10,
-                        childAspectRatio: 2.2,
-                      ),
-                      itemCount: 12,
-                      itemBuilder: (ctx, idx) {
-                        final monthNum = idx + 1;
-                        final isSelected = (selectedMonth == monthNum);
-                        final isThisMonth = (now.year == selectedYear && now.month == monthNum);
-
-                        return Material(
-                          color: isSelected
-                              ? theme.primaryColor
-                              : (isThisMonth ? theme.primaryColor.withOpacity(0.12) : Colors.grey.shade100),
-                          borderRadius: BorderRadius.circular(12),
-                          elevation: isSelected ? 2 : 0,
-                          child: InkWell(
-                            borderRadius: BorderRadius.circular(12),
-                            onTap: () {
-                              setDialogState(() => selectedMonth = monthNum);
-                            },
-                            child: Container(
-                              alignment: Alignment.center,
-                              decoration: BoxDecoration(
-                                borderRadius: BorderRadius.circular(12),
-                                border: Border.all(
-                                  color: isSelected
-                                      ? theme.primaryColor
-                                      : (isThisMonth ? theme.primaryColor.withOpacity(0.5) : Colors.grey.shade300),
-                                  width: isSelected || isThisMonth ? 1.5 : 0.8,
-                                ),
-                              ),
-                              child: Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  Text(
-                                    monthShort[idx],
-                                    style: TextStyle(
-                                      fontWeight: FontWeight.bold,
-                                      fontSize: 14,
-                                      color: isSelected
-                                          ? Colors.white
-                                          : (isThisMonth ? theme.primaryColor : Colors.black87),
-                                    ),
-                                  ),
-                                  if (isThisMonth)
-                                    Text(
-                                      'Current',
-                                      style: TextStyle(
-                                        fontSize: 9,
-                                        fontWeight: FontWeight.w600,
-                                        color: isSelected ? Colors.white.withOpacity(0.9) : theme.primaryColor,
-                                      ),
-                                    ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        );
-                      },
-                    ),
-
-                    const SizedBox(height: 16),
-
-                    // Quick Shortcuts: "This Month" & "Exact Date"
-                    Row(
-                      children: [
-                        Expanded(
-                          child: OutlinedButton.icon(
-                            style: OutlinedButton.styleFrom(
-                              padding: const EdgeInsets.symmetric(vertical: 10),
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                            ),
-                            icon: const Icon(Icons.today, size: 16),
-                            label: const Text('This Month', style: TextStyle(fontSize: 12)),
-                            onPressed: () {
-                              setDialogState(() {
-                                selectedYear = now.year;
-                                selectedMonth = now.month;
-                              });
-                            },
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: OutlinedButton.icon(
-                            style: OutlinedButton.styleFrom(
-                              padding: const EdgeInsets.symmetric(vertical: 10),
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                            ),
-                            icon: const Icon(Icons.event, size: 16),
-                            label: const Text('Exact Date', style: TextStyle(fontSize: 12)),
-                            onPressed: () async {
-                              final picked = await showDatePicker(
-                                context: context,
-                                initialDate: DateTime(selectedYear, selectedMonth, 1),
-                                firstDate: DateTime(2020),
-                                lastDate: DateTime(2040),
-                              );
-                              if (picked != null) {
-                                Navigator.pop(dialogCtx);
-                                setState(() {
-                                  _currentDate = picked;
-                                });
-                                _loadData();
-                              }
-                            },
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
               actions: [
@@ -1138,7 +1242,12 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                   onPressed: () {
                     Navigator.pop(dialogCtx);
                     setState(() {
-                      _currentDate = DateTime(selectedYear, selectedMonth, 1);
+                      _viewType = selectedViewMode;
+                      if (selectedViewMode == 'Monthly') {
+                        _currentDate = DateTime(selectedYear, selectedMonth, 1);
+                      } else {
+                        _currentDate = selectedDate;
+                      }
                     });
                     _loadData();
                   },
@@ -1150,8 +1259,6 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
       },
     );
   }
-
-
 
   void _showEditAttendanceDialog(DateTime date, Map<String, dynamic> emp) {
     final dateStr = date.toIso8601String().split('T').first;
@@ -1378,137 +1485,34 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
     return Column(
       children: [
         Container(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
           decoration: BoxDecoration(
             color: Theme.of(context).primaryColor.withOpacity(0.08),
             border: Border(bottom: BorderSide(color: Colors.grey.shade300, width: 0.5)),
           ),
-          child: SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                // Navigation controls & Clickable Month/Year Redirect Pill
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    IconButton.filledTonal(
-                      visualDensity: VisualDensity.compact,
-                      icon: const Icon(Icons.chevron_left, size: 20),
-                      tooltip: _viewType == 'Monthly' ? 'Previous Month' : 'Previous Week',
-                      onPressed: () => _changeDate(_viewType == 'Monthly' ? -1 : 0, _viewType == 'Weekly' ? -1 : 0),
-                    ),
-                    const SizedBox(width: 6),
-
-                    // User-friendly clickable calendar pill that redirects to any Month & Year
-                    InkWell(
-                      borderRadius: BorderRadius.circular(12),
-                      onTap: () => _showMonthYearPicker(context),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                        decoration: BoxDecoration(
-                          color: Colors.white,
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: Theme.of(context).primaryColor.withOpacity(0.35)),
-                          boxShadow: [
-                            BoxShadow(
-                              color: Colors.black.withOpacity(0.04),
-                              blurRadius: 4,
-                              offset: const Offset(0, 1),
-                            ),
-                          ],
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(Icons.calendar_month, size: 18, color: Theme.of(context).primaryColor),
-                            const SizedBox(width: 8),
-                            Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Text(
-                                      dateTitle,
-                                      style: TextStyle(
-                                        fontWeight: FontWeight.bold,
-                                        fontSize: 15,
-                                        color: Theme.of(context).primaryColor,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 4),
-                                    Icon(Icons.arrow_drop_down, size: 18, color: Theme.of(context).primaryColor),
-                                  ],
-                                ),
-                                if (dateSubtitle.isNotEmpty)
-                                  Text(
-                                    dateSubtitle,
-                                    style: TextStyle(fontSize: 10, color: Colors.grey.shade600, height: 1.0),
-                                  ),
-                              ],
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-
-                    IconButton.filledTonal(
-                      visualDensity: VisualDensity.compact,
-                      icon: const Icon(Icons.chevron_right, size: 20),
-                      tooltip: _viewType == 'Monthly' ? 'Next Month' : 'Next Week',
-                      onPressed: () => _changeDate(_viewType == 'Monthly' ? 1 : 0, _viewType == 'Weekly' ? 1 : 0),
-                    ),
-                    const SizedBox(width: 8),
-
-                    // Quick Jump to Current Month / Today
-                    if (!isCurrentMonth || (_viewType == 'Weekly' && _currentDate.difference(now).inDays.abs() > 3))
-                      ActionChip(
-                        avatar: const Icon(Icons.today, size: 16),
-                        label: const Text('Today', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-                        backgroundColor: Colors.white,
-                        side: BorderSide(color: Theme.of(context).primaryColor.withOpacity(0.4)),
-                        onPressed: () {
-                          setState(() => _currentDate = DateTime.now());
-                          _loadData();
-                        },
-                      ),
-                  ],
-                ),
-
-                const SizedBox(width: 16),
-
-                // Right Group: Specific Date Picker Button & View Switcher (preserves selected date)
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    IconButton(
-                      icon: const Icon(Icons.edit_calendar),
-                      tooltip: 'Jump to specific date',
-                      color: Theme.of(context).primaryColor,
-                      onPressed: () async {
-                        final picked = await showDatePicker(
-                          context: context,
-                          initialDate: _currentDate,
-                          firstDate: DateTime(2020),
-                          lastDate: DateTime(2040),
-                        );
-                        if (picked != null) {
-                          setState(() => _currentDate = picked);
-                          _loadData();
-                        }
-                      },
-                    ),
-                    const SizedBox(width: 6),
-                    SegmentedButton<String>(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              // Row 1: Weekly / Monthly Option Switcher & Quick Shortcuts
+              Row(
+                children: [
+                  Expanded(
+                    child: SegmentedButton<String>(
                       style: const ButtonStyle(
                         visualDensity: VisualDensity.compact,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                       ),
                       segments: const [
-                        ButtonSegment(value: 'Weekly', label: Text('Weekly')),
-                        ButtonSegment(value: 'Monthly', label: Text('Monthly')),
+                        ButtonSegment(
+                          value: 'Weekly',
+                          icon: Icon(Icons.view_week_outlined, size: 16),
+                          label: Text('Weekly'),
+                        ),
+                        ButtonSegment(
+                          value: 'Monthly',
+                          icon: Icon(Icons.calendar_view_month_outlined, size: 16),
+                          label: Text('Monthly'),
+                        ),
                       ],
                       selected: {_viewType},
                       onSelectionChanged: (newSelection) {
@@ -1518,10 +1522,118 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                         if (mounted) _loadData();
                       },
                     ),
-                  ],
-                ),
-              ],
-            ),
+                  ),
+                  const SizedBox(width: 8),
+                  if (!isCurrentMonth || (_viewType == 'Weekly' && _currentDate.difference(now).inDays.abs() > 3))
+                    ActionChip(
+                      visualDensity: VisualDensity.compact,
+                      avatar: const Icon(Icons.today, size: 15),
+                      label: const Text('Today', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                      backgroundColor: Colors.white,
+                      side: BorderSide(color: Theme.of(context).primaryColor.withOpacity(0.4)),
+                      onPressed: () {
+                        setState(() => _currentDate = DateTime.now());
+                        _loadData();
+                      },
+                    ),
+                  IconButton(
+                    icon: const Icon(Icons.edit_calendar, size: 20),
+                    tooltip: 'Pick specific date',
+                    visualDensity: VisualDensity.compact,
+                    color: Theme.of(context).primaryColor,
+                    onPressed: () async {
+                      final picked = await showDatePicker(
+                        context: context,
+                        initialDate: _currentDate,
+                        firstDate: DateTime(2020),
+                        lastDate: DateTime(2040),
+                      );
+                      if (picked != null) {
+                        setState(() => _currentDate = picked);
+                        _loadData();
+                      }
+                    },
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+
+              // Row 2: Date Navigation (< Prev, Clickable Month/Year Redirect Pill, Next >)
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  IconButton.filledTonal(
+                    visualDensity: VisualDensity.compact,
+                    icon: const Icon(Icons.chevron_left, size: 20),
+                    tooltip: _viewType == 'Monthly' ? 'Previous Month' : 'Previous Week',
+                    onPressed: () => _changeDate(_viewType == 'Monthly' ? -1 : 0, _viewType == 'Weekly' ? -1 : 0),
+                  ),
+                  const SizedBox(width: 8),
+
+                  // User-friendly clickable calendar pill that redirects to any Month & Year
+                  InkWell(
+                    borderRadius: BorderRadius.circular(12),
+                    onTap: () => _showMonthYearPicker(context),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: Theme.of(context).primaryColor.withOpacity(0.35)),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withOpacity(0.04),
+                            blurRadius: 4,
+                            offset: const Offset(0, 1),
+                          ),
+                        ],
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.calendar_month, size: 18, color: Theme.of(context).primaryColor),
+                          const SizedBox(width: 8),
+                          Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    dateTitle,
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 15,
+                                      color: Theme.of(context).primaryColor,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Icon(Icons.arrow_drop_down, size: 18, color: Theme.of(context).primaryColor),
+                                ],
+                              ),
+                              if (dateSubtitle.isNotEmpty)
+                                Text(
+                                  dateSubtitle,
+                                  style: TextStyle(fontSize: 10, color: Colors.grey.shade600, height: 1.0),
+                                ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+
+                  IconButton.filledTonal(
+                    visualDensity: VisualDensity.compact,
+                    icon: const Icon(Icons.chevron_right, size: 20),
+                    tooltip: _viewType == 'Monthly' ? 'Next Month' : 'Next Week',
+                    onPressed: () => _changeDate(_viewType == 'Monthly' ? 1 : 0, _viewType == 'Weekly' ? 1 : 0),
+                  ),
+                ],
+              ),
+            ],
           ),
         ),
         const Divider(height: 1),
