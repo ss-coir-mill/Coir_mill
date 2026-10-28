@@ -180,6 +180,13 @@ def debug_db():
     except Exception as e:
         current_outbound_ip = f"Error: {e}"
 
+    # Test DNS resolution
+    dns_resolved = None
+    try:
+        dns_resolved = socket.gethostbyname("srv1493.hstgr.io")
+    except Exception as de:
+        dns_resolved = f"DNS error: {de}"
+
     # Also test srv1493.hstgr.io direct TCP socket connection
     hostname_socket_test = None
     try:
@@ -188,6 +195,23 @@ def debug_db():
         hostname_socket_test = "TCP socket to srv1493.hstgr.io SUCCESS!"
     except Exception as he:
         hostname_socket_test = f"Failed: {he}"
+
+    # Test pymysql connection directly
+    pymysql_result = None
+    try:
+        import pymysql
+        conn = pymysql.connect(
+            host=host,
+            user=url_obj.username,
+            password=url_obj.password,
+            database=url_obj.database,
+            port=port,
+            connect_timeout=6
+        )
+        pymysql_result = f"MySQL connect OK! Version: {conn.server_version}"
+        conn.close()
+    except Exception as pe:
+        pymysql_result = f"MySQL connect failed: {pe}"
 
     return {
         "current_render_outbound_ip": current_outbound_ip,
