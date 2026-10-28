@@ -171,31 +171,26 @@ def debug_db():
         sock_time_ms = round((time.time() - stopwatch) * 1000, 2)
         sock_result = f"TCP socket failed after {sock_time_ms}ms: {se}"
 
-    # Also test srv1493.hstgr.io DNS resolution
-    dns_resolved = None
+    # Current outbound IP
+    import urllib.request
+    current_outbound_ip = None
     try:
-        dns_resolved = socket.gethostbyname("srv1493.hstgr.io")
-    except Exception as de:
-        dns_resolved = f"DNS error: {de}"
+        with urllib.request.urlopen("https://api.ipify.org", timeout=5) as r:
+            current_outbound_ip = r.read().decode().strip()
+    except Exception as e:
+        current_outbound_ip = f"Error: {e}"
 
-    # 2. Test pymysql connection directly
-    pymysql_result = None
+    # Also test srv1493.hstgr.io direct TCP socket connection
+    hostname_socket_test = None
     try:
-        import pymysql
-        conn = pymysql.connect(
-            host=host,
-            user=url_obj.username,
-            password=url_obj.password,
-            database=url_obj.database,
-            port=port,
-            connect_timeout=6
-        )
-        pymysql_result = f"MySQL connect OK! Version: {conn.server_version}"
-        conn.close()
-    except Exception as pe:
-        pymysql_result = f"MySQL connect failed: {pe}"
-        
+        s2 = socket.create_connection(("srv1493.hstgr.io", 3306), timeout=6)
+        s2.close()
+        hostname_socket_test = "TCP socket to srv1493.hstgr.io SUCCESS!"
+    except Exception as he:
+        hostname_socket_test = f"Failed: {he}"
+
     return {
+        "current_render_outbound_ip": current_outbound_ip,
         "configured_url": safe_url,
         "host": host,
         "port": port,
@@ -203,6 +198,7 @@ def debug_db():
         "username": url_obj.username,
         "database": url_obj.database,
         "tcp_socket_test": sock_result,
+        "hostname_socket_test": hostname_socket_test,
         "pymysql_test": pymysql_result
     }
 
