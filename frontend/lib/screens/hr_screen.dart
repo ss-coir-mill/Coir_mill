@@ -1523,8 +1523,8 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                       },
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  if (!isCurrentMonth || (_viewType == 'Weekly' && _currentDate.difference(now).inDays.abs() > 3))
+                  if (!isCurrentMonth || (_viewType == 'Weekly' && _currentDate.difference(now).inDays.abs() > 3)) ...[
+                    const SizedBox(width: 8),
                     ActionChip(
                       visualDensity: VisualDensity.compact,
                       avatar: const Icon(Icons.today, size: 15),
@@ -1536,24 +1536,7 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                         _loadData();
                       },
                     ),
-                  IconButton(
-                    icon: const Icon(Icons.edit_calendar, size: 20),
-                    tooltip: 'Pick specific date',
-                    visualDensity: VisualDensity.compact,
-                    color: Theme.of(context).primaryColor,
-                    onPressed: () async {
-                      final picked = await showDatePicker(
-                        context: context,
-                        initialDate: _currentDate,
-                        firstDate: DateTime(2020),
-                        lastDate: DateTime(2040),
-                      );
-                      if (picked != null) {
-                        setState(() => _currentDate = picked);
-                        _loadData();
-                      }
-                    },
-                  ),
+                  ],
                 ],
               ),
               const SizedBox(height: 6),
