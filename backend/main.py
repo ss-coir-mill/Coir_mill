@@ -145,5 +145,58 @@ def get_render_ip():
         outbound_ip = f"Error: {e}"
     return {"render_outbound_ip": outbound_ip}
 
+@app.get("/debug-db")
+def debug_db():
+    import socket
+    import time
+    
+    url_obj = engine.url
+    safe_url = str(url_obj)
+    if url_obj.password:
+        safe_url = safe_url.replace(url_obj.password, "******")
+        
+    host = url_obj.host
+    port = url_obj.port or 3306
+    
+    # 1. Test raw TCP socket connection
+    sock_result = None
+    sock_time_ms = None
+    stopwatch = time.time()
+    try:
+        s = socket.create_connection((host, port), timeout=6)
+        sock_time_ms = round((time.time() - stopwatch) * 1000, 2)
+        s.close()
+        sock_result = f"TCP socket connected in {sock_time_ms}ms"
+    except Exception as se:
+        sock_time_ms = round((time.time() - stopwatch) * 1000, 2)
+        sock_result = f"TCP socket failed after {sock_time_ms}ms: {se}"
+
+    # 2. Test pymysql connection directly
+    pymysql_result = None
+    try:
+        import pymysql
+        conn = pymysql.connect(
+            host=host,
+            user=url_obj.username,
+            password=url_obj.password,
+            database=url_obj.database,
+            port=port,
+            connect_timeout=6
+        )
+        pymysql_result = f"MySQL connect OK! Version: {conn.server_version}"
+        conn.close()
+    except Exception as pe:
+        pymysql_result = f"MySQL connect failed: {pe}"
+        
+    return {
+        "configured_url": safe_url,
+        "host": host,
+        "port": port,
+        "username": url_obj.username,
+        "database": url_obj.database,
+        "tcp_socket_test": sock_result,
+        "pymysql_test": pymysql_result
+    }
+
 
 
