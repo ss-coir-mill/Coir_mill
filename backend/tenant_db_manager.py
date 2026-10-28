@@ -126,16 +126,17 @@ def get_registry_db() -> Generator[Session, None, None]:
         db.close()
 
 def get_current_company(
-    x_company_id: int = Header(..., description="ID of the active company"),
+    x_company_id: Optional[int] = Header(None, description="ID of the active company"),
     reg_db: Session = Depends(get_registry_db),
     current_user: models.User = Depends(auth.get_current_user),
 ) -> models.Company:
     """Validates company existence, active provisioning status, and user membership."""
-    company = reg_db.query(models.Company).filter(models.Company.id == x_company_id).first()
+    target_id = x_company_id or current_user.company_id or 1
+    company = reg_db.query(models.Company).filter(models.Company.id == target_id).first()
     if not company:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Company with ID {x_company_id} does not exist."
+            detail=f"Company with ID {target_id} does not exist."
         )
     if company.status in ("Inactive", "Suspended") or not getattr(company, "is_active", True):
         raise HTTPException(
@@ -159,7 +160,7 @@ def get_current_company(
     # 2. Check active UserRole for this company
     ur = reg_db.query(models.UserRole).filter(
         models.UserRole.user_id == current_user.id,
-        models.UserRole.company_id == x_company_id,
+        models.UserRole.company_id == target_id,
         models.UserRole.is_active == True,
         models.UserRole.start_date <= now,
         (models.UserRole.end_date.is_(None) | (models.UserRole.end_date >= now))
@@ -186,10 +187,8 @@ def get_current_company(
                 elif r_cand and r_cand.scope == "system":
                     return company
 
-
-
     # 5. Check direct User Company
-    if current_user.company_id == x_company_id:
+    if current_user.company_id == target_id:
         return company
 
     raise HTTPException(

@@ -1,9 +1,16 @@
+import os
+import sys
+
+# Ensure backend directory is in sys.path for cloud runners (Render, Docker, etc.)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from database import engine, Base, SessionLocal
 import models
 import auth
+import schema_reconciler
 
 from routers import (
     auth_router, config_router, hr_router, inventory_router, sales_router,
@@ -11,12 +18,13 @@ from routers import (
     document_router, organisation_router, role_router, audit_router
 )
 
-# Initialize schema
+# 1. Automated Schema Reconciliation: ensures all model tables & columns exist in DB
 try:
-    models.Base.metadata.create_all(bind=engine)
+    schema_reconciler.reconcile_schema(engine)
 except Exception as e:
-    pass
+    print(f"[main] Note during schema reconciliation: {e}")
 
+# 2. Sequential migrations
 import migrate_wage_payroll
 try:
     migrate_wage_payroll.migrate()
@@ -47,12 +55,18 @@ try:
 except Exception:
     pass
 
+import migrate_master_restructure
+try:
+    migrate_master_restructure.run_master_restructure_migration()
+except Exception:
+    pass
 
-
-# Create Default Admin
+# 3. Create Default Admin safely
 db = SessionLocal()
 try:
     auth.setup_default_admin(db)
+except Exception as e:
+    print(f"[main] Note setting up default admin: {e}")
 finally:
     db.close()
 
@@ -89,6 +103,10 @@ app.mount("/uploads", StaticFiles(directory="uploads"), name="uploads")
 @app.get("/")
 def read_root():
     return {"message": "Welcome to the Account Manager API"}
+
+@app.get("/health")
+def health_check():
+    return {"status": "healthy", "service": "Account Manager API"}
 
 
 

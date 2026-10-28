@@ -72,17 +72,27 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
     return encoded_jwt
 
 def setup_default_admin(db: Session):
-    admin_user = get_user(db, "admin")
-    if not admin_user:
-        hashed_password = get_password_hash("admin")
-        db_user = models.User(
-            username="admin",
-            hashed_password=hashed_password,
-            role="Admin",
-            designation="System Admin"
-        )
-        db.add(db_user)
-        db.commit()
+    try:
+        admin_user = get_user(db, "admin")
+        if not admin_user:
+            hashed_password = get_password_hash("admin")
+            db_user = models.User(
+                username="admin",
+                hashed_password=hashed_password,
+                role="SuperAdmin",
+                designation="System Admin",
+                is_global_admin=True,
+                status="Active",
+                is_active=True,
+                name="System Administrator",
+                company_id=1,
+                organization_id=1
+            )
+            db.add(db_user)
+            db.commit()
+    except Exception as e:
+        db.rollback()
+        print(f"[auth.setup_default_admin] Handled startup admin check: {e}")
 
 def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(database.get_db)):
     credentials_exception = HTTPException(
@@ -124,10 +134,11 @@ def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(
 
     return user
 
-def get_current_company_id(x_company_id: int = Header(...), current_user: models.User = Depends(get_current_user), db: Session = Depends(database.get_db)):
-    company = db.query(models.Company).filter(models.Company.id == x_company_id).first()
+def get_current_company_id(x_company_id: Optional[int] = Header(None), current_user: models.User = Depends(get_current_user), db: Session = Depends(database.get_db)):
+    target_id = x_company_id or current_user.company_id or 1
+    company = db.query(models.Company).filter(models.Company.id == target_id).first()
     if not company:
-        raise HTTPException(status_code=404, detail=f"Company with ID {x_company_id} does not exist.")
+        raise HTTPException(status_code=404, detail=f"Company with ID {target_id} does not exist.")
 
     if company.status in ("Inactive", "Suspended") or not getattr(company, "is_active", True):
         raise HTTPException(status_code=403, detail=f"Company '{company.name}' is not active (current status: {company.status}).")
@@ -140,7 +151,7 @@ def get_current_company_id(x_company_id: int = Header(...), current_user: models
        (current_user.role in ("SuperAdmin", "Owner")) or \
        (current_user.username and current_user.username.lower() in ("admin", "saravanan")) or \
        (getattr(current_user, "id", None) in (1, 16, 101)):
-        return x_company_id
+        return target_id
 
     import datetime
     now = datetime.datetime.now(datetime.timezone.utc)
@@ -148,13 +159,13 @@ def get_current_company_id(x_company_id: int = Header(...), current_user: models
     # 2. Check active UserRole
     ur = db.query(models.UserRole).filter(
         models.UserRole.user_id == current_user.id,
-        models.UserRole.company_id == x_company_id,
+        models.UserRole.company_id == target_id,
         models.UserRole.is_active == True,
         models.UserRole.start_date <= now,
         (models.UserRole.end_date.is_(None) | (models.UserRole.end_date >= now))
     ).first()
     if ur:
-        return x_company_id
+        return target_id
 
     # 3. Check organisation-scoped role
     target_org = company.organization_id or getattr(company, "organisation_id", None)
@@ -171,15 +182,13 @@ def get_current_company_id(x_company_id: int = Header(...), current_user: models
                 if r_cand and r_cand.scope in ("organisation", "organization"):
                     cand_org = r_cand.organization_id or getattr(r_cand, "organisation_id", None) or our.organization_id
                     if cand_org and cand_org == target_org:
-                        return x_company_id
+                        return target_id
                 elif r_cand and r_cand.scope == "system":
-                    return x_company_id
-
-
+                    return target_id
 
     # 5. Direct User Company check
-    if current_user.company_id == x_company_id:
-        return x_company_id
+    if current_user.company_id == target_id:
+        return target_id
 
     raise HTTPException(status_code=403, detail=f"User '{current_user.username}' is not authorized for company '{company.name}'.")
 

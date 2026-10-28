@@ -9,6 +9,7 @@ router = APIRouter(prefix="/sync", tags=["sync"])
 
 # List of tables supported for bidirectional client-server synchronization
 SYNC_TABLES = [
+    'companies',
     'company_profile',
     'app_configurations',
     'product_types',
@@ -70,13 +71,14 @@ def get_sync_stats(
     existing_tables = set(inspector.get_table_names())
     stats = {}
     for table_name in SYNC_TABLES:
-        if table_name not in existing_tables:
+        target_tbl = "companies" if table_name == "company_profile" else table_name
+        if target_tbl not in existing_tables:
             continue
-        valid_cols = {col["name"] for col in inspector.get_columns(table_name)}
+        valid_cols = {col["name"] for col in inspector.get_columns(target_tbl)}
         if "company_id" in valid_cols:
-            count = db.execute(text(f"SELECT COUNT(*) FROM `{table_name}` WHERE company_id = :comp OR company_id IS NULL"), {"comp": company_id}).scalar()
+            count = db.execute(text(f"SELECT COUNT(*) FROM `{target_tbl}` WHERE company_id = :comp OR company_id IS NULL"), {"comp": company_id}).scalar()
         else:
-            count = db.execute(text(f"SELECT COUNT(*) FROM `{table_name}`")).scalar()
+            count = db.execute(text(f"SELECT COUNT(*) FROM `{target_tbl}`")).scalar()
         stats[table_name] = count
     return stats
 
@@ -102,12 +104,18 @@ def push_table_records(
     if table_name not in SYNC_TABLES:
         raise HTTPException(status_code=400, detail=f"Table '{table_name}' is not supported for synchronization")
     
+    target_table = "companies" if table_name == "company_profile" else table_name
+
     if not records:
         return {"status": "ok", "table": table_name, "processed": 0}
     
-    # Introspect table columns to only insert columns that actually exist in MySQL
+    # Introspect table columns to only insert columns that actually exist in target database
     inspector = inspect(db.bind)
-    valid_cols = {col["name"] for col in inspector.get_columns(table_name)}
+    existing_tables = set(inspector.get_table_names())
+    if target_table not in existing_tables:
+        return {"status": "ok", "table": table_name, "processed": 0}
+
+    valid_cols = {col["name"] for col in inspector.get_columns(target_table)}
     has_company_id = "company_id" in valid_cols
     has_offline_id = "offline_id" in valid_cols
 
@@ -318,12 +326,13 @@ def delete_table_records(
     if table_name not in SYNC_TABLES:
         raise HTTPException(status_code=400, detail=f"Table '{table_name}' is not supported for synchronization")
 
+    target_table = "companies" if table_name == "company_profile" else table_name
     inspector = inspect(db.bind)
     existing_tables = set(inspector.get_table_names())
-    if table_name not in existing_tables:
+    if target_table not in existing_tables:
         return {"status": "ok", "deleted": 0}
 
-    valid_cols = {col["name"] for col in inspector.get_columns(table_name)}
+    valid_cols = {col["name"] for col in inspector.get_columns(target_table)}
     has_company_id = "company_id" in valid_cols
     has_offline_id = "offline_id" in valid_cols
     has_name = "name" in valid_cols
@@ -351,10 +360,10 @@ def delete_table_records(
             if rec_id:
                 clauses.append(f"id = :rec_id_{idx}")
                 params[f"rec_id_{idx}"] = int(rec_id)
-            if has_name and entity_name and table_name in ("products", "job_types", "product_types"):
+            if has_name and entity_name and target_table in ("products", "job_types", "product_types"):
                 clauses.append(f"name = :entity_name_{idx}")
                 params[f"entity_name_{idx}"] = str(entity_name)
-            if table_name == "ratio_configs" and item.get("product_id") and item.get("raw_material_product_id"):
+            if target_table == "ratio_configs" and item.get("product_id") and item.get("raw_material_product_id"):
                 clauses.append(f"(product_id = :pid_{idx} AND raw_material_product_id = :rmid_{idx})")
                 params[f"pid_{idx}"] = int(item["product_id"])
                 params[f"rmid_{idx}"] = int(item["raw_material_product_id"])
@@ -362,9 +371,9 @@ def delete_table_records(
             if clauses:
                 cond = " OR ".join(clauses)
                 if has_company_id:
-                    sql = f"DELETE FROM `{table_name}` WHERE (company_id = :comp OR company_id IS NULL) AND ({cond})"
+                    sql = f"DELETE FROM `{target_table}` WHERE (company_id = :comp OR company_id IS NULL) AND ({cond})"
                 else:
-                    sql = f"DELETE FROM `{table_name}` WHERE {cond}"
+                    sql = f"DELETE FROM `{target_table}` WHERE {cond}"
                 res = db.execute(text(sql), params)
                 deleted_count += (res.rowcount or 0)
 
@@ -390,21 +399,28 @@ def pull_table_records(
     if table_name not in SYNC_TABLES:
         raise HTTPException(status_code=400, detail=f"Table '{table_name}' is not supported for synchronization")
     
+    target_table = "companies" if table_name == "company_profile" else table_name
     inspector = inspect(db.bind)
-    valid_cols = {col["name"] for col in inspector.get_columns(table_name)}
+    existing_tables = set(inspector.get_table_names())
+    if target_table not in existing_tables:
+        return []
+
+    valid_cols = {col["name"] for col in inspector.get_columns(target_table)}
     has_company_id = "company_id" in valid_cols
     
     if has_company_id:
-        sql = f"SELECT * FROM `{table_name}` WHERE company_id = :comp OR company_id IS NULL"
+        sql = f"SELECT * FROM `{target_table}` WHERE company_id = :comp OR company_id IS NULL"
         rows = db.execute(text(sql), {"comp": company_id}).mappings().all()
     else:
-        sql = f"SELECT * FROM `{table_name}`"
+        sql = f"SELECT * FROM `{target_table}`"
         rows = db.execute(text(sql)).mappings().all()
 
     # Convert to json-serializable dicts
     result = []
     for r in rows:
         d = dict(r)
+        if table_name == "company_profile" and "name" in d and "company_name" not in d:
+            d["company_name"] = d["name"]
         for k, v in d.items():
             if hasattr(v, "isoformat"):
                 d[k] = v.isoformat()
