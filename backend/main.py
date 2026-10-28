@@ -171,6 +171,13 @@ def debug_db():
         sock_time_ms = round((time.time() - stopwatch) * 1000, 2)
         sock_result = f"TCP socket failed after {sock_time_ms}ms: {se}"
 
+    # Also test srv1493.hstgr.io DNS resolution
+    dns_resolved = None
+    try:
+        dns_resolved = socket.gethostbyname("srv1493.hstgr.io")
+    except Exception as de:
+        dns_resolved = f"DNS error: {de}"
+
     # 2. Test pymysql connection directly
     pymysql_result = None
     try:
@@ -192,6 +199,7 @@ def debug_db():
         "configured_url": safe_url,
         "host": host,
         "port": port,
+        "dns_resolved": dns_resolved,
         "username": url_obj.username,
         "database": url_obj.database,
         "tcp_socket_test": sock_result,
