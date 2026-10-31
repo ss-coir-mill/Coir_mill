@@ -427,3 +427,4 @@ class _AssetFormScreenState extends State<AssetFormScreen> {
     );
   }
 }
+

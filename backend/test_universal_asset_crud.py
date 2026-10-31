@@ -341,3 +341,4 @@ def test_07_rbac_read_only_lockout(client):
     )
     assert create_resp.status_code == 403
     assert "Read-only access" in create_resp.json()["detail"]
+

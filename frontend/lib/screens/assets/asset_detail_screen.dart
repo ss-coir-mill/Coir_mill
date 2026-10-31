@@ -315,3 +315,4 @@ class _AssetDetailScreenState extends State<AssetDetailScreen> {
     );
   }
 }
+
