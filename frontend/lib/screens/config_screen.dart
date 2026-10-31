@@ -24,6 +24,7 @@ import 'admin/permission_management_screen.dart';
 import 'admin/user_role_assignment_screen.dart';
 import 'admin/audit_log_screen.dart';
 import 'admin/notification_provider_dashboard_screen.dart';
+import 'config/asset_configuration_screen.dart';
 
 class ConfigScreen extends StatelessWidget {
   const ConfigScreen({super.key});
@@ -185,6 +186,14 @@ class ConfigScreen extends StatelessWidget {
         'Display Prefs',
         Icons.settings_display,
         () => _push(context, 'Display Prefs', const DisplayPrefsTab()),
+      ),
+      _buildConfigItem(
+        'Asset Configuration',
+        Icons.precision_manufacturing_outlined,
+        () => Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => const AssetConfigurationScreen()),
+        ),
       ),
       if (isSys)
         _buildConfigItem(
