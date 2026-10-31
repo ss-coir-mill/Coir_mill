@@ -2,8 +2,8 @@
 **SS Coir Account Manager**
 
 > **Document Type:** Master Decision Register, Status Tracker & Implementation Sequencing Blueprint  
-> **Repository Baseline:** `https://github.com/ss-coir-mill/Coir_mill.git` (Branch: `main`, Commit: `ea30154`)  
-> **Status:** ✅ Phases 2, 4–10 COMPLETE. All commits pushed to `origin/main`.  
+> **Repository Baseline:** `https://github.com/ss-coir-mill/Coir_mill.git` (Branch: `main`, Commit: `14ebdb8`)  
+> **Status:** ✅ All Phases 1–12 COMPLETE. All commits pushed to `origin/main`.  
 > **Last Updated:** 2026-10-31  
 
 ---
@@ -223,18 +223,32 @@ flowchart TD
 ---
 
 #### Phase 12: Production Cutover & Menu Update
-- **Status:** ⏳ FUTURE — pending user decision to promote Universal Assets as primary navigation
+- **Status:** ✅ COMPLETE — Commit `14ebdb8`
+- **Deliverables:**
+  - `UniversalAssetHomeScreen` upgraded to 4 tabs: Assets, Maintenance, Reports, and Legacy (Archived).
+  - Legacy (Archived) tab provides deprecation notice and launches legacy `VehicleManagementScreen` and `FactoryManagementScreen`.
+  - `CustomScaffold` navigation drawer updated with direct `Asset Management` item.
+  - Gating checks in `DashboardScreen` and `CustomScaffold` updated to evaluate `universal_assets` permissions.
+  - 0 compilation errors on `flutter analyze`.
 
 ---
 
 ## 5. Completed Implementation Summary
 
-All Universal Asset Management phases 2–10 are complete and pushed to `origin/main`.
+All Universal Asset Management phases 1–12 are complete and pushed to `origin/main`.
 
 | Phase | Commit | Description |
-|-------|--------|-------------|
+|---|---|---|
 | 2 | `5caee9d` | Universal Asset Schema (11 tables) |
 | 4 | `054f569` | Asset Configuration (types, fields, templates) |
+| 5 | `36b997e` | Asset List, Dynamic Form Renderer & Asset 360° Profile |
+| 6 | `5c0521b` | Maintenance Hub + Decision 20 Vouchers + Decision 34 LONGBLOB |
+| 7 | `a5b881a` | Central Transaction Engine Accounting Integration |
+| 8 | `567da4c` | Asset Reports (Register, TCO, Reminders, CSV) |
+| 9 | `7204fed` | RBAC — 15 `universal_assets.*` Permissions |
+| 10 | `ea30154` | Legacy Migration Script (`migrate_to_universal_assets.py`) |
+| 11 | `069d673` | Regression Verification & Roadmap Synchronization |
+| 12 | `14ebdb8` | Production Cutover, Navigation Drawer & Legacy Tab |
 | 5 | `36b997e` | Asset List, Dynamic Form, Asset 360° Profile |
 | 6 | `5c0521b` | Maintenance Hub + Decision 20 Vouchers + Decision 34 LONGBLOB |
 | 7 | `a5b881a` | Central Transaction Engine Integration |
