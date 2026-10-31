@@ -16,6 +16,7 @@ import '../screens/admin/organization_management_screen.dart';
 import '../screens/admin/company_management_screen.dart';
 import '../screens/admin/role_management_screen.dart';
 import '../screens/admin/super_admin_landing_screen.dart';
+import '../screens/assets/universal_asset_home_screen.dart';
 
 class CustomScaffold extends StatefulWidget {
   final Widget body;
@@ -114,8 +115,11 @@ class _CustomScaffoldState extends State<CustomScaffold> {
         return company.hasPermission('hr', 'read') ||
             company.hasModuleAccess('hr');
       case 'Asset Management':
+      case 'Universal Assets':
         return company.hasPermission('assets', 'read') ||
-            company.hasModuleAccess('assets');
+            company.hasPermission('universal_assets', 'read') ||
+            company.hasModuleAccess('assets') ||
+            company.hasModuleAccess('universal_assets');
       case 'Daily Ledger':
         return company.hasPermission('ledger', 'read') ||
             company.hasModuleAccess('ledger');
@@ -545,6 +549,17 @@ class _CustomScaffoldState extends State<CustomScaffold> {
                 color: Colors.blueGrey,
                 onTap: () => _navigate(context, const RoleManagementScreen()),
               ),
+            if (company.isSuperAdmin ||
+                company.hasPermission('assets', 'read') ||
+                company.hasPermission('universal_assets', 'read') ||
+                company.hasModuleAccess('assets') ||
+                company.hasModuleAccess('universal_assets'))
+              _buildDrawerItem(
+                icon: Icons.precision_manufacturing,
+                label: "Asset Management",
+                color: Colors.teal.shade700,
+                onTap: () => _navigate(context, const UniversalAssetHomeScreen()),
+              ),
             if (company.hasPermission('config', 'read') || company.hasModuleAccess('config') || company.isSuperAdmin)
               _buildDrawerItem(
                 icon: Icons.settings,
@@ -644,6 +659,10 @@ class _CustomScaffoldState extends State<CustomScaffold> {
                     break;
                   case 'Inventory Status':
                     targetScreen = const InventoryScreen();
+                    break;
+                  case 'Asset Management':
+                  case 'Universal Assets':
+                    targetScreen = const UniversalAssetHomeScreen();
                     break;
                   case 'Billing & Operations':
                     targetScreen = const BillingScreen();

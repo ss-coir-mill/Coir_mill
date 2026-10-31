@@ -11,6 +11,9 @@ import '../../widgets/maintenance_document_dialog.dart';
 import '../config/asset_configuration_screen.dart';
 import 'asset_form_screen.dart';
 import 'asset_detail_screen.dart';
+// Legacy screens — preserved for read-only access during Phase 12 cutover
+import '../vehicle_management_screen.dart';
+import '../factory_management_screen.dart';
 
 class UniversalAssetHomeScreen extends StatefulWidget {
   const UniversalAssetHomeScreen({super.key});
@@ -53,7 +56,7 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen> wit
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 3, vsync: this);
+    _tabController = TabController(length: 4, vsync: this);
     _tabController.addListener(() {
       if (_tabController.indexIsChanging) {
         setState(() {});
@@ -164,9 +167,10 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen> wit
         bottom: TabBar(
           controller: _tabController,
           tabs: const [
-            Tab(icon: Icon(Icons.list_alt), text: 'Add Assets List'),
+            Tab(icon: Icon(Icons.inventory_2_outlined), text: 'Assets'),
             Tab(icon: Icon(Icons.build_circle_outlined), text: 'Assets Maintenance'),
             Tab(icon: Icon(Icons.assessment_outlined), text: 'Asset Reports'),
+            Tab(icon: Icon(Icons.history_edu_outlined), text: 'Legacy (Archived)'),
           ],
         ),
       ),
@@ -176,6 +180,7 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen> wit
           _buildAssetListTab(),
           _buildMaintenanceTab(),
           _buildReportsTab(),
+          _buildLegacyTab(),
         ],
       ),
       floatingActionButton: _tabController.index == 0
@@ -1068,6 +1073,237 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen> wit
           ),
         );
       },
+    );
+  }
+
+  // ── TAB 4: Legacy Asset Modules (Phase 12 Deprecation & Cutover) ───────────
+  Widget _buildLegacyTab() {
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(16.0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // Deprecation Notice Banner
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: Colors.amber.shade50,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: Colors.amber.shade300, width: 1.5),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(Icons.info_outline, color: Colors.amber.shade900, size: 28),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Legacy Modules - Phase 12 Transition Notice',
+                        style: TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 14,
+                          color: Colors.amber.shade900,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        'The previous Vehicle and Factory Machine modules are preserved in read-only and backward-compatible mode (Decision 01). All new physical assets, custom dynamic fields, periodic maintenance, payment vouchers (Decision 20), LONGBLOB documents (Decision 34), and TCO reports are now actively managed in the Universal Asset tabs above.',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: Colors.amber.shade900,
+                          height: 1.4,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 20),
+
+          Text(
+            'Archived Module Access',
+            style: TextStyle(
+              fontSize: 15,
+              fontWeight: FontWeight.bold,
+              color: Colors.grey.shade800,
+            ),
+          ),
+          const SizedBox(height: 12),
+
+          // Legacy Vehicle Card
+          Card(
+            elevation: 1,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: Colors.blue.shade50,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Icon(Icons.directions_car, color: Colors.blue.shade700, size: 30),
+                  ),
+                  const SizedBox(width: 16),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            const Text(
+                              'Vehicle Management',
+                              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                            ),
+                            const SizedBox(width: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: Colors.grey.shade200,
+                                borderRadius: BorderRadius.circular(4),
+                              ),
+                              child: Text(
+                                'Legacy',
+                                style: TextStyle(fontSize: 10, color: Colors.grey.shade700, fontWeight: FontWeight.bold),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          'Original vehicle records, odometer logs, and historical documents.',
+                          style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  OutlinedButton.icon(
+                    onPressed: () {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(builder: (_) => const VehicleManagementScreen()),
+                      );
+                    },
+                    icon: const Icon(Icons.open_in_new, size: 16),
+                    label: const Text('Open'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+
+          // Legacy Factory Machine Card
+          Card(
+            elevation: 1,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: Colors.orange.shade50,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Icon(Icons.precision_manufacturing_outlined, color: Colors.orange.shade700, size: 30),
+                  ),
+                  const SizedBox(width: 16),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            const Text(
+                              'Factory Machinery',
+                              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                            ),
+                            const SizedBox(width: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: Colors.grey.shade200,
+                                borderRadius: BorderRadius.circular(4),
+                              ),
+                              child: Text(
+                                'Legacy',
+                                style: TextStyle(fontSize: 10, color: Colors.grey.shade700, fontWeight: FontWeight.bold),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          'Original factory machinery records, running hours, and repair particulars.',
+                          style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  OutlinedButton.icon(
+                    onPressed: () {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(builder: (_) => const FactoryManagementScreen()),
+                      );
+                    },
+                    icon: const Icon(Icons.open_in_new, size: 16),
+                    label: const Text('Open'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 20),
+
+          // Data Migration Status Card
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: Colors.teal.shade50,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: Colors.teal.shade200),
+            ),
+            child: Row(
+              children: [
+                Icon(Icons.sync_alt, color: Colors.teal.shade800, size: 28),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Migration Reconciliation Ready (Phase 10)',
+                        style: TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 13,
+                          color: Colors.teal.shade900,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        'Automated, idempotent migration script (migrate_to_universal_assets.py) is available with dry-run verification to safely map historical records into Universal Assets with 100% integrity.',
+                        style: TextStyle(fontSize: 11, color: Colors.teal.shade900),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

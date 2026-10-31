@@ -73,13 +73,16 @@ class DashboardScreen extends StatelessWidget {
                       ));
                     }
 
-                    if (company.hasPermission('assets', 'read') || company.hasModuleAccess('assets')) {
+                    if (company.hasPermission('assets', 'read') ||
+                        company.hasPermission('universal_assets', 'read') ||
+                        company.hasModuleAccess('assets') ||
+                        company.hasModuleAccess('universal_assets')) {
                       permittedCards.add(_buildCard(
                         context,
                         "Asset Management",
                         Icons.precision_manufacturing,
                         const UniversalAssetHomeScreen(),
-                        subtitle: "Vehicles, machinery & maintenance",
+                        subtitle: "Vehicles, machinery, dynamic types & maintenance",
                         requiredModule: "assets",
                       ));
                     }
