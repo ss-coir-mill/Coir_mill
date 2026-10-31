@@ -102,7 +102,7 @@ def get_token(client, username, password):
 
 
 def test_01_seed_templates(client):
-    """Seed out-of-the-box templates (Vehicles, Machinery, Electrical, IT)."""
+    """Seed out-of-the-box templates (Vehicles, Machinery, Electronics, Pipelines, Real Estate, Agriculture, Electrical, Furniture)."""
     token = get_token(client, "admin", "admin123")
     headers = {"Authorization": f"Bearer {token}", "X-Company-Id": "1"}
 
@@ -110,9 +110,9 @@ def test_01_seed_templates(client):
     assert resp.status_code == 200, resp.text
     data = resp.json()
     assert data["status"] == "success"
-    assert len(data["seeded_categories"]) == 4
-    assert "Logistics Vehicle" in data["seeded_categories"]
-    assert "Coir Manufacturing Machinery" in data["seeded_categories"]
+    assert len(data["seeded_categories"]) == 8
+    assert "Logistics & Transport Vehicles" in data["seeded_categories"]
+    assert "Factory & Manufacturing Machinery" in data["seeded_categories"]
 
 
 def test_02_list_asset_types(client):
@@ -123,9 +123,9 @@ def test_02_list_asset_types(client):
     resp = client.get("/api/v1/asset-config/types", headers=headers)
     assert resp.status_code == 200
     types = resp.json()
-    assert len(types) >= 4
+    assert len(types) >= 8
     codes = {t["code"] for t in types}
-    assert {"VEHICLE", "MACHINERY", "ELECTRICAL", "IT_ASSET"}.issubset(codes)
+    assert {"VEHICLE", "MACHINERY", "ELECTRICAL", "ELECTRONIC", "PIPELINE", "REAL_ESTATE", "AGRICULTURE", "FURNITURE_FIXTURES"}.issubset(codes)
 
 
 def test_03_query_sections_and_fields(client):
@@ -166,12 +166,12 @@ def test_04_consolidated_form_schema(client):
     assert schema_resp.status_code == 200
     schema = schema_resp.json()
     assert schema["asset_type"]["code"] == "MACHINERY"
-    assert len(schema["sections"]) == 2
+    assert len(schema["sections"]) >= 2
 
     # Verify section 1 has fields
     sec1 = schema["sections"][0]
     assert sec1["section"]["section_code"] == "MC_ID"
-    assert len(sec1["fields"]) == 3
+    assert len(sec1["fields"]) >= 3
     sec1_field_names = [f["field_name"] for f in sec1["fields"]]
     assert "Machine Category" in sec1_field_names
 

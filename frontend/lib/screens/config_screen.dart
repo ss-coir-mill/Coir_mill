@@ -279,73 +279,6 @@ class ConfigScreen extends StatelessWidget {
           ),
           _buildCategoryCard(
             context,
-            'Vehicle',
-            'Vehicle-related configuration',
-            Icons.directions_car,
-            [
-              _buildConfigItem(
-                'Vehicle Types',
-                Icons.local_shipping,
-                () => _pushAppConfig(context, 'Vehicle Types', 'Vehicle Type'),
-              ),
-              _buildConfigItem(
-                'Document Types',
-                Icons.description,
-                () => _pushAppConfig(
-                  context,
-                  'Vehicle Document Types',
-                  'Vehicle Document Type',
-                ),
-              ),
-              _buildConfigItem(
-                'Maintenance Types',
-                Icons.build,
-                () => _pushAppConfig(
-                  context,
-                  'Maintenance Types',
-                  'Maintenance Type',
-                ),
-              ),
-              _buildConfigItem(
-                'Maintenance Spares',
-                Icons.build_circle,
-                () => _pushAppConfig(
-                  context,
-                  'Spares Particulars',
-                  'Maintenance Particular Spare',
-                ),
-              ),
-              _buildConfigItem(
-                'Maintenance Services',
-                Icons.home_repair_service,
-                () => _pushAppConfig(
-                  context,
-                  'Service Particulars',
-                  'Maintenance Particular Service',
-                ),
-              ),
-              _buildConfigItem(
-                'Maintenance Repairs',
-                Icons.car_repair,
-                () => _pushAppConfig(
-                  context,
-                  'Repair Particulars',
-                  'Maintenance Particular Repair',
-                ),
-              ),
-              _buildConfigItem(
-                'Maintenance Taxes',
-                Icons.account_balance,
-                () => _pushAppConfig(
-                  context,
-                  'Tax Particulars',
-                  'Maintenance Particular Tax',
-                ),
-              ),
-            ],
-          ),
-          _buildCategoryCard(
-            context,
             'Contacts & Parties',
             'Customer and Vendor groups',
             Icons.people,
@@ -393,39 +326,6 @@ class ConfigScreen extends StatelessWidget {
                   'Payment Account Types',
                   'Payment Account Type',
                 ),
-              ),
-            ],
-          ),
-          _buildCategoryCard(
-            context,
-                        'Factory',
-            'Factory-related configuration',
-            Icons.precision_manufacturing,
-            [
-              _buildConfigItem(
-                'Factory Asset Types',
-                Icons.settings,
-                () => _pushAppConfig(context, 'Factory Asset Types', 'Factory Asset Type'),
-              ),
-              _buildConfigItem(
-                'Machinery Particulars',
-                Icons.settings,
-                () => _pushAppConfig(context, 'Machinery Particulars', 'Factory Asset Particular Machinery'),
-              ),
-              _buildConfigItem(
-                'Electronics Particulars',
-                Icons.settings,
-                () => _pushAppConfig(context, 'Electronics Particulars', 'Factory Asset Particular Electronics'),
-              ),
-              _buildConfigItem(
-                'Others Particulars',
-                Icons.settings,
-                () => _pushAppConfig(context, 'Others Particulars', 'Factory Asset Particular Others'),
-              ),
-              _buildConfigItem(
-                'Factory Document Types',
-                Icons.settings,
-                () => _pushAppConfig(context, 'Factory Document Types', 'Factory Document Type'),
               ),
             ],
           ),

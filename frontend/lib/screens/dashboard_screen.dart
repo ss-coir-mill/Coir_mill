@@ -82,7 +82,7 @@ class DashboardScreen extends StatelessWidget {
                         "Asset Management",
                         Icons.precision_manufacturing,
                         const UniversalAssetHomeScreen(),
-                        subtitle: "Vehicles, machinery, dynamic types & maintenance",
+                        subtitle: "All assets, electronics, machinery & maintenance",
                         requiredModule: "assets",
                       ));
                     }

@@ -406,36 +406,68 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> wit
         ),
         const SizedBox(height: 16),
         _buildTemplatePreviewCard(
-          'Logistics Vehicle',
+          'Logistics & Transport Vehicles',
           'VEHICLE',
-          'Commercial trucks, lorries, pickups, and tractors.',
+          'Commercial trucks, lorries, tractors, trailers, pickups, forklifts, and delivery vehicles.',
           Icons.local_shipping,
           Colors.orange,
-          ['General & Registration', 'Operational Specs', 'Statutory Compliance (FC, Insurance, PUC)'],
+          ['General & Registration', 'Operational & Assignment', 'Statutory Compliance (FC, Insurance, PUC)'],
         ),
         _buildTemplatePreviewCard(
-          'Coir Manufacturing Machinery',
+          'Factory & Manufacturing Machinery',
           'MACHINERY',
-          'De-fibering units, bale presses, decorticators, and screeners.',
+          'De-fibering units, hydraulic bale presses, decorticators, screening tumblers, and block machines.',
           Icons.precision_manufacturing,
           Colors.teal,
-          ['Machine Identification', 'Power Specs (Motor HP, Phase)', 'Installation Location'],
+          ['Machine Identity & Profile', 'Drive & Electrical Specs (HP, Phase, VFD)', 'Location & Maintenance Limits'],
         ),
         _buildTemplatePreviewCard(
-          'Electrical & Power Infrastructure',
-          'ELECTRICAL',
-          'Transformers, diesel generators, capacitor panels, and high-voltage gear.',
-          Icons.bolt,
-          Colors.amber.shade800,
-          ['Equipment Details (KVA, Voltage)', 'Earth Pit & CEIG Electrical Inspection Dates'],
-        ),
-        _buildTemplatePreviewCard(
-          'IT & Office Infrastructure',
-          'IT_ASSET',
-          'Weighbridge computers, CCTV systems, billing printers, and biometric machines.',
+          'Electronics, IT & Surveillance',
+          'ELECTRONIC',
+          'Weighbridge indicators, CCTV surveillance NVR/cameras, biometric terminals, inverters/UPS, and workstations.',
           Icons.computer,
           Colors.indigo,
-          ['Device Specifications (IP, OS)', 'Warranty & AMC Coverage Details'],
+          ['Device Identity & Hardware', 'Network & Power Parameters (IP, MAC)', 'Warranty, License & AMC'],
+        ),
+        _buildTemplatePreviewCard(
+          'Pipelines, Pumps & Utility Networks',
+          'PIPELINE',
+          'Deep borewell lines, raw water supply, slurry/washing pipes, ETP discharge, and compressed air networks.',
+          Icons.plumbing,
+          Colors.cyan.shade700,
+          ['Pipeline Profile & Sizing (HDPE/GI/UPVC)', 'Pumping Equipment & Head Specs', 'Route Layout & Pressure Testing'],
+        ),
+        _buildTemplatePreviewCard(
+          'Real Estate, Land & Facilities',
+          'REAL_ESTATE',
+          'Industrial land parcels, concrete drying yards, production sheds, godowns, warehouses, and compound fencing.',
+          Icons.apartment,
+          Colors.deepPurple,
+          ['Property Classification & Title (Survey/Patta)', 'Structural & Civil Engineering (Sq.Ft, Height)', 'Statutory Compliance (DTCP, Fire NOC, PCB)'],
+        ),
+        _buildTemplatePreviewCard(
+          'Agriculture & Coconut Plantation',
+          'AGRICULTURE',
+          'Coconut palm groves, agricultural farmland, compost yards, seedling nurseries, and drip irrigation systems.',
+          Icons.agriculture,
+          Colors.green.shade700,
+          ['Plantation & Farm Profile (Acres, Variety)', 'Plantation Health, Water & Yield (Age, Harvest Cycle)', 'Agronomic Practices & Soil Testing'],
+        ),
+        _buildTemplatePreviewCard(
+          'Electrical & Power Equipment',
+          'ELECTRICAL',
+          'Transformers, diesel generators (DG sets), power factor capacitor panels, and high-voltage switchgear.',
+          Icons.bolt,
+          Colors.amber.shade800,
+          ['Power Equipment Details (KVA, Voltage)', 'Operational & Efficiency Metrics (Power Factor, BDV)', 'Statutory & Safety Checks (CEIG, Earth Pit)'],
+        ),
+        _buildTemplatePreviewCard(
+          'Furniture, Tools & Yard Equipment',
+          'FURNITURE_FIXTURES',
+          '50-100 Ton electronic weighbridge platform, workshop lathe machines, welding stations, heavy tools, and racks.',
+          Icons.handyman,
+          Colors.brown,
+          ['Equipment / Fixture Details (Dimensions, Material)', 'Location & Calibration Compliance (Legal Metrology, Stamping)'],
         ),
       ],
     );
@@ -815,7 +847,7 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> wit
       builder: (ctx) => AlertDialog(
         title: const Text('Seed Industry Templates?'),
         content: const Text(
-          'This will configure standard templates for Logistics Vehicles, Coir Manufacturing Machinery, Electrical Systems, and IT Infrastructure. Existing custom fields will not be affected.',
+          'This will configure standard templates for Logistics Vehicles, Factory Machinery, Electronics & IT, Pipelines & Utility Networks, Real Estate & Facilities, Agriculture & Coconut Plantation, Electrical Power Equipment, and Workshop Furniture & Tools. Existing custom fields will not be affected.',
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
@@ -843,6 +875,14 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> wit
         return Icons.bolt;
       case 'computer':
         return Icons.computer;
+      case 'plumbing':
+        return Icons.plumbing;
+      case 'apartment':
+        return Icons.apartment;
+      case 'agriculture':
+        return Icons.agriculture;
+      case 'handyman':
+        return Icons.handyman;
       case 'landscape':
         return Icons.landscape;
       default:

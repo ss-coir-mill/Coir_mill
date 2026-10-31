@@ -574,11 +574,11 @@ def get_form_schema(
 
 PREDEFINED_TEMPLATES = [
     {
-        "name": "Logistics Vehicle",
+        "name": "Logistics & Transport Vehicles",
         "code": "VEHICLE",
         "category": "Vehicle",
         "icon": "local_shipping",
-        "description": "Commercial trucks, tractors, lorries, and delivery pickups.",
+        "description": "Commercial lorries, multi-axle trucks, tractors, trailers, pickups, forklifts, and delivery vehicles.",
         "sections": [
             {
                 "name": "General & Registration",
@@ -587,63 +587,278 @@ PREDEFINED_TEMPLATES = [
                 "collapsible": False,
                 "fields": [
                     {"name": "Registration Number", "code": "reg_number", "type": "text", "required": True, "sort": 1},
-                    {"name": "Vehicle Type", "code": "vehicle_type", "type": "dropdown", "required": False, "sort": 2, "options": ["Lorry", "Tractor", "Pickup", "Car", "Forklift", "Auto"]},
-                    {"name": "Make / Model", "code": "make_model", "type": "text", "required": False, "sort": 3},
-                    {"name": "Fuel Type", "code": "fuel_type", "type": "dropdown", "required": False, "sort": 4, "options": ["Diesel", "Petrol", "Electric", "CNG"]},
+                    {"name": "Vehicle Class / Type", "code": "vehicle_type", "type": "dropdown", "required": True, "sort": 2, "options": ["Heavy Commercial Lorry (6-Wheeler)", "Multi-Axle Truck (10+ Wheeler)", "Tractor with Trailer", "Mini Commercial Pickup (e.g. Tata Ace)", "Forklift / Material Handler", "Tipper Truck", "Delivery Auto / 3-Wheeler", "Staff Transport Car / Van", "Two-Wheeler", "Other"]},
+                    {"name": "Make / Manufacturer", "code": "make_model", "type": "dropdown", "required": False, "sort": 3, "options": ["Tata Motors", "Ashok Leyland", "Mahindra & Mahindra", "Eicher", "BharatBenz", "Force Motors", "Swaraj", "John Deere", "Toyota", "Other"]},
+                    {"name": "Model & Variant", "code": "model_variant", "type": "text", "required": False, "sort": 4},
+                    {"name": "Fuel / Energy Type", "code": "fuel_type", "type": "dropdown", "required": False, "sort": 5, "options": ["Diesel", "Petrol", "Electric (EV)", "CNG / Bi-Fuel", "LPG", "Hybrid"]},
+                    {"name": "Chassis Number", "code": "chassis_number", "type": "text", "required": False, "sort": 6},
+                    {"name": "Engine Number", "code": "engine_number", "type": "text", "required": False, "sort": 7},
+                    {"name": "Year of Manufacture", "code": "manufacturing_year", "type": "number", "required": False, "sort": 8},
                 ]
             },
             {
-                "name": "Operational Specifications",
+                "name": "Operational & Assignment",
                 "code": "VEH_OPS",
                 "sort_order": 20,
                 "collapsible": True,
                 "fields": [
-                    {"name": "Current Odometer (KM)", "code": "odometer_km", "type": "number", "required": False, "sort": 1},
-                    {"name": "Assigned Driver", "code": "assigned_driver", "type": "employee_lookup", "required": False, "sort": 2},
+                    {"name": "Current Odometer Reading (KM)", "code": "odometer_km", "type": "number", "required": False, "sort": 1},
+                    {"name": "Assigned Primary Driver", "code": "assigned_driver", "type": "employee_lookup", "required": False, "sort": 2},
+                    {"name": "Home Yard / Depot Location", "code": "depot_location", "type": "text", "required": False, "sort": 3},
+                    {"name": "Average Mileage (KM/Litre)", "code": "mileage_kml", "type": "decimal", "required": False, "sort": 4},
+                    {"name": "Fuel Tank Capacity (Litres)", "code": "tank_capacity_l", "type": "number", "required": False, "sort": 5},
+                    {"name": "GPS Tracker ID / FASTag ID", "code": "gps_tag_id", "type": "text", "required": False, "sort": 6},
                 ]
             },
             {
-                "name": "Statutory Compliance",
+                "name": "Statutory & RTO Compliance",
                 "code": "VEH_COMP",
                 "sort_order": 30,
                 "collapsible": True,
                 "fields": [
                     {"name": "Fitness Certificate (FC) Expiry", "code": "fc_expiry", "type": "date", "required": True, "sort": 1},
-                    {"name": "Insurance Expiry Date", "code": "insurance_expiry", "type": "date", "required": True, "sort": 2},
-                    {"name": "Pollution Certificate (PUC) Expiry", "code": "puc_expiry", "type": "date", "required": False, "sort": 3},
-                    {"name": "Road Tax Expiry", "code": "road_tax_expiry", "type": "date", "required": False, "sort": 4},
+                    {"name": "Insurance Policy Expiry", "code": "insurance_expiry", "type": "date", "required": True, "sort": 2},
+                    {"name": "Insurance Policy Number & Insurer", "code": "insurance_details", "type": "text", "required": False, "sort": 3},
+                    {"name": "Pollution Control (PUC) Expiry", "code": "puc_expiry", "type": "date", "required": False, "sort": 4},
+                    {"name": "Road Tax / Permit Expiry", "code": "road_tax_expiry", "type": "date", "required": False, "sort": 5},
+                    {"name": "Permit Coverage Type", "code": "permit_type", "type": "dropdown", "required": False, "sort": 6, "options": ["National Goods Permit (All India)", "State Goods Carriage Permit", "Local / Intra-District Permit", "Private Service Vehicle Permit"]},
                 ]
             }
         ]
     },
     {
-        "name": "Coir Manufacturing Machinery",
+        "name": "Factory & Manufacturing Machinery",
         "code": "MACHINERY",
         "category": "Machinery",
         "icon": "precision_manufacturing",
-        "description": "De-fibering units, bale presses, decorticators, and spinning machines.",
+        "description": "De-fibering units, hydraulic bale presses, decorticators, screening tumblers, and coir pith block machines.",
         "sections": [
             {
-                "name": "Machine Identification",
+                "name": "Machine Identity & Profile",
                 "code": "MC_ID",
                 "sort_order": 10,
                 "collapsible": False,
                 "fields": [
-                    {"name": "Machine Category", "code": "machine_category", "type": "dropdown", "required": True, "sort": 1, "options": ["De-Fibering Unit", "Bale Press", "Decorticator", "Curler Machine", "Screener", "Conveyor"]},
-                    {"name": "Serial / Engine Number", "code": "serial_no", "type": "text", "required": False, "sort": 2},
-                    {"name": "Manufacturer / Brand", "code": "manufacturer", "type": "text", "required": False, "sort": 3},
+                    {"name": "Machine Category", "code": "machine_category", "type": "dropdown", "required": True, "sort": 1, "options": ["De-Fibering Unit (Beater)", "Decorticator", "Hydraulic Bale Press (50-100T)", "Coir Pith 5kg Block Making Machine", "Coir Pith 650g Briquetting Machine", "Rotary Sieve Tumbler / Screener", "Fibre Curling Machine", "Rope / Yarn Spinning Machine", "Overhead Belt Conveyor", "Raw Husk Feeder & Cutter", "Shredder / Hammer Mill", "Baling Machine (Horizontal/Vertical)"]},
+                    {"name": "Serial / Plate Number", "code": "serial_no", "type": "text", "required": True, "sort": 2},
+                    {"name": "Manufacturer / Fabricator", "code": "manufacturer", "type": "text", "required": False, "sort": 3},
+                    {"name": "Manufacturing / Commissioning Year", "code": "commissioning_year", "type": "number", "required": False, "sort": 4},
+                    {"name": "Rated Production Output Capacity", "code": "rated_capacity", "type": "text", "required": False, "sort": 5},
                 ]
             },
             {
-                "name": "Power & Technical Specifications",
+                "name": "Drive & Electrical Specifications",
                 "code": "MC_SPECS",
                 "sort_order": 20,
                 "collapsible": True,
                 "fields": [
                     {"name": "Motor Horsepower (HP)", "code": "motor_hp", "type": "decimal", "required": False, "sort": 1},
-                    {"name": "Electrical Phase", "code": "electrical_phase", "type": "dropdown", "required": False, "sort": 2, "options": ["3-Phase 415V", "Single Phase 230V"]},
-                    {"name": "Installation Date", "code": "installation_date", "type": "date", "required": False, "sort": 3},
-                    {"name": "Factory Shed / Line", "code": "factory_shed", "type": "text", "required": False, "sort": 4},
+                    {"name": "Operating Voltage & Phase", "code": "electrical_phase", "type": "dropdown", "required": False, "sort": 2, "options": ["3-Phase 415V 50Hz", "3-Phase 440V Heavy Duty", "Single Phase 230V"]},
+                    {"name": "Drive Transmission Type", "code": "drive_type", "type": "dropdown", "required": False, "sort": 3, "options": ["V-Belt Drive", "Direct Gearbox Coupled", "Chain & Sprocket", "Hydraulic Power Pack", "Variable Frequency Drive (VFD)"]},
+                    {"name": "Motor Starter Panel Type", "code": "starter_type", "type": "dropdown", "required": False, "sort": 4, "options": ["Star-Delta Starter", "Direct-On-Line (DOL)", "Soft Starter", "VFD Control Panel"]},
+                ]
+            },
+            {
+                "name": "Location & Maintenance Limits",
+                "code": "MC_MAINT",
+                "sort_order": 30,
+                "collapsible": True,
+                "fields": [
+                    {"name": "Factory Shed / Bay Location", "code": "factory_shed", "type": "text", "required": False, "sort": 1},
+                    {"name": "Current Running Hours (Hours Meter)", "code": "running_hours", "type": "number", "required": False, "sort": 2},
+                    {"name": "Recommended Greasing Interval (Hours)", "code": "grease_interval_hrs", "type": "number", "required": False, "sort": 3},
+                    {"name": "Hydraulic Oil Grade & Capacity (L)", "code": "hydraulic_oil_spec", "type": "text", "required": False, "sort": 4},
+                    {"name": "Safety Guard & Emergency Stop Status", "code": "safety_status", "type": "dropdown", "required": False, "sort": 5, "options": ["Operational & Compliant", "Requires Inspection", "Guards Missing / Damaged"]},
+                ]
+            }
+        ]
+    },
+    {
+        "name": "Electronics, IT & Surveillance",
+        "code": "ELECTRONIC",
+        "category": "Electronic",
+        "icon": "computer",
+        "description": "Weighbridge computer indicators, CCTV surveillance NVR/cameras, biometric terminals, inverters/UPS, and office workstations.",
+        "sections": [
+            {
+                "name": "Device Identity & Hardware",
+                "code": "ELEC_ID",
+                "sort_order": 10,
+                "collapsible": False,
+                "fields": [
+                    {"name": "Electronic Device Type", "code": "electronic_type", "type": "dropdown", "required": True, "sort": 1, "options": ["Weighbridge Digital Indicator / Terminal", "CCTV NVR / DVR System", "Surveillance Camera (IP / PTZ)", "Main Office Server / Workstation", "Billing / Barcode / Thermal Printer", "Biometric Fingerprint / Face Terminal", "Online UPS / Heavy Duty Inverter", "Air Conditioner (Split / Cassette)", "Smart Energy Meter / Data Logger", "Network Router / Firewall / Switch", "Industrial Moisture Meter / Sensor", "Public Address / Intercom System"]},
+                    {"name": "Brand & Model", "code": "brand_model", "type": "text", "required": False, "sort": 2},
+                    {"name": "Serial Number / IMEI", "code": "serial_imei", "type": "text", "required": True, "sort": 3},
+                    {"name": "Asset Tag / Barcode Number", "code": "barcode_tag", "type": "text", "required": False, "sort": 4},
+                ]
+            },
+            {
+                "name": "Network & Power Parameters",
+                "code": "ELEC_NET",
+                "sort_order": 20,
+                "collapsible": True,
+                "fields": [
+                    {"name": "Static IP / Hostname", "code": "ip_hostname", "type": "text", "required": False, "sort": 1},
+                    {"name": "MAC Address", "code": "mac_address", "type": "text", "required": False, "sort": 2},
+                    {"name": "Operating System / Firmware Version", "code": "os_firmware", "type": "text", "required": False, "sort": 3},
+                    {"name": "Installed Room / Department", "code": "room_department", "type": "text", "required": False, "sort": 4},
+                    {"name": "Power Backup Battery Rating (Ah/KVA)", "code": "battery_rating", "type": "text", "required": False, "sort": 5},
+                ]
+            },
+            {
+                "name": "Warranty, License & AMC",
+                "code": "ELEC_WARRANTY",
+                "sort_order": 30,
+                "collapsible": True,
+                "fields": [
+                    {"name": "Warranty Expiry Date", "code": "warranty_expiry", "type": "date", "required": False, "sort": 1},
+                    {"name": "AMC Service Provider Name", "code": "amc_vendor", "type": "text", "required": False, "sort": 2},
+                    {"name": "AMC Expiry Date", "code": "amc_expiry", "type": "date", "required": False, "sort": 3},
+                    {"name": "Software License Expiry Date", "code": "license_expiry", "type": "date", "required": False, "sort": 4},
+                ]
+            }
+        ]
+    },
+    {
+        "name": "Pipelines, Pumps & Utility Networks",
+        "code": "PIPELINE",
+        "category": "Pipeline",
+        "icon": "plumbing",
+        "description": "Deep borewell pipelines, factory raw water distribution, coir washing slurry lines, effluent treatment (ETP) piping, and compressed air networks.",
+        "sections": [
+            {
+                "name": "Pipeline Profile & Sizing",
+                "code": "PIPE_PROFILE",
+                "sort_order": 10,
+                "collapsible": False,
+                "fields": [
+                    {"name": "Utility Network Type", "code": "pipe_network_type", "type": "dropdown", "required": True, "sort": 1, "options": ["Deep Borewell Water Line", "Raw Water Storage Supply Line", "Husk Washing / Soaking Pipeline", "Coir Pith Slurry & Washing Pipe", "Effluent Treatment Plant (ETP) Discharge", "Compressed Air Piping Network", "Fire Hydrant & Fire Fighting System", "Rainwater Harvesting / Sump Line", "Overhead Tank Distribution Line"]},
+                    {"name": "Pipe Material Grade", "code": "pipe_material", "type": "dropdown", "required": True, "sort": 2, "options": ["HDPE (High-Density Polyethylene)", "GI (Galvanized Iron) Class B/C", "UPVC / CPVC Heavy Duty", "MS (Mild Steel) ERW Pipe", "Flexible Spiral Armoured Hose", "Cast Iron / Ductile Iron"]},
+                    {"name": "Nominal Pipe Diameter", "code": "pipe_diameter", "type": "dropdown", "required": True, "sort": 3, "options": ['1/2" (15mm)', '1" (25mm)', '1.5" (40mm)', '2" (50mm)', '2.5" (65mm)', '3" (80mm)', '4" (100mm)', '6" (150mm)', '8" (200mm)']},
+                    {"name": "Total Pipeline Length (Meters)", "code": "pipeline_length_m", "type": "decimal", "required": False, "sort": 4},
+                    {"name": "Operating Pressure Rating (Bar/PSI)", "code": "pressure_rating", "type": "text", "required": False, "sort": 5},
+                ]
+            },
+            {
+                "name": "Pumping Equipment & Source Specs",
+                "code": "PIPE_PUMP",
+                "sort_order": 20,
+                "collapsible": True,
+                "fields": [
+                    {"name": "Connected Pump Type", "code": "pump_type", "type": "dropdown", "required": False, "sort": 1, "options": ["Submersible Borewell Pump", "Open Well Monoblock Pump", "Centrifugal Slurry Pump", "Positive Displacement Dosing Pump", "High-Pressure Booster Pump", "Air Compressor Unit", "None / Gravity Flow"]},
+                    {"name": "Pump Motor Power (HP / KW)", "code": "pump_hp", "type": "decimal", "required": False, "sort": 2},
+                    {"name": "Delivery Head / Flow Rate (LPM / M3/Hr)", "code": "flow_rate", "type": "text", "required": False, "sort": 3},
+                    {"name": "Total Depth of Borewell (Feet)", "code": "borewell_depth_ft", "type": "number", "required": False, "sort": 4},
+                ]
+            },
+            {
+                "name": "Route Layout & Inspection Schedule",
+                "code": "PIPE_MAINT",
+                "sort_order": 30,
+                "collapsible": True,
+                "fields": [
+                    {"name": "Installation / Laying Method", "code": "laying_method", "type": "dropdown", "required": False, "sort": 1, "options": ["Underground Trenched", "Overhead Rack Mounted", "Wall / Column Clamped", "Submerged / Sump"]},
+                    {"name": "Route Description / Destination Points", "code": "route_description", "type": "text", "required": False, "sort": 2},
+                    {"name": "Non-Return Valves (NRV) & Strainer Status", "code": "valve_status", "type": "dropdown", "required": False, "sort": 3, "options": ["All Operational & Inspected", "Requires Cleaning / Strainer Flush", "Missing / Needs Replacement"]},
+                    {"name": "Last Pressure / Leakage Test Date", "code": "last_pressure_test_date", "type": "date", "required": False, "sort": 4},
+                    {"name": "Next Scheduled Flushing / Descaling Date", "code": "next_flushing_date", "type": "date", "required": False, "sort": 5},
+                ]
+            }
+        ]
+    },
+    {
+        "name": "Real Estate, Land & Facilities",
+        "code": "REAL_ESTATE",
+        "category": "Real Estate",
+        "icon": "apartment",
+        "description": "Industrial land parcels, drying yards, production sheds, raw material godowns, finished goods warehouses, and compound infrastructure.",
+        "sections": [
+            {
+                "name": "Property Classification & Title",
+                "code": "RE_TITLE",
+                "sort_order": 10,
+                "collapsible": False,
+                "fields": [
+                    {"name": "Facility / Property Type", "code": "facility_type", "type": "dropdown", "required": True, "sort": 1, "options": ["Industrial Land (Freehold)", "Factory Processing Shed", "Open Concrete Drying Yard", "Natural Ground Drying Field", "Raw Material Husk Godown", "Finished Coir Bale Warehouse", "Pith Storage Yard (Covered)", "Administrative Office Building", "Worker Quarters / Rest Area", "Security Gatehouse & Weighbridge Shed", "Boundary Wall & Gate Infrastructure"]},
+                    {"name": "Survey Number / Sub-Division Number", "code": "survey_number", "type": "text", "required": True, "sort": 2},
+                    {"name": "Patta / Title Deed Document Number", "code": "patta_document_no", "type": "text", "required": False, "sort": 3},
+                    {"name": "Total Land Extent (Acres / Cents / Sq.Ft)", "code": "land_extent", "type": "text", "required": True, "sort": 4},
+                    {"name": "Revenue Village / Taluk Jurisdiction", "code": "revenue_jurisdiction", "type": "text", "required": False, "sort": 5},
+                ]
+            },
+            {
+                "name": "Structural & Civil Engineering",
+                "code": "RE_CIVIL",
+                "sort_order": 20,
+                "collapsible": True,
+                "fields": [
+                    {"name": "Built-Up / Carpet Area (Sq.Ft)", "code": "carpet_area_sqft", "type": "number", "required": False, "sort": 1},
+                    {"name": "Civil Construction Type", "code": "construction_type", "type": "dropdown", "required": False, "sort": 2, "options": ["PEB Pre-Engineered Steel Shed", "RCC Framed Structure", "Truss & Galvalume Sheet Roofing", "Concrete Floor / VDF Flooring", "Interlocking Paver Yard", "Compacted Soil / Gravel Yard"]},
+                    {"name": "Year of Construction / Possession", "code": "construction_year", "type": "number", "required": False, "sort": 3},
+                    {"name": "Clear Ceiling / Eaves Height (Feet)", "code": "clear_height_ft", "type": "decimal", "required": False, "sort": 4},
+                    {"name": "Floor Load Capacity (Tons/Sq.M)", "code": "floor_load_tons", "type": "decimal", "required": False, "sort": 5},
+                ]
+            },
+            {
+                "name": "Statutory & Municipal Compliance",
+                "code": "RE_COMPLIANCE",
+                "sort_order": 30,
+                "collapsible": True,
+                "fields": [
+                    {"name": "DTCP / Industrial Conversion Order No", "code": "dtcp_approval_no", "type": "text", "required": False, "sort": 1},
+                    {"name": "Local Body Property Tax Assessment No", "code": "property_tax_id", "type": "text", "required": False, "sort": 2},
+                    {"name": "Fire Department NOC Expiry Date", "code": "fire_noc_expiry", "type": "date", "required": False, "sort": 3},
+                    {"name": "PCB (Pollution Board) Consent Expiry", "code": "pcb_consent_expiry", "type": "date", "required": False, "sort": 4},
+                    {"name": "Building Fire & Flood Insurance Expiry", "code": "building_insurance_expiry", "type": "date", "required": False, "sort": 5},
+                    {"name": "TANGEDCO / EB Service Connection Number", "code": "eb_service_number", "type": "text", "required": False, "sort": 6},
+                ]
+            }
+        ]
+    },
+    {
+        "name": "Agriculture & Coconut Plantation",
+        "code": "AGRICULTURE",
+        "category": "Agriculture",
+        "icon": "agriculture",
+        "description": "Coconut palm groves, agricultural farmland, compost yards, seedling nurseries, drip irrigation systems, and farm machinery.",
+        "sections": [
+            {
+                "name": "Plantation & Farm Profile",
+                "code": "AGRI_PROFILE",
+                "sort_order": 10,
+                "collapsible": False,
+                "fields": [
+                    {"name": "Agricultural Asset Type", "code": "agri_asset_type", "type": "dropdown", "required": True, "sort": 1, "options": ["Bearing Coconut Palm Grove", "Young Coconut Plantation (Non-bearing)", "Agricultural Farm Land", "Organic Manure / Compost Yard", "Husk De-husking Yard", "Coconut Seedling Nursery", "Farm Irrigation Pond / Open Well", "Drip Irrigation Automation System", "Tractor Rotary Tiller / Harvester Implement"]},
+                    {"name": "Farm / Field Block Name", "code": "farm_block_name", "type": "text", "required": False, "sort": 2},
+                    {"name": "Total Cultivated Extent (Acres)", "code": "cultivated_acres", "type": "decimal", "required": True, "sort": 3},
+                    {"name": "Total Number of Coconut Trees", "code": "total_trees_count", "type": "number", "required": False, "sort": 4},
+                    {"name": "Coconut Cultivar / Variety", "code": "coconut_variety", "type": "dropdown", "required": False, "sort": 5, "options": ["East Coast Tall (ECT)", "West Coast Tall (WCT)", "Malayan Dwarf", "Chowghat Green Dwarf", "Hybrid (Tall x Dwarf / TxD)", "Hybrid (Dwarf x Tall / DxT)", "Local Traditional Variety"]},
+                ]
+            },
+            {
+                "name": "Plantation Health, Water & Yield",
+                "code": "AGRI_YIELD",
+                "sort_order": 20,
+                "collapsible": True,
+                "fields": [
+                    {"name": "Average Age of Trees (Years)", "code": "average_tree_age", "type": "number", "required": False, "sort": 1},
+                    {"name": "Irrigation Source & Method", "code": "irrigation_method", "type": "dropdown", "required": False, "sort": 2, "options": ["Borewell with Drip Irrigation", "Canal Water Basin Irrigation", "Open Well Flood Irrigation", "Rain-fed / Sprinkler"]},
+                    {"name": "Average Nut Yield Per Harvest (Count)", "code": "avg_yield_per_harvest", "type": "number", "required": False, "sort": 3},
+                    {"name": "Harvest Cycle Frequency", "code": "harvest_frequency", "type": "dropdown", "required": False, "sort": 4, "options": ["45 Days (Standard)", "60 Days", "30 Days (Peak Season)"]},
+                    {"name": "Soil Quality & Texture", "code": "soil_type", "type": "dropdown", "required": False, "sort": 5, "options": ["Red Sandy Loam", "Coastal Sandy Soil", "Alluvial Clay Loam", "Black Cotton Soil", "Laterite Soil"]},
+                ]
+            },
+            {
+                "name": "Agronomic Practices & Compliance",
+                "code": "AGRI_COMP",
+                "sort_order": 30,
+                "collapsible": True,
+                "fields": [
+                    {"name": "Last Soil Test Report Date", "code": "soil_test_date", "type": "date", "required": False, "sort": 1},
+                    {"name": "Organic Certification / NPOP Number", "code": "organic_cert_no", "type": "text", "required": False, "sort": 2},
+                    {"name": "Agricultural Free Power Service No", "code": "agri_eb_number", "type": "text", "required": False, "sort": 3},
+                    {"name": "Next Scheduled Manuring / Fertilizer Date", "code": "next_fertilizer_date", "type": "date", "required": False, "sort": 4},
+                    {"name": "Tree / Crop Insurance Expiry Date", "code": "crop_insurance_expiry", "type": "date", "required": False, "sort": 5},
                 ]
             }
         ]
@@ -653,57 +868,75 @@ PREDEFINED_TEMPLATES = [
         "code": "ELECTRICAL",
         "category": "Electrical",
         "icon": "bolt",
-        "description": "Transformers, diesel generators, capacitor banks, and high-voltage panels.",
+        "description": "Transformers, diesel generators (DG sets), power factor capacitor panels, and high-voltage switchgear.",
         "sections": [
             {
-                "name": "Equipment Details",
+                "name": "Power Equipment Details",
                 "code": "ELEC_DETAILS",
                 "sort_order": 10,
                 "collapsible": False,
                 "fields": [
-                    {"name": "Equipment Type", "code": "electrical_type", "type": "dropdown", "required": True, "sort": 1, "options": ["Transformer", "Diesel Generator", "Main Distribution Board", "Capacitor Panel", "Solar Inverter"]},
-                    {"name": "Capacity / KVA Rating", "code": "capacity_kva", "type": "number", "required": False, "sort": 2},
-                    {"name": "Voltage Rating", "code": "voltage_rating", "type": "text", "required": False, "sort": 3},
+                    {"name": "Power Equipment Type", "code": "electrical_type", "type": "dropdown", "required": True, "sort": 1, "options": ["Distribution Transformer", "Diesel Generator (DG Set)", "Main Power Control Centre (PCC/MCC)", "Automatic Power Factor Correction (APFC) Panel", "Solar On-Grid Inverter System", "HT Vacuum Circuit Breaker (VCB)", "LT Air Circuit Breaker (ACB)", "Lightning Arrestor & Earth Pit Grid"]},
+                    {"name": "Capacity / Rating (KVA / KW)", "code": "capacity_kva", "type": "number", "required": True, "sort": 2},
+                    {"name": "Primary & Secondary Voltage", "code": "voltage_rating", "type": "dropdown", "required": False, "sort": 3, "options": ["11KV / 415V", "22KV / 415V", "33KV / 415V", "415V / 230V"]},
+                    {"name": "Make & Serial Number", "code": "power_make_serial", "type": "text", "required": False, "sort": 4},
+                ]
+            },
+            {
+                "name": "Operational & Efficiency Metrics",
+                "code": "ELEC_OPS",
+                "sort_order": 20,
+                "collapsible": True,
+                "fields": [
+                    {"name": "Power Factor Target Rating (0.95 - 0.99)", "code": "power_factor", "type": "decimal", "required": False, "sort": 1},
+                    {"name": "DG Fuel Consumption Rate (L/Hour)", "code": "dg_fuel_rate", "type": "decimal", "required": False, "sort": 2},
+                    {"name": "Connected EB Service Connection No", "code": "power_eb_no", "type": "text", "required": False, "sort": 3},
+                    {"name": "Transformer Oil BDV Test Value (KV)", "code": "bdv_test_kv", "type": "number", "required": False, "sort": 4},
                 ]
             },
             {
                 "name": "Statutory & Safety Checks",
                 "code": "ELEC_SAFETY",
-                "sort_order": 20,
+                "sort_order": 30,
                 "collapsible": True,
                 "fields": [
-                    {"name": "Earth Pit Test Expiry", "code": "earth_pit_test_date", "type": "date", "required": False, "sort": 1},
-                    {"name": "CEIG Electrical Inspection Expiry", "code": "ceig_inspection_expiry", "type": "date", "required": False, "sort": 2},
+                    {"name": "CEIG Electrical Inspection Approval Expiry", "code": "ceig_inspection_expiry", "type": "date", "required": True, "sort": 1},
+                    {"name": "Earth Pit Resistance Test Expiry Date", "code": "earth_pit_test_date", "type": "date", "required": True, "sort": 2},
+                    {"name": "DG Emission (CPCB) Certificate Expiry", "code": "cpcb_cert_expiry", "type": "date", "required": False, "sort": 3},
+                    {"name": "Next Transformer Oil Filtration Date", "code": "transformer_filtration_date", "type": "date", "required": False, "sort": 4},
                 ]
             }
         ]
     },
     {
-        "name": "IT & Office Infrastructure",
-        "code": "IT_ASSET",
-        "category": "IT",
-        "icon": "computer",
-        "description": "Weighbridge computers, CCTV NVRs, billing printers, and biometric devices.",
+        "name": "Furniture, Tools & Yard Equipment",
+        "code": "FURNITURE_FIXTURES",
+        "category": "Furniture & Tools",
+        "icon": "handyman",
+        "description": "50-100 Ton electronic weighbridge platform, workshop lathe machines, welding stations, heavy tools, storage racks, and office fixtures.",
         "sections": [
             {
-                "name": "Device Specifications",
-                "code": "IT_SPECS",
+                "name": "Equipment / Fixture Details",
+                "code": "FIXTURE_DETAILS",
                 "sort_order": 10,
                 "collapsible": False,
                 "fields": [
-                    {"name": "Device Type", "code": "device_type", "type": "dropdown", "required": True, "sort": 1, "options": ["Weighbridge Computer", "Office Desktop", "Laptop", "CCTV NVR / Camera", "Billing Printer", "Biometric Terminal"]},
-                    {"name": "Operating System", "code": "os_info", "type": "text", "required": False, "sort": 2},
-                    {"name": "IP / MAC Address", "code": "network_address", "type": "text", "required": False, "sort": 3},
+                    {"name": "Equipment / Fixture Category", "code": "fixture_category", "type": "dropdown", "required": True, "sort": 1, "options": ["Heavy Pitless Weighbridge Platform", "Workshop Lathe & Drilling Machine", "Arc / MIG Welding Power Station", "Hydraulic Jack & Maintenance Toolset", "Industrial Heavy Duty Storage Rack", "Fire Extinguisher Station (CO2 / ABC / Foam)", "Office Executive Furniture Suite", "Conference / Meeting Room Setup", "Air Cooler / Industrial Ventilation Fan", "Digital Moisture Tester / Platform Scale"]},
+                    {"name": "Serial / Identification Tag", "code": "fixture_tag", "type": "text", "required": False, "sort": 2},
+                    {"name": "Capacity / Size Dimensions", "code": "capacity_dimensions", "type": "text", "required": False, "sort": 3},
+                    {"name": "Material of Construction", "code": "construction_material", "type": "dropdown", "required": False, "sort": 4, "options": ["Structural Steel / MS", "Stainless Steel SS-304", "Solid Teak / Hardwood", "Engineered Wood / Glass", "Heavy Duty Polymer / Poly"]},
                 ]
             },
             {
-                "name": "Warranty & Support",
-                "code": "IT_WARRANTY",
+                "name": "Location & Calibration Compliance",
+                "code": "FIXTURE_COMPLIANCE",
                 "sort_order": 20,
                 "collapsible": True,
                 "fields": [
-                    {"name": "Warranty Expiry Date", "code": "warranty_expiry", "type": "date", "required": False, "sort": 1},
-                    {"name": "AMC / Support Vendor", "code": "amc_provider", "type": "text", "required": False, "sort": 2},
+                    {"name": "Department / Workshop Room Location", "code": "installed_location", "type": "text", "required": False, "sort": 1},
+                    {"name": "Legal Metrology Stamping Expiry Date", "code": "metrology_stamping_expiry", "type": "date", "required": False, "sort": 2},
+                    {"name": "Fire Extinguisher Refilling Expiry Date", "code": "fire_extinguisher_expiry", "type": "date", "required": False, "sort": 3},
+                    {"name": "Physical Inventory Verification Date", "code": "last_stocktake_date", "type": "date", "required": False, "sort": 4},
                 ]
             }
         ]
@@ -732,9 +965,6 @@ def seed_templates(
             AssetType.code == tmpl["code"]
         ).first()
 
-        if existing_type and not force_reseed:
-            continue
-
         if not existing_type:
             new_type = AssetType(
                 company_id=company_id,
@@ -750,6 +980,12 @@ def seed_templates(
             db.flush()
         else:
             new_type = existing_type
+            if force_reseed:
+                new_type.name = tmpl["name"]
+                new_type.category = tmpl["category"]
+                new_type.icon = tmpl["icon"]
+                new_type.description = tmpl["description"]
+                db.flush()
 
         # Seed sections and fields
         for sec_data in tmpl["sections"]:
