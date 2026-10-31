@@ -16,7 +16,7 @@ from routers import (
     auth_router, config_router, hr_router, inventory_router, sales_router,
     vendor_router, product_type_router, ledger_router, sync_router,
     document_router, organisation_router, role_router, audit_router, notification_router,
-    asset_config_router, asset_router, asset_maintenance_router
+    asset_config_router, asset_router, asset_maintenance_router, asset_report_router
 )
 
 def init_db_safely():
@@ -123,6 +123,7 @@ app.include_router(notification_router.router)
 app.include_router(asset_config_router.router)
 app.include_router(asset_router.router)
 app.include_router(asset_maintenance_router.router)
+app.include_router(asset_report_router.router)
 
 
 import os

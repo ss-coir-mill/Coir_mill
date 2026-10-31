@@ -481,3 +481,4 @@ class _SummaryStat extends StatelessWidget {
     );
   }
 }
+

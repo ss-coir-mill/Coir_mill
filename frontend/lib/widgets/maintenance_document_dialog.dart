@@ -69,36 +69,41 @@ class _MaintenanceDocumentDialogState extends State<MaintenanceDocumentDialog> {
 
   Future<void> _pickFile() async {
     try {
-      final result = await FilePicker.pickFiles();
-      if (result.isNotEmpty) {
-        final fileItem = result.first;
-        Uint8List? bytes = fileItem.bytes;
-        if (bytes == null && fileItem.path != null) {
-          bytes = await File(fileItem.path!).readAsBytes();
-        }
-
-        if (bytes != null) {
-          if (bytes.length > 10 * 1024 * 1024) {
-            if (mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                  content: Text('File exceeds 10 MB limit (Decision 34 Safety Rule).'),
-                  backgroundColor: Colors.red,
-                ),
-              );
-            }
-            return;
+      final files = await FilePicker.pickFiles();
+      if (files.isNotEmpty) {
+        final fileItem = files.first;
+        // file_picker 13.x: PlatformFile has no .bytes; use readAsBytes()
+        Uint8List bytes;
+        try {
+          bytes = await fileItem.readAsBytes();
+        } catch (_) {
+          if (fileItem.path != null) {
+            bytes = await File(fileItem.path!).readAsBytes();
+          } else {
+            rethrow;
           }
-
-          setState(() {
-            _pickedFileName = fileItem.name;
-            _pickedFileBytes = bytes;
-            _pickedFileSize = bytes!.length;
-            if (_titleController.text.trim().isEmpty) {
-              _titleController.text = fileItem.name;
-            }
-          });
         }
+
+        if (bytes.length > 10 * 1024 * 1024) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text('File exceeds 10 MB limit (Decision 34 Safety Rule).'),
+                backgroundColor: Colors.red,
+              ),
+            );
+          }
+          return;
+        }
+
+        setState(() {
+          _pickedFileName = fileItem.name;
+          _pickedFileBytes = bytes;
+          _pickedFileSize = bytes.length;
+          if (_titleController.text.trim().isEmpty) {
+            _titleController.text = fileItem.name;
+          }
+        });
       }
     } catch (e) {
       if (mounted) {
@@ -373,3 +378,4 @@ class _MaintenanceDocumentDialogState extends State<MaintenanceDocumentDialog> {
     );
   }
 }
+

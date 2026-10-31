@@ -3,6 +3,8 @@ import 'package:intl/intl.dart';
 import '../../services/asset_service.dart';
 import '../../services/asset_config_service.dart';
 import '../../services/asset_maintenance_service.dart';
+import '../../services/asset_report_service.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../../widgets/maintenance_form_dialog.dart';
 import '../../widgets/maintenance_payment_dialog.dart';
 import '../../widgets/maintenance_document_dialog.dart';
@@ -22,6 +24,7 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen> wit
   final AssetService _assetService = AssetService();
   final AssetConfigService _configService = AssetConfigService();
   final AssetMaintenanceService _maintenanceService = AssetMaintenanceService();
+  final AssetReportService _reportService = AssetReportService();
   final NumberFormat _currencyFormat = NumberFormat.currency(locale: 'en_IN', symbol: '₹', decimalDigits: 0);
 
   bool _isLoading = true;
@@ -40,6 +43,13 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen> wit
   String _maintFilterPayment = 'All';
   final TextEditingController _maintSearchCtrl = TextEditingController();
 
+  // Filter States - Reports Tab (Phase 8)
+  bool _isReportLoading = false;
+  Map<String, dynamic>? _registerReport;
+  List<Map<String, dynamic>> _tcoItems = [];
+  List<Map<String, dynamic>> _reminders = [];
+  int _reportSubTab = 0; // 0: Register Summary, 1: TCO Analysis, 2: Service Reminders
+
   @override
   void initState() {
     super.initState();
@@ -49,6 +59,8 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen> wit
         setState(() {});
         if (_tabController.index == 1) {
           _loadMaintenanceData();
+        } else if (_tabController.index == 2) {
+          _loadReportData();
         }
       }
     });
@@ -61,6 +73,21 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen> wit
     _searchCtrl.dispose();
     _maintSearchCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _loadReportData() async {
+    setState(() => _isReportLoading = true);
+    final reg = await _reportService.getAssetRegisterReport();
+    final tco = await _reportService.getTCOReport();
+    final rem = await _reportService.getReminders();
+
+    if (!mounted) return;
+    setState(() {
+      _registerReport = reg;
+      _tcoItems = tco;
+      _reminders = rem;
+      _isReportLoading = false;
+    });
   }
 
   Future<void> _loadData() async {
@@ -148,7 +175,7 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen> wit
         children: [
           _buildAssetListTab(),
           _buildMaintenanceTab(),
-          _buildReportsTabPlaceholder(),
+          _buildReportsTab(),
         ],
       ),
       floatingActionButton: _tabController.index == 0
@@ -676,29 +703,371 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen> wit
     );
   }
 
-  // ── TAB 3: Asset Reports Placeholder (Phase 8) ─────────────────────────────
-  Widget _buildReportsTabPlaceholder() {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(32),
+  // ── TAB 3: Universal Asset Reports (Phase 8) ──────────────────────────────
+  Widget _buildReportsTab() {
+    final totalAssets = _registerReport?['total_assets'] ?? 0;
+    final totalValuation = (_registerReport?['total_valuation'] as num?)?.toDouble() ?? 0.0;
+    final totalLifetimeMaint = (_registerReport?['total_lifetime_maintenance'] as num?)?.toDouble() ?? 0.0;
+    final overdueCount = _reminders.where((r) => (r['days_remaining'] as num? ?? 0) < 0).length;
+
+    return RefreshIndicator(
+      onRefresh: _loadReportData,
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(16),
         child: Column(
-          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Icon(Icons.assessment_outlined, size: 72, color: Colors.blue.shade400),
+            // 4 KPI Summary Cards
+            Row(
+              children: [
+                Expanded(
+                  child: _buildReportKPICard(
+                    label: 'Total Assets',
+                    value: '$totalAssets',
+                    subtext: '${_registerReport?['active_assets'] ?? 0} Active',
+                    icon: Icons.inventory_2,
+                    color: Colors.blue,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: _buildReportKPICard(
+                    label: 'Asset Valuation',
+                    value: '₹${(totalValuation / 100000).toStringAsFixed(1)}L',
+                    subtext: '₹${totalValuation.toStringAsFixed(0)}',
+                    icon: Icons.account_balance_wallet,
+                    color: Colors.teal,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: _buildReportKPICard(
+                    label: 'Lifetime Maint',
+                    value: '₹${(totalLifetimeMaint / 100000).toStringAsFixed(1)}L',
+                    subtext: '₹${totalLifetimeMaint.toStringAsFixed(0)}',
+                    icon: Icons.build,
+                    color: Colors.orange,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: _buildReportKPICard(
+                    label: 'Reminders',
+                    value: '${_reminders.length}',
+                    subtext: '$overdueCount Overdue',
+                    icon: Icons.notification_important,
+                    color: overdueCount > 0 ? Colors.red : Colors.green,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 20),
+
+            // Segmented Navigation & CSV Export
+            Row(
+              children: [
+                Expanded(
+                  child: SegmentedButton<int>(
+                    segments: [
+                      const ButtonSegment(value: 0, label: Text('Register')),
+                      const ButtonSegment(value: 1, label: Text('TCO')),
+                      ButtonSegment(value: 2, label: Text('Reminders (${_reminders.length})')),
+                    ],
+                    selected: {_reportSubTab},
+                    onSelectionChanged: (val) => setState(() => _reportSubTab = val.first),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                IconButton.filledTonal(
+                  tooltip: 'Export Register to CSV',
+                  icon: const Icon(Icons.download, size: 20),
+                  onPressed: () async {
+                    final url = await _reportService.getCsvExportUrl();
+                    final uri = Uri.parse(url);
+                    if (await canLaunchUrl(uri)) {
+                      await launchUrl(uri, mode: LaunchMode.externalApplication);
+                    } else if (mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text('Could not launch CSV URL: $url')),
+                      );
+                    }
+                  },
+                ),
+              ],
+            ),
             const SizedBox(height: 16),
-            const Text(
-              'Universal Asset Reports',
-              style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              'Asset register, statutory compliance reminders (FC/Insurance), and Total Cost of Ownership (TCO) reports will be accessible here in Phase 8.',
-              textAlign: TextAlign.center,
-              style: TextStyle(color: Colors.grey.shade700, fontSize: 13),
-            ),
+
+            // Dynamic Sub-View Content
+            if (_isReportLoading)
+              const Center(child: Padding(padding: EdgeInsets.all(32), child: CircularProgressIndicator()))
+            else if (_reportSubTab == 0)
+              _buildRegisterSummaryView()
+            else if (_reportSubTab == 1)
+              _buildTCOLeaderboardView()
+            else
+              _buildRemindersView(),
           ],
         ),
       ),
+    );
+  }
+
+  Widget _buildReportKPICard({
+    required String label,
+    required String value,
+    required String subtext,
+    required IconData icon,
+    required Color color,
+  }) {
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: color.withOpacity(0.08),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: color.withOpacity(0.2)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(label, style: TextStyle(fontSize: 12, color: Colors.grey.shade700, fontWeight: FontWeight.w500)),
+              Icon(icon, size: 20, color: color),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(value, style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: color)),
+          const SizedBox(height: 2),
+          Text(subtext, style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
+        ],
+      ),
+    );
+  }
+
+  // Sub-View 0: Register Summary
+  Widget _buildRegisterSummaryView() {
+    final items = (_registerReport?['items'] as List<dynamic>?) ?? [];
+    if (items.isEmpty) {
+      return const Center(child: Padding(padding: EdgeInsets.all(24), child: Text('No assets in register.')));
+    }
+
+    return ListView.separated(
+      shrinkWrap: true,
+      physics: const NeverScrollableScrollPhysics(),
+      itemCount: items.length,
+      separatorBuilder: (_, __) => const SizedBox(height: 8),
+      itemBuilder: (ctx, idx) {
+        final item = items[idx] as Map<String, dynamic>;
+        final cost = (item['purchase_cost'] as num?)?.toDouble() ?? 0.0;
+        final maint = (item['total_maintenance_cost'] as num?)?.toDouble() ?? 0.0;
+        final tco = (item['tco'] as num?)?.toDouble() ?? 0.0;
+
+        return Card(
+          elevation: 1,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(item['asset_code'] ?? '', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                      decoration: BoxDecoration(color: Colors.blue.shade50, borderRadius: BorderRadius.circular(4)),
+                      child: Text(item['category'] ?? 'General', style: TextStyle(fontSize: 10, color: Colors.blue.shade900)),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 2),
+                Text(item['name'] ?? '', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500)),
+                const Divider(height: 16),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text('Cost: ₹${cost.toStringAsFixed(0)}', style: const TextStyle(fontSize: 12, color: Colors.grey)),
+                    Text('Maint: ₹${maint.toStringAsFixed(0)}', style: const TextStyle(fontSize: 12, color: Colors.orange)),
+                    Text('TCO: ₹${tco.toStringAsFixed(0)}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  // Sub-View 1: TCO Analysis
+  Widget _buildTCOLeaderboardView() {
+    if (_tcoItems.isEmpty) {
+      return const Center(child: Padding(padding: EdgeInsets.all(24), child: Text('No TCO data available.')));
+    }
+
+    return ListView.separated(
+      shrinkWrap: true,
+      physics: const NeverScrollableScrollPhysics(),
+      itemCount: _tcoItems.length,
+      separatorBuilder: (_, __) => const SizedBox(height: 8),
+      itemBuilder: (ctx, idx) {
+        final item = _tcoItems[idx];
+        final pc = (item['purchase_cost'] as num?)?.toDouble() ?? 0.0;
+        final parts = (item['parts_cost'] as num?)?.toDouble() ?? 0.0;
+        final labour = (item['labour_cost'] as num?)?.toDouble() ?? 0.0;
+        final other = (item['other_cost'] as num?)?.toDouble() ?? 0.0;
+        final totalMaint = (item['total_maintenance_cost'] as num?)?.toDouble() ?? 0.0;
+        final tco = (item['tco'] as num?)?.toDouble() ?? 0.0;
+
+        return Card(
+          elevation: 1,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    CircleAvatar(
+                      radius: 12,
+                      backgroundColor: idx == 0 ? Colors.amber : Colors.blueGrey.shade100,
+                      child: Text('${idx + 1}', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: idx == 0 ? Colors.black : Colors.blueGrey)),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        '${item['asset_code']} - ${item['name']}',
+                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    Text('TCO: ₹${tco.toStringAsFixed(0)}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.blue)),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text('Initial Cost: ₹${pc.toStringAsFixed(0)}', style: TextStyle(fontSize: 11, color: Colors.grey.shade700)),
+                    Text('Maint Events: ${item['maintenance_records_count']}', style: TextStyle(fontSize: 11, color: Colors.grey.shade700)),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: [
+                    _costChip('Parts', parts, Colors.blue),
+                    _costChip('Labour', labour, Colors.purple),
+                    _costChip('Other', other, Colors.teal),
+                    _costChip('Total Maint', totalMaint, Colors.orange),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _costChip(String label, double amount, Color color) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: color.withOpacity(0.1),
+        borderRadius: BorderRadius.circular(4),
+      ),
+      child: Text(
+        '$label: ₹${amount.toStringAsFixed(0)}',
+        style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: color),
+      ),
+    );
+  }
+
+  // Sub-View 2: Reminders View
+  Widget _buildRemindersView() {
+    if (_reminders.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            children: [
+              Icon(Icons.check_circle_outline, size: 48, color: Colors.green.shade400),
+              const SizedBox(height: 8),
+              const Text('All maintenance & compliance up to date!'),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return ListView.separated(
+      shrinkWrap: true,
+      physics: const NeverScrollableScrollPhysics(),
+      itemCount: _reminders.length,
+      separatorBuilder: (_, __) => const SizedBox(height: 8),
+      itemBuilder: (ctx, idx) {
+        final rem = _reminders[idx];
+        final days = (rem['days_remaining'] as num?)?.toInt() ?? 0;
+        final isOverdue = days < 0;
+        final dateStr = rem['due_date'] != null
+            ? DateFormat('dd MMM yyyy').format(DateTime.parse(rem['due_date']))
+            : '';
+
+        return Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: isOverdue ? Colors.red.shade50 : Colors.white,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: isOverdue ? Colors.red.shade200 : Colors.grey.shade300),
+          ),
+          child: Row(
+            children: [
+              Icon(
+                isOverdue ? Icons.warning_amber_rounded : Icons.alarm,
+                color: isOverdue ? Colors.red : Colors.green,
+                size: 28,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '${rem['asset_code']} - ${rem['asset_name']}',
+                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Due Date: $dateStr • ${rem['service_center'] ?? "In-house"}',
+                      style: TextStyle(fontSize: 11, color: Colors.grey.shade700),
+                    ),
+                  ],
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: isOverdue ? Colors.red : Colors.green,
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Text(
+                  isOverdue ? '${-days}d Overdue' : 'in ${days}d',
+                  style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 }
