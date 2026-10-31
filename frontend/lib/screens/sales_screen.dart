@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../services/api_service.dart';
 import '../providers/company_provider.dart';
+import '../widgets/contextual_lookup_dropdown.dart';
 
 import 'dart:convert';
 import 'gst_invoice_screen.dart';
@@ -1065,7 +1066,7 @@ class _SalesListTabState extends State<SalesListTab> {
         ? (DateTime.tryParse(inv['payment_date']) ?? DateTime.now())
         : DateTime.now();
 
-    final pAccountNames = _paymentAccounts
+    List<String> pAccountNames = _paymentAccounts
         .map((a) => a['name']?.toString() ?? '')
         .where((n) => n.isNotEmpty)
         .toSet()
@@ -1137,34 +1138,32 @@ class _SalesListTabState extends State<SalesListTab> {
                   },
                 ),
                 const SizedBox(height: 12),
-                DropdownButtonFormField<String>(
+                ContextualLookupDropdown(
                   value: selectedPaymentAccount,
                   isExpanded: true,
+                  labelText: "Payment Account",
                   decoration: const InputDecoration(
                     labelText: "Payment Account",
                     prefixIcon: Icon(Icons.account_balance_wallet_outlined),
                     border: OutlineInputBorder(),
                     contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
                   ),
-                  items: pAccountNames.map((accName) {
-                    final accObj = _paymentAccounts.firstWhere(
-                      (a) => a['name']?.toString() == accName,
-                      orElse: () => null,
-                    );
-                    final balText = accObj != null && accObj['current_balance'] != null
-                        ? " (₹${(accObj['current_balance'] as num).toStringAsFixed(2)})"
-                        : "";
-                    return DropdownMenuItem<String>(
-                      value: accName,
-                      child: Text(
-                        "$accName$balText",
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    );
-                  }).toList(),
+                  items: pAccountNames,
+                  lookupCategory: "Payment Account",
+                  onRefreshRequested: () async {
+                    final pAccounts = await Provider.of<ApiService>(context, listen: false)
+                        .getAppConfigurations(category: 'Payment Account', status: 'Active');
+                    setDialogState(() {
+                      _paymentAccounts = pAccounts;
+                      pAccountNames = _paymentAccounts.map((a) => a['name']?.toString().trim() ?? '').where((n) => n.isNotEmpty).toList();
+                    });
+                  },
                   onChanged: (val) {
                     if (val != null) {
-                      setDialogState(() => selectedPaymentAccount = val);
+                      setDialogState(() {
+                        if (!pAccountNames.contains(val)) pAccountNames.add(val);
+                        selectedPaymentAccount = val;
+                      });
                     }
                   },
                 ),
@@ -2539,11 +2538,29 @@ class _ClientsTabState extends State<ClientsTab> {
                     decoration: const InputDecoration(labelText: "State"),
                   ),
                   const SizedBox(height: 12),
-                  DropdownButtonFormField<String>(
+                  ContextualLookupDropdown(
                     value: selectedGroup,
-                    decoration: const InputDecoration(labelText: "Customer Group"),
-                    items: _customerGroups.map((g) => DropdownMenuItem(value: g, child: Text(g))).toList(),
-                    onChanged: (v) => setDialogState(() => selectedGroup = v!),
+                    labelText: "Customer Group",
+                    items: _customerGroups,
+                    lookupCategory: "Customer Group",
+                    onRefreshRequested: () async {
+                      final groupConfigs = await Provider.of<ApiService>(context, listen: false)
+                          .getAppConfigurations(category: 'Customer Group', status: 'Active');
+                      final fresh = groupConfigs.map((c) => c['name']?.toString() ?? '').where((n) => n.isNotEmpty).toList();
+                      if (fresh.isNotEmpty) {
+                        setDialogState(() {
+                          _customerGroups = fresh;
+                        });
+                      }
+                    },
+                    onChanged: (v) {
+                      if (v != null) {
+                        setDialogState(() {
+                          if (!_customerGroups.contains(v)) _customerGroups.add(v);
+                          selectedGroup = v;
+                        });
+                      }
+                    },
                   ),
                   const Divider(),
                   Row(

@@ -23,6 +23,7 @@ import 'admin/role_permission_screen.dart';
 import 'admin/permission_management_screen.dart';
 import 'admin/user_role_assignment_screen.dart';
 import 'admin/audit_log_screen.dart';
+import 'admin/notification_provider_dashboard_screen.dart';
 
 class ConfigScreen extends StatelessWidget {
   const ConfigScreen({super.key});
@@ -144,7 +145,7 @@ class ConfigScreen extends StatelessWidget {
             MaterialPageRoute(builder: (_) => const PermissionManagementScreen()),
           ),
         ),
-      if (isSys || company.hasPermission('roles', 'read') || company.hasPermission('permissions', 'read'))
+      if (isSys || isOrg)
         _buildConfigItem(
           'Role Permissions',
           Icons.lock_person,
@@ -185,6 +186,15 @@ class ConfigScreen extends StatelessWidget {
         Icons.settings_display,
         () => _push(context, 'Display Prefs', const DisplayPrefsTab()),
       ),
+      if (isSys)
+        _buildConfigItem(
+          'Notification Providers',
+          Icons.notifications_active_outlined,
+          () => Navigator.push(
+            context,
+            MaterialPageRoute(builder: (_) => const NotificationProviderDashboardScreen()),
+          ),
+        ),
       if (isSys)
         _buildConfigItem(
           'Cloud Database & Sync',
@@ -419,7 +429,8 @@ class ConfigScreen extends StatelessWidget {
 // --- Dynamic App Configuration Component ---
 class AppConfigList extends StatefulWidget {
   final String category;
-  const AppConfigList({super.key, required this.category});
+  final bool autoOpenAdd;
+  const AppConfigList({super.key, required this.category, this.autoOpenAdd = false});
 
   @override
   State<AppConfigList> createState() => _AppConfigListState();
@@ -433,7 +444,16 @@ class _AppConfigListState extends State<AppConfigList> {
   @override
   void initState() {
     super.initState();
-    _loadData();
+    _loadData().then((_) {
+      if (widget.autoOpenAdd && mounted) {
+        WidgetsBinding.instance.addPostFrameCallback((_) async {
+          final createdName = await _showAddEditDialog();
+          if (createdName != null && createdName.isNotEmpty && mounted) {
+            Navigator.pop(context, createdName);
+          }
+        });
+      }
+    });
   }
 
   Future<void> _loadData() async {
@@ -448,20 +468,50 @@ class _AppConfigListState extends State<AppConfigList> {
     }
   }
 
-  Future<void> _showAddEditDialog([Map<String, dynamic>? item]) async {
+  Future<String?> _showAddEditDialog([Map<String, dynamic>? item]) async {
     final nameCtrl = TextEditingController(text: item?['name']);
     bool isActive = (item?['status'] ?? 'Active') == 'Active';
+    String? dialogError;
+    bool isSaving = false;
 
-    final res = await showDialog<bool>(
+    final res = await showDialog<String>(
       context: context,
+      barrierDismissible: false,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
-          title: Text(item == null ? 'Add Option' : 'Edit Option'),
+          title: Text(item == null ? 'Add ${widget.category}' : 'Edit Option'),
           content: Column(
             mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              if (dialogError != null) ...[
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  margin: const EdgeInsets.only(bottom: 12),
+                  decoration: BoxDecoration(
+                    color: Colors.red.shade50,
+                    border: Border.all(color: Colors.red.shade300),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.error_outline, color: Colors.red, size: 20),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          dialogError!,
+                          style: const TextStyle(color: Colors.red, fontSize: 13),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
               TextField(
                 controller: nameCtrl,
+                autofocus: true,
+                enabled: !isSaving,
                 decoration: const InputDecoration(
                   labelText: 'Name',
                   border: OutlineInputBorder(),
@@ -471,39 +521,68 @@ class _AppConfigListState extends State<AppConfigList> {
               SwitchListTile(
                 title: const Text('Status (Active / Inactive)'),
                 value: isActive,
-                onChanged: (val) => setDialogState(() => isActive = val),
+                onChanged: isSaving ? null : (val) => setDialogState(() => isActive = val),
               ),
             ],
           ),
           actions: [
             TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
+              onPressed: isSaving ? null : () => Navigator.pop(ctx, null),
               child: const Text('Cancel'),
             ),
             ElevatedButton(
-              onPressed: () async {
-                if (nameCtrl.text.trim().isEmpty) return;
+              onPressed: isSaving ? null : () async {
+                final trimmed = nameCtrl.text.trim();
+                if (trimmed.isEmpty) {
+                  setDialogState(() => dialogError = 'Name cannot be empty.');
+                  return;
+                }
+                setDialogState(() {
+                  isSaving = true;
+                  dialogError = null;
+                });
                 final api = Provider.of<ApiService>(context, listen: false);
                 final data = {
                   'category': widget.category,
-                  'name': nameCtrl.text.trim(),
+                  'name': trimmed,
                   'status': isActive ? 'Active' : 'Inactive',
                 };
-                if (item == null) {
-                  await api.addAppConfiguration(data);
-                } else {
-                  await api.updateAppConfiguration(item['id'], data);
+                try {
+                  if (item == null) {
+                    await api.addAppConfiguration(data);
+                  } else {
+                    await api.updateAppConfiguration(item['id'], data);
+                  }
+                  if (ctx.mounted) Navigator.pop(ctx, trimmed);
+                } catch (e) {
+                  String err = e.toString();
+                  if (err.startsWith('Exception: ')) {
+                    err = err.substring(11);
+                  }
+                  setDialogState(() {
+                    isSaving = false;
+                    dialogError = err;
+                  });
                 }
-                if (context.mounted) Navigator.pop(ctx, true);
               },
-              child: const Text('Save'),
+              child: isSaving
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                    )
+                  : const Text('Save'),
             ),
           ],
         ),
       ),
     );
 
-    if (res == true) _loadData();
+    if (res != null) {
+      _loadData();
+      return res;
+    }
+    return null;
   }
 
   Future<void> _deleteConfig(Map<String, dynamic> item) async {
@@ -1238,7 +1317,8 @@ class _ProductionRatiosTabState extends State<ProductionRatiosTab> {
 
 // --- Product Types ---
 class ProductTypesTab extends StatefulWidget {
-  const ProductTypesTab({super.key});
+  final bool autoOpenAdd;
+  const ProductTypesTab({super.key, this.autoOpenAdd = false});
 
   @override
   State<ProductTypesTab> createState() => _ProductTypesTabState();
@@ -1251,7 +1331,16 @@ class _ProductTypesTabState extends State<ProductTypesTab> {
   @override
   void initState() {
     super.initState();
-    _loadTypes();
+    _loadTypes().then((_) {
+      if (widget.autoOpenAdd && mounted) {
+        WidgetsBinding.instance.addPostFrameCallback((_) async {
+          final createdName = await _showAddEditDialog();
+          if (createdName != null && createdName.isNotEmpty && mounted) {
+            Navigator.pop(context, createdName);
+          }
+        });
+      }
+    });
   }
 
   Future<void> _loadTypes() async {
@@ -1263,46 +1352,111 @@ class _ProductTypesTabState extends State<ProductTypesTab> {
     });
   }
 
-  void _showAddEditDialog([dynamic type]) {
+  Future<String?> _showAddEditDialog([dynamic type]) async {
     final isEdit = type != null;
     final nameCtrl = TextEditingController(text: isEdit ? type['name'] : '');
+    String? dialogError;
+    bool isSaving = false;
 
-    showDialog(
+    final res = await showDialog<String>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: Text(isEdit ? "Edit Product Type" : "Add Product Type"),
-        content: TextField(
-          controller: nameCtrl,
-          decoration: const InputDecoration(
-            labelText: "Type Name",
-            hintText: "e.g. Raw Material",
+      barrierDismissible: false,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: Text(isEdit ? "Edit Product Type" : "Add Product Type"),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (dialogError != null) ...[
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  margin: const EdgeInsets.only(bottom: 12),
+                  decoration: BoxDecoration(
+                    color: Colors.red.shade50,
+                    border: Border.all(color: Colors.red.shade300),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.error_outline, color: Colors.red, size: 20),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          dialogError!,
+                          style: const TextStyle(color: Colors.red, fontSize: 13),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+              TextField(
+                controller: nameCtrl,
+                autofocus: true,
+                enabled: !isSaving,
+                decoration: const InputDecoration(
+                  labelText: "Type Name",
+                  hintText: "e.g. Raw Material",
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            ],
           ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text("Cancel"),
-          ),
-          ElevatedButton(
-            onPressed: () async {
-              if (nameCtrl.text.isEmpty) return;
-              final api = Provider.of<ApiService>(context, listen: false);
-              Navigator.pop(context);
-              setState(() => _isLoading = true);
-              if (isEdit) {
-                await api.updateProductType(type['id'], {
-                  'name': nameCtrl.text,
+          actions: [
+            TextButton(
+              onPressed: isSaving ? null : () => Navigator.pop(ctx, null),
+              child: const Text("Cancel"),
+            ),
+            ElevatedButton(
+              onPressed: isSaving ? null : () async {
+                final trimmed = nameCtrl.text.trim();
+                if (trimmed.isEmpty) {
+                  setDialogState(() => dialogError = 'Name cannot be empty.');
+                  return;
+                }
+                setDialogState(() {
+                  isSaving = true;
+                  dialogError = null;
                 });
-              } else {
-                await api.addProductType({'name': nameCtrl.text});
-              }
-              _loadTypes();
-            },
-            child: Text(isEdit ? "Update" : "Add"),
-          ),
-        ],
+                final api = Provider.of<ApiService>(context, listen: false);
+                try {
+                  if (isEdit) {
+                    await api.updateProductType(type['id'], {'name': trimmed});
+                  } else {
+                    await api.addProductType({'name': trimmed});
+                  }
+                  if (ctx.mounted) Navigator.pop(ctx, trimmed);
+                } catch (e) {
+                  String err = e.toString();
+                  if (err.startsWith('Exception: ')) {
+                    err = err.substring(11);
+                  }
+                  setDialogState(() {
+                    isSaving = false;
+                    dialogError = err;
+                  });
+                }
+              },
+              child: isSaving
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                    )
+                  : Text(isEdit ? "Update" : "Add"),
+            ),
+          ],
+        ),
       ),
     );
+
+    if (res != null) {
+      _loadTypes();
+      return res;
+    }
+    return null;
   }
 
   Future<void> _deleteType(int id) async {
@@ -1463,7 +1617,8 @@ class _DisplayPrefsTabState extends State<DisplayPrefsTab> {
 
 // --- Job Types ---
 class JobTypesTab extends StatefulWidget {
-  const JobTypesTab({super.key});
+  final bool autoOpenAdd;
+  const JobTypesTab({super.key, this.autoOpenAdd = false});
 
   @override
   State<JobTypesTab> createState() => _JobTypesTabState();
@@ -1476,7 +1631,16 @@ class _JobTypesTabState extends State<JobTypesTab> {
   @override
   void initState() {
     super.initState();
-    _loadTypes();
+    _loadTypes().then((_) {
+      if (widget.autoOpenAdd && mounted) {
+        WidgetsBinding.instance.addPostFrameCallback((_) async {
+          final createdName = await _showAddEditDialog();
+          if (createdName != null && createdName.isNotEmpty && mounted) {
+            Navigator.pop(context, createdName);
+          }
+        });
+      }
+    });
   }
 
   Future<void> _loadTypes() async {
@@ -1488,64 +1652,110 @@ class _JobTypesTabState extends State<JobTypesTab> {
     });
   }
 
-  void _showAddEditDialog([Map<String, dynamic>? type]) {
+  Future<String?> _showAddEditDialog([Map<String, dynamic>? type]) async {
     final isEdit = type != null;
     final nameCtrl = TextEditingController(text: isEdit ? type['name'] : '');
+    String? dialogError;
+    bool isSaving = false;
 
-    showDialog(
+    final res = await showDialog<String>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: Text(isEdit ? "Edit Job Type" : "Add Job Type"),
-        content: TextField(
-          controller: nameCtrl,
-          decoration: const InputDecoration(labelText: "Job Type Name"),
+      barrierDismissible: false,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: Text(isEdit ? "Edit Job Type" : "Add Job Type"),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (dialogError != null) ...[
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  margin: const EdgeInsets.only(bottom: 12),
+                  decoration: BoxDecoration(
+                    color: Colors.red.shade50,
+                    border: Border.all(color: Colors.red.shade300),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.error_outline, color: Colors.red, size: 20),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          dialogError!,
+                          style: const TextStyle(color: Colors.red, fontSize: 13),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+              TextField(
+                controller: nameCtrl,
+                autofocus: true,
+                enabled: !isSaving,
+                decoration: const InputDecoration(
+                  labelText: "Job Type Name",
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: isSaving ? null : () => Navigator.pop(ctx, null),
+              child: const Text("Cancel"),
+            ),
+            ElevatedButton(
+              onPressed: isSaving ? null : () async {
+                final name = nameCtrl.text.trim();
+                if (name.isEmpty) {
+                  setDialogState(() => dialogError = 'Name cannot be empty.');
+                  return;
+                }
+                setDialogState(() {
+                  isSaving = true;
+                  dialogError = null;
+                });
+                final api = Provider.of<ApiService>(context, listen: false);
+                try {
+                  if (isEdit) {
+                    await api.updateJobType(type['id'], {'name': name});
+                  } else {
+                    await api.addJobType({'name': name});
+                  }
+                  if (ctx.mounted) Navigator.pop(ctx, name);
+                } catch (e) {
+                  String err = e.toString();
+                  if (err.startsWith('Exception: ')) {
+                    err = err.substring(11);
+                  }
+                  setDialogState(() {
+                    isSaving = false;
+                    dialogError = err;
+                  });
+                }
+              },
+              child: isSaving
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                    )
+                  : Text(isEdit ? "Update" : "Add"),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text("Cancel"),
-          ),
-          ElevatedButton(
-            onPressed: () async {
-              final name = nameCtrl.text.trim();
-              if (name.isEmpty) return;
-              final messenger = ScaffoldMessenger.of(context);
-              final api = Provider.of<ApiService>(context, listen: false);
-              Navigator.pop(context);
-              setState(() => _isLoading = true);
-              try {
-                if (isEdit) {
-                  await api.updateJobType(type['id'], {'name': name});
-                  if (mounted) {
-                    messenger.showSnackBar(
-                      const SnackBar(content: Text('Job type updated successfully'), backgroundColor: Colors.teal),
-                    );
-                  }
-                } else {
-                  await api.addJobType({'name': name});
-                  if (mounted) {
-                    messenger.showSnackBar(
-                      const SnackBar(content: Text('Job type added successfully'), backgroundColor: Colors.teal),
-                    );
-                  }
-                }
-              } catch (e) {
-                if (mounted) {
-                  messenger.showSnackBar(
-                    SnackBar(content: Text('Failed to save job type: $e'), backgroundColor: Colors.red),
-                  );
-                }
-              } finally {
-                if (mounted) {
-                  await _loadTypes();
-                }
-              }
-            },
-            child: Text(isEdit ? "Update" : "Add"),
-          ),
-        ],
       ),
     );
+
+    if (res != null) {
+      await _loadTypes();
+      return res;
+    }
+    return null;
   }
 
   Future<void> _deleteType(int id) async {

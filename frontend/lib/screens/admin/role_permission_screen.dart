@@ -21,6 +21,7 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
 
   bool _isLoading = true;
   bool _isSaving = false;
+  bool _isLoadingDefaults = false;
   String? _error;
 
   // Metadata & Tenant Hierarchy
@@ -39,6 +40,15 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
   final Set<int> _selectedPermissionIds = {};
   final Set<int> _initialPermissionIds = {};
   String _permissionSearchQuery = '';
+  String _sectionSearchQuery = '';
+  String _selectedSectionKey = 'sales';
+  final ScrollController _navScrollController = ScrollController();
+  bool _canScrollNavLeft = false;
+  bool _canScrollNavRight = false;
+  final ScrollController _roleScrollController = ScrollController();
+  bool _canScrollRoleLeft = false;
+  bool _canScrollRoleRight = false;
+  final Set<String> _collapsedSubsections = {};
 
   // Tab 2: User Effective Permissions State
   int? _effUserId;
@@ -52,13 +62,71 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
   void initState() {
     super.initState();
     _tabController = TabController(length: 2, vsync: this);
+    _navScrollController.addListener(_updateNavScrollButtons);
+    _roleScrollController.addListener(_updateRoleScrollButtons);
     _loadInitialData();
   }
 
   @override
   void dispose() {
     _tabController.dispose();
+    _navScrollController.removeListener(_updateNavScrollButtons);
+    _navScrollController.dispose();
+    _roleScrollController.removeListener(_updateRoleScrollButtons);
+    _roleScrollController.dispose();
     super.dispose();
+  }
+
+  void _updateNavScrollButtons() {
+    if (!_navScrollController.hasClients) return;
+    final maxScroll = _navScrollController.position.maxScrollExtent;
+    final curScroll = _navScrollController.offset;
+    final canLeft = curScroll > 4;
+    final canRight = curScroll < maxScroll - 4;
+    if (canLeft != _canScrollNavLeft || canRight != _canScrollNavRight) {
+      setState(() {
+        _canScrollNavLeft = canLeft;
+        _canScrollNavRight = canRight;
+      });
+    }
+  }
+
+  void _scrollNav(bool forward) {
+    if (!_navScrollController.hasClients) return;
+    final target = forward
+        ? (_navScrollController.offset + 180.0)
+        : (_navScrollController.offset - 180.0);
+    _navScrollController.animateTo(
+      target.clamp(0.0, _navScrollController.position.maxScrollExtent),
+      duration: const Duration(milliseconds: 250),
+      curve: Curves.easeInOut,
+    );
+  }
+
+  void _updateRoleScrollButtons() {
+    if (!_roleScrollController.hasClients) return;
+    final maxScroll = _roleScrollController.position.maxScrollExtent;
+    final curScroll = _roleScrollController.offset;
+    final canLeft = curScroll > 4;
+    final canRight = curScroll < maxScroll - 4;
+    if (canLeft != _canScrollRoleLeft || canRight != _canScrollRoleRight) {
+      setState(() {
+        _canScrollRoleLeft = canLeft;
+        _canScrollRoleRight = canRight;
+      });
+    }
+  }
+
+  void _scrollRoles(bool forward) {
+    if (!_roleScrollController.hasClients) return;
+    final target = forward
+        ? (_roleScrollController.offset + 220.0)
+        : (_roleScrollController.offset - 220.0);
+    _roleScrollController.animateTo(
+      target.clamp(0.0, _roleScrollController.position.maxScrollExtent),
+      duration: const Duration(milliseconds: 250),
+      curve: Curves.easeInOut,
+    );
   }
 
   Future<void> _loadInitialData() async {
@@ -279,6 +347,8 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
         return Icons.manage_accounts_outlined;
       case 'roles':
         return Icons.admin_panel_settings_outlined;
+      case 'lookup':
+        return Icons.tune_outlined;
       case 'company':
         return Icons.business_outlined;
       case 'organisation':
@@ -563,6 +633,167 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
 
     // Never return an empty list if roles exist in the system
     return list.isNotEmpty ? list : _roles;
+  }
+
+  // Maps the role scope to the level key expected by the API
+  String _scopeToDefaultLevel(String scope) {
+    switch (scope.toLowerCase()) {
+      case 'system':
+        return 'system';
+      case 'organisation':
+      case 'organization':
+        return 'organisation';
+      case 'read_only':
+      case 'readonly':
+        return 'read_only';
+      default:
+        return 'company';
+    }
+  }
+
+  Future<void> _applyDefaultPermissions({String? overrideLevel}) async {
+    if (_selectedRoleId == null) return;
+
+    final scope = (_selectedRole?['scope'] ?? 'company').toString();
+    final level = overrideLevel ?? _scopeToDefaultLevel(scope);
+    final levelLabel = {
+      'system': 'System Level',
+      'organisation': 'Organisation Level',
+      'company': 'Company Level',
+      'read_only': 'Read Only',
+    }[level] ?? level;
+    final roleName = _selectedRole?['name']?.toString() ?? 'this role';
+
+    // Confirm before overwriting
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (_) => AlertDialog(
+        icon: Icon(Icons.auto_fix_high, color: Colors.teal.shade700, size: 32),
+        title: const Text('Load Default Permissions', style: TextStyle(fontWeight: FontWeight.bold)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            RichText(
+              text: TextSpan(
+                style: const TextStyle(fontSize: 14, color: Colors.black87),
+                children: [
+                  const TextSpan(text: 'This will replace all current permission selections for '),
+                  TextSpan(text: '"$roleName"', style: const TextStyle(fontWeight: FontWeight.bold)),
+                  const TextSpan(text: ' with the default permissions for '),
+                  TextSpan(
+                    text: levelLabel,
+                    style: TextStyle(fontWeight: FontWeight.bold, color: Colors.teal.shade700),
+                  ),
+                  const TextSpan(text: '.'),
+                ],
+              ),
+            ),
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: Colors.teal.shade50,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: Colors.teal.shade200),
+              ),
+              child: const Row(
+                children: [
+                  Icon(Icons.edit_note, size: 18, color: Colors.teal),
+                  SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'You can still review and modify individual permissions before saving.',
+                      style: TextStyle(fontSize: 12, color: Colors.teal, fontWeight: FontWeight.w500),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton.icon(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.teal,
+              foregroundColor: Colors.white,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+            ),
+            icon: const Icon(Icons.auto_fix_high, size: 16),
+            label: const Text('Load Defaults'),
+            onPressed: () => Navigator.pop(context, true),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _isLoadingDefaults = true);
+    try {
+      final data = await _api.fetchRoleDefaults(level);
+      if (!mounted) return;
+
+      if (data == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Could not fetch default permissions. Please check your connection.'),
+            backgroundColor: Colors.red,
+          ),
+        );
+        return;
+      }
+
+      final rawIds = data['permission_ids'];
+      final defaultIds = <int>[];
+      if (rawIds is List) {
+        for (final id in rawIds) {
+          if (id is int) defaultIds.add(id);
+          else if (id != null) {
+            final parsed = int.tryParse(id.toString());
+            if (parsed != null) defaultIds.add(parsed);
+          }
+        }
+      }
+
+      final count = data['total_count'] ?? defaultIds.length;
+
+      setState(() {
+        _selectedPermissionIds.clear();
+        _selectedPermissionIds.addAll(defaultIds);
+      });
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Row(
+              children: [
+                const Icon(Icons.check_circle, color: Colors.white, size: 18),
+                const SizedBox(width: 8),
+                Expanded(child: Text('Loaded $count default permissions for $levelLabel. Review and save.')),
+              ],
+            ),
+            backgroundColor: Colors.teal.shade700,
+            duration: const Duration(seconds: 4),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Error loading defaults: $e'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isLoadingDefaults = false);
+    }
   }
 
   Future<void> _savePermissions() async {
@@ -991,38 +1222,72 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
 
     final isSuperAdmin = _selectedRole?['name'] == 'SuperAdmin';
 
-    // Group permissions by Module -> Sub-Feature
+    // Group permissions by Module -> Screen/Subsection.
+    // Remap DB entries stored with module='lookup' to their correct parent module
+    // using the permission_code prefix, so no spurious "Lookup" tab appears.
     final hierarchicalMap = <String, Map<String, List<Map<String, dynamic>>>>{};
     for (final p in _allPermissions) {
-      final mod = (p['module'] ?? 'general').toString().toLowerCase();
-      // Filter out test artifacts
-      if (mod.contains('mod_admin')) continue;
+      String mod = (p['module'] ?? 'general').toString().toLowerCase();
+      // Filter out test artifacts and internal/admin-only modules
+      if (mod.contains('mod_admin') || mod == 'lookups' || mod == 'sync') continue;
 
-      final proc = (p['page_name'] ?? 'General Operations').toString();
+      // Remap legacy module='lookup' rows to correct parent module
+      if (mod == 'lookup') {
+        final code = (p['permission_code'] ?? p['code'] ?? '').toString();
+        if (code.startsWith('lookup.department') ||
+            code.startsWith('lookup.designation') ||
+            code.startsWith('lookup.wage_type') ||
+            code.startsWith('lookup.job_type')) {
+          mod = 'hr';
+        } else if (code.startsWith('lookup.unit_of_measurement') ||
+            code.startsWith('lookup.product_type')) {
+          mod = 'inventory';
+        } else if (code.startsWith('lookup.vehicle') ||
+            code.startsWith('lookup.maintenance') ||
+            code.startsWith('lookup.factory')) {
+          mod = 'assets';
+        } else if (code.startsWith('lookup.vendor_group')) {
+          mod = 'purchases';
+        } else if (code.startsWith('lookup.customer_group')) {
+          mod = 'sales';
+        } else if (code.startsWith('lookup.payment_account')) {
+          mod = 'ledger';
+        } else {
+          mod = 'config'; // general lookups and any unmapped
+        }
+      }
 
+      // Group by screen (e.g. Employees, Attendance, Purchases, Vehicles, Machinery)
+      final screenName = (p['screen'] ?? p['page_name'] ?? 'General Operations').toString();
+
+      // Filter by global permission search query if typed
       if (_permissionSearchQuery.trim().isNotEmpty) {
         final q = _permissionSearchQuery.trim().toLowerCase();
         final code = (p['permission_code'] ?? p['code'] ?? '').toString().toLowerCase();
+        final name = (p['name'] ?? '').toString().toLowerCase();
         final desc = (p['description'] ?? '').toString().toLowerCase();
         final action = (p['action'] ?? '').toString().toLowerCase();
+        final tab = (p['tab_name'] ?? '').toString().toLowerCase();
         final friendlyMod = _formatModuleName(mod).toLowerCase();
-        final friendlyProc = _formatProcessName(proc).toLowerCase();
+        final friendlyScreen = _formatProcessName(screenName).toLowerCase();
         final friendlyAct = _formatActionName(action).toLowerCase();
         if (!mod.contains(q) &&
-            !proc.toLowerCase().contains(q) &&
+            !screenName.toLowerCase().contains(q) &&
             !code.contains(q) &&
+            !name.contains(q) &&
             !desc.contains(q) &&
             !action.contains(q) &&
+            !tab.contains(q) &&
             !friendlyMod.contains(q) &&
-            !friendlyProc.contains(q) &&
+            !friendlyScreen.contains(q) &&
             !friendlyAct.contains(q)) {
           continue;
         }
       }
 
       hierarchicalMap.putIfAbsent(mod, () => {});
-      hierarchicalMap[mod]!.putIfAbsent(proc, () => []);
-      hierarchicalMap[mod]![proc]!.add(p);
+      hierarchicalMap[mod]!.putIfAbsent(screenName, () => []);
+      hierarchicalMap[mod]![screenName]!.add(p);
     }
 
     // Sort modules into natural business order
@@ -1034,34 +1299,38 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
       'hr',
       'payroll',
       'ledger',
-      'audit',
       'assets',
-      'vehicles',
       'users',
       'roles',
       'company',
       'organisation',
       'config',
+      'audit',
       'documents',
       'database',
       'permissions',
     ];
 
-    final sortedEntries = hierarchicalMap.entries.toList()
+    final sortedModules = hierarchicalMap.keys.toList()
       ..sort((a, b) {
-        final idxA = moduleOrder.indexOf(a.key.toLowerCase());
-        final idxB = moduleOrder.indexOf(b.key.toLowerCase());
+        final idxA = moduleOrder.indexOf(a.toLowerCase());
+        final idxB = moduleOrder.indexOf(b.toLowerCase());
         final orderA = idxA == -1 ? 99 : idxA;
         final orderB = idxB == -1 ? 99 : idxB;
         return orderA.compareTo(orderB);
       });
 
+    // Ensure _selectedSectionKey is valid
+    if (sortedModules.isNotEmpty && !sortedModules.contains(_selectedSectionKey)) {
+      _selectedSectionKey = sortedModules.first;
+    }
+
     return Column(
       children: [
-        // Role Selector Card
+        // 1. Role Selector Card
         _buildRoleCatalogHeader(filteredRoles),
 
-        // Selected Role Summary & Permissions
+        // 2. Selected Role Summary & Permissions
         Expanded(
           child: _selectedRole == null && filteredRoles.isEmpty
               ? Center(
@@ -1104,12 +1373,12 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                         ),
                       ),
 
-                    // Search & Select All / Clear All Toolbar
-                    _buildPermissionToolbar(),
+                    // Section Navigation Bar (with Find Section search & horizontal scroll arrows)
+                    _buildSectionNavigationBar(sortedModules, hierarchicalMap),
 
-                    // Feature Permission Categories
+                    // Active Section / Module Permissions Content
                     Expanded(
-                      child: sortedEntries.isEmpty
+                      child: sortedModules.isEmpty
                           ? Center(
                               child: Column(
                                 mainAxisAlignment: MainAxisAlignment.center,
@@ -1119,23 +1388,23 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                                   const Text('No permissions match your search query.', style: TextStyle(color: Colors.grey)),
                                   const SizedBox(height: 8),
                                   TextButton(
-                                    onPressed: () => setState(() => _permissionSearchQuery = ''),
+                                    onPressed: () => setState(() {
+                                      _permissionSearchQuery = '';
+                                      _sectionSearchQuery = '';
+                                    }),
                                     child: const Text('Clear Search Filter'),
                                   ),
                                 ],
                               ),
                             )
-                          : ListView(
-                              padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-                              children: sortedEntries.map((modEntry) {
-                                final modName = modEntry.key;
-                                final processMap = modEntry.value;
-                                return _buildModuleCard(modName, processMap, isReadOnly: isSuperAdmin);
-                              }).toList(),
+                          : _buildActiveSectionView(
+                              _selectedSectionKey,
+                              hierarchicalMap[_selectedSectionKey] ?? {},
+                              isReadOnly: isSuperAdmin,
                             ),
                     ),
 
-                    // Sticky Save Bar
+                    // Sticky Bottom Save Bar
                     if (!isSuperAdmin) _buildStickySaveBar(),
                   ],
                 ),
@@ -1144,9 +1413,25 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
     );
   }
 
-  Widget _buildRoleCatalogHeader(List<Map<String, dynamic>> filteredRoles) {
+  // =========================================================================
+  // Section Navigation Bar with Search and Arrows
+  // =========================================================================
+
+  bool get _hasUnsavedChanges {
+    if (_selectedPermissionIds.length != _initialPermissionIds.length) return true;
+    return !_selectedPermissionIds.containsAll(_initialPermissionIds);
+  }
+
+Widget _buildRoleCatalogHeader(List<Map<String, dynamic>> filteredRoles) {
     final roleName = _selectedRole?['name']?.toString() ?? 'Select Role';
     final roleScope = _getFriendlyScopeName((_selectedRole?['scope'] ?? '').toString());
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _updateRoleScrollButtons();
+      Future.delayed(const Duration(milliseconds: 150), () {
+        if (mounted) _updateRoleScrollButtons();
+      });
+    });
 
     return Container(
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
@@ -1194,15 +1479,49 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
           ),
           const SizedBox(height: 10),
 
-          // Horizontal Role Cards Row (Quick 1-Click Selection)
+          // Horizontal Role Cards Row (Quick 1-Click Selection with Left/Right Arrows)
           if (filteredRoles.isNotEmpty)
             SizedBox(
               height: 56,
-              child: ListView.separated(
-                scrollDirection: Axis.horizontal,
-                itemCount: filteredRoles.length,
-                separatorBuilder: (_, __) => const SizedBox(width: 8),
-                itemBuilder: (context, i) {
+              child: Row(
+                children: [
+                  // Left Arrow Button for Roles
+                  Material(
+                    color: Colors.transparent,
+                    child: InkWell(
+                      onTap: _canScrollRoleLeft ? () => _scrollRoles(false) : null,
+                      borderRadius: BorderRadius.circular(8),
+                      child: Container(
+                        width: 34,
+                        height: 56,
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: _canScrollRoleLeft ? Colors.teal.shade50 : Colors.grey.shade100,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                            color: _canScrollRoleLeft ? Colors.teal.shade200 : Colors.grey.shade300,
+                            width: 1,
+                          ),
+                        ),
+                        child: Icon(
+                          Icons.chevron_left,
+                          size: 22,
+                          color: _canScrollRoleLeft ? Colors.teal.shade800 : Colors.grey.shade400,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+
+                  // Horizontal Scrollable Roles List
+                  Expanded(
+                    child: ListView.separated(
+                      controller: _roleScrollController,
+                      scrollDirection: Axis.horizontal,
+                      physics: const BouncingScrollPhysics(),
+                      itemCount: filteredRoles.length,
+                      separatorBuilder: (_, __) => const SizedBox(width: 8),
+                      itemBuilder: (context, i) {
                   final r = filteredRoles[i];
                   final rid = r['id'] is int ? r['id'] as int : int.parse(r['id'].toString());
                   final rname = r['name']?.toString() ?? 'Role #$rid';
@@ -1291,6 +1610,37 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                 },
               ),
             ),
+            const SizedBox(width: 6),
+
+            // Right Arrow Button for Roles
+            Material(
+              color: Colors.transparent,
+              child: InkWell(
+                onTap: _canScrollRoleRight ? () => _scrollRoles(true) : null,
+                borderRadius: BorderRadius.circular(8),
+                child: Container(
+                  width: 34,
+                  height: 56,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: _canScrollRoleRight ? Colors.teal.shade50 : Colors.grey.shade100,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(
+                      color: _canScrollRoleRight ? Colors.teal.shade200 : Colors.grey.shade300,
+                      width: 1,
+                    ),
+                  ),
+                  child: Icon(
+                    Icons.chevron_right,
+                    size: 22,
+                    color: _canScrollRoleRight ? Colors.teal.shade800 : Colors.grey.shade400,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
         ],
       ),
     );
@@ -1309,389 +1659,777 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
     }
   }
 
-  bool get _hasUnsavedChanges {
-    if (_selectedPermissionIds.length != _initialPermissionIds.length) return true;
-    return !_selectedPermissionIds.containsAll(_initialPermissionIds);
-  }
+  
 
-  Widget _buildPermissionToolbar() {
+  Widget _buildSectionNavigationBar(
+    List<String> sortedModules,
+    Map<String, Map<String, List<Map<String, dynamic>>>> hierarchicalMap,
+  ) {
+    // Filter sections based on _sectionSearchQuery (matches module name or any subsection name)
+    final filteredSections = sortedModules.where((mod) {
+      if (_sectionSearchQuery.trim().isEmpty) return true;
+      final q = _sectionSearchQuery.trim().toLowerCase();
+      final modName = _formatModuleName(mod).toLowerCase();
+      if (modName.contains(q) || mod.toLowerCase().contains(q)) return true;
+      final screens = hierarchicalMap[mod]?.keys ?? [];
+      for (final s in screens) {
+        if (s.toLowerCase().contains(q)) return true;
+      }
+      return false;
+    }).toList();
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _updateNavScrollButtons();
+      Future.delayed(const Duration(milliseconds: 150), () {
+        if (mounted) _updateNavScrollButtons();
+      });
+    });
+
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      color: Colors.grey.shade100,
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final isNarrow = constraints.maxWidth < 620;
-          if (isNarrow) {
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
+      decoration: BoxDecoration(
+        color: Colors.white,
+        border: Border(
+          bottom: BorderSide(color: Colors.grey.shade300, width: 1),
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.03),
+            blurRadius: 4,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          // Row 1: Search & Action Toolbar
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+            child: Row(
               children: [
-                SizedBox(
-                  height: 38,
-                  child: TextField(
-                    decoration: InputDecoration(
-                      hintText: 'Search permissions (e.g. sales, invoices, reports, delete)...',
-                      prefixIcon: const Icon(Icons.search, size: 20),
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 10),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(8),
-                        borderSide: BorderSide(color: Colors.grey.shade300),
+                // Find Section Search Field
+                Expanded(
+                  flex: 3,
+                  child: SizedBox(
+                    height: 38,
+                    child: TextField(
+                      decoration: InputDecoration(
+                        hintText: 'Find Section (e.g. HR, Purchase, Sales, Vehicles)...',
+                        hintStyle: TextStyle(fontSize: 12, color: Colors.grey.shade500),
+                        prefixIcon: const Icon(Icons.search, size: 18, color: Colors.teal),
+                        suffixIcon: _sectionSearchQuery.isNotEmpty
+                            ? IconButton(
+                                icon: const Icon(Icons.clear, size: 16),
+                                onPressed: () => setState(() => _sectionSearchQuery = ''),
+                              )
+                            : null,
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(8),
+                          borderSide: BorderSide(color: Colors.grey.shade300),
+                        ),
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(8),
+                          borderSide: BorderSide(color: Colors.grey.shade300),
+                        ),
+                        focusedBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(8),
+                          borderSide: const BorderSide(color: Colors.teal, width: 1.5),
+                        ),
+                        filled: true,
+                        fillColor: Colors.grey.shade50,
                       ),
-                      filled: true,
-                      fillColor: Colors.white,
+                      style: const TextStyle(fontSize: 12),
+                      onChanged: (val) {
+                        setState(() {
+                          _sectionSearchQuery = val;
+                          if (filteredSections.isNotEmpty && !filteredSections.contains(_selectedSectionKey)) {
+                            _selectedSectionKey = filteredSections.first;
+                          }
+                        });
+                      },
                     ),
-                    style: const TextStyle(fontSize: 12),
-                    onChanged: (val) => setState(() => _permissionSearchQuery = val),
                   ),
                 ),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        style: OutlinedButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-                          backgroundColor: Colors.white,
+                const SizedBox(width: 10),
+                // Permission Detail Search Field
+                Expanded(
+                  flex: 2,
+                  child: SizedBox(
+                    height: 38,
+                    child: TextField(
+                      decoration: InputDecoration(
+                        hintText: 'Filter permissions...',
+                        hintStyle: TextStyle(fontSize: 12, color: Colors.grey.shade500),
+                        prefixIcon: const Icon(Icons.filter_list, size: 18, color: Colors.indigo),
+                        suffixIcon: _permissionSearchQuery.isNotEmpty
+                            ? IconButton(
+                                icon: const Icon(Icons.clear, size: 16),
+                                onPressed: () => setState(() => _permissionSearchQuery = ''),
+                              )
+                            : null,
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(8),
+                          borderSide: BorderSide(color: Colors.grey.shade300),
                         ),
-                        onPressed: () {
-                          setState(() {
-                            for (final p in _allPermissions) {
-                              final pid = p['id'] is int ? p['id'] as int : int.parse(p['id'].toString());
-                              _selectedPermissionIds.add(pid);
-                            }
-                          });
-                        },
-                        icon: const Icon(Icons.check_box_outlined, size: 16, color: Colors.teal),
-                        label: const Text('Select All', style: TextStyle(fontSize: 12)),
+                        filled: true,
+                        fillColor: Colors.grey.shade50,
                       ),
+                      style: const TextStyle(fontSize: 12),
+                      onChanged: (val) => setState(() => _permissionSearchQuery = val),
                     ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        style: OutlinedButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-                          foregroundColor: Colors.red.shade700,
-                          backgroundColor: Colors.white,
-                        ),
-                        onPressed: () {
-                          setState(() => _selectedPermissionIds.clear());
-                        },
-                        icon: const Icon(Icons.clear_all, size: 16),
-                        label: const Text('Clear All', style: TextStyle(fontSize: 12)),
-                      ),
-                    ),
-                  ],
+                  ),
                 ),
               ],
-            );
-          }
+            ),
+          ),
 
-          return Row(
-            children: [
-              Expanded(
-                child: SizedBox(
-                  height: 38,
-                  child: TextField(
-                    decoration: InputDecoration(
-                      hintText: 'Search permissions (e.g. sales, invoices, reports, delete)...',
-                      prefixIcon: const Icon(Icons.search, size: 20),
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 10),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(8),
-                        borderSide: BorderSide(color: Colors.grey.shade300),
+          // Row 2: Horizontal Section Scroll Bar with Real Left/Right Arrows
+          Container(
+            height: 48,
+            color: Colors.grey.shade50,
+            child: Row(
+              children: [
+                // Left Arrow Button
+                Material(
+                  color: Colors.transparent,
+                  child: InkWell(
+                    onTap: _canScrollNavLeft ? () => _scrollNav(false) : null,
+                    borderRadius: BorderRadius.circular(4),
+                    child: Container(
+                      width: 36,
+                      height: 48,
+                      alignment: Alignment.center,
+                      child: Icon(
+                        Icons.chevron_left,
+                        size: 24,
+                        color: _canScrollNavLeft ? Colors.teal.shade800 : Colors.grey.shade400,
                       ),
-                      filled: true,
-                      fillColor: Colors.white,
                     ),
-                    style: const TextStyle(fontSize: 12),
-                    onChanged: (val) => setState(() => _permissionSearchQuery = val),
                   ),
                 ),
-              ),
-              const SizedBox(width: 10),
-              OutlinedButton.icon(
-                style: OutlinedButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                  backgroundColor: Colors.white,
+
+                // Scrollable Nav Items
+                Expanded(
+                  child: filteredSections.isEmpty
+                      ? Center(
+                          child: Text(
+                            'No section matching "$_sectionSearchQuery"',
+                            style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+                          ),
+                        )
+                      : ListView.builder(
+                          controller: _navScrollController,
+                          scrollDirection: Axis.horizontal,
+                          physics: const BouncingScrollPhysics(),
+                          itemCount: filteredSections.length,
+                          itemBuilder: (context, index) {
+                            final modKey = filteredSections[index];
+                            final friendlyName = _formatModuleName(modKey);
+                            final icon = _getModuleIcon(modKey);
+                            final isSelected = _selectedSectionKey == modKey;
+
+                            // Calculate count for badge
+                            final screens = hierarchicalMap[modKey] ?? {};
+                            int totalInMod = 0;
+                            int grantedInMod = 0;
+                            for (final perms in screens.values) {
+                              totalInMod += perms.length;
+                              for (final p in perms) {
+                                final pid = p['id'] is int ? p['id'] as int : int.parse(p['id'].toString());
+                                if (_selectedPermissionIds.contains(pid)) grantedInMod++;
+                              }
+                            }
+
+                            return Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+                              child: InkWell(
+                                onTap: () => setState(() => _selectedSectionKey = modKey),
+                                borderRadius: BorderRadius.circular(8),
+                                child: AnimatedContainer(
+                                  duration: const Duration(milliseconds: 180),
+                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                                  decoration: BoxDecoration(
+                                    color: isSelected ? Colors.teal.shade700 : Colors.white,
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(
+                                      color: isSelected ? Colors.teal.shade800 : Colors.grey.shade300,
+                                      width: isSelected ? 1.5 : 1,
+                                    ),
+                                    boxShadow: isSelected
+                                        ? [
+                                            BoxShadow(
+                                              color: Colors.teal.withOpacity(0.25),
+                                              blurRadius: 4,
+                                              offset: const Offset(0, 2),
+                                            ),
+                                          ]
+                                        : null,
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        icon,
+                                        size: 16,
+                                        color: isSelected ? Colors.white : Colors.teal.shade800,
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Text(
+                                        friendlyName,
+                                        style: TextStyle(
+                                          fontSize: 13,
+                                          fontWeight: isSelected ? FontWeight.bold : FontWeight.w600,
+                                          color: isSelected ? Colors.white : Colors.grey.shade800,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                        decoration: BoxDecoration(
+                                          color: isSelected
+                                              ? Colors.white.withOpacity(0.25)
+                                              : (grantedInMod == totalInMod && totalInMod > 0
+                                                  ? Colors.teal.shade50
+                                                  : Colors.grey.shade100),
+                                          borderRadius: BorderRadius.circular(10),
+                                        ),
+                                        child: Text(
+                                          '$grantedInMod/$totalInMod',
+                                          style: TextStyle(
+                                            fontSize: 10,
+                                            fontWeight: FontWeight.bold,
+                                            color: isSelected ? Colors.white : Colors.teal.shade900,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            );
+                          },
+                        ),
                 ),
-                onPressed: () {
-                  setState(() {
-                    for (final p in _allPermissions) {
-                      final pid = p['id'] is int ? p['id'] as int : int.parse(p['id'].toString());
-                      _selectedPermissionIds.add(pid);
-                    }
-                  });
-                },
-                icon: const Icon(Icons.check_box_outlined, size: 16, color: Colors.teal),
-                label: const Text('Select All', style: TextStyle(fontSize: 12)),
-              ),
-              const SizedBox(width: 8),
-              OutlinedButton.icon(
-                style: OutlinedButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                  foregroundColor: Colors.red.shade700,
-                  backgroundColor: Colors.white,
+
+                // Right Arrow Button
+                Material(
+                  color: Colors.transparent,
+                  child: InkWell(
+                    onTap: _canScrollNavRight ? () => _scrollNav(true) : null,
+                    borderRadius: BorderRadius.circular(4),
+                    child: Container(
+                      width: 36,
+                      height: 48,
+                      alignment: Alignment.center,
+                      child: Icon(
+                        Icons.chevron_right,
+                        size: 24,
+                        color: _canScrollNavRight ? Colors.teal.shade800 : Colors.grey.shade400,
+                      ),
+                    ),
+                  ),
                 ),
-                onPressed: () {
-                  setState(() => _selectedPermissionIds.clear());
-                },
-                icon: const Icon(Icons.clear_all, size: 16),
-                label: const Text('Clear All', style: TextStyle(fontSize: 12)),
-              ),
-            ],
-          );
-        },
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
 
-  Widget _buildModuleCard(
-    String moduleName,
-    Map<String, List<Map<String, dynamic>>> processMap, {
-    bool isReadOnly = false,
+  // =========================================================================
+  // Active Section Permission View
+  // =========================================================================
+
+  Widget _buildActiveSectionView(
+    String moduleKey,
+    Map<String, List<Map<String, dynamic>>> screenMap, {
+    required bool isReadOnly,
   }) {
-    int modTotal = 0;
-    int modGranted = 0;
-    for (final perms in processMap.values) {
-      modTotal += perms.length;
+    if (screenMap.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(32),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(_getModuleIcon(moduleKey), size: 48, color: Colors.grey.shade400),
+              const SizedBox(height: 12),
+              Text(
+                'No permissions available for ${_formatModuleName(moduleKey)}.',
+                style: TextStyle(color: Colors.grey.shade600, fontSize: 14),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    // Statistics for active section
+    int secTotal = 0;
+    int secGranted = 0;
+    final allSecPermIds = <int>[];
+    final allLookupAddIds = <int>[];
+
+    for (final perms in screenMap.values) {
+      secTotal += perms.length;
       for (final p in perms) {
         final pid = p['id'] is int ? p['id'] as int : int.parse(p['id'].toString());
-        if (_selectedPermissionIds.contains(pid)) modGranted++;
+        allSecPermIds.add(pid);
+        if (_selectedPermissionIds.contains(pid)) secGranted++;
+        final code = (p['permission_code'] ?? p['code'] ?? '').toString();
+        if (code.startsWith('lookup.') && (p['action'] == 'create' || code.endsWith('.create'))) {
+          allLookupAddIds.add(pid);
+        }
       }
     }
 
-    final friendlyModuleName = _formatModuleName(moduleName);
-    final moduleIcon = _getModuleIcon(moduleName);
+    final friendlyModName = _formatModuleName(moduleKey);
+    final modIcon = _getModuleIcon(moduleKey);
 
-    return Card(
-      margin: const EdgeInsets.only(bottom: 14),
-      elevation: 1.5,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // Module Header
-            Wrap(
-              alignment: WrapAlignment.spaceBetween,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              spacing: 8,
-              runSpacing: 6,
-              children: [
-                Row(
-                  mainAxisSize: MainAxisSize.min,
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+      children: [
+        // Module Title Banner & Quick Actions
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+          decoration: BoxDecoration(
+            color: Colors.teal.shade50.withOpacity(0.6),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: Colors.teal.shade200),
+          ),
+          child: Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 12,
+            runSpacing: 8,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(modIcon, size: 24, color: Colors.teal.shade800),
+                  const SizedBox(width: 10),
+                  Text(
+                    friendlyModName,
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.teal.shade900,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: Colors.teal.shade300),
+                    ),
+                    child: Text(
+                      '$secGranted of $secTotal allowed',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                        color: Colors.teal.shade900,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              if (!isReadOnly)
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
                   children: [
-                    Container(
-                      padding: const EdgeInsets.all(7),
-                      decoration: BoxDecoration(
-                        color: Colors.teal.shade50,
-                        borderRadius: BorderRadius.circular(8),
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        backgroundColor: Colors.white,
+                        foregroundColor: Colors.teal.shade800,
+                        side: BorderSide(color: Colors.teal.shade400),
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        visualDensity: VisualDensity.compact,
                       ),
-                      child: Icon(moduleIcon, size: 22, color: Colors.teal.shade800),
+                      onPressed: () {
+                        setState(() => _selectedPermissionIds.addAll(allSecPermIds));
+                      },
+                      icon: const Icon(Icons.done_all, size: 15),
+                      label: const Text('Allow All in Section', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
                     ),
-                    const SizedBox(width: 10),
-                    Flexible(
-                      child: Text(
-                        friendlyModuleName,
-                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
-                      decoration: BoxDecoration(
-                        color: modGranted == modTotal
-                            ? Colors.teal.shade50
-                            : Colors.grey.shade100,
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(
-                          color: modGranted == modTotal ? Colors.teal.shade300 : Colors.grey.shade300,
+                    if (allLookupAddIds.isNotEmpty)
+                      OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          backgroundColor: Colors.white,
+                          foregroundColor: Colors.teal.shade900,
+                          side: BorderSide(color: Colors.teal.shade600),
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                          visualDensity: VisualDensity.compact,
                         ),
+                        onPressed: () {
+                          setState(() => _selectedPermissionIds.addAll(allLookupAddIds));
+                        },
+                        icon: const Icon(Icons.add_circle, size: 15, color: Colors.teal),
+                        label: const Text('Allow All + Add Value', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
                       ),
-                      child: Text(
-                        '$modGranted of $modTotal allowed',
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
-                          color: modGranted == modTotal ? Colors.teal.shade900 : Colors.grey.shade700,
-                        ),
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        backgroundColor: Colors.white,
+                        foregroundColor: Colors.red.shade700,
+                        side: BorderSide(color: Colors.red.shade300),
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        visualDensity: VisualDensity.compact,
                       ),
+                      onPressed: () {
+                        setState(() => _selectedPermissionIds.removeAll(allSecPermIds));
+                      },
+                      icon: const Icon(Icons.close, size: 15),
+                      label: const Text('Disable All', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
                     ),
                   ],
                 ),
-                if (!isReadOnly)
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      TextButton.icon(
-                        style: TextButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                          visualDensity: VisualDensity.compact,
-                        ),
-                        onPressed: () {
-                          setState(() {
-                            for (final perms in processMap.values) {
-                              for (final p in perms) {
-                                final pid = p['id'] is int ? p['id'] as int : int.parse(p['id'].toString());
-                                _selectedPermissionIds.add(pid);
-                              }
-                            }
-                          });
-                        },
-                        icon: const Icon(Icons.check, size: 14),
-                        label: const Text('Allow All', style: TextStyle(fontSize: 12)),
-                      ),
-                      TextButton.icon(
-                        style: TextButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                          visualDensity: VisualDensity.compact,
-                          foregroundColor: Colors.grey.shade600,
-                        ),
-                        onPressed: () {
-                          setState(() {
-                            for (final perms in processMap.values) {
-                              for (final p in perms) {
-                                final pid = p['id'] is int ? p['id'] as int : int.parse(p['id'].toString());
-                                _selectedPermissionIds.remove(pid);
-                              }
-                            }
-                          });
-                        },
-                        icon: const Icon(Icons.close, size: 14),
-                        label: const Text('Disable All', style: TextStyle(fontSize: 12)),
-                      ),
-                    ],
-                  ),
-              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+
+        // Subsections in this Module
+        ...screenMap.entries.map((screenEntry) {
+          final screenName = screenEntry.key;
+          final friendlyScreen = _formatProcessName(screenName);
+          final perms = screenEntry.value;
+          final isCollapsed = _collapsedSubsections.contains('$moduleKey:$screenName');
+
+          // Split permissions into Core Operations vs. Integrated Lookups
+          final corePerms = <Map<String, dynamic>>[];
+          final lookupPermsByTopic = <String, List<Map<String, dynamic>>>{};
+
+          for (final p in perms) {
+            final code = (p['permission_code'] ?? p['code'] ?? '').toString();
+            if (code.startsWith('lookup.')) {
+              final tab = (p['tab_name'] ?? 'Lookup').toString();
+              lookupPermsByTopic.putIfAbsent(tab, () => []).add(p);
+            } else {
+              corePerms.add(p);
+            }
+          }
+
+          int screenGranted = perms.where((p) {
+            final pid = p['id'] is int ? p['id'] as int : int.parse(p['id'].toString());
+            return _selectedPermissionIds.contains(pid);
+          }).length;
+
+          return Card(
+            margin: const EdgeInsets.only(bottom: 14),
+            elevation: 1,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(10),
+              side: BorderSide(color: Colors.grey.shade300),
             ),
-            const Divider(height: 16),
-
-            // Processes in this module
-            ...processMap.entries.map((procEntry) {
-              final rawProc = procEntry.key;
-              final friendlyProc = _formatProcessName(rawProc);
-              final perms = procEntry.value;
-              final procGranted = perms.where((p) {
-                final pid = p['id'] is int ? p['id'] as int : int.parse(p['id'].toString());
-                return _selectedPermissionIds.contains(pid);
-              }).length;
-
-              // Hide redundant sub-header if identical to module or Core Operations
-              final showSubHeader = friendlyProc.toLowerCase() != friendlyModuleName.toLowerCase() &&
-                  friendlyProc != 'Core Operations';
-
-              return Padding(
-                padding: const EdgeInsets.only(bottom: 12.0),
-                child: Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: Colors.grey.shade50,
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: Colors.grey.shade200),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if (showSubHeader) ...[
-                        Row(
-                          children: [
-                            const Icon(Icons.arrow_right, size: 18, color: Colors.teal),
-                            Flexible(
-                              child: Text(
-                                friendlyProc,
-                                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Text(
-                              '($procGranted of ${perms.length} allowed)',
-                              style: TextStyle(fontSize: 11, color: Colors.grey.shade600),
-                            ),
-                          ],
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                // Subsection Header (Expandable)
+                InkWell(
+                  onTap: () {
+                    setState(() {
+                      final key = '$moduleKey:$screenName';
+                      if (isCollapsed) {
+                        _collapsedSubsections.remove(key);
+                      } else {
+                        _collapsedSubsections.add(key);
+                      }
+                    });
+                  },
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                    color: Colors.grey.shade100,
+                    child: Row(
+                      children: [
+                        Icon(
+                          isCollapsed ? Icons.arrow_right : Icons.arrow_drop_down,
+                          size: 24,
+                          color: Colors.teal.shade800,
                         ),
-                        const SizedBox(height: 8),
+                        const SizedBox(width: 6),
+                        Text(
+                          friendlyScreen,
+                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                        ),
+                        const SizedBox(width: 10),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: Colors.grey.shade300),
+                          ),
+                          child: Text(
+                            '$screenGranted of ${perms.length} enabled',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: screenGranted == perms.length && perms.isNotEmpty
+                                  ? Colors.teal.shade800
+                                  : Colors.grey.shade700,
+                            ),
+                          ),
+                        ),
+                        const Spacer(),
+                        if (!isReadOnly) ...[
+                          TextButton(
+                            style: TextButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                              visualDensity: VisualDensity.compact,
+                            ),
+                            onPressed: () {
+                              setState(() {
+                                for (final p in perms) {
+                                  final pid = p['id'] is int ? p['id'] as int : int.parse(p['id'].toString());
+                                  _selectedPermissionIds.add(pid);
+                                }
+                              });
+                            },
+                            child: const Text('Allow All', style: TextStyle(fontSize: 11)),
+                          ),
+                          TextButton(
+                            style: TextButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                              visualDensity: VisualDensity.compact,
+                              foregroundColor: Colors.grey.shade600,
+                            ),
+                            onPressed: () {
+                              setState(() {
+                                for (final p in perms) {
+                                  final pid = p['id'] is int ? p['id'] as int : int.parse(p['id'].toString());
+                                  _selectedPermissionIds.remove(pid);
+                                }
+                              });
+                            },
+                            child: const Text('Disable', style: TextStyle(fontSize: 11)),
+                          ),
+                        ],
                       ],
+                    ),
+                  ),
+                ),
 
-                      // High-Contrast Interactive Action Toggles
-                      Wrap(
-                        spacing: 10,
-                        runSpacing: 8,
-                        children: perms.map((p) {
-                          final pid = p['id'] is int ? p['id'] as int : int.parse(p['id'].toString());
-                          final action = (p['action'] ?? 'action').toString();
-                          final friendlyAction = _formatActionName(action);
-                          final actionIcon = _getActionIcon(action);
-                          final isChecked = _selectedPermissionIds.contains(pid);
+                if (!isCollapsed) ...[
+                  const Divider(height: 1, thickness: 1),
 
-                          return InkWell(
-                            onTap: isReadOnly
-                                ? null
-                                : () {
-                                    setState(() {
-                                      if (isChecked) {
-                                        _selectedPermissionIds.remove(pid);
-                                      } else {
-                                        _selectedPermissionIds.add(pid);
-                                      }
-                                    });
-                                  },
-                            borderRadius: BorderRadius.circular(8),
-                            child: AnimatedContainer(
-                              duration: const Duration(milliseconds: 150),
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-                              decoration: BoxDecoration(
-                                color: isChecked ? Colors.teal.shade50 : Colors.white,
-                                borderRadius: BorderRadius.circular(8),
-                                border: Border.all(
-                                  color: isChecked ? Colors.teal.shade600 : Colors.grey.shade300,
-                                  width: isChecked ? 1.5 : 1,
+                  // 1. Core Feature Permissions
+                  if (corePerms.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.all(14),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Icon(Icons.shield_outlined, size: 15, color: Colors.indigo.shade700),
+                              const SizedBox(width: 6),
+                              Text(
+                                '$friendlyScreen Operations',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 12,
+                                  color: Colors.indigo.shade900,
                                 ),
                               ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          _buildPermissionPills(corePerms, isReadOnly: isReadOnly),
+                        ],
+                      ),
+                    ),
+
+                  // 2. Integrated Lookup Permissions
+                  if (lookupPermsByTopic.isNotEmpty) ...[
+                    if (corePerms.isNotEmpty) const Divider(height: 1, indent: 14, endIndent: 14),
+                    Padding(
+                      padding: const EdgeInsets.all(14),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Icon(Icons.tune_outlined, size: 15, color: Colors.teal.shade700),
+                              const SizedBox(width: 6),
+                              Text(
+                                'Associated Lookup Dropdowns & Values',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 12,
+                                  color: Colors.teal.shade900,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          ...lookupPermsByTopic.entries.map((lookupTopicEntry) {
+                            final topicName = lookupTopicEntry.key;
+                            final lPerms = lookupTopicEntry.value;
+
+                            return Container(
+                              margin: const EdgeInsets.only(bottom: 8),
+                              padding: const EdgeInsets.all(10),
+                              decoration: BoxDecoration(
+                                color: Colors.teal.shade50.withOpacity(0.3),
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(color: Colors.teal.shade100),
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Icon(
-                                    isChecked ? Icons.check_box : Icons.check_box_outline_blank,
-                                    size: 18,
-                                    color: isChecked ? Colors.teal.shade700 : Colors.grey.shade500,
+                                  Row(
+                                    children: [
+                                      const Icon(Icons.arrow_right, size: 16, color: Colors.teal),
+                                      Text(
+                                        topicName,
+                                        style: TextStyle(
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 12,
+                                          color: Colors.teal.shade900,
+                                        ),
+                                      ),
+                                    ],
                                   ),
-                                  const SizedBox(width: 6),
-                                  Icon(
-                                    actionIcon,
-                                    size: 15,
-                                    color: isChecked ? Colors.teal.shade800 : Colors.grey.shade600,
-                                  ),
-                                  const SizedBox(width: 6),
-                                  Text(
-                                    friendlyAction,
-                                    style: TextStyle(
-                                      fontWeight: isChecked ? FontWeight.bold : FontWeight.w500,
-                                      fontSize: 12,
-                                      color: isChecked ? Colors.teal.shade900 : Colors.grey.shade800,
-                                    ),
+                                  const SizedBox(height: 6),
+                                  _buildPermissionPills(
+                                    lPerms,
+                                    isReadOnly: isReadOnly,
+                                    isLookupGroup: true,
                                   ),
                                 ],
                               ),
-                            ),
-                          );
-                        }).toList(),
+                            );
+                          }),
+                        ],
                       ),
-                    ],
-                  ),
-                ),
-              );
-            }),
-          ],
-        ),
-      ),
+                    ),
+                  ],
+                ],
+              ],
+            ),
+          );
+        }),
+      ],
     );
   }
 
-  Widget _buildStickySaveBar() {
+  // =========================================================================
+  // Permission Pills / Toggles Builder
+  // =========================================================================
+
+  Widget _buildPermissionPills(
+    List<Map<String, dynamic>> perms, {
+    required bool isReadOnly,
+    bool isLookupGroup = false,
+  }) {
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: perms.map((p) {
+        final pid = p['id'] is int ? p['id'] as int : int.parse(p['id'].toString());
+        final action = (p['action'] ?? 'action').toString();
+        final friendlyAction = _formatActionName(action);
+        final actionIcon = _getActionIcon(action);
+        final isChecked = _selectedPermissionIds.contains(pid);
+        final code = (p['permission_code'] ?? p['code'] ?? '').toString();
+        final isAddLookup = code.startsWith('lookup.') && (action == 'create' || code.endsWith('.create'));
+
+        String labelText = friendlyAction;
+        if (isAddLookup) {
+          labelText = '+ Add Value';
+        } else if (isLookupGroup) {
+          labelText = '$friendlyAction Value';
+        }
+
+        final tooltipMsg = (p['description'] ?? labelText).toString();
+
+        return Tooltip(
+          message: isAddLookup
+              ? '$tooltipMsg\n(Controls contextual "+ Add Value" option in dropdowns)'
+              : tooltipMsg,
+          child: InkWell(
+            onTap: isReadOnly
+                ? null
+                : () {
+                    setState(() {
+                      if (isChecked) {
+                        _selectedPermissionIds.remove(pid);
+                      } else {
+                        _selectedPermissionIds.add(pid);
+                      }
+                    });
+                  },
+            borderRadius: BorderRadius.circular(8),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 150),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: isChecked
+                    ? (isAddLookup ? Colors.teal.shade100 : Colors.teal.shade50)
+                    : Colors.white,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(
+                  color: isChecked
+                      ? (isAddLookup ? Colors.teal.shade700 : Colors.teal.shade500)
+                      : Colors.grey.shade300,
+                  width: isAddLookup ? 1.5 : (isChecked ? 1.5 : 1),
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    isChecked ? Icons.check_box : Icons.check_box_outline_blank,
+                    size: 16,
+                    color: isChecked
+                        ? (isAddLookup ? Colors.teal.shade900 : Colors.teal.shade700)
+                        : Colors.grey.shade500,
+                  ),
+                  const SizedBox(width: 5),
+                  Icon(
+                    isAddLookup ? Icons.add_circle : actionIcon,
+                    size: 14,
+                    color: isChecked
+                        ? (isAddLookup ? Colors.teal.shade900 : Colors.teal.shade800)
+                        : Colors.grey.shade600,
+                  ),
+                  const SizedBox(width: 5),
+                  Text(
+                    labelText,
+                    style: TextStyle(
+                      fontWeight: (isChecked || isAddLookup) ? FontWeight.bold : FontWeight.w500,
+                      fontSize: 12,
+                      color: isChecked
+                          ? (isAddLookup ? Colors.teal.shade900 : Colors.teal.shade900)
+                          : Colors.grey.shade800,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      }).toList(),
+    );
+  }
+
+    Widget _buildStickySaveBar() {
     final hasChanges = _hasUnsavedChanges;
     final roleName = _selectedRole?['name']?.toString() ?? 'Role';
+    final roleScope = (_selectedRole?['scope'] ?? 'company').toString();
+    final defaultLevel = _scopeToDefaultLevel(roleScope);
+    final levelLabel = {
+      'system': 'System',
+      'organisation': 'Organisation',
+      'company': 'Company',
+      'read_only': 'Read Only',
+    }[defaultLevel] ?? 'Default';
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
@@ -1709,6 +2447,8 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
       child: LayoutBuilder(
         builder: (context, constraints) {
           final isNarrow = constraints.maxWidth < 520;
+
+          // Status indicator
           final statusWidget = Row(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -1739,6 +2479,89 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
             ],
           );
 
+          // Load Default Permissions button with level picker dropdown
+          final defaultButton = PopupMenuButton<String>(
+            tooltip: 'Load default permissions for a user access level',
+            enabled: !_isLoadingDefaults && !_isSaving,
+            onSelected: (level) => _applyDefaultPermissions(overrideLevel: level),
+            offset: const Offset(0, -160),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            itemBuilder: (_) => [
+              const PopupMenuItem(
+                enabled: false,
+                child: Text(
+                  'Load defaults for level:',
+                  style: TextStyle(fontSize: 11, color: Colors.grey, fontWeight: FontWeight.bold),
+                ),
+              ),
+              PopupMenuItem(
+                value: 'system',
+                child: Row(children: [
+                  Icon(Icons.public, size: 18, color: Colors.purple.shade700),
+                  const SizedBox(width: 8),
+                  const Text('System Level', style: TextStyle(fontSize: 13)),
+                  if (defaultLevel == 'system') ...[
+                    const Spacer(),
+                    Icon(Icons.star, size: 14, color: Colors.teal.shade600),
+                  ],
+                ]),
+              ),
+              PopupMenuItem(
+                value: 'organisation',
+                child: Row(children: [
+                  Icon(Icons.account_tree, size: 18, color: Colors.indigo.shade700),
+                  const SizedBox(width: 8),
+                  const Text('Organisation Level', style: TextStyle(fontSize: 13)),
+                  if (defaultLevel == 'organisation') ...[
+                    const Spacer(),
+                    Icon(Icons.star, size: 14, color: Colors.teal.shade600),
+                  ],
+                ]),
+              ),
+              PopupMenuItem(
+                value: 'company',
+                child: Row(children: [
+                  Icon(Icons.business, size: 18, color: Colors.teal.shade700),
+                  const SizedBox(width: 8),
+                  const Text('Company Level', style: TextStyle(fontSize: 13)),
+                  if (defaultLevel == 'company') ...[
+                    const Spacer(),
+                    Icon(Icons.star, size: 14, color: Colors.teal.shade600),
+                  ],
+                ]),
+              ),
+              PopupMenuItem(
+                value: 'read_only',
+                child: Row(children: [
+                  Icon(Icons.visibility_outlined, size: 18, color: Colors.blueGrey.shade700),
+                  const SizedBox(width: 8),
+                  const Text('Read Only', style: TextStyle(fontSize: 13)),
+                  if (defaultLevel == 'read_only') ...[
+                    const Spacer(),
+                    Icon(Icons.star, size: 14, color: Colors.teal.shade600),
+                  ],
+                ]),
+              ),
+            ],
+            child: OutlinedButton.icon(
+              onPressed: null, // PopupMenuButton handles tap; this just styles
+              style: OutlinedButton.styleFrom(
+                foregroundColor: Colors.teal.shade800,
+                side: BorderSide(color: Colors.teal.shade300),
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+              ),
+              icon: _isLoadingDefaults
+                  ? const SizedBox(width: 15, height: 15, child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Icon(Icons.auto_fix_high, size: 16),
+              label: Text(
+                _isLoadingDefaults ? 'Loading...' : 'Load Defaults ($levelLabel)',
+                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+              ),
+            ),
+          );
+
+          // Save button
           final saveButton = ElevatedButton.icon(
             style: ElevatedButton.styleFrom(
               backgroundColor: hasChanges ? Colors.teal : Colors.teal.shade600,
@@ -1768,7 +2591,13 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
               children: [
                 statusWidget,
                 const SizedBox(height: 8),
-                saveButton,
+                Row(
+                  children: [
+                    Expanded(child: defaultButton),
+                    const SizedBox(width: 8),
+                    Expanded(child: saveButton),
+                  ],
+                ),
               ],
             );
           }
@@ -1776,7 +2605,9 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
           return Row(
             children: [
               Expanded(child: statusWidget),
-              const SizedBox(width: 12),
+              const SizedBox(width: 10),
+              defaultButton,
+              const SizedBox(width: 8),
               saveButton,
             ],
           );

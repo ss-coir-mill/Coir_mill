@@ -6,7 +6,8 @@ import '../services/transaction_service.dart';
 import '../services/sync_service.dart';
 
 class PaymentAccountScreen extends StatefulWidget {
-  const PaymentAccountScreen({super.key});
+  final bool autoOpenAdd;
+  const PaymentAccountScreen({super.key, this.autoOpenAdd = false});
 
   @override
   State<PaymentAccountScreen> createState() => _PaymentAccountScreenState();
@@ -21,7 +22,16 @@ class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
   @override
   void initState() {
     super.initState();
-    _loadData();
+    _loadData().then((_) {
+      if (widget.autoOpenAdd && mounted) {
+        WidgetsBinding.instance.addPostFrameCallback((_) async {
+          final createdName = await _showAddEditDialog();
+          if (createdName != null && createdName.isNotEmpty && mounted) {
+            Navigator.pop(context, createdName);
+          }
+        });
+      }
+    });
     SyncService.dataChangeNotifier.addListener(_onDataChanged);
   }
 
@@ -49,7 +59,7 @@ class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
     }
   }
 
-  Future<bool?> _showAddEditDialog([Map<String, dynamic>? item]) async {
+  Future<String?> _showAddEditDialog([Map<String, dynamic>? item]) async {
     final nameCtrl = TextEditingController(text: item?['name']);
     bool isActive = (item?['status'] ?? 'Active') == 'Active';
 
@@ -77,7 +87,7 @@ class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
             ? 'Petty Cash'
             : 'Current');
 
-    final res = await showDialog<bool>(
+    final res = await showDialog<String>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
@@ -142,7 +152,7 @@ class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
           ),
           actions: [
             TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
+              onPressed: () => Navigator.pop(ctx, null),
               child: const Text('Cancel'),
             ),
             ElevatedButton(
@@ -177,7 +187,7 @@ class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
                   final txnService = TransactionService();
                   await txnService.recalculatePaymentAccountBalance(nameCtrl.text.trim());
                   
-                  if (context.mounted) Navigator.pop(ctx, true);
+                  if (context.mounted) Navigator.pop(ctx, nameCtrl.text.trim());
                 } catch (e) {
                   if (context.mounted) {
                     ScaffoldMessenger.of(context).showSnackBar(
@@ -193,8 +203,11 @@ class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
       ),
     );
 
-    if (res == true) _loadData();
-    return res;
+    if (res != null) {
+      _loadData();
+      return res;
+    }
+    return null;
   }
 
   Future<void> _deleteAccount(Map<String, dynamic> item) async {

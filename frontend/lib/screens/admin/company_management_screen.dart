@@ -497,7 +497,8 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
         ),
         content: Text(
           'Are you sure you want to delete "$compName"?\n\n'
-          'This action cannot be undone. Companies with historical transactions, invoices, or employees cannot be deleted to preserve financial audit integrity.',
+          'This will permanently delete "$compName" and automatically remove all associated records (employees, transactions, invoices, inventory, vehicles, and assets).\n\n'
+          'This action cannot be undone.',
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),

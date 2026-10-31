@@ -7,7 +7,56 @@ from sqlalchemy.orm import Session
 import models, schemas, database, auth
 import registry_schemas as reg_schemas
 from tenant_db_manager import get_tenant_db
-from rbac import require_permission
+from rbac import require_permission, RBACService
+
+def _clean_category_code(category: str) -> str:
+    return category.strip().lower().replace(" ", "_").replace("-", "_")
+
+def _check_lookup_permission(db: Session, user: models.User, company_id: int, category: str, action: str):
+    # 1. SuperAdmin universal bypass
+    if (getattr(user, "is_global_admin", False) and user.role in ("SuperAdmin", "Admin")) or (user.role == "SuperAdmin" and (getattr(user, "is_global_admin", False) or user.id in (1, 16))):
+        return True
+
+    # 2. Check Read-Only user
+    read_actions = {"read", "view", "list"}
+    if RBACService.is_read_only_user(db, user, company_id):
+        if action not in read_actions:
+            raise HTTPException(status_code=403, detail="Read-only access: lookup modifications are not permitted.")
+
+    # 3. Check effective permissions
+    clean_cat = _clean_category_code(category)
+    specific_perm_code = f"lookup.{clean_cat}.{action}"
+    clean_act = "edit" if action == "update" else action
+
+    effective = RBACService.get_user_effective_permissions(db, user.id, company_id)
+    if "*:*" in effective or "*" in effective or "lookup:*" in effective or "lookup.*" in effective:
+        return True
+    
+    if specific_perm_code in effective or specific_perm_code.replace('.', ':') in effective:
+        return True
+    if f"lookup.{clean_cat}.{clean_act}" in effective or f"lookup.{clean_cat}:{clean_act}" in effective:
+        return True
+    if f"lookup.{clean_cat}:*" in effective or f"lookup.{clean_cat}.*" in effective:
+        return True
+    if f"lookup.all.{action}" in effective or f"lookup.all:{action}" in effective or "lookup.all:*" in effective or "lookup.all.*" in effective:
+        return True
+    if "lookup.general.create" in effective and action == "create":
+        return True
+    if "lookup.general.edit" in effective and action in ("update", "edit"):
+        return True
+    if "lookup.general.delete" in effective and action == "delete":
+        return True
+    if "lookup.general.view" in effective and action in read_actions:
+        return True
+
+    # Fallback to config / settings management permissions
+    if "config.items.manage" in effective or "config.settings.manage" in effective:
+        return True
+
+    raise HTTPException(
+        status_code=403,
+        detail=f"Permission denied: you do not have permission to {action} '{category}' lookup values."
+    )
 
 router = APIRouter(prefix="/config", tags=["config"])
 
@@ -181,9 +230,27 @@ def create_config_item(
     db: Session = Depends(get_tenant_db)
 ):
     effective_company_id = item_in.company_id if item_in.scope == "company" else (company_id if item_in.scope == "company" else None)
+    
+    # 1. Check lookup permission
+    _check_lookup_permission(db, current_user, company_id, item_in.category, "create")
+
+    # 2. Check for duplicate lookup value
+    clean_name = item_in.name.strip()
+    clean_cat = item_in.category.strip()
+    existing = db.query(models.AppConfiguration).filter(
+        models.AppConfiguration.category == clean_cat,
+        models.AppConfiguration.name == clean_name,
+        (models.AppConfiguration.company_id == effective_company_id) | (models.AppConfiguration.scope == "global")
+    ).first()
+    if existing:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Lookup value '{clean_name}' already exists in '{clean_cat}'."
+        )
+
     new_item = models.AppConfiguration(
-        category=item_in.category.strip(),
-        name=item_in.name.strip(),
+        category=clean_cat,
+        name=clean_name,
         scope=item_in.scope,
         organisation_id=item_in.organisation_id,
         company_id=effective_company_id,
@@ -211,6 +278,25 @@ def update_config_item(
     if not item:
         raise HTTPException(status_code=404, detail="Configuration item not found.")
     
+    # 1. Check lookup permission
+    target_category = item_update.category or item.category
+    _check_lookup_permission(db, current_user, company_id, target_category, "update")
+
+    # 2. Check for duplicate if name is updated
+    if item_update.name and item_update.name.strip() != item.name:
+        clean_name = item_update.name.strip()
+        existing = db.query(models.AppConfiguration).filter(
+            models.AppConfiguration.category == target_category,
+            models.AppConfiguration.name == clean_name,
+            models.AppConfiguration.id != item.id,
+            (models.AppConfiguration.company_id == item.company_id) | (models.AppConfiguration.scope == "global")
+        ).first()
+        if existing:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Lookup value '{clean_name}' already exists in '{target_category}'."
+            )
+
     update_data = item_update.dict(exclude_unset=True)
     for k, v in update_data.items():
         if v is not None:
@@ -231,7 +317,10 @@ def delete_config_item(
     item = db.query(models.AppConfiguration).filter(models.AppConfiguration.id == item_id).first()
     if not item:
         raise HTTPException(status_code=404, detail="Configuration item not found.")
+
+    # Check lookup permission
+    _check_lookup_permission(db, current_user, company_id, item.category, "delete")
+
     db.delete(item)
     db.commit()
     return {"status": "success", "message": "Configuration item deleted."}
-

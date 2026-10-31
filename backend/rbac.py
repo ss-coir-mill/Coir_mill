@@ -144,6 +144,38 @@ class RBACService:
         return effective_set
 
     @classmethod
+    def is_read_only_user(
+        cls,
+        registry_db: Session,
+        user: models.User,
+        company_id: Optional[int] = None
+    ) -> bool:
+        """Determines if the user's role designation is strictly Read Only."""
+        if not user:
+            return False
+        user_role_str = (getattr(user, "role", "") or "").lower().replace("_", "").replace(" ", "")
+        if user_role_str in ("readonly", "viewer"):
+            return True
+
+        query = registry_db.query(models.Role).join(
+            models.UserRole, models.UserRole.role_id == models.Role.id
+        ).filter(
+            models.UserRole.user_id == user.id,
+            models.UserRole.is_active == True
+        )
+        if company_id:
+            query = query.filter(
+                (models.UserRole.company_id == company_id) | (models.UserRole.company_id.is_(None))
+            )
+        assigned_roles = query.all()
+        for r in assigned_roles:
+            r_scope = (getattr(r, "scope", "") or "").lower().replace("_", "").replace(" ", "")
+            r_code = (getattr(r, "code", "") or "").lower().replace("_", "").replace(" ", "")
+            if r_scope == "readonly" or r_code in ("readonly", "viewer"):
+                return True
+        return False
+
+    @classmethod
     def has_permission(
         cls,
         registry_db: Session,
@@ -157,25 +189,30 @@ class RBACService:
         if not user or not getattr(user, "is_active", True) or getattr(user, "status", "Active") != "Active":
             return False
 
-        effective = cls.get_user_effective_permissions(registry_db, user.id, company_id)
-        if not effective:
-            return False
-
-        if "*:*" in effective or "*" in effective:
-            return True
-
         if action is None:
             full_code = module.lower().strip()
-            if full_code in effective:
-                return True
-            if full_code.replace('.', ':') in effective or full_code.replace(':', '.') in effective:
-                return True
             parts = full_code.replace(':', '.').split('.')
             mod = parts[0]
             act = parts[-1] if len(parts) > 1 else ""
         else:
             mod = module.lower().strip()
             act = action.lower().strip()
+
+        # Enforce Read Only strict prohibition: No state-changing mutations permitted under any circumstance
+        READ_ONLY_ALLOWED_ACTIONS = {"read", "view", "list", "export", "print", "download", "details_view", "preview"}
+        if cls.is_read_only_user(registry_db, user, company_id):
+            if act not in READ_ONLY_ALLOWED_ACTIONS:
+                return False
+
+        effective = cls.get_user_effective_permissions(registry_db, user.id, company_id)
+        if not effective:
+            return False
+
+        if "*:*" in effective or "*" in effective:
+            # Even with universal wildcard, Read Only users cannot execute mutations
+            if cls.is_read_only_user(registry_db, user, company_id) and act not in READ_ONLY_ALLOWED_ACTIONS:
+                return False
+            return True
 
         key_colon = f"{mod}:{act}"
         key_dot = f"{mod}.{act}"

@@ -58,29 +58,29 @@ def setup_test_companies():
             db.add(sa_user)
             db.commit()
 
-        # Create OrgAdmin user (non-system level)
-        oa_user = auth.get_user(db, "del_org_admin")
-        if not oa_user:
-            oa_user = models.User(
-                username="del_org_admin",
-                name="Del Org Admin",
+        # Create non-admin staff user
+        staff_user = auth.get_user(db, "del_staff_user")
+        if not staff_user:
+            staff_user = models.User(
+                username="del_staff_user",
+                name="Del Staff User",
                 hashed_password=auth.get_password_hash("pass123"),
-                role="OrgAdmin",
+                role="Staff",
                 is_global_admin=False,
                 organization_id=999,
                 company_id=None
             )
-            db.add(oa_user)
+            db.add(staff_user)
             db.commit()
 
         db.refresh(sa_user)
-        db.refresh(oa_user)
+        db.refresh(staff_user)
         sa_token = auth.create_access_token(data={"sub": sa_user.username})
-        oa_token = auth.create_access_token(data={"sub": oa_user.username})
+        staff_token = auth.create_access_token(data={"sub": staff_user.username})
 
         yield {
             "sa_token": sa_token,
-            "oa_token": oa_token,
+            "staff_token": staff_token,
             "org_id": 999,
             "comp_with_records": 999,
             "comp_clean": 998,
@@ -89,7 +89,7 @@ def setup_test_companies():
         # Cleanup
         try:
             db.query(models.Transaction).filter(models.Transaction.company_id.in_([998, 999])).delete(synchronize_session=False)
-            db.query(models.User).filter(models.User.username.in_(["del_super_admin", "del_org_admin"])).delete(synchronize_session=False)
+            db.query(models.User).filter(models.User.username.in_(["del_super_admin", "del_staff_user", "del_org_admin"])).delete(synchronize_session=False)
             db.query(models.Company).filter(models.Company.id.in_([998, 999])).delete(synchronize_session=False)
             db.query(models.Organisation).filter(models.Organisation.id == 999).delete(synchronize_session=False)
             db.commit()
@@ -98,40 +98,57 @@ def setup_test_companies():
         db.close()
 
 
-def test_non_super_admin_cannot_delete_company(setup_test_companies):
-    oa_token = setup_test_companies["oa_token"]
+def test_non_admin_cannot_delete_company(setup_test_companies):
+    staff_token = setup_test_companies["staff_token"]
     comp_id = setup_test_companies["comp_clean"]
 
     resp = client.delete(
         f"/companies/{comp_id}",
-        headers={"Authorization": f"Bearer {oa_token}"}
+        headers={"Authorization": f"Bearer {staff_token}"}
     )
     assert resp.status_code == 403
-    assert "Only system-level Super Admin can delete a company" in resp.json()["detail"]
+    assert "Permission denied" in resp.json()["detail"]
 
 
-def test_super_admin_cannot_delete_company_with_active_records_without_force(setup_test_companies):
+def test_delete_company_cascades_active_records_automatically(setup_test_companies):
     sa_token = setup_test_companies["sa_token"]
     comp_id = setup_test_companies["comp_with_records"]
 
     resp = client.delete(
         f"/companies/{comp_id}",
-        headers={"Authorization": f"Bearer {sa_token}"}
-    )
-    assert resp.status_code == 400
-    assert "Cannot delete company" in resp.json()["detail"]
-    assert "Active records exist" in resp.json()["detail"]
-    assert "financial transactions" in resp.json()["detail"]
-
-
-def test_super_admin_can_force_delete_company(setup_test_companies):
-    sa_token = setup_test_companies["sa_token"]
-    comp_id = setup_test_companies["comp_with_records"]
-
-    resp = client.delete(
-        f"/companies/{comp_id}?force=true",
         headers={"Authorization": f"Bearer {sa_token}"}
     )
     assert resp.status_code == 200
     assert resp.json()["status"] == "success"
     assert "deleted successfully" in resp.json()["message"]
+
+    # Verify transaction and company are completely deleted
+    db = database.SessionLocal()
+    try:
+        assert db.query(models.Transaction).filter(models.Transaction.company_id == comp_id).count() == 0
+        assert db.query(models.Company).filter(models.Company.id == comp_id).count() == 0
+    finally:
+        db.close()
+
+
+def test_delete_organisation_cascades_companies_and_records_automatically(setup_test_companies):
+    sa_token = setup_test_companies["sa_token"]
+    org_id = setup_test_companies["org_id"]
+    clean_comp_id = setup_test_companies["comp_clean"]
+
+    # Org still has comp_clean (998)
+    resp = client.delete(
+        f"/organisations/{org_id}",
+        headers={"Authorization": f"Bearer {sa_token}"}
+    )
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "success"
+    assert "deleted successfully" in resp.json()["message"]
+
+    # Verify organisation and its companies are completely deleted
+    db = database.SessionLocal()
+    try:
+        assert db.query(models.Company).filter(models.Company.id == clean_comp_id).count() == 0
+        assert db.query(models.Organisation).filter(models.Organisation.id == org_id).count() == 0
+    finally:
+        db.close()

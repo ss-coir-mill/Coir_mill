@@ -9,6 +9,41 @@ from tenant_db_manager import get_registry_db
 from audit_service import AuditService
 
 router = APIRouter(prefix="/roles", tags=["roles & permissions"])
+import permission_registry
+
+@router.post("/permissions/sync")
+def sync_permissions_registry(
+    current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db)
+):
+    is_admin = (
+        getattr(current_user, "is_global_admin", False)
+        or current_user.role in ("SuperAdmin", "Admin", "Owner", "OrgAdmin")
+        or (current_user.username and current_user.username.lower() == "admin")
+    )
+    if not is_admin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Permission denied: Only administrators can sync the permission registry."
+        )
+
+    res = permission_registry.sync_permissions(reg_db)
+    return {
+        "status": "success",
+        "message": "Permission registry synchronized successfully.",
+        "details": res
+    }
+
+@router.get("/permissions/validate")
+def validate_permissions_registry(
+    current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db)
+):
+    report = permission_registry.validate_permissions(reg_db)
+    return {
+        "status": "success" if report["is_valid"] else "warning",
+        "report": report
+    }
 
 from sqlalchemy import func
 
@@ -25,132 +60,195 @@ def _is_system_admin(user: models.User) -> bool:
         return True
     return False
 
-def _check_role_admin_authority(current_user: models.User, role: models.Role, reg_db: Session, action_name: str = "modify"):
-    """Enforces delegation boundaries: non-system admins cannot modify system or foreign roles."""
-    if role.code in ("super_admin", "superadmin") or role.name == "SuperAdmin":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"Cannot {action_name} the system-level Super Admin role. SuperAdmin permissions are managed by system authorization rules."
-        )
-
+def _get_user_role_permission_tier(current_user: models.User, reg_db: Session) -> tuple[str, set[int]]:
+    """
+    Classifies authenticated user into one of 4 Access Levels:
+    - 'system': System Level — Global / Platform-wide
+    - 'organisation': Organization Level — Organization-wide
+    - 'company': Company Level — Company-specific
+    - 'read_only': Read Only — View-only access
+    Returns (tier_name, authorized_org_ids).
+    """
     if _is_system_admin(current_user):
-        return  # Full administrative authority across scopes
+        return ("system", set())
 
-    if role.is_system_role or role.scope == "system":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"Cannot {action_name} built-in or system-level roles without system administrator privileges."
-        )
+    user_role_str = (getattr(current_user, "role", "") or "").lower().replace("_", "").replace(" ", "")
+    if user_role_str in ("readonly", "viewer"):
+        return ("read_only", set())
 
-    # Check organisation admin authority
+    from rbac import RBACService
+    if RBACService.is_read_only_user(reg_db, current_user):
+        return ("read_only", set())
+
+    # Resolve authorized organizations
+    user_org_ids = set()
+    if current_user.organization_id:
+        user_org_ids.add(current_user.organization_id)
+    if current_user.company_id:
+        comp = reg_db.query(models.Company).filter(models.Company.id == current_user.company_id).first()
+        if comp:
+            c_org = comp.organization_id or getattr(comp, "organisation_id", None)
+            if c_org:
+                user_org_ids.add(c_org)
+
     active_ur = reg_db.query(models.UserRole).filter(
         models.UserRole.user_id == current_user.id,
         models.UserRole.is_active == True
     ).all()
-    user_org_ids = set()
-    user_comp_ids = set()
-    is_org_admin = False
 
-    if current_user.company_id:
-        user_comp_ids.add(current_user.company_id)
-        comp = reg_db.query(models.Company).filter(models.Company.id == current_user.company_id).first()
-        if comp and comp.organisation_id:
-            user_org_ids.add(comp.organisation_id)
-
+    is_org_admin = (user_role_str in ("orgadmin", "owner") or (current_user.role and "org" in current_user.role.lower()))
     for ur in active_ur:
-        if ur.company_id:
-            user_comp_ids.add(ur.company_id)
         if ur.organization_id:
             user_org_ids.add(ur.organization_id)
         if getattr(ur, "is_org_admin", False):
             is_org_admin = True
             if ur.organization_id:
                 user_org_ids.add(ur.organization_id)
+        if ur.role_id:
+            r = reg_db.query(models.Role).filter(models.Role.id == ur.role_id).first()
+            if r and r.scope in ("organisation", "organization"):
+                is_org_admin = True
+                r_org = r.organization_id or getattr(r, "organisation_id", None)
+                if r_org:
+                    user_org_ids.add(r_org)
 
-    if is_org_admin or (current_user.role and "org" in current_user.role.lower()):
+    if is_org_admin:
+        return ("organisation", user_org_ids)
+
+    return ("company", user_org_ids)
+
+def _require_role_admin_access(current_user: models.User, reg_db: Session) -> tuple[str, set[int]]:
+    """
+    Enforces access hierarchy for Role Permissions:
+    - System Level & Organization Level have administrative access (within authorized scope).
+    - Company Level and Read Only users have NO access to Role Permissions page or APIs.
+    """
+    tier, org_ids = _get_user_role_permission_tier(current_user, reg_db)
+    if tier == "read_only":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access Denied: Read Only users cannot access Role Permissions."
+        )
+    if tier == "company":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access Denied: Company Level users cannot access Role Permissions."
+        )
+    return tier, org_ids
+
+def _check_role_admin_authority(current_user: models.User, role: models.Role, reg_db: Session, action_name: str = "modify"):
+    """Enforces delegation boundaries: non-system admins cannot modify system or foreign roles."""
+    tier, org_ids = _require_role_admin_access(current_user, reg_db)
+
+    if role.code in ("super_admin", "superadmin") or role.name == "SuperAdmin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Cannot {action_name} the system-level Super Admin role. SuperAdmin permissions are managed by system authorization rules."
+        )
+
+    if tier == "system":
+        return  # Full administrative authority across scopes
+
+    if tier == "organisation":
+        role_scope = (getattr(role, "scope", "") or "").lower().strip()
+        if role_scope in ("system", "organisation", "organization") or role.is_system_role:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Cannot {action_name} System Level or Organization Level roles. Organization administrators can only manage Company Level and Read Only roles."
+            )
         role_org = role.organisation_id or getattr(role, "organization_id", None)
-        if role_org and role_org not in user_org_ids:
+        if role_org and role_org not in org_ids:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=f"Cannot {action_name} a role belonging to another organisation."
             )
         return
 
-    # Company-level user / admin
-    if role.scope != "company" or (role.company_id and role.company_id not in user_comp_ids):
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail=f"Access Denied: Not authorized to {action_name} roles."
+    )
+
+@router.get("/defaults")
+def get_role_permission_defaults(
+    level: str = Query(..., description="Access level: system, organisation, company, read_only"),
+    current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db)
+):
+    """
+    Returns baseline permission codes and IDs automatically mapped for the selected User Access Level.
+    Allows administrators to reset or auto-populate permissions on demand.
+    """
+    tier, org_ids = _require_role_admin_access(current_user, reg_db)
+    clean_level = (level or "").lower().strip()
+    if clean_level in ("organization", "organisation"):
+        clean_level = "organisation"
+    elif clean_level in ("readonly", "read_only"):
+        clean_level = "read_only"
+
+    if tier == "organisation" and clean_level not in ("company", "read_only"):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"Cannot {action_name} roles outside your assigned company scope."
+            detail="Organization administrators can only view defaults for Company Level or Read Only roles."
         )
+
+    codes = permission_registry.get_default_permission_codes_for_level(clean_level)
+    ids = permission_registry.get_default_permission_ids_for_level(reg_db, clean_level)
+    return {
+        "level": clean_level,
+        "permission_codes": codes,
+        "permission_ids": ids,
+        "total_count": len(codes)
+    }
 
 @router.get("", response_model=List[schemas.RoleOut])
 def list_roles(
-    scope: Optional[str] = Query(None, description="Filter by scope: system, organisation, company"),
+    scope: Optional[str] = Query(None, description="Filter by scope: system, organisation, company, read_only"),
     company_id: Optional[int] = Query(None, description="Filter roles available to specific company"),
     organisation_id: Optional[int] = Query(None, description="Filter roles by organisation"),
     current_user: models.User = Depends(auth.get_current_user),
     reg_db: Session = Depends(get_registry_db)
 ):
     """
-    Lists roles across authorized scopes.
-    System-level administrators have Global Role Visibility across all scopes and tenants.
-    Organisation and Company administrators are restricted to their authorized boundaries.
+    Lists roles across authorized scopes:
+    - System Level: Global Role Visibility across all scopes and tenants.
+    - Organization Level: Restricted strictly to Company Level and Read Only roles belonging to their authorized organization.
+    - Company Level and Read Only: Rejected with 403 Forbidden.
     """
-    is_sys_admin = _is_system_admin(current_user)
+    tier, org_ids = _require_role_admin_access(current_user, reg_db)
     query = reg_db.query(models.Role)
 
-    if not is_sys_admin:
-        # Determine user's authorized scopes
-        user_orgs = set()
-        user_comps = set()
-        if current_user.company_id:
-            user_comps.add(current_user.company_id)
-            user_c = reg_db.query(models.Company).filter(models.Company.id == current_user.company_id).first()
-            if user_c and (user_c.organization_id or user_c.organisation_id):
-                user_orgs.add(user_c.organization_id or user_c.organisation_id)
-        if getattr(current_user, "organization_id", None):
-            user_orgs.add(current_user.organization_id)
-
-        user_roles = reg_db.query(models.UserRole).filter(
-            models.UserRole.user_id == current_user.id,
-            models.UserRole.is_active == True
-        ).all()
-        is_org_admin = False
-        for ur in user_roles:
-            if ur.company_id:
-                user_comps.add(ur.company_id)
-            if ur.organization_id:
-                user_orgs.add(ur.organization_id)
-            if getattr(ur, "is_org_admin", False):
-                is_org_admin = True
-                if ur.organization_id:
-                    user_orgs.add(ur.organization_id)
-
-        if is_org_admin or (current_user.role and "org" in current_user.role.lower()):
-            query = query.filter(
-                (models.Role.scope == "system") |
-                (models.Role.organization_id.in_(user_orgs))
-            )
-        else:
-            query = query.filter(
-                (models.Role.scope == "system") |
-                (models.Role.organization_id.in_(user_orgs))
-            )
+    if tier == "organisation":
+        # Strictly exclude System Level and Organization Level roles
+        query = query.filter(
+            models.Role.scope.in_(["company", "read_only", "readonly"]),
+            models.Role.organization_id.in_(org_ids)
+        )
 
     if scope:
-        query = query.filter(models.Role.scope == scope)
+        clean_scope = "read_only" if scope.lower() in ("readonly", "read_only") else scope.lower()
+        query = query.filter(models.Role.scope == clean_scope)
     if organisation_id:
-        query = query.filter(
-            (models.Role.organization_id == organisation_id) |
-            (models.Role.scope == "system")
-        )
+        if tier == "system":
+            query = query.filter(
+                (models.Role.organization_id == organisation_id) |
+                (models.Role.scope == "system")
+            )
+        elif tier == "organisation":
+            if organisation_id in org_ids:
+                query = query.filter(models.Role.organization_id == organisation_id)
+            else:
+                return []
     if company_id:
         c_obj = reg_db.query(models.Company).filter(models.Company.id == company_id).first()
         comp_org = (c_obj.organization_id or getattr(c_obj, "organisation_id", None)) if c_obj else None
-        query = query.filter(
-            (models.Role.scope == "system") |
-            (models.Role.organization_id == comp_org)
-        )
+        if tier == "system":
+            query = query.filter(
+                (models.Role.scope == "system") |
+                (models.Role.organization_id == comp_org)
+            )
+        elif tier == "organisation":
+            query = query.filter(models.Role.organization_id == comp_org)
     
     roles = query.order_by(models.Role.id.asc()).all()
 
@@ -250,65 +348,27 @@ def create_role(
     # Validate scope-specific requirements
     target_company_ids = role_in.company_ids or ([role_in.company_id] if role_in.company_id else [])
 
-    is_sys_admin = _is_system_admin(current_user)
-    if clean_scope == "system" and not is_sys_admin:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only system administrators can create system-level roles."
-        )
+    tier, org_ids = _require_role_admin_access(current_user, reg_db)
+    if clean_scope in ("readonly", "read_only"):
+        clean_scope = "read_only"
+    elif clean_scope in ("organization", "organisation"):
+        clean_scope = "organisation"
 
-    if not is_sys_admin:
-        user_org_ids = set()
-        user_comp_ids = set()
-        if current_user.company_id:
-            user_comp_ids.add(current_user.company_id)
-            user_c = reg_db.query(models.Company).filter(models.Company.id == current_user.company_id).first()
-            if user_c:
-                user_c_org = user_c.organization_id or user_c.organisation_id
-                if user_c_org:
-                    user_org_ids.add(user_c_org)
-        if getattr(current_user, "organization_id", None):
-            user_org_ids.add(current_user.organization_id)
-
-        user_roles = reg_db.query(models.UserRole).filter(
-            models.UserRole.user_id == current_user.id,
-            models.UserRole.is_active == True
-        ).all()
-        is_org_admin = (current_user.role == "OrgAdmin")
-        for ur in user_roles:
-            if ur.company_id:
-                user_comp_ids.add(ur.company_id)
-            if ur.organization_id:
-                user_org_ids.add(ur.organization_id)
-            if getattr(ur, "is_org_admin", False):
-                is_org_admin = True
-                if ur.organization_id:
-                    user_org_ids.add(ur.organization_id)
-
-        if is_org_admin:
-            if clean_scope == "system":
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Organization administrators cannot create system-level roles."
-                )
-            if target_org_id and target_org_id not in user_org_ids:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Cannot create role outside your authorized organization."
-                )
-        else:
-            if clean_scope in ("system", "organisation"):
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Company administrators can only create company-level roles."
-                )
-            if target_company_ids:
-                for tcid in target_company_ids:
-                    if tcid not in user_comp_ids:
-                        raise HTTPException(
-                            status_code=status.HTTP_403_FORBIDDEN,
-                            detail="Cannot create role outside your authorized company scope."
-                        )
+    if tier == "organisation":
+        if clean_scope not in ("company", "read_only"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Organization administrators can only create Company Level or Read Only roles."
+            )
+        if target_org_id and target_org_id not in org_ids:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Cannot create role outside your authorized organization."
+            )
+        if not target_org_id and org_ids:
+            target_org_id = next(iter(org_ids))
+    elif tier == "system":
+        pass  # Universal authority to create all 4 levels
 
     if clean_scope == "company":
         if not target_org_id:
@@ -357,6 +417,20 @@ def create_role(
                         status_code=status.HTTP_400_BAD_REQUEST,
                         detail=f"Cannot select company '{tc.name}' (ID {tc.id}) because it does not belong to the selected organisation."
                     )
+    elif clean_scope == "read_only":
+        if not target_org_id and current_user.company_id:
+            c_obj = reg_db.query(models.Company).filter(models.Company.id == current_user.company_id).first()
+            if c_obj:
+                target_org_id = c_obj.organization_id or c_obj.organisation_id
+        if not target_org_id and tier == "organisation" and org_ids:
+            target_org_id = next(iter(org_ids))
+    elif clean_scope == "read_only":
+        if not target_org_id and current_user.company_id:
+            c_obj = reg_db.query(models.Company).filter(models.Company.id == current_user.company_id).first()
+            if c_obj:
+                target_org_id = c_obj.organization_id or c_obj.organisation_id
+        if not target_org_id and tier == "organisation" and org_ids:
+            target_org_id = next(iter(org_ids))
     elif clean_scope == "organisation":
         if not target_org_id and current_user.company_id:
             c_obj = reg_db.query(models.Company).filter(models.Company.id == current_user.company_id).first()
@@ -395,10 +469,18 @@ def create_role(
 
 
 
-    # Assign permissions
+    # Automatic permission defaults if not provided or empty
+    effective_permission_ids = role_in.permission_ids
+    if not effective_permission_ids:
+        effective_permission_ids = permission_registry.get_default_permission_ids_for_level(reg_db, clean_scope)
+
     assigned_perms = []
-    if role_in.permission_ids:
-        valid_perms = reg_db.query(models.Permission).filter(models.Permission.id.in_(role_in.permission_ids)).all()
+    if effective_permission_ids:
+        valid_perms = reg_db.query(models.Permission).filter(models.Permission.id.in_(effective_permission_ids)).all()
+        # Org Admins cannot grant system-level permissions
+        if tier == "organisation":
+            valid_perms = [p for p in valid_perms if p.scope != "system"]
+
         for p in valid_perms:
             rp = models.RolePermission(
                 role_name=new_role.name,
@@ -460,6 +542,8 @@ def get_role_permissions(
     role = reg_db.query(models.Role).filter(models.Role.id == role_id).first()
     if not role:
         raise HTTPException(status_code=404, detail="Role not found.")
+    _check_role_admin_authority(current_user, role, reg_db, "view permissions for")
+    _check_role_admin_authority(current_user, role, reg_db, "view permissions for")
     
     r_perms = (
         reg_db.query(models.Permission)
@@ -478,6 +562,8 @@ def get_role(
     role = reg_db.query(models.Role).filter(models.Role.id == role_id).first()
     if not role:
         raise HTTPException(status_code=404, detail="Role not found.")
+    _check_role_admin_authority(current_user, role, reg_db, "view")
+    _check_role_admin_authority(current_user, role, reg_db, "view")
     
     r_perms = (
         reg_db.query(models.Permission)
@@ -542,8 +628,20 @@ def update_role(
         role.description = role_update.description.strip()
     if role_update.status is not None:
         role.status = role_update.status
+    tier, _ = _get_user_role_permission_tier(current_user, reg_db)
     if role_update.scope is not None and not role.is_system_role:
-        role.scope = role_update.scope
+        new_scope = role_update.scope.lower()
+        if new_scope in ("readonly", "read_only"):
+            new_scope = "read_only"
+        elif new_scope in ("organization", "organisation"):
+            new_scope = "organisation"
+
+        if tier == "organisation" and new_scope not in ("company", "read_only"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Organization administrators cannot elevate roles to System Level or Organization Level."
+            )
+        role.scope = new_scope
         if role.scope == "system":
             role.organisation_id = None
             role.company_id = None
@@ -651,10 +749,11 @@ def delete_role(
     role = reg_db.query(models.Role).filter(models.Role.id == role_id).first()
     if not role:
         raise HTTPException(status_code=404, detail="Role not found.")
-    if role.is_system_role:
-        raise HTTPException(status_code=400, detail="Cannot delete built-in system role.")
 
     _check_role_admin_authority(current_user, role, reg_db, "delete")
+
+    if role.is_system_role:
+        raise HTTPException(status_code=400, detail="Cannot delete built-in system role.")
 
     # Check if assigned to any company users
     assigned_count = (
@@ -705,7 +804,15 @@ def update_role_permissions(
     _check_role_admin_authority(current_user, role, reg_db, "modify permissions for")
 
     reg_db.query(models.RolePermission).filter(models.RolePermission.role_id == role.id).delete()
+    tier, _ = _get_user_role_permission_tier(current_user, reg_db)
     valid_perms = reg_db.query(models.Permission).filter(models.Permission.id.in_(data.permission_ids)).all()
+    if tier == "organisation":
+        sys_perms = [p for p in valid_perms if p.scope == "system"]
+        if sys_perms:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Organization administrators cannot assign System Level permissions."
+            )
     for p in valid_perms:
         rp = models.RolePermission(
             role_name=role.name,

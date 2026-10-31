@@ -6,6 +6,7 @@ import 'package:printing/printing.dart';
 import '../services/api_service.dart';
 import '../services/sync_service.dart';
 import '../providers/company_provider.dart';
+import '../widgets/contextual_lookup_dropdown.dart';
 
 String getWageRateUnit(String wageType) {
   switch (wageType) {
@@ -85,7 +86,7 @@ class _EmployeesTabState extends State<EmployeesTab> {
 
   void _showAddDialog() async {
     final api = Provider.of<ApiService>(context, listen: false);
-    final wageTypes = api.getConfigList('Wage Type', [
+    List<String> wageTypes = api.getConfigList('Wage Type', [
       'Hourly',
       'Daily',
       'Monthly',
@@ -226,23 +227,24 @@ class _EmployeesTabState extends State<EmployeesTab> {
                       ),
                     ),
                     const SizedBox(height: 12),
-                    DropdownButtonFormField<String>(
+                    ContextualLookupDropdown(
                       value: wageTypes.contains(selectedWageType)
                           ? selectedWageType
                           : (wageTypes.isNotEmpty ? wageTypes.first : 'Daily'),
-                      decoration: const InputDecoration(
-                        labelText: 'Wage Type *',
-                        border: OutlineInputBorder(),
-                        isDense: true,
-                      ),
-                      items: wageTypes
-                          .map(
-                            (t) => DropdownMenuItem(value: t, child: Text(t)),
-                          )
-                          .toList(),
+                      labelText: 'Wage Type *',
+                      items: wageTypes,
+                      lookupCategory: 'Wage Type',
+                      onRefreshRequested: () async {
+                        final api = Provider.of<ApiService>(context, listen: false);
+                        final fresh = api.getConfigList('Wage Type', wageTypes);
+                        setDialogState(() {
+                          wageTypes = fresh;
+                        });
+                      },
                       onChanged: (val) {
                         if (val != null) {
                           setDialogState(() {
+                            if (!wageTypes.contains(val)) wageTypes.add(val);
                             selectedWageType = val;
                             errorMessage = null;
                           });
@@ -774,7 +776,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
 
   Widget _buildInfoTab() {
     final api = Provider.of<ApiService>(context, listen: false);
-    final wageTypes = api.getConfigList('Wage Type', [
+    List<String> wageTypes = api.getConfigList('Wage Type', [
       'Hourly',
       'Daily',
       'Monthly',
@@ -871,21 +873,26 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                 ),
               ),
               const SizedBox(height: 12),
-              DropdownButtonFormField<String>(
+              ContextualLookupDropdown(
                 value: wageTypes.contains(_selectedWageType)
                     ? _selectedWageType
                     : (wageTypes.isNotEmpty ? wageTypes.first : 'Daily'),
-                decoration: const InputDecoration(
-                  labelText: 'Wage Type',
-                  border: OutlineInputBorder(),
-                  isDense: true,
-                ),
-                items: wageTypes
-                    .map((t) => DropdownMenuItem(value: t, child: Text(t)))
-                    .toList(),
+                labelText: 'Wage Type',
+                items: wageTypes,
+                lookupCategory: 'Wage Type',
+                onRefreshRequested: () async {
+                  final api = Provider.of<ApiService>(context, listen: false);
+                  final fresh = api.getConfigList('Wage Type', wageTypes);
+                  setState(() {
+                    wageTypes = fresh;
+                  });
+                },
                 onChanged: (val) {
                   if (val != null) {
-                    setState(() => _selectedWageType = val);
+                    setState(() {
+                      if (!wageTypes.contains(val)) wageTypes.add(val);
+                      _selectedWageType = val;
+                    });
                     setTabState(() {});
                   }
                 },
@@ -1187,14 +1194,19 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                     return Row(
                       children: [
                         Expanded(
-                          child: DropdownButtonFormField<String>(
+                          child: ContextualLookupDropdown(
                             value: _selectedPaymentAccountType,
-                            decoration: const InputDecoration(
-                              labelText: 'Payment Method Type',
-                              border: OutlineInputBorder(),
-                              isDense: true,
-                            ),
-                            items: paymentAccountTypes.map((a) => DropdownMenuItem(value: a, child: Text(a))).toList(),
+                            labelText: 'Payment Method Type',
+                            items: paymentAccountTypes,
+                            lookupCategory: 'Payment Account Type',
+                            onRefreshRequested: () async {
+                              final fresh = Provider.of<ApiService>(context, listen: false).getConfigList('Payment Account Type', paymentAccountTypes);
+                              this.setState(() {
+                                if (!fresh.contains(_selectedPaymentAccountType) && fresh.isNotEmpty) {
+                                  _selectedPaymentAccountType = fresh.first;
+                                }
+                              });
+                            },
                             onChanged: (v) {
                               if (v != null) this.setState(() => _selectedPaymentAccountType = v);
                             },
@@ -1202,17 +1214,18 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                         ),
                         const SizedBox(width: 8),
                         Expanded(
-                          child: DropdownButtonFormField<String?>(
+                          child: ContextualLookupDropdown(
                             value: _selectedRealPaymentAccount,
-                            decoration: const InputDecoration(
-                              labelText: 'Payment Account',
-                              border: OutlineInputBorder(),
-                              isDense: true,
-                            ),
-                            items: _paymentAccounts.map((a) {
-                              final name = a['name'].toString();
-                              return DropdownMenuItem<String?>(value: name, child: Text(name));
-                            }).toList(),
+                            labelText: 'Payment Account',
+                            items: _paymentAccounts.map((a) => a['name'].toString()).toList(),
+                            lookupCategory: 'Payment Account',
+                            onRefreshRequested: () async {
+                              final api = Provider.of<ApiService>(context, listen: false);
+                              final accounts = await api.getAppConfigurations(category: 'Payment Account', status: 'Active');
+                              this.setState(() {
+                                _paymentAccounts = accounts;
+                              });
+                            },
                             onChanged: (v) {
                               if (v != null) this.setState(() => _selectedRealPaymentAccount = v);
                             },

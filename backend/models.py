@@ -172,10 +172,15 @@ class Permission(Base):
     __tablename__ = "permissions"
     id = Column(Integer, primary_key=True, index=True)
     permission_code = Column(String(100), unique=True, index=True, nullable=True)
+    name = Column(String(150), nullable=True)
     module = Column(String(50), index=True)  # sales, purchases, hr, inventory, assets, ledger, config, users, company, organisation
-    page_name = Column(String(50), nullable=True)
+    screen = Column(String(100), nullable=True)
+    tab_name = Column(String(100), nullable=True)
+    page_name = Column(String(100), nullable=True)
     action = Column(String(50), index=True)  # create, read, update, delete, approve, export, manage
     description = Column(String(255), nullable=True)
+    scope = Column(String(50), default="company", nullable=True)
+    is_active = Column(Boolean, default=True)
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
 
@@ -223,6 +228,8 @@ class UserRole(Base):
 
     @hybrid_property
     def is_org_admin(self):
+        if self.role and getattr(self.role, "scope", None) in ("organisation", "organization"):
+            return True
         return bool(self.organization_id is not None and self.company_id is None)
 
     @is_org_admin.setter
@@ -231,7 +238,13 @@ class UserRole(Base):
 
     @is_org_admin.expression
     def is_org_admin(cls):
-        return (cls.organization_id.isnot(None)) & (cls.company_id.is_(None))
+        from sqlalchemy import select
+        return (
+            ((cls.organization_id.isnot(None)) & (cls.company_id.is_(None))) |
+            (cls.role_id.in_(
+                select(Role.id).where(Role.scope.in_(("organisation", "organization")))
+            ))
+        )
 
     company = relationship("Company")
     user = relationship("User", back_populates="user_roles")
@@ -517,7 +530,7 @@ class Attendance(Base):
 class AppConfiguration(Base):
     __tablename__ = "app_configurations"
     company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
-    organisation_id = Column(Integer, ForeignKey("organisations.id"), nullable=True)
+    organisation_id = Column(Integer, ForeignKey("organizations.organization_id"), nullable=True)
     scope = Column(String(50), default="company", index=True) # global, organisation, company
     offline_id = Column(String(255), nullable=True, index=True)
     id = Column(Integer, primary_key=True, index=True)
@@ -1066,3 +1079,133 @@ class SparePart(Base):
     status = Column(String(255))
     created_at = Column(String(255))
     updated_at = Column(String(255))
+
+
+# =============================================================================
+# NOTIFICATION SYSTEM MODELS (Decisions 78–115)
+# Provider Management, Health Monitoring, Outage Logs, Delivery Attempts & Recovery
+# =============================================================================
+
+class NotificationProvider(Base):
+    __tablename__ = 'notification_providers'
+
+    id = Column(Integer, primary_key=True, index=True)
+    provider_name = Column(String(100), nullable=False)
+    channel = Column(String(20), nullable=False, index=True)  # Email, SMS, Push
+    provider_type = Column(String(50), nullable=False)  # SMTP, SENDGRID, AWS_SES, TWILIO, MSG91, FCM, WEBHOOK
+    endpoint_url = Column(String(500), nullable=True)
+    api_key_encrypted = Column(Text, nullable=True)
+    extra_config = Column(Text, nullable=True)  # JSON for port, sender_id, from_email, etc.
+    is_active = Column(Boolean, default=False, nullable=False, index=True)
+    status = Column(String(20), default='Draft', nullable=False)  # Draft, Active, Inactive, Archived
+    created_by_user_id = Column(Integer, nullable=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
+
+    health = relationship('NotificationProviderHealth', back_populates='provider', uselist=False, cascade='all, delete-orphan')
+
+
+class NotificationProviderHealth(Base):
+    __tablename__ = 'notification_provider_health'
+
+    id = Column(Integer, primary_key=True, index=True)
+    provider_id = Column(Integer, ForeignKey('notification_providers.id', ondelete='CASCADE'), unique=True, nullable=False)
+    status = Column(String(20), default='UNKNOWN', nullable=False)  # HEALTHY, DEGRADED, DOWN, UNKNOWN
+    last_health_check_at = Column(DateTime, nullable=True)
+    is_in_outage = Column(Boolean, default=False, nullable=False)
+    current_outage_start_at = Column(DateTime, nullable=True)
+    last_recovery_at = Column(DateTime, nullable=True)
+    current_outage_duration_seconds = Column(Integer, default=0)
+    total_outage_duration_seconds = Column(Integer, default=0)
+    last_check_status_code = Column(Integer, nullable=True)
+    last_check_response_time_ms = Column(Integer, nullable=True)
+    error_message = Column(Text, nullable=True)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
+
+    provider = relationship('NotificationProvider', back_populates='health')
+
+
+class NotificationProviderOutageLog(Base):
+    __tablename__ = 'notification_provider_outage_logs'
+
+    id = Column(Integer, primary_key=True, index=True)
+    provider_id = Column(Integer, ForeignKey('notification_providers.id', ondelete='SET NULL'), nullable=True)
+    provider_name = Column(String(100), nullable=False)
+    channel = Column(String(20), nullable=False)
+    outage_start_at = Column(DateTime, nullable=False)
+    recovery_at = Column(DateTime, nullable=True)
+    duration_seconds = Column(Integer, default=0)
+    error_reason = Column(Text, nullable=True)
+    alert_sent_to_superadmin = Column(Boolean, default=False)
+    recovery_alert_sent = Column(Boolean, default=False)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+
+
+class NotificationProviderAudit(Base):
+    __tablename__ = 'notification_provider_audits'
+
+    id = Column(Integer, primary_key=True, index=True)
+    provider_id = Column(Integer, nullable=True)
+    provider_name = Column(String(100), nullable=False)
+    channel = Column(String(20), nullable=False)
+    action = Column(String(50), nullable=False)  # CREATE, UPDATE, ACTIVATE, DEACTIVATE, REACTIVATE, DELETE_REQUEST, DELETE_APPROVAL, DELETE_EXECUTION
+    user_id = Column(Integer, nullable=False)
+    username = Column(String(100), nullable=False)
+    is_success = Column(Boolean, default=True)
+    details = Column(Text, nullable=True)  # Sanitized JSON, NEVER stores credentials
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+
+
+class Notification(Base):
+    __tablename__ = 'notifications'
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, nullable=True, index=True)
+    organization_id = Column(Integer, nullable=True, index=True)
+    category = Column(String(50), default='GENERAL', index=True)  # PAYROLL, INVOICE, EXPIRY_ALERT, MAINTENANCE, SYSTEM_ALERT
+    channel = Column(String(20), nullable=False, index=True)  # Email, SMS, Push
+    recipient = Column(String(255), nullable=False, index=True)
+    recipient_name = Column(String(255), nullable=True)
+    subject = Column(String(255), nullable=True)
+    body = Column(Text, nullable=False)
+    idempotency_key = Column(String(100), nullable=True, index=True)
+    active_provider_id = Column(Integer, ForeignKey('notification_providers.id', ondelete='SET NULL'), nullable=True)
+    status = Column(String(30), default='Pending', nullable=False, index=True)  # Pending, Sent, Delivered, Failed, Permanently Failed
+    failure_reason = Column(Text, nullable=True)
+    retry_count = Column(Integer, default=0)
+    max_auto_retries = Column(Integer, default=3)
+    manual_resend_count = Column(Integer, default=0)
+    max_manual_resends = Column(Integer, default=3)
+    next_retry_at = Column(DateTime, nullable=True)
+    last_attempt_at = Column(DateTime, nullable=True)
+    final_failed_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, index=True)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
+
+    attempts = relationship(
+        'NotificationDeliveryAttempt',
+        back_populates='notification',
+        cascade='all, delete-orphan',
+        order_by='NotificationDeliveryAttempt.id.asc()'
+    )
+
+
+class NotificationDeliveryAttempt(Base):
+    __tablename__ = 'notification_delivery_attempts'
+
+    id = Column(Integer, primary_key=True, index=True)
+    notification_id = Column(Integer, ForeignKey('notifications.id', ondelete='CASCADE'), nullable=False, index=True)
+    attempt_type = Column(String(20), nullable=False)  # AUTOMATIC, MANUAL
+    attempt_number = Column(Integer, nullable=False)  # 1, 2, 3...
+    provider_id = Column(Integer, ForeignKey('notification_providers.id', ondelete='SET NULL'), nullable=True)
+    provider_name = Column(String(100), nullable=True)
+    channel = Column(String(20), nullable=False)
+    status = Column(String(20), nullable=False)  # Sent, Delivered, Failed
+    error_message = Column(Text, nullable=True)
+    provider_response = Column(Text, nullable=True)
+    provider_message_id = Column(String(255), nullable=True)
+    attempted_by_user_id = Column(Integer, nullable=True)
+    attempted_at = Column(DateTime, default=datetime.datetime.utcnow)
+    response_at = Column(DateTime, nullable=True)
+
+    notification = relationship('Notification', back_populates='attempts')

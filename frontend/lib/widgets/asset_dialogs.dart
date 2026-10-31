@@ -9,6 +9,7 @@ import '../services/spare_parts_catalog.dart';
 import 'vehicle_document_dialog.dart';
 import '../services/calculation_service.dart';
 import '../services/transaction_service.dart';
+import 'contextual_lookup_dropdown.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 1. ADD / EDIT VEHICLE DIALOG
@@ -327,26 +328,29 @@ class _AddEditVehicleDialogState extends State<AddEditVehicleDialog> {
                         Row(
                           children: [
                             Expanded(
-                              child: DropdownButtonFormField<String>(
+                              child: ContextualLookupDropdown(
                                 isExpanded: true,
                                 value: _vehicleType,
+                                labelText: 'Vehicle Type *',
                                 decoration: const InputDecoration(
                                   labelText: 'Vehicle Type *',
                                   prefixIcon: Icon(Icons.category_outlined, size: 20),
                                   border: OutlineInputBorder(),
                                   isDense: true,
                                 ),
-                                items: _vehicleTypes
-                                    .map(
-                                      (t) => DropdownMenuItem(
-                                        value: t,
-                                        child: Text(t),
-                                      ),
-                                    )
-                                    .toList(),
-                                onChanged: (val) => setState(
-                                  () => _vehicleType = val ?? 'Lorry',
-                                ),
+                                items: _vehicleTypes,
+                                lookupCategory: 'Vehicle Type',
+                                onRefreshRequested: () async {
+                                  final api = Provider.of<ApiService>(context, listen: false);
+                                  setState(() {
+                                    _vehicleTypes = api.getConfigList('Vehicle Type', _vehicleTypes);
+                                  });
+                                },
+                                onChanged: (val) {
+                                  if (val != null) {
+                                    setState(() => _vehicleType = val);
+                                  }
+                                },
                                 validator: (v) => (v == null || v.isEmpty)
                                     ? 'Vehicle Type is required'
                                     : null,
@@ -991,25 +995,23 @@ class _AddEditFactoryAssetDialogState extends State<AddEditFactoryAssetDialog> {
                         const SizedBox(height: 14),
 
                         // 2. Asset Type (Required)
-                        DropdownButtonFormField<String>(
+                        ContextualLookupDropdown(
                           value: _typeOptions.contains(_assetType)
                               ? _assetType
                               : (_typeOptions.isNotEmpty ? _typeOptions.first : null),
                           isExpanded: true,
+                          labelText: 'Asset Type *',
                           decoration: const InputDecoration(
                             labelText: 'Asset Type *',
                             border: OutlineInputBorder(),
                             isDense: true,
                             prefixIcon: Icon(Icons.construction_outlined, size: 20),
                           ),
-                          items: _typeOptions
-                              .map(
-                                (t) => DropdownMenuItem(
-                                  value: t,
-                                  child: Text(t),
-                                ),
-                              )
-                              .toList(),
+                          items: _typeOptions,
+                          lookupCategory: 'Factory Asset Type',
+                          onRefreshRequested: () async {
+                            _loadTypeOptions();
+                          },
                           onChanged: (val) {
                             if (val != null) {
                               setState(() => _assetType = val);
@@ -4788,19 +4790,14 @@ class _UploadAssetDocumentDialogState extends State<UploadAssetDocumentDialog> {
                 key: _formKey,
                 child: Column(
                   children: [
-                    DropdownButtonFormField<String>(
-                      isExpanded: true,
+                    ContextualLookupDropdown(
                       value: _documentType,
-                      decoration: const InputDecoration(
-                        labelText: 'Document Type *',
-                        border: OutlineInputBorder(),
-                        isDense: true,
-                      ),
-                      items: _documentTypes
-                          .map(
-                            (t) => DropdownMenuItem(value: t, child: Text(t)),
-                          )
-                          .toList(),
+                      items: _documentTypes,
+                      lookupCategory: widget.assetType == 'VEHICLE'
+                          ? 'Vehicle Document Type'
+                          : 'Machine Document Type',
+                      labelText: 'Document Type *',
+                      isDense: true,
                       onChanged: (val) =>
                           setState(() => _documentType = val ?? 'Repair Bill'),
                     ),

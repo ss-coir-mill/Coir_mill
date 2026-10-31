@@ -398,7 +398,8 @@ class _OrganizationManagementScreenState extends State<OrganizationManagementScr
         ),
         content: Text(
           'Are you sure you want to delete "$orgName"?\n\n'
-          'This action cannot be undone. An organisation with active companies cannot be deleted.',
+          'This will permanently delete this organisation, all associated companies, and all related records (employees, transactions, invoices, inventory, and history).\n\n'
+          'This action cannot be undone.',
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),

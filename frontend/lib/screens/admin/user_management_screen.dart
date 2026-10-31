@@ -245,11 +245,11 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
       final name = r['name']?.toString() ?? '';
       if (name.isEmpty) continue;
 
-      // Do not allow ordinary administrators to create or assign system-level SuperAdmin
-      if (!cp.isSuperAdmin && (name == 'SuperAdmin' || r['code'] == 'super_admin' || r['is_system_role'] == true)) {
+      // Enforce delegation boundaries: Only SuperAdmin can assign System or Org Level roles
+      if (!cp.isSuperAdmin && (name == 'SuperAdmin' || r['code'] == 'super_admin' || r['is_system_role'] == true || r['scope'] == 'system')) {
         continue;
       }
-      if (!cp.isSuperAdmin && !cp.isOrgAdmin && (name == 'OrgAdmin' || r['scope'] == 'organization')) {
+      if (!cp.isSuperAdmin && (name == 'OrgAdmin' || r['scope'] == 'organisation' || r['scope'] == 'organization')) {
         continue;
       }
 
@@ -1203,6 +1203,10 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
       bgColor = Colors.indigo.shade50;
       textColor = Colors.indigo.shade800;
       icon = Icons.admin_panel_settings;
+    } else if (r == 'ReadOnly' || r.toLowerCase().contains('read')) {
+      bgColor = Colors.orange.shade50;
+      textColor = Colors.orange.shade800;
+      icon = Icons.visibility;
     } else {
       bgColor = Colors.teal.shade50;
       textColor = Colors.teal.shade800;

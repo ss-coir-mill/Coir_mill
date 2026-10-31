@@ -11,6 +11,7 @@ import 'company_management_screen.dart';
 import 'user_management_screen.dart';
 import 'role_management_screen.dart';
 import 'audit_log_screen.dart';
+import 'notification_provider_dashboard_screen.dart';
 
 class SuperAdminLandingScreen extends StatefulWidget {
   final List<Map<String, dynamic>>? initialOrganisations;
@@ -342,6 +343,9 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
                 case 'audit':
                   Navigator.push(context, MaterialPageRoute(builder: (_) => const AuditLogScreen()));
                   break;
+                case 'notifications':
+                  Navigator.push(context, MaterialPageRoute(builder: (_) => const NotificationProviderDashboardScreen()));
+                  break;
               }
             },
             itemBuilder: (_) => [
@@ -402,6 +406,16 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
                     Icon(Icons.history, color: Colors.blueGrey, size: 18),
                     SizedBox(width: 8),
                     Text('System Audit Logs'),
+                  ],
+                ),
+              ),
+              const PopupMenuItem(
+                value: 'notifications',
+                child: Row(
+                  children: [
+                    Icon(Icons.notifications_active_outlined, color: Colors.teal, size: 18),
+                    SizedBox(width: 8),
+                    Text('Notification Providers'),
                   ],
                 ),
               ),

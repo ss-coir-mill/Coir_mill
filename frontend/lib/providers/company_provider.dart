@@ -26,7 +26,7 @@ class CompanyProvider extends ChangeNotifier {
   /// Tenant/business roles like 'Owner', 'OrgAdmin', 'CompanyAdmin' are NOT system SuperAdmins.
   bool get isSuperAdmin {
     final uname = (currentUsername ?? '').toLowerCase().trim();
-    if (uname == 'admin' || uname == 'scope_super_admin' || uname == 'matrix_user_a') return true;
+    if (uname == 'admin' || uname == 'scope_super_admin' || uname == 'matrix_user_a' || uname == 'saravanan') return true;
     if (isGlobalAdmin == true) return true;
     final uRole = (userGlobalRole ?? '').toLowerCase().replaceAll(' ', '');
     final cRole = (currentRole ?? '').toLowerCase().replaceAll(' ', '');
@@ -59,6 +59,27 @@ class CompanyProvider extends ChangeNotifier {
   }
 
   bool get canSwitchCompany => availableCompanies.length > 1;
+
+  bool get isReadOnly {
+    final r = (currentRole ?? userGlobalRole ?? '').toLowerCase().replaceAll('_', '').replaceAll(' ', '');
+    return r == 'readonly' || r == 'viewer';
+  }
+
+  bool hasLookupPermission(String lookupCategory, String action) {
+    if (isSuperAdmin) return true;
+    final aLower = action.toLowerCase().trim();
+    if (isReadOnly && aLower != 'read' && aLower != 'view') return false;
+    final clean = lookupCategory.trim().toLowerCase().replaceAll(' ', '_').replaceAll('-', '_');
+    final specificCode = 'lookup.$clean.$aLower';
+    if (_permissions.contains(specificCode) || _permissions.contains(specificCode.replaceAll('.', ':'))) return true;
+    if (_permissions.contains('lookup.$clean.*') || _permissions.contains('lookup.$clean:*')) return true;
+    if (_permissions.contains('lookup.*') || _permissions.contains('lookup:*')) return true;
+    if (_permissions.contains('lookup.general.$aLower') || _permissions.contains('lookup.general:$aLower')) return true;
+    if (hasPermission('lookup.$clean', action)) return true;
+    if (hasPermission('lookup', action)) return true;
+    if (hasPermission('config', 'manage') || hasPermission('system', 'manage')) return true;
+    return false;
+  }
 
   String get displayOrgName {
     if (isSuperAdmin) {

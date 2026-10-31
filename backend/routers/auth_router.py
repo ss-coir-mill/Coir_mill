@@ -239,18 +239,22 @@ def read_users(
                 comp_ids_subq = db.query(models.Company.id).filter(
                     or_(models.Company.organization_id == target_org_id, models.Company.organisation_id == target_org_id)
                 ).subquery()
-                user_ids_in_roles = db.query(models.UserRole.user_id).filter(
-                    or_(
-                        models.UserRole.organization_id == target_org_id,
-                        models.UserRole.company_id.in_(comp_ids_subq)
-                    )
-                ).subquery()
+                # Organization administrators can view Company Level user details ONLY
+                # System Level users and Organization Level users (including self) are strictly excluded
                 query = query.filter(
                     or_(
-                        models.User.organization_id == target_org_id,
                         models.User.company_id.in_(comp_ids_subq),
-                        models.User.id.in_(user_ids_in_roles)
-                    )
+                        models.User.id.in_(
+                            db.query(models.UserRole.user_id).filter(
+                                models.UserRole.company_id.in_(comp_ids_subq),
+                                models.UserRole.is_active == True,
+                                models.UserRole.is_org_admin == False
+                            ).subquery()
+                        )
+                    ),
+                    models.User.is_global_admin == False,
+                    models.User.id != current_user.id,
+                    ~models.User.role.in_(["SuperAdmin", "Admin", "Owner", "OrgAdmin"])
                 )
             if company_id is not None:
                 query = query.filter(models.User.company_id == company_id)

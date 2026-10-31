@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
+import '../widgets/contextual_lookup_dropdown.dart';
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
@@ -1559,16 +1560,12 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                 return Row(
                   children: [
                     Expanded(
-                      child: DropdownButtonFormField<String>(
+                      child: ContextualLookupDropdown(
                         value: currentAccValue,
-                        isExpanded: true,
-                        decoration: const InputDecoration(
-                          labelText: 'Payment Account',
-                          border: OutlineInputBorder(),
-                          isDense: true,
-                          contentPadding: EdgeInsets.all(10),
-                        ),
-                        items: accList.map((n) => DropdownMenuItem(value: n, child: Text(n, overflow: TextOverflow.ellipsis))).toList(),
+                        items: accList,
+                        lookupCategory: 'Payment Account',
+                        labelText: 'Payment Account',
+                        isDense: true,
                         onChanged: (v) {
                           setState(() {
                             _selectedPaymentAccount = v;
@@ -1579,16 +1576,12 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                     ),
                     const SizedBox(width: 10),
                     Expanded(
-                      child: DropdownButtonFormField<String>(
+                      child: ContextualLookupDropdown(
                         value: currentTypeValue,
-                        isExpanded: true,
-                        decoration: const InputDecoration(
-                          labelText: 'Payment Account Type',
-                          border: OutlineInputBorder(),
-                          isDense: true,
-                          contentPadding: EdgeInsets.all(10),
-                        ),
-                        items: typeList.map((n) => DropdownMenuItem(value: n, child: Text(n, overflow: TextOverflow.ellipsis))).toList(),
+                        items: typeList,
+                        lookupCategory: 'Payment Account Type',
+                        labelText: 'Payment Account Type',
+                        isDense: true,
                         onChanged: (v) {
                           setState(() {
                             _selectedPaymentAccountType = v;

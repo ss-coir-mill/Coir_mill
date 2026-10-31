@@ -102,28 +102,43 @@ class CompanyDetailOut(CompanyOut):
 # ==========================================
 
 class PermissionBase(BaseModel):
-    page_name: str
+    page_name: Optional[str] = None
+    name: Optional[str] = None
+    screen: Optional[str] = None
+    tab_name: Optional[str] = None
     action: str
     description: Optional[str] = None
     module: Optional[str] = None
+    scope: Optional[str] = "company"
+    is_active: Optional[bool] = True
 
 class PermissionCreate(PermissionBase):
-    pass
+    permission_code: Optional[str] = None
 
 class PermissionUpdate(BaseModel):
+    name: Optional[str] = None
+    screen: Optional[str] = None
+    tab_name: Optional[str] = None
     page_name: Optional[str] = None
     action: Optional[str] = None
     description: Optional[str] = None
     module: Optional[str] = None
+    scope: Optional[str] = None
+    is_active: Optional[bool] = None
 
 class PermissionOut(BaseModel):
     id: int
     permission_id: Optional[int] = None
+    permission_code: Optional[str] = None
+    name: Optional[str] = None
+    screen: Optional[str] = None
+    tab_name: Optional[str] = None
     page_name: Optional[str] = None
     action: str
     module: Optional[str] = None
     description: Optional[str] = None
-    permission_code: Optional[str] = None
+    scope: Optional[str] = "company"
+    is_active: Optional[bool] = True
 
     class Config:
         from_attributes = True

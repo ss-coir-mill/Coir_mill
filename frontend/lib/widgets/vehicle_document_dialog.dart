@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:file_picker/file_picker.dart';
 import '../services/api_service.dart';
+import 'contextual_lookup_dropdown.dart';
 
 class VehicleDocumentDialog extends StatefulWidget {
   final Map<String, dynamic>? initialData;
@@ -177,18 +178,17 @@ class _VehicleDocumentDialogState extends State<VehicleDocumentDialog> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              DropdownButtonFormField<String>(
+              ContextualLookupDropdown(
                 value: _docTypes.contains(_docType) ? _docType : null,
-                decoration: const InputDecoration(
-                  labelText: 'Document Type *',
-                  border: OutlineInputBorder(),
-                  isDense: true,
-                ),
-                items: _docTypes
-                    .map((t) => DropdownMenuItem(value: t, child: Text(t)))
-                    .toList(),
-                onChanged: (val) => setState(() => _docType = val!),
-                validator: (v) => v == null ? 'Required' : null,
+                items: _docTypes,
+                lookupCategory: 'Vehicle Document Type',
+                labelText: 'Document Type *',
+                isDense: true,
+                onChanged: (val) {
+                  if (val != null) setState(() => _docType = val);
+                },
+                onRefreshRequested: _loadConfig,
+                validator: (v) => v == null || v.isEmpty ? 'Required' : null,
               ),
               const SizedBox(height: 12),
               TextFormField(

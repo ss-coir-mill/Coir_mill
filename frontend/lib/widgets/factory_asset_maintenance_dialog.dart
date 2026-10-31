@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../services/api_service.dart';
+import 'contextual_lookup_dropdown.dart';
 
 class FactoryAssetMaintenanceDialog extends StatefulWidget {
   final Map<String, dynamic>? initialData;
@@ -310,48 +311,32 @@ class _FactoryAssetMaintenanceDialogState
                       Row(
                         children: [
                           Expanded(
-                            child: DropdownButtonFormField<String>(
-                                isExpanded: true,
-                              decoration: const InputDecoration(
-                                labelText: 'Payment Account',
-                              ),
+                            child: ContextualLookupDropdown(
                               value: _paymentAccount.isEmpty
                                   ? null
                                   : _paymentAccount,
-                              items: _paymentAccounts
-                                  .map(
-                                    (a) => DropdownMenuItem(
-                                      value: a,
-                                      child: Text(a, overflow: TextOverflow.ellipsis),
-                                    ),
-                                  )
-                                  .toList(),
+                              items: _paymentAccounts,
+                              lookupCategory: 'Payment Account',
+                              labelText: 'Payment Account',
                               onChanged: (val) {
                                 if (val != null)
                                   setState(() => _paymentAccount = val);
                               },
+                              onRefreshRequested: _loadData,
                             ),
                           ),
                           const SizedBox(width: 16),
                           Expanded(
-                            child: DropdownButtonFormField<String>(
-                                isExpanded: true,
-                              decoration: const InputDecoration(
-                                labelText: 'Payment Type',
-                              ),
+                            child: ContextualLookupDropdown(
                               value: _paymentAccountType,
-                              items: _paymentAccountTypes
-                                  .map(
-                                    (t) => DropdownMenuItem(
-                                      value: t,
-                                      child: Text(t, overflow: TextOverflow.ellipsis),
-                                    ),
-                                  )
-                                  .toList(),
+                              items: _paymentAccountTypes,
+                              lookupCategory: 'Payment Account Type',
+                              labelText: 'Payment Type',
                               onChanged: (val) {
                                 if (val != null)
                                   setState(() => _paymentAccountType = val);
                               },
+                              onRefreshRequested: _loadData,
                             ),
                           ),
                         ],
@@ -616,13 +601,11 @@ class _FactoryParticularDialogState extends State<FactoryParticularDialog> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              DropdownButtonFormField<String>(
-                                isExpanded: true,
-                decoration: const InputDecoration(labelText: 'Type'),
+              ContextualLookupDropdown(
                 value: _type,
-                items: _types
-                    .map((t) => DropdownMenuItem(value: t, child: Text(t)))
-                    .toList(),
+                items: _types,
+                lookupCategory: 'Factory Asset Type',
+                labelText: 'Type',
                 onChanged: (val) {
                   if (val != null) {
                     setState(() {
@@ -634,13 +617,11 @@ class _FactoryParticularDialogState extends State<FactoryParticularDialog> {
               ),
               const SizedBox(height: 16),
               if (particularsForType.isNotEmpty)
-                DropdownButtonFormField<String>(
-                                isExpanded: true,
-                  decoration: const InputDecoration(labelText: 'Particular'),
+                ContextualLookupDropdown(
                   value: _particular,
-                  items: particularsForType
-                      .map((p) => DropdownMenuItem(value: p, child: Text(p, overflow: TextOverflow.ellipsis)))
-                      .toList(),
+                  items: particularsForType,
+                  lookupCategory: 'Factory Asset Particular $_type',
+                  labelText: 'Particular',
                   onChanged: (val) => setState(() => _particular = val),
                   validator: (val) => val == null ? 'Required' : null,
                 )

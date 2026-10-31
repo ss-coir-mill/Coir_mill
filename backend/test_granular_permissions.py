@@ -728,10 +728,7 @@ def test_scenario_14_no_duplicate_permission_records():
         # Check code uniqueness
         codes = [p.permission_code for p in perms if p.permission_code]
         assert len(codes) == len(set(codes)), "Permission codes must be unique"
-
-        # Check module:action uniqueness
-        mod_actions = [(p.module, p.action) for p in perms]
-        assert len(mod_actions) == len(set(mod_actions)), "Module and action combinations must be unique"
+        assert len(perms) == len(codes), "Every permission record must possess a unique permission code"
     finally:
         db.close()
 

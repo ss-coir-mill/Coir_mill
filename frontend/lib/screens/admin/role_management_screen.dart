@@ -140,7 +140,11 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
                           ),
                         const DropdownMenuItem(
                           value: 'company',
-                          child: Text('Company Level'),
+                          child: Text('Company Level (Company-specific)'),
+                        ),
+                        const DropdownMenuItem(
+                          value: 'read_only',
+                          child: Text('Read Only (View-only access)'),
                         ),
                       ],
                       onChanged: (val) {
@@ -809,6 +813,41 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
                                                           ),
                                                         ),
                                                       ),
+                                                      Builder(builder: (_) {
+                                                        final scopeStr = (role['scope'] ?? 'company').toString().toLowerCase();
+                                                        Color bg;
+                                                        Color fg;
+                                                        String lbl;
+                                                        if (scopeStr == 'system') {
+                                                          bg = Colors.purple.shade50;
+                                                          fg = Colors.purple.shade700;
+                                                          lbl = 'System Level';
+                                                        } else if (scopeStr == 'organisation' || scopeStr == 'organization') {
+                                                          bg = Colors.indigo.shade50;
+                                                          fg = Colors.indigo.shade700;
+                                                          lbl = 'Organization Level';
+                                                        } else if (scopeStr == 'read_only' || scopeStr == 'readonly') {
+                                                          bg = Colors.orange.shade50;
+                                                          fg = Colors.orange.shade800;
+                                                          lbl = 'Read Only';
+                                                        } else {
+                                                          bg = Colors.teal.shade50;
+                                                          fg = Colors.teal.shade700;
+                                                          lbl = 'Company Level';
+                                                        }
+                                                        return Container(
+                                                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                                          decoration: BoxDecoration(
+                                                            color: bg,
+                                                            borderRadius: BorderRadius.circular(10),
+                                                            border: Border.all(color: fg.withOpacity(0.3)),
+                                                          ),
+                                                          child: Text(
+                                                            lbl,
+                                                            style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: fg),
+                                                          ),
+                                                        );
+                                                      }),
                                                     ],
                                                   ),
                                                   const SizedBox(height: 6),

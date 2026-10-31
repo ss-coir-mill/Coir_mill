@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../services/api_service.dart';
 import '../providers/company_provider.dart';
+import '../widgets/contextual_lookup_dropdown.dart';
 
 import 'dart:convert';
 import '../services/calculation_service.dart';
@@ -240,7 +241,7 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
         } catch (_) {}
       }
 
-      final pAccountNames = _paymentAccounts
+      List<String> pAccountNames = _paymentAccounts
           .map((a) => a['name']?.toString().trim() ?? '')
           .where((n) => n.isNotEmpty)
           .toSet()
@@ -287,38 +288,32 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
                       onChanged: (v) => setDialogState(() {}),
                     ),
                     const SizedBox(height: 12),
-                    DropdownButtonFormField<String>(
+                    ContextualLookupDropdown(
                       value: selectedPaymentAccount,
                       isExpanded: true,
+                      labelText: "Payment Account",
                       decoration: const InputDecoration(
                         labelText: "Payment Account",
                         prefixIcon: Icon(Icons.account_balance_wallet_outlined),
                         border: OutlineInputBorder(),
                         contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
                       ),
-                      items: pAccountNames.map((accName) {
-                        dynamic accObj;
-                        try {
-                          accObj = _paymentAccounts.firstWhere(
-                            (a) => a['name']?.toString().trim() == accName,
-                            orElse: () => null,
-                          );
-                        } catch (_) {}
-                        final num? cb = (accObj?['current_balance'] is num) 
-                            ? (accObj['current_balance'] as num) 
-                            : double.tryParse(accObj?['current_balance']?.toString() ?? '');
-                        final balText = cb != null ? " (₹${cb.toStringAsFixed(2)})" : "";
-                        return DropdownMenuItem<String>(
-                          value: accName,
-                          child: Text(
-                            "$accName$balText",
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        );
-                      }).toList(),
+                      items: pAccountNames,
+                      lookupCategory: "Payment Account",
+                      onRefreshRequested: () async {
+                        final pAccounts = await Provider.of<ApiService>(context, listen: false)
+                            .getAppConfigurations(category: 'Payment Account', status: 'Active');
+                        setDialogState(() {
+                          _paymentAccounts = pAccounts;
+                          pAccountNames = _paymentAccounts.map((a) => a['name']?.toString().trim() ?? '').where((n) => n.isNotEmpty).toList();
+                        });
+                      },
                       onChanged: (val) {
                         if (val != null) {
-                          setDialogState(() => selectedPaymentAccount = val);
+                          setDialogState(() {
+                            if (!pAccountNames.contains(val)) pAccountNames.add(val);
+                            selectedPaymentAccount = val;
+                          });
                         }
                       },
                     ),
@@ -691,12 +686,11 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
                         ),
                         const SizedBox(width: 12),
                         Expanded(
-                          child: DropdownButtonFormField<String>(
+                          child: ContextualLookupDropdown(
                             value: selectedUnit,
-                            decoration: const InputDecoration(labelText: 'Unit'),
-                            items: availableUnits.map(
-                              (u) => DropdownMenuItem<String>(value: u, child: Text(u)),
-                            ).toList(),
+                            items: availableUnits,
+                            lookupCategory: 'Unit of Measurement',
+                            labelText: 'Unit',
                             onChanged: (v) => setDialogState(() {
                               if (v != null) selectedUnit = v;
                             }),
@@ -1555,11 +1549,29 @@ class _VendorsTabState extends State<VendorsTab> {
                   decoration: const InputDecoration(labelText: "State"),
                 ),
                 const SizedBox(height: 12),
-                DropdownButtonFormField<String>(
+                ContextualLookupDropdown(
                   value: selectedGroup,
-                  decoration: const InputDecoration(labelText: "Vendor Group"),
-                  items: _vendorGroups.map((g) => DropdownMenuItem(value: g, child: Text(g))).toList(),
-                  onChanged: (v) => setDialogState(() => selectedGroup = v!),
+                  labelText: "Vendor Group",
+                  items: _vendorGroups,
+                  lookupCategory: "Vendor Group",
+                  onRefreshRequested: () async {
+                    final groupConfigs = await Provider.of<ApiService>(context, listen: false)
+                        .getAppConfigurations(category: 'Vendor Group', status: 'Active');
+                    final fresh = groupConfigs.map((c) => c['name']?.toString() ?? '').where((n) => n.isNotEmpty).toList();
+                    if (fresh.isNotEmpty) {
+                      setDialogState(() {
+                        _vendorGroups = fresh;
+                      });
+                    }
+                  },
+                  onChanged: (v) {
+                    if (v != null) {
+                      setDialogState(() {
+                        if (!_vendorGroups.contains(v)) _vendorGroups.add(v);
+                        selectedGroup = v;
+                      });
+                    }
+                  },
                 ),
                 const Divider(),
                 Row(

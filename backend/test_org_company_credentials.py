@@ -102,23 +102,20 @@ def test_organisation_lifecycle_with_protection():
     comp_a = res.json()
     comp_a_id = comp_a["id"]
 
-    # 4. Attempt to delete organisation while it has active company -> must be BLOCKED
-    res = client.delete(f"/organisations/{org_id}", headers=headers)
-    assert res.status_code == 400
-    assert "Cannot delete organisation" in res.json()["detail"]
-
-    # 5. Company delete lifecycle
-    # Check delete company when clean -> succeeds
-    res = client.delete(f"/companies/{comp_a_id}", headers=headers)
-    assert res.status_code == 200
-    assert "deleted successfully" in res.json()["message"]
-
-    # 6. Now that companies are gone, deleting organisation should succeed
+    # 4. Delete organisation with active companies -> automatically cascades all companies & records
     res = client.delete(f"/organisations/{org_id}", headers=headers)
     assert res.status_code == 200
     assert "deleted successfully" in res.json()["message"]
 
-def test_company_delete_blocked_by_business_records():
+    # Verify both company and organisation are cleanly removed
+    db = database.SessionLocal()
+    try:
+        assert db.query(models.Company).filter(models.Company.id == comp_a_id).count() == 0
+        assert db.query(models.Organisation).filter(models.Organisation.id == org_id).count() == 0
+    finally:
+        db.close()
+
+def test_company_delete_automatically_cascades_business_records():
     token = get_auth_token()
     headers = {"Authorization": f"Bearer {token}"}
 
@@ -138,7 +135,7 @@ def test_company_delete_blocked_by_business_records():
     assert res.status_code == 201
     comp_id = res.json()["id"]
 
-    # Insert an employee under this company to simulate business dependency
+    # Insert an employee under this company to simulate business records
     db = database.SessionLocal()
     try:
         emp = models.Employee(
@@ -154,23 +151,20 @@ def test_company_delete_blocked_by_business_records():
     finally:
         db.close()
 
-    # Attempt to delete company -> MUST BE BLOCKED
+    # Attempt to delete company -> MUST AUTOMATICALLY CASCADE AND SUCCEED
     res = client.delete(f"/companies/{comp_id}", headers=headers)
-    assert res.status_code == 400
-    assert "Cannot delete company" in res.json()["detail"]
-    assert "employees" in res.json()["detail"]
+    assert res.status_code == 200
+    assert "deleted successfully" in res.json()["message"]
 
-    # Clean up test records
+    # Verify related employee record is automatically deleted
     db = database.SessionLocal()
     try:
-        db.query(models.Employee).filter(models.Employee.company_id == comp_id).delete()
-        db.commit()
+        assert db.query(models.Employee).filter(models.Employee.company_id == comp_id).count() == 0
+        assert db.query(models.Company).filter(models.Company.id == comp_id).count() == 0
     finally:
         db.close()
 
-    # Now deletion must succeed
-    res = client.delete(f"/companies/{comp_id}", headers=headers)
-    assert res.status_code == 200
+    # Now deleting organisation cascades cleanly
     res = client.delete(f"/organisations/{org_id}", headers=headers)
     assert res.status_code == 200
 

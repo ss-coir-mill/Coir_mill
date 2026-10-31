@@ -15,7 +15,7 @@ import schema_reconciler
 from routers import (
     auth_router, config_router, hr_router, inventory_router, sales_router,
     vendor_router, product_type_router, ledger_router, sync_router,
-    document_router, organisation_router, role_router, audit_router
+    document_router, organisation_router, role_router, audit_router, notification_router
 )
 
 def init_db_safely():
@@ -82,6 +82,15 @@ def init_db_safely():
     except Exception as e:
         print(f"[main] Note setting up default admin: {e}")
 
+    # 4. Synchronize Central Permission Registry
+    try:
+        import permission_registry
+        db = SessionLocal()
+        permission_registry.sync_permissions(db)
+        db.close()
+    except Exception as e:
+        print(f"[main] Note synchronizing permission registry: {e}")
+
     return True
 
 init_db_safely()
@@ -109,6 +118,7 @@ app.include_router(document_router.router)
 app.include_router(organisation_router.router)
 app.include_router(role_router.router)
 app.include_router(audit_router.router)
+app.include_router(notification_router.router)
 
 
 import os
@@ -234,3 +244,27 @@ def debug_db():
 
 
 
+
+
+import asyncio
+
+async def background_notification_health_loop():
+    """Automated provider health monitoring every 5 minutes (300 seconds) - Decision 85"""
+    while True:
+        try:
+            await asyncio.sleep(300)
+            from services.notification_provider_service import NotificationProviderService
+            from database import SessionLocal
+            db = SessionLocal()
+            try:
+                NotificationProviderService.run_all_health_checks(db)
+            finally:
+                db.close()
+        except asyncio.CancelledError:
+            break
+        except Exception as e:
+            print(f"[NotificationHealthLoop] Background check notice: {e}")
+
+@app.on_event("startup")
+async def start_notification_health_scheduler():
+    asyncio.create_task(background_notification_health_loop())

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:file_picker/file_picker.dart';
 import '../services/api_service.dart';
+import 'contextual_lookup_dropdown.dart';
 
 class VehicleMaintenanceDialog extends StatefulWidget {
   final Map<String, dynamic>? initialData;
@@ -469,55 +470,33 @@ class _VehicleMaintenanceDialogState extends State<VehicleMaintenanceDialog> {
                         Row(
                           children: [
                             Expanded(
-                              child: DropdownButtonFormField<String>(
-                                isExpanded: true,
-                                value:
-                                    _paymentAccounts.contains(_paymentAccount)
+                              child: ContextualLookupDropdown(
+                                value: _paymentAccounts.contains(_paymentAccount)
                                     ? _paymentAccount
                                     : null,
-                                decoration: const InputDecoration(
-                                  labelText: 'Payment Account',
-                                  border: OutlineInputBorder(),
-                                  isDense: true,
-                                ),
-                                items: _paymentAccounts
-                                    .map(
-                                      (a) => DropdownMenuItem(
-                                        value: a,
-                                        child: Text(a, overflow: TextOverflow.ellipsis),
-                                      ),
-                                    )
-                                    .toList(),
+                                items: _paymentAccounts,
+                                lookupCategory: 'Payment Account',
+                                labelText: 'Payment Account',
+                                isDense: true,
                                 onChanged: (val) =>
                                     setState(() => _paymentAccount = val ?? ''),
+                                onRefreshRequested: _loadData,
                               ),
                             ),
                             const SizedBox(width: 12),
                             Expanded(
-                              child: DropdownButtonFormField<String>(
-                                isExpanded: true,
-                                value:
-                                    _paymentAccountTypes.contains(
-                                      _paymentAccountType,
-                                    )
+                              child: ContextualLookupDropdown(
+                                value: _paymentAccountTypes.contains(_paymentAccountType)
                                     ? _paymentAccountType
                                     : 'Cash',
-                                decoration: const InputDecoration(
-                                  labelText: 'Account Type',
-                                  border: OutlineInputBorder(),
-                                  isDense: true,
-                                ),
-                                items: _paymentAccountTypes
-                                    .map(
-                                      (a) => DropdownMenuItem(
-                                        value: a,
-                                        child: Text(a, overflow: TextOverflow.ellipsis),
-                                      ),
-                                    )
-                                    .toList(),
+                                items: _paymentAccountTypes,
+                                lookupCategory: 'Payment Account Type',
+                                labelText: 'Account Type',
+                                isDense: true,
                                 onChanged: (val) => setState(
                                   () => _paymentAccountType = val ?? 'Cash',
                                 ),
+                                onRefreshRequested: _loadData,
                               ),
                             ),
                           ],
@@ -690,37 +669,31 @@ class _ParticularDialogState extends State<ParticularDialog> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              DropdownButtonFormField<String>(
+              ContextualLookupDropdown(
                 value: _type,
-                decoration: const InputDecoration(
-                  labelText: 'Type *',
-                  border: OutlineInputBorder(),
-                  isDense: true,
-                ),
-                items: _types
-                    .map((t) => DropdownMenuItem(value: t, child: Text(t)))
-                    .toList(),
+                items: _types,
+                lookupCategory: 'Maintenance Type',
+                labelText: 'Type *',
+                isDense: true,
                 onChanged: (val) {
-                  setState(() {
-                    _type = val!;
-                    _particular = null;
-                  });
+                  if (val != null) {
+                    setState(() {
+                      _type = val;
+                      _particular = null;
+                    });
+                  }
                 },
               ),
               const SizedBox(height: 12),
               if (_type != 'Other')
-                DropdownButtonFormField<String>(
+                ContextualLookupDropdown(
                   value: particularsForType.contains(_particular)
                       ? _particular
                       : null,
-                  decoration: const InputDecoration(
-                    labelText: 'Particular *',
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                  ),
-                  items: particularsForType
-                      .map((t) => DropdownMenuItem(value: t, child: Text(t)))
-                      .toList(),
+                  items: particularsForType,
+                  lookupCategory: 'Maintenance Particular $_type',
+                  labelText: 'Particular *',
+                  isDense: true,
                   onChanged: (val) => setState(() => _particular = val),
                   validator: (v) => v == null ? 'Required' : null,
                 ),

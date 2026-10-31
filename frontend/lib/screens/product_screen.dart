@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../services/api_service.dart';
 import '../widgets/custom_scaffold.dart';
+import '../widgets/contextual_lookup_dropdown.dart';
 
 class ProductScreen extends StatefulWidget {
   const ProductScreen({super.key});
@@ -105,81 +106,76 @@ class _ProductScreenState extends State<ProductScreen> {
                   ),
                 ),
                 const SizedBox(height: 12),
-                Row(
-                  children: [
-                    Expanded(
-                      child: DropdownButtonFormField<int>(
-                        value: selectedType,
-                        decoration: const InputDecoration(labelText: "Product Type"),
-                        items: _types
-                            .map(
-                              (t) => DropdownMenuItem<int>(
-                                value: t['id'],
-                                child: Text(t['name']),
-                              ),
-                            )
-                            .toList(),
-                        onChanged: (v) => setDialogState(() => selectedType = v),
-                      ),
-                    ),
-                    IconButton(
-                      icon: const Icon(Icons.add_circle, color: Colors.blue),
-                      tooltip: "Add New Product Type",
-                      onPressed: () async {
-                        final typeCtrl = TextEditingController();
-                        final added = await showDialog<String>(
-                          context: context,
-                          builder: (c) => AlertDialog(
-                            title: const Text("New Product Type"),
-                            content: TextField(
-                              controller: typeCtrl,
-                              decoration: const InputDecoration(labelText: "Type Name (e.g. Raw Material)"),
-                            ),
-                            actions: [
-                              TextButton(onPressed: () => Navigator.pop(c), child: const Text("Cancel")),
-                              ElevatedButton(
-                                onPressed: () => Navigator.pop(c, typeCtrl.text.trim()),
-                                child: const Text("Add"),
-                              ),
-                            ],
-                          ),
-                        );
-                        if (added != null && added.isNotEmpty) {
-                          final api = Provider.of<ApiService>(context, listen: false);
-                          await api.addProductType({'name': added});
-                          final newTypes = await api.getProductTypes();
-                          setDialogState(() {
-                            _types = newTypes;
-                            final match = _types.firstWhere((t) => t['name'] == added, orElse: () => null);
-                            if (match != null) selectedType = match['id'];
-                          });
-                        }
-                      },
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                DropdownButtonFormField<String>(
-                  value: selectedPrimary,
-                  decoration: const InputDecoration(labelText: "Primary Unit"),
-                  items: _unitTypes
-                      .map((u) => DropdownMenuItem(value: u, child: Text(u)))
-                      .toList(),
+                ContextualLookupDropdown(
+                  value: _types.firstWhere((t) => t['id'] == selectedType, orElse: () => null)?['name']?.toString(),
+                  labelText: "Product Type",
+                  items: _types.map((t) => t['name']?.toString() ?? '').where((n) => n.isNotEmpty).toList(),
+                  lookupCategory: "Product Type",
+                  onRefreshRequested: () async {
+                    final newTypes = await Provider.of<ApiService>(context, listen: false).getProductTypes();
+                    setDialogState(() {
+                      _types = newTypes;
+                    });
+                  },
                   onChanged: (v) {
-                    setDialogState(() => selectedPrimary = v!);
+                    if (v != null) {
+                      setDialogState(() {
+                        final match = _types.firstWhere((t) => t['name'] == v, orElse: () => null);
+                        if (match != null) {
+                          selectedType = match['id'];
+                        }
+                      });
+                    }
                   },
                 ),
                 const SizedBox(height: 12),
-                DropdownButtonFormField<String>(
-                  value: selectedSecondary,
-                  decoration: const InputDecoration(
-                    labelText: "Secondary Unit",
-                  ),
-                  items: _unitTypes
-                      .map((u) => DropdownMenuItem(value: u, child: Text(u)))
-                      .toList(),
+                ContextualLookupDropdown(
+                  value: selectedPrimary,
+                  labelText: "Primary Unit",
+                  items: _unitTypes,
+                  lookupCategory: "Unit of Measurement",
+                  onRefreshRequested: () async {
+                    final uomConfigs = await Provider.of<ApiService>(context, listen: false)
+                        .getAppConfigurations(category: 'Unit of Measurement', status: 'Active');
+                    final fresh = uomConfigs.map((c) => c['name']?.toString() ?? '').where((n) => n.isNotEmpty).toList();
+                    if (fresh.isNotEmpty) {
+                      setDialogState(() {
+                        _unitTypes = fresh;
+                      });
+                    }
+                  },
                   onChanged: (v) {
-                    setDialogState(() => selectedSecondary = v!);
+                    if (v != null) {
+                      setDialogState(() {
+                        if (!_unitTypes.contains(v)) _unitTypes.add(v);
+                        selectedPrimary = v;
+                      });
+                    }
+                  },
+                ),
+                const SizedBox(height: 12),
+                ContextualLookupDropdown(
+                  value: selectedSecondary,
+                  labelText: "Secondary Unit",
+                  items: _unitTypes,
+                  lookupCategory: "Unit of Measurement",
+                  onRefreshRequested: () async {
+                    final uomConfigs = await Provider.of<ApiService>(context, listen: false)
+                        .getAppConfigurations(category: 'Unit of Measurement', status: 'Active');
+                    final fresh = uomConfigs.map((c) => c['name']?.toString() ?? '').where((n) => n.isNotEmpty).toList();
+                    if (fresh.isNotEmpty) {
+                      setDialogState(() {
+                        _unitTypes = fresh;
+                      });
+                    }
+                  },
+                  onChanged: (v) {
+                    if (v != null) {
+                      setDialogState(() {
+                        if (!_unitTypes.contains(v)) _unitTypes.add(v);
+                        selectedSecondary = v;
+                      });
+                    }
                   },
                 ),
                 const SizedBox(height: 8),
