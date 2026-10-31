@@ -1,17 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import '../services/api_service.dart';
 import '../services/sync_service.dart';
 import '../widgets/custom_scaffold.dart';
 import 'package:intl/intl.dart';
-import 'login_screen.dart';
 import 'config_screen.dart';
 import 'hr_screen.dart';
 import 'inventory_screen.dart';
 import 'billing_screen.dart';
-import 'vehicle_management_screen.dart';
-import 'factory_management_screen.dart';
-import 'asset_management_screen.dart';
+import 'assets/universal_asset_home_screen.dart';
 import 'daily_ledger_screen.dart';
 import '../providers/company_provider.dart';
 
@@ -82,7 +78,7 @@ class DashboardScreen extends StatelessWidget {
                         context,
                         "Asset Management",
                         Icons.precision_manufacturing,
-                        const AssetManagementScreen(),
+                        const UniversalAssetHomeScreen(),
                         subtitle: "Vehicles, machinery & maintenance",
                         requiredModule: "assets",
                       ));

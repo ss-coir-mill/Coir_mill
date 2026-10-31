@@ -799,3 +799,4 @@ def seed_templates(
         "seeded_categories": seeded_types,
         "message": f"Successfully seeded {len(seeded_types)} asset templates for company ID {company_id}."
     }
+
