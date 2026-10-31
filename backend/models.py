@@ -1209,3 +1209,22 @@ class NotificationDeliveryAttempt(Base):
     response_at = Column(DateTime, nullable=True)
 
     notification = relationship('Notification', back_populates='attempts')
+
+
+# =====================================================================
+# Universal Asset Management Models (Phase 2 Additive Rollout)
+# =====================================================================
+from models_assets import (
+    AssetType,
+    AssetSection,
+    AssetFieldDefinition,
+    UniversalAsset,
+    AssetFieldValue,
+    UniversalAssetDocument,
+    AssetDocumentBlob,
+    AssetMaintenanceRecord,
+    AssetMaintenanceParticular,
+    AssetMaintenancePayment,
+    AssetLegacyMapping,
+)
+
