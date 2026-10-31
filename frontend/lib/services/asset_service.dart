@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'transaction_service.dart';
 
 class AssetService {
   String _baseUrl = 'https://coir-mill.onrender.com';
@@ -82,7 +83,34 @@ class AssetService {
       final res = await http.post(uri, headers: headers, body: jsonEncode(payload)).timeout(const Duration(seconds: 20));
 
       if (res.statusCode == 200 || res.statusCode == 201) {
-        return jsonDecode(res.body) as Map<String, dynamic>;
+        final assetData = jsonDecode(res.body) as Map<String, dynamic>;
+        final cost = (assetData['purchase_cost'] as num?)?.toDouble() ?? 0.0;
+        if (cost > 0) {
+          try {
+            final txnService = TransactionService();
+            final dateStr = assetData['purchase_date'] != null
+                ? assetData['purchase_date'].toString().split('T')[0]
+                : DateTime.now().toIso8601String().split('T')[0];
+            await txnService.saveTransaction(
+              txnDate: dateStr,
+              txnType: 'Debit',
+              module: 'ASSETS',
+              category: 'Asset Purchase',
+              subcategory: assetData['category'] ?? 'General',
+              detail: 'Purchase of ${assetData['asset_code']} - ${assetData['name']}',
+              amount: cost,
+              paymentAccount: 'Bank',
+              relatedRecordId: assetData['id'] as int,
+              sourceModule: 'UNIVERSAL_ASSET_PURCHASE',
+              sourceSection: 'ASSET_ACQUISITION',
+              sourceRecordId: assetData['id'] as int,
+              description: 'Asset Acquisition: ${assetData['asset_code']} (${assetData['name']})',
+            );
+          } catch (te) {
+            debugPrint('[AssetService] Note posting purchase to ledger: $te');
+          }
+        }
+        return assetData;
       } else {
         debugPrint('[AssetService] createAsset failed: ${res.statusCode} ${res.body}');
       }

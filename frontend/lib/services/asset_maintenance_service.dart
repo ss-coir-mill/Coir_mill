@@ -2,9 +2,11 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'transaction_service.dart';
 
 class AssetMaintenanceService {
   String _baseUrl = 'https://coir-mill.onrender.com';
+  final TransactionService _txnService = TransactionService();
 
   Future<void> _initBaseUrl() async {
     final prefs = await SharedPreferences.getInstance();
@@ -85,7 +87,19 @@ class AssetMaintenanceService {
       ).timeout(const Duration(seconds: 20));
 
       if (res.statusCode == 201) {
-        return {'success': true, 'data': jsonDecode(res.body)};
+        final data = jsonDecode(res.body) as Map<String, dynamic>;
+        // Phase 7: Post initial payment voucher to Central Transaction Ledger if present
+        final payments = data['payments'] as List<dynamic>?;
+        if (payments != null && payments.isNotEmpty) {
+          for (final pv in payments) {
+            await _syncVoucherToCentralLedger(
+              maintenanceId: data['id'] as int,
+              maintenanceCode: data['maintenance_code']?.toString() ?? 'MNT',
+              voucher: Map<String, dynamic>.from(pv as Map),
+            );
+          }
+        }
+        return {'success': true, 'data': data};
       } else {
         final err = jsonDecode(res.body);
         return {'success': false, 'error': err['detail'] ?? 'Failed to log maintenance event'};
@@ -108,13 +122,66 @@ class AssetMaintenanceService {
       ).timeout(const Duration(seconds: 15));
 
       if (res.statusCode == 201) {
-        return {'success': true, 'data': jsonDecode(res.body)};
+        final data = jsonDecode(res.body) as Map<String, dynamic>;
+        // Phase 7: Post new payment voucher to Central Transaction Ledger (Decision 20)
+        final payments = data['payments'] as List<dynamic>?;
+        if (payments != null && payments.isNotEmpty) {
+          final latestVoucher = Map<String, dynamic>.from(payments.last as Map);
+          await _syncVoucherToCentralLedger(
+            maintenanceId: maintenanceId,
+            maintenanceCode: data['maintenance_code']?.toString() ?? 'MNT',
+            voucher: latestVoucher,
+          );
+        }
+        return {'success': true, 'data': data};
       } else {
         final err = jsonDecode(res.body);
         return {'success': false, 'error': err['detail'] ?? 'Failed to record payment voucher'};
       }
     } catch (e) {
       return {'success': false, 'error': e.toString()};
+    }
+  }
+
+  // ── Phase 7: Post Voucher to Central Transaction Ledger ────────────────────
+  Future<void> _syncVoucherToCentralLedger({
+    required int maintenanceId,
+    required String maintenanceCode,
+    required Map<String, dynamic> voucher,
+  }) async {
+    try {
+      final double amount = (voucher['amount'] as num?)?.toDouble() ?? 0.0;
+      if (amount <= 0) return;
+
+      final String paymentType = voucher['payment_type'] ?? 'Part Payment';
+      final bool isRefund = paymentType == 'Refund';
+      final String txnType = isRefund ? 'Credit' : 'Debit';
+      final String paymentAccount = voucher['payment_account'] ?? 'Cash';
+      final int voucherId = voucher['id'] as int;
+      final String dateStr = voucher['payment_date'] != null
+          ? voucher['payment_date'].toString().split('T')[0]
+          : DateTime.now().toIso8601String().split('T')[0];
+
+      await _txnService.saveTransaction(
+        txnDate: dateStr,
+        txnType: txnType,
+        module: 'ASSETS',
+        category: 'Asset Maintenance',
+        subcategory: paymentType,
+        detail: 'Maintenance Voucher: ${voucher['voucher_number'] ?? 'V-$voucherId'}',
+        amount: amount,
+        paymentAccount: paymentAccount,
+        relatedRecordId: maintenanceId,
+        sourceModule: 'ASSET_MAINTENANCE_PAYMENT',
+        sourceSection: 'MAINTENANCE_VOUCHER',
+        sourceRecordId: voucherId,
+        sourceTransactionType: paymentType,
+        reference: voucher['reference_number'],
+        description: 'Asset Maint ${isRefund ? "Refund" : "Payment"} - $maintenanceCode - $paymentType',
+      );
+      debugPrint('[AssetMaintenanceService] Synced voucher $voucherId to Central Ledger.');
+    } catch (e) {
+      debugPrint('[AssetMaintenanceService] Central ledger post error: $e');
     }
   }
 

@@ -794,7 +794,8 @@ class _TransactionDialogState extends State<TransactionDialog> {
     'HR & Payroll': ['Salary', 'Advance', 'Other'],
     'Vehicle': ['Maintenance', 'Fuel', 'Insurance', 'Tax', 'Other'],
     'Factory Machine': ['Maintenance', 'Repair', 'Service', 'Worker Food / Tea / Snacks', 'Other'],
-    'Asset': ['Maintenance', 'Repair', 'Worker Food / Tea / Snacks', 'Other']
+    'Asset': ['Maintenance', 'Repair', 'Worker Food / Tea / Snacks', 'Other'],
+    'Universal Asset': ['Asset Maintenance', 'Asset Purchase', 'Repair', 'Periodic Service', 'Advance Payment', 'Final Settlement', 'Refund', 'Other']
   };
 
   void _save() async {
