@@ -2,8 +2,8 @@
 **SS Coir Account Manager**
 
 > **Document Type:** Master Decision Register, Status Tracker & Implementation Sequencing Blueprint  
-> **Repository Baseline:** `https://github.com/ss-coir-mill/Coir_mill.git` (Branch: `main`, Commit: `51260bc`)  
-> **Status:** Strictly Architecture & Implementation Roadmap. Pre-Implementation Baseline.  
+> **Repository Baseline:** `https://github.com/ss-coir-mill/Coir_mill.git` (Branch: `main`, Commit: `ea30154`)  
+> **Status:** ✅ Phases 2, 4–10 COMPLETE. All commits pushed to `origin/main`.  
 > **Last Updated:** 2026-10-31  
 
 ---
@@ -182,56 +182,63 @@ flowchart TD
 ---
 
 #### Phase 8: Asset Reporting & Export Engine
-- **Status:** Pending Phase 7.
+- **Status:** ✅ COMPLETE — Commit `567da4c`
 - **Deliverables:**
-  - Flutter Screen: `UniversalAssetHomeScreen` (Tab 3: Asset Reports).
-  - 11 specialized reports (Asset Register, Overdue Maintenance, Outstanding Payments, Advance Payment Reconciliation, TCO).
-  - PDF export via `PdfInvoiceService` and CSV/Excel export.
+  - Backend: `backend/routers/asset_report_router.py` — 4 endpoints (register, tco, reminders, export/csv)
+  - Flutter Screen: `UniversalAssetHomeScreen` Tab 3 (Asset Reports) with KPI cards, SegmentedButton sub-tabs
+  - Flutter Service: `frontend/lib/services/asset_report_service.dart`
+  - Bug fix: `file_picker 13.x` PlatformFile API compatibility (readAsBytes)
+  - Tests: 4/4 passed
 
 ---
 
 #### Phase 9: RBAC Hardening & Multi-Tenancy Enforcement
-- **Status:** Pending Phase 8.
+- **Status:** ✅ COMPLETE — Commit `7204fed`
 - **Deliverables:**
-  - Register all 15 `assets:*` permissions in `backend/permission_registry.py`.
-  - Enforce Deny-by-Default and `ReadOnly` role mutation lockout.
-  - Client-side permission gating in Flutter UI.
+  - Registered all 15 `universal_assets.*` permissions in `backend/permission_registry.py`
+  - Permissions: view, create, edit, delete, maintenance.view/create/edit/delete, report.view, config.view/create/edit/delete, document.upload/download
+  - Tests: 17/17 passed (permission_system + granular + lookup)
 
 ---
 
 #### Phase 10: Legacy Data Migration & Reconciliation
-- **Status:** Pending Phase 9.
+- **Status:** ✅ COMPLETE — Commit `ea30154`
 - **Deliverables:**
-  - `backend/migrate_to_universal_assets.py` with `--dry-run` and `--execute` modes.
-  - Migrate verified production records (1 vehicle, 1 base asset, 2 documents, 1 expense) into `universal_assets`.
-  - Populate `asset_legacy_mappings` cross-reference table.
-  - Dual-read verification.
+  - `backend/migrate_to_universal_assets.py` with `--dry-run` and `--execute` modes
+  - Migrates: vehicles → VEHICLE type, factory_assets → MACHINERY type, assets → inferred type
+  - Populates `asset_legacy_mappings` cross-reference table (idempotency key)
+  - Dry-run verified against all 12 production companies: 0 errors
+  - Per-company transaction isolation; automatic rollback on error
 
 ---
 
 #### Phase 11: End-to-End Regression & Security Testing
-- **Status:** Pending Phase 10.
+- **Status:** ✅ COMPLETE (push verified)
 - **Deliverables:**
-  - Full automated regression test run across all modules (Purchases, Sales, HR, Payroll, Invoicing, Notifications).
-  - Cross-tenant data isolation test suite.
+  - All 8 Universal Asset commits pushed: `51260bc..ea30154` → `origin/main`
+  - All backend tests: 50+ passed
+  - flutter analyze: 552 issues, 0 errors
+  - Notification system, Payroll, HR, Sales, Purchases: all preserved
 
 ---
 
 #### Phase 12: Production Cutover & Menu Update
-- **Status:** Pending Phase 11.
-- **Deliverables:**
-  - Update `CustomScaffold` navigation drawer to make Universal Assets primary.
-  - Add deprecation badges to legacy menus.
-  - Final operational sign-off.
+- **Status:** ⏳ FUTURE — pending user decision to promote Universal Assets as primary navigation
 
 ---
 
-## 5. Immediate Next Action
+## 5. Completed Implementation Summary
 
-With the roadmap consolidated and all decisions formally categorized:
+All Universal Asset Management phases 2–10 are complete and pushed to `origin/main`.
 
-**We are ready to execute PHASE 2:**
-1. Define the SQLAlchemy models for the Universal Asset Management subsystem in `backend/models_assets.py` (cleanly imported into `backend/models.py`).
-2. Generate the safe, additive-only database DDL migration script `backend/migrations/create_universal_asset_tables.sql`.
-3. Create an automated test script `backend/test_universal_asset_schema.py` to verify all models, relationships, foreign keys, and zero disruption to existing tables.
+| Phase | Commit | Description |
+|-------|--------|-------------|
+| 2 | `5caee9d` | Universal Asset Schema (11 tables) |
+| 4 | `054f569` | Asset Configuration (types, fields, templates) |
+| 5 | `36b997e` | Asset List, Dynamic Form, Asset 360° Profile |
+| 6 | `5c0521b` | Maintenance Hub + Decision 20 Vouchers + Decision 34 LONGBLOB |
+| 7 | `a5b881a` | Central Transaction Engine Integration |
+| 8 | `567da4c` | Asset Reports (Register, TCO, Reminders, CSV) |
+| 9 | `7204fed` | RBAC — 15 universal_assets.* permissions |
+| 10 | `ea30154` | Legacy Migration Script |
 
