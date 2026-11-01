@@ -230,5 +230,121 @@ class AssetConfigService {
     }
     return null;
   }
+
+  // ── Central Asset Field Lookup Library (Phases 3 & 4) ──────────────────────
+  Future<List<Map<String, dynamic>>> getLookupLibrary({
+    String? category,
+    String? subtype,
+    String? dataType,
+    String? search,
+  }) async {
+    try {
+      await _initBaseUrl();
+      final headers = await _getHeaders();
+      final queryParams = <String, String>{};
+      if (category != null && category.isNotEmpty) queryParams['category'] = category;
+      if (subtype != null && subtype.isNotEmpty) queryParams['subtype'] = subtype;
+      if (dataType != null && dataType.isNotEmpty) queryParams['data_type'] = dataType;
+      if (search != null && search.isNotEmpty) queryParams['search'] = search;
+
+      final uri = Uri.parse('$_baseUrl/api/v1/asset-config/lookup-library').replace(queryParameters: queryParams.isNotEmpty ? queryParams : null);
+      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 15));
+      if (res.statusCode == 200) {
+        final List<dynamic> data = jsonDecode(res.body);
+        return data.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      }
+    } catch (e) {
+      debugPrint('[AssetConfigService] getLookupLibrary error: $e');
+    }
+    return [];
+  }
+
+  Future<Map<String, dynamic>?> addFromLookup(
+    int typeId, {
+    required int lookupFieldId,
+    int? sectionId,
+    int? sortOrder,
+    bool? isRequired,
+    String? customLabel,
+  }) async {
+    try {
+      await _initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/api/v1/asset-config/types/$typeId/add-from-lookup');
+      final payload = <String, dynamic>{
+        'lookup_field_id': lookupFieldId,
+        if (sectionId != null) 'section_id': sectionId!,
+        if (sortOrder != null) 'sort_order': sortOrder!,
+        if (isRequired != null) 'is_required': isRequired!,
+        if (customLabel != null && customLabel.trim().isNotEmpty) 'custom_label': customLabel.trim(),
+      };
+      final res = await http.post(uri, headers: headers, body: jsonEncode(payload)).timeout(const Duration(seconds: 15));
+      if (res.statusCode == 200 || res.statusCode == 201) {
+        return jsonDecode(res.body) as Map<String, dynamic>;
+      }
+    } catch (e) {
+      debugPrint('[AssetConfigService] addFromLookup error: $e');
+    }
+    return null;
+  }
+
+  Future<Map<String, dynamic>?> toggleFieldVisibility(int fieldId) async {
+    try {
+      await _initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/api/v1/asset-config/fields/$fieldId/toggle-visibility');
+      final res = await http.put(uri, headers: headers).timeout(const Duration(seconds: 15));
+      if (res.statusCode == 200) {
+        return jsonDecode(res.body) as Map<String, dynamic>;
+      }
+    } catch (e) {
+      debugPrint('[AssetConfigService] toggleFieldVisibility error: $e');
+    }
+    return null;
+  }
+
+  Future<bool> reorderFields(List<Map<String, dynamic>> items) async {
+    try {
+      await _initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/api/v1/asset-config/fields/reorder');
+      final payload = {'items': items};
+      final res = await http.put(uri, headers: headers, body: jsonEncode(payload)).timeout(const Duration(seconds: 15));
+      return res.statusCode == 200;
+    } catch (e) {
+      debugPrint('[AssetConfigService] reorderFields error: $e');
+      return false;
+    }
+  }
+
+  Future<Map<String, dynamic>?> restoreTypeDefaults(int typeId) async {
+    try {
+      await _initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/api/v1/asset-config/types/$typeId/restore-defaults');
+      final res = await http.post(uri, headers: headers).timeout(const Duration(seconds: 20));
+      if (res.statusCode == 200) {
+        return jsonDecode(res.body) as Map<String, dynamic>;
+      }
+    } catch (e) {
+      debugPrint('[AssetConfigService] restoreTypeDefaults error: $e');
+    }
+    return null;
+  }
+
+  Future<Map<String, dynamic>?> createCustomLookupField(Map<String, dynamic> payload) async {
+    try {
+      await _initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/api/v1/asset-config/lookup-library/custom');
+      final res = await http.post(uri, headers: headers, body: jsonEncode(payload)).timeout(const Duration(seconds: 15));
+      if (res.statusCode == 200 || res.statusCode == 201) {
+        return jsonDecode(res.body) as Map<String, dynamic>;
+      }
+    } catch (e) {
+      debugPrint('[AssetConfigService] createCustomLookupField error: $e');
+    }
+    return null;
+  }
 }
 

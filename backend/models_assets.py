@@ -99,19 +99,61 @@ class AssetSection(Base):
     )
 
 
+class AssetLookupField(Base):
+    """
+    Master Asset Field Lookup Library (Phase 3 & 4).
+    Central, reusable catalog of predefined and custom fields across all asset categories and subtypes.
+    Supports system, organisation, and company scopes.
+    """
+    __tablename__ = "asset_lookup_fields"
+
+    id = Column(Integer, primary_key=True, index=True)
+    organization_id = Column(Integer, ForeignKey("organizations.organization_id", ondelete="SET NULL"), nullable=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id", ondelete="CASCADE"), nullable=True, index=True)
+    category = Column(String(100), nullable=False, index=True)  # Category name or "Common Asset Fields"
+    subtype = Column(String(100), nullable=True, index=True)   # Specific subtype if applicable
+    section_name = Column(String(100), default="General Information", nullable=False)
+    field_name = Column(String(100), nullable=False)
+    field_code = Column(String(50), nullable=False, index=True)
+    display_label = Column(String(150), nullable=False)
+    description = Column(Text, nullable=True)
+    data_type = Column(String(50), nullable=False)  # short_text, long_text, integer, decimal, currency, percentage, date, datetime, time, dropdown, multi_select, radio, checkbox, yes_no, email, phone, url, document, image, gps, duration, measurement, formula
+    input_control = Column(String(50), default="text")
+    unit = Column(String(50), nullable=True)
+    default_value = Column(Text, nullable=True)
+    options_json = Column(Text, nullable=True)
+    validation_rules = Column(Text, nullable=True)
+    is_required_by_default = Column(Boolean, default=False, nullable=False)
+    allow_required_toggle = Column(Boolean, default=True, nullable=False)
+    allow_visibility_toggle = Column(Boolean, default=True, nullable=False)
+    sort_order = Column(Integer, default=0, nullable=False)
+    is_system_default = Column(Boolean, default=False, nullable=False)
+    is_custom = Column(Boolean, default=False, nullable=False)
+    scope = Column(String(20), default="system", nullable=False)  # system, organization, company
+    is_active = Column(Boolean, default=True, nullable=False)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("scope", "company_id", "field_code", name="uq_lookup_field_scope_company_code"),
+    )
+
+
 class AssetFieldDefinition(Base):
     """
     Granular dynamic field specifications, validation rules, and input controls.
-    Supports 13 typed inputs including employee_lookup and account_lookup.
+    Supports 23 typed inputs including employee_lookup, account_lookup, measurement, etc.
     """
     __tablename__ = "asset_field_definitions"
 
     id = Column(Integer, primary_key=True, index=True)
     asset_type_id = Column(Integer, ForeignKey("asset_types.id", ondelete="CASCADE"), nullable=False, index=True)
     section_id = Column(Integer, ForeignKey("asset_sections.id", ondelete="SET NULL"), nullable=True, index=True)
+    lookup_field_id = Column(Integer, ForeignKey("asset_lookup_fields.id", ondelete="SET NULL"), nullable=True, index=True)
     field_name = Column(String(100), nullable=False)
     field_code = Column(String(50), nullable=False, index=True)
-    field_type = Column(String(50), nullable=False)  # text, number, decimal, currency, date, dropdown, multi_select, checkbox, yes_no, multiline, employee_lookup, account_lookup
+    field_type = Column(String(50), nullable=False)  # text, number, decimal, currency, date, dropdown, multi_select, checkbox, yes_no, multiline, employee_lookup, account_lookup, percentage, datetime, time, email, phone, url, document, image, gps, duration, measurement, formula
+    unit = Column(String(50), nullable=True)
     is_required = Column(Boolean, default=False, nullable=False)
     default_value = Column(Text, nullable=True)
     placeholder = Column(String(255), nullable=True)
@@ -131,6 +173,7 @@ class AssetFieldDefinition(Base):
     # Relationships
     asset_type = relationship("AssetType", back_populates="field_definitions")
     section = relationship("AssetSection", back_populates="field_definitions")
+    lookup_field = relationship("AssetLookupField")
     field_values = relationship("AssetFieldValue", back_populates="field_definition", cascade="all, delete-orphan")
 
 

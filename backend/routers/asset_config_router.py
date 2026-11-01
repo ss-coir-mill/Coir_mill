@@ -21,7 +21,8 @@ from sqlalchemy import or_, and_
 import database
 import auth
 import models
-from models_assets import AssetType, AssetSection, AssetFieldDefinition, UniversalAsset
+from models_assets import AssetType, AssetSection, AssetFieldDefinition, UniversalAsset, AssetLookupField
+from asset_lookup_library import ASSET_LOOKUP_FIELDS
 from rbac import RBACService
 
 
@@ -98,9 +99,11 @@ class AssetSectionOut(AssetSectionBase):
 
 class AssetFieldDefBase(BaseModel):
     section_id: Optional[int] = None
+    lookup_field_id: Optional[int] = None
     field_name: str = Field(..., max_length=100)
     field_code: str = Field(..., max_length=50)
     field_type: str = Field(..., max_length=50)
+    unit: Optional[str] = None
     is_required: bool = False
     default_value: Optional[str] = None
     placeholder: Optional[str] = None
@@ -118,8 +121,10 @@ class AssetFieldDefCreate(AssetFieldDefBase):
 
 class AssetFieldDefUpdate(BaseModel):
     section_id: Optional[int] = None
+    lookup_field_id: Optional[int] = None
     field_name: Optional[str] = None
     field_type: Optional[str] = None
+    unit: Optional[str] = None
     is_required: Optional[bool] = None
     default_value: Optional[str] = None
     placeholder: Optional[str] = None
@@ -139,6 +144,63 @@ class AssetFieldDefOut(AssetFieldDefBase):
 
     class Config:
         from_attributes = True
+
+
+class AssetLookupFieldBase(BaseModel):
+    category: str = Field(..., max_length=100)
+    subtype: Optional[str] = None
+    section_name: str = Field("General Information", max_length=100)
+    field_name: str = Field(..., max_length=100)
+    field_code: str = Field(..., max_length=50)
+    display_label: str = Field(..., max_length=150)
+    description: Optional[str] = None
+    data_type: str = Field("short_text", max_length=50)
+    input_control: str = Field("text", max_length=50)
+    unit: Optional[str] = None
+    default_value: Optional[str] = None
+    options_json: Optional[str] = None
+    validation_rules: Optional[str] = None
+    is_required_by_default: bool = False
+    allow_required_toggle: bool = True
+    allow_visibility_toggle: bool = True
+    sort_order: int = 0
+    is_system_default: bool = False
+    is_custom: bool = False
+    scope: str = "system"
+    is_active: bool = True
+
+
+class AssetLookupFieldCreate(AssetLookupFieldBase):
+    pass
+
+
+class AssetLookupFieldOut(AssetLookupFieldBase):
+    id: int
+    company_id: Optional[int] = None
+    organization_id: Optional[int] = None
+    created_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None
+
+    class Config:
+        from_attributes = True
+
+
+class AddFromLookupPayload(BaseModel):
+    lookup_field_id: int
+    section_id: Optional[int] = None
+    sort_order: Optional[int] = None
+    is_required: Optional[bool] = None
+    custom_label: Optional[str] = None
+
+
+class ReorderFieldItem(BaseModel):
+    field_id: int
+    sort_order: int
+    section_id: Optional[int] = None
+
+
+class BulkReorderPayload(BaseModel):
+    items: List[ReorderFieldItem]
 
 
 class DynamicFormSectionSchema(BaseModel):
@@ -442,9 +504,11 @@ def create_field(
     new_field = AssetFieldDefinition(
         asset_type_id=type_id,
         section_id=payload.section_id,
+        lookup_field_id=payload.lookup_field_id,
         field_name=payload.field_name.strip(),
         field_code=clean_code,
         field_type=payload.field_type.strip().lower(),
+        unit=payload.unit,
         is_required=payload.is_required,
         default_value=payload.default_value,
         placeholder=payload.placeholder,
@@ -459,6 +523,29 @@ def create_field(
     db.commit()
     db.refresh(new_field)
     return new_field
+
+
+@router.put("/fields/reorder", status_code=status.HTTP_200_OK)
+def bulk_reorder_fields(
+    payload: BulkReorderPayload,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db)
+):
+    """Bulk update sort orders and section allocations for dynamic fields."""
+    _verify_can_manage_config(db, current_user, company_id)
+
+    updated_count = 0
+    for item in payload.items:
+        f = db.query(AssetFieldDefinition).filter(AssetFieldDefinition.id == item.field_id).first()
+        if f:
+            f.sort_order = item.sort_order
+            if item.section_id is not None:
+                f.section_id = item.section_id
+            f.updated_at = datetime.utcnow()
+            updated_count += 1
+    db.commit()
+    return {"status": "success", "updated_count": updated_count}
 
 
 @router.put("/fields/{field_id}", response_model=AssetFieldDefOut)
@@ -506,6 +593,322 @@ def deactivate_field(
     field_def.updated_at = datetime.utcnow()
     db.commit()
     return {"status": "deactivated", "message": "Field marked inactive. Historical data remains intact."}
+
+
+@router.put("/fields/{field_id}/toggle-visibility", response_model=AssetFieldDefOut)
+def toggle_field_visibility(
+    field_id: int,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db)
+):
+    """
+    Toggle field visibility on the entry form.
+    When is_active=False, the field is hidden from register asset page, but historical data is preserved.
+    """
+    _verify_can_manage_config(db, current_user, company_id)
+
+    field_def = db.query(AssetFieldDefinition).filter(AssetFieldDefinition.id == field_id).first()
+    if not field_def:
+        raise HTTPException(status_code=404, detail="Field definition not found.")
+
+    field_def.is_active = not field_def.is_active
+    field_def.updated_at = datetime.utcnow()
+    db.commit()
+    db.refresh(field_def)
+    return field_def
+
+
+# =========================================================================
+# 3b. Central Asset Field Lookup Library Endpoints (Phases 3 & 4)
+# =========================================================================
+
+def _ensure_lookup_library_seeded(db: Session):
+    """Seed the central asset lookup field library catalog if table is empty or missing entries."""
+    existing_count = db.query(AssetLookupField).filter(AssetLookupField.scope == "system").count()
+    if existing_count < len(ASSET_LOOKUP_FIELDS):
+        for item in ASSET_LOOKUP_FIELDS:
+            code = item["field_code"].strip().lower()
+            existing = db.query(AssetLookupField).filter(
+                AssetLookupField.scope == "system",
+                AssetLookupField.field_code == code
+            ).first()
+            if not existing:
+                opt_json = json.dumps(item["options"]) if item.get("options") else None
+                new_lookup = AssetLookupField(
+                    category=item["category"],
+                    subtype=item.get("subtype"),
+                    section_name=item.get("section_name", "General Information"),
+                    field_name=item["field_name"],
+                    field_code=code,
+                    display_label=item["display_label"],
+                    description=item.get("description"),
+                    data_type=item["data_type"],
+                    input_control=item.get("input_control", "text"),
+                    unit=item.get("unit"),
+                    options_json=opt_json,
+                    is_required_by_default=item.get("is_required_by_default", False),
+                    is_system_default=item.get("is_system_default", False),
+                    scope="system",
+                    is_active=True
+                )
+                db.add(new_lookup)
+        db.commit()
+
+
+@router.get("/lookup-library", response_model=List[AssetLookupFieldOut])
+def get_lookup_library(
+    category: Optional[str] = Query(None),
+    subtype: Optional[str] = Query(None),
+    data_type: Optional[str] = Query(None),
+    search: Optional[str] = Query(None),
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db)
+):
+    """
+    Search and query the Central Asset Field Lookup Library.
+    Returns both system-wide predefined lookup fields and company custom fields.
+    """
+    _ensure_lookup_library_seeded(db)
+
+    query = db.query(AssetLookupField).filter(
+        or_(
+            AssetLookupField.scope == "system",
+            AssetLookupField.company_id == company_id
+        ),
+        AssetLookupField.is_active == True
+    )
+
+    if category and category.strip():
+        # Match category or common fields
+        c = category.strip()
+        query = query.filter(
+            or_(
+                AssetLookupField.category == c,
+                AssetLookupField.category == "Common Asset Fields"
+            )
+        )
+
+    if subtype and subtype.strip():
+        s = subtype.strip()
+        query = query.filter(
+            or_(
+                AssetLookupField.subtype == s,
+                AssetLookupField.subtype == "All",
+                AssetLookupField.subtype.is_(None)
+            )
+        )
+
+    if data_type and data_type.strip():
+        query = query.filter(AssetLookupField.data_type == data_type.strip().lower())
+
+    if search and search.strip():
+        term = f"%{search.strip().lower()}%"
+        query = query.filter(
+            or_(
+                AssetLookupField.field_name.ilike(term),
+                AssetLookupField.display_label.ilike(term),
+                AssetLookupField.field_code.ilike(term),
+                AssetLookupField.description.ilike(term)
+            )
+        )
+
+    return query.order_by(AssetLookupField.category.asc(), AssetLookupField.sort_order.asc(), AssetLookupField.display_label.asc()).all()
+
+
+@router.post("/lookup-library/custom", response_model=AssetLookupFieldOut, status_code=status.HTTP_201_CREATED)
+def create_custom_lookup_field(
+    payload: AssetLookupFieldCreate,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db)
+):
+    """Create a company-scoped custom field in the central lookup library."""
+    _verify_can_manage_config(db, current_user, company_id)
+
+    code = payload.field_code.strip().lower()
+    existing = db.query(AssetLookupField).filter(
+        AssetLookupField.company_id == company_id,
+        AssetLookupField.field_code == code
+    ).first()
+    if existing:
+        raise HTTPException(status_code=400, detail=f"Custom lookup field '{code}' already exists.")
+
+    new_field = AssetLookupField(
+        company_id=company_id,
+        category=payload.category.strip(),
+        subtype=payload.subtype.strip() if payload.subtype else None,
+        section_name=payload.section_name.strip(),
+        field_name=payload.field_name.strip(),
+        field_code=code,
+        display_label=payload.display_label.strip(),
+        description=payload.description,
+        data_type=payload.data_type.strip().lower(),
+        input_control=payload.input_control.strip().lower(),
+        unit=payload.unit,
+        default_value=payload.default_value,
+        options_json=payload.options_json,
+        validation_rules=payload.validation_rules,
+        is_required_by_default=payload.is_required_by_default,
+        allow_required_toggle=payload.allow_required_toggle,
+        allow_visibility_toggle=payload.allow_visibility_toggle,
+        sort_order=payload.sort_order,
+        is_system_default=False,
+        is_custom=True,
+        scope="company",
+        is_active=payload.is_active
+    )
+    db.add(new_field)
+    db.commit()
+    db.refresh(new_field)
+    return new_field
+
+
+@router.post("/types/{type_id}/add-from-lookup", response_model=AssetFieldDefOut)
+def add_field_from_lookup_library(
+    type_id: int,
+    payload: AddFromLookupPayload,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db)
+):
+    """
+    Attach a predefined field from the Central Lookup Library to an asset type.
+    Creates or re-activates the field definition under the specified section.
+    """
+    _verify_can_manage_config(db, current_user, company_id)
+
+    asset_type = db.query(AssetType).filter(AssetType.id == type_id).first()
+    if not asset_type:
+        raise HTTPException(status_code=404, detail="Asset type not found.")
+
+    lookup = db.query(AssetLookupField).filter(AssetLookupField.id == payload.lookup_field_id).first()
+    if not lookup:
+        raise HTTPException(status_code=404, detail="Lookup field not found in library.")
+
+    # Check if field already exists on this asset type
+    existing = db.query(AssetFieldDefinition).filter(
+        AssetFieldDefinition.asset_type_id == type_id,
+        AssetFieldDefinition.field_code == lookup.field_code
+    ).first()
+
+    if existing:
+        # Re-activate and update section/order if needed
+        existing.is_active = True
+        if payload.section_id is not None:
+            existing.section_id = payload.section_id
+        if payload.sort_order is not None:
+            existing.sort_order = payload.sort_order
+        if payload.is_required is not None:
+            existing.is_required = payload.is_required
+        if payload.custom_label is not None:
+            existing.field_name = payload.custom_label.strip()
+        existing.updated_at = datetime.utcnow()
+        db.commit()
+        db.refresh(existing)
+        return existing
+
+    # Create new field definition from lookup metadata
+    new_field = AssetFieldDefinition(
+        asset_type_id=type_id,
+        section_id=payload.section_id,
+        lookup_field_id=lookup.id,
+        field_name=payload.custom_label.strip() if payload.custom_label else lookup.display_label,
+        field_code=lookup.field_code,
+        field_type=lookup.data_type,
+        unit=lookup.unit,
+        is_required=payload.is_required if payload.is_required is not None else lookup.is_required_by_default,
+        default_value=lookup.default_value,
+        placeholder=lookup.display_label,
+        help_text=lookup.description,
+        validation_rules=lookup.validation_rules,
+        options_json=lookup.options_json,
+        sort_order=payload.sort_order if payload.sort_order is not None else lookup.sort_order,
+        is_active=True
+    )
+    db.add(new_field)
+    db.commit()
+    db.refresh(new_field)
+    return new_field
+
+
+@router.post("/types/{type_id}/restore-defaults", status_code=status.HTTP_200_OK)
+def restore_type_defaults(
+    type_id: int,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db)
+):
+    """
+    Restore system default sections and fields for this asset type from its template.
+    Preserves all existing custom fields and historical field values.
+    """
+    _verify_can_manage_config(db, current_user, company_id)
+
+    asset_type = db.query(AssetType).filter(AssetType.id == type_id).first()
+    if not asset_type:
+        raise HTTPException(status_code=404, detail="Asset type not found.")
+
+    # Match template by code or name
+    tmpl = next((t for t in PREDEFINED_TEMPLATES if t["code"] == asset_type.code), None)
+    if not tmpl:
+        raise HTTPException(status_code=400, detail="No system template matches this asset type code.")
+
+    restored_sections = 0
+    restored_fields = 0
+
+    for sec_data in tmpl["sections"]:
+        sec = db.query(AssetSection).filter(
+            AssetSection.asset_type_id == asset_type.id,
+            AssetSection.section_code == sec_data["code"]
+        ).first()
+
+        if not sec:
+            sec = AssetSection(
+                asset_type_id=asset_type.id,
+                name=sec_data["name"],
+                section_code=sec_data["code"],
+                sort_order=sec_data["sort_order"],
+                is_collapsible=sec_data["collapsible"],
+                is_active=True
+            )
+            db.add(sec)
+            db.flush()
+            restored_sections += 1
+        else:
+            sec.is_active = True
+
+        for f_data in sec_data["fields"]:
+            field = db.query(AssetFieldDefinition).filter(
+                AssetFieldDefinition.asset_type_id == asset_type.id,
+                AssetFieldDefinition.field_code == f_data["code"]
+            ).first()
+
+            if not field:
+                opt_json = json.dumps(f_data["options"]) if "options" in f_data else None
+                field = AssetFieldDefinition(
+                    asset_type_id=asset_type.id,
+                    section_id=sec.id,
+                    field_name=f_data["name"],
+                    field_code=f_data["code"],
+                    field_type=f_data["type"],
+                    unit=f_data.get("unit"),
+                    is_required=f_data.get("required", False),
+                    options_json=opt_json,
+                    sort_order=f_data.get("sort", 0),
+                    is_active=True
+                )
+                db.add(field)
+                restored_fields += 1
+            else:
+                field.is_active = True
+
+    db.commit()
+    return {
+        "status": "success",
+        "message": f"Restored default configuration for {asset_type.name}. Restored {restored_sections} sections and {restored_fields} fields."
+    }
 
 
 # =========================================================================
@@ -921,7 +1324,7 @@ PREDEFINED_TEMPLATES = [
                 "sort_order": 10,
                 "collapsible": False,
                 "fields": [
-                    {"name": "Equipment / Fixture Category", "code": "fixture_category", "type": "dropdown", "required": True, "sort": 1, "options": ["Heavy Pitless Weighbridge Platform", "Workshop Lathe & Drilling Machine", "Arc / MIG Welding Power Station", "Hydraulic Jack & Maintenance Toolset", "Industrial Heavy Duty Storage Rack", "Fire Extinguisher Station (CO2 / ABC / Foam)", "Office Executive Furniture Suite", "Conference / Meeting Room Setup", "Air Cooler / Industrial Ventilation Fan", "Digital Moisture Tester / Platform Scale"]},
+                    {"name": "Equipment / Fixture Category", "code": "fixture_category", "type": "dropdown", "required": True, "sort": 1, "options": ["Office Table", "Office Chair", "Conference Table", "Storage Cabinet", "Steel Rack", "Industrial Rack", "Workbench", "Tool Cabinet", "Hydraulic Jack", "Welding Set", "Cutting Tools", "Hand Tools", "Power Tools", "Workshop Equipment", "Fire Extinguisher", "Weighbridge Platform", "Industrial Weighing Scale", "Pallet", "Material Handling Equipment", "Other Furniture & Equipment"]},
                     {"name": "Serial / Identification Tag", "code": "fixture_tag", "type": "text", "required": False, "sort": 2},
                     {"name": "Capacity / Size Dimensions", "code": "capacity_dimensions", "type": "text", "required": False, "sort": 3},
                     {"name": "Material of Construction", "code": "construction_material", "type": "dropdown", "required": False, "sort": 4, "options": ["Structural Steel / MS", "Stainless Steel SS-304", "Solid Teak / Hardwood", "Engineered Wood / Glass", "Heavy Duty Polymer / Poly"]},
@@ -937,6 +1340,138 @@ PREDEFINED_TEMPLATES = [
                     {"name": "Legal Metrology Stamping Expiry Date", "code": "metrology_stamping_expiry", "type": "date", "required": False, "sort": 2},
                     {"name": "Fire Extinguisher Refilling Expiry Date", "code": "fire_extinguisher_expiry", "type": "date", "required": False, "sort": 3},
                     {"name": "Physical Inventory Verification Date", "code": "last_stocktake_date", "type": "date", "required": False, "sort": 4},
+                ]
+            }
+        ]
+    },
+    {
+        "name": "Safety, Fire & Security Equipment",
+        "code": "SAFETY",
+        "category": "Safety & Security",
+        "icon": "security",
+        "description": "Fire extinguishers, fire hydrant network, smoke detectors, alarms, security barrier gates, and emergency safety equipment.",
+        "sections": [
+            {
+                "name": "Safety Device Identification",
+                "code": "SAFE_ID",
+                "sort_order": 10,
+                "collapsible": False,
+                "fields": [
+                    {"name": "Safety Equipment Subtype", "code": "safe_subtype", "type": "dropdown", "required": True, "sort": 1, "options": ["Fire Extinguisher", "Fire Hydrant", "Fire Alarm System", "Smoke Detector", "Heat Detector", "Sprinkler System", "Fire Pump", "Emergency Lighting", "Safety Shower", "Eye Wash Station", "First Aid Kit", "Safety Barrier", "Security Alarm", "Access Control Gate", "Metal Detector", "Other Safety Equipment"]},
+                    {"name": "Extinguisher Agent & Size", "code": "safe_extinguisher_spec", "type": "dropdown", "required": False, "sort": 2, "options": ["ABC Dry Powder (4 Kg)", "ABC Dry Powder (6 Kg)", "ABC Dry Powder (9 Kg)", "CO2 Gas (4.5 Kg)", "AFFF Mechanical Foam (9 Litres)", "Clean Agent (2 Kg)", "Water Type (9 Litres)"]},
+                    {"name": "Serial / Identification Tag", "code": "safe_tag_no", "type": "text", "required": False, "sort": 3},
+                    {"name": "Installation / Room Location", "code": "safe_installed_location", "type": "text", "required": True, "sort": 4},
+                ]
+            },
+            {
+                "name": "Compliance & Maintenance Schedule",
+                "code": "SAFE_MAINT",
+                "sort_order": 20,
+                "collapsible": True,
+                "fields": [
+                    {"name": "Next Refill / Inspection Due Date", "code": "safe_refill_due_date", "type": "date", "required": True, "sort": 1},
+                    {"name": "Hydrant Ring Main Pressure (Bar)", "code": "safe_hydrant_pressure_bar", "type": "decimal", "required": False, "sort": 2, "unit": "Bar"},
+                    {"name": "Competent Inspector / Vendor Name", "code": "safe_vendor_name", "type": "text", "required": False, "sort": 3},
+                    {"name": "Operating Condition Status", "code": "safe_condition_status", "type": "dropdown", "required": False, "sort": 4, "options": ["Fully Charged & Certified", "Due for Inspection", "Pressure Gauge Low", "Needs Immediate Replacement"]},
+                ]
+            }
+        ]
+    },
+    {
+        "name": "Material Handling & Storage Equipment",
+        "code": "MATERIAL_HANDLING",
+        "category": "Material Handling",
+        "icon": "conveyor_belt",
+        "description": "Forklifts, pallet trucks, stackers, overhead hoists, conveyors, storage bins, silos, and industrial hoppers.",
+        "sections": [
+            {
+                "name": "Handling Equipment Profile",
+                "code": "MH_PROFILE",
+                "sort_order": 10,
+                "collapsible": False,
+                "fields": [
+                    {"name": "Material Handling Subtype", "code": "mh_subtype", "type": "dropdown", "required": True, "sort": 1, "options": ["Forklift", "Hand Pallet Truck", "Electric Pallet Truck", "Stacker", "Industrial Crane", "Hoist", "Chain Pulley Block", "Conveyor", "Storage Tank", "Material Bin", "Industrial Hopper", "Silo", "Storage Container", "Weighing Scale", "Other Material Handling Equipment"]},
+                    {"name": "Safe Working Load (SWL in Tons)", "code": "mh_safe_working_load_tons", "type": "decimal", "required": True, "sort": 2, "unit": "Tons"},
+                    {"name": "Max Mast Lift Height (Meters)", "code": "mh_lift_height_m", "type": "decimal", "required": False, "sort": 3, "unit": "Meters"},
+                    {"name": "Power / Drive Source", "code": "mh_power_source", "type": "dropdown", "required": False, "sort": 4, "options": ["Electric Battery", "Manual Hydraulic", "Diesel", "Electric 3-Phase", "Pneumatic"]},
+                ]
+            },
+            {
+                "name": "Safety & Load Testing",
+                "code": "MH_SAFETY",
+                "sort_order": 20,
+                "collapsible": True,
+                "fields": [
+                    {"name": "Competent Person Load Test Expiry", "code": "mh_load_test_expiry", "type": "date", "required": True, "sort": 1},
+                    {"name": "Competent Authority Certificate No", "code": "mh_cert_number", "type": "text", "required": False, "sort": 2},
+                    {"name": "Battery Voltage & Rating", "code": "mh_battery_spec", "type": "text", "required": False, "sort": 3},
+                    {"name": "Last Lubrication & Wire Inspection Date", "code": "mh_last_service_date", "type": "date", "required": False, "sort": 4},
+                ]
+            }
+        ]
+    },
+    {
+        "name": "Laboratory & Quality Control Equipment",
+        "code": "LAB_QC",
+        "category": "Laboratory & QC",
+        "icon": "science",
+        "description": "Moisture meters, precision digital balances, pH & conductivity meters, laboratory ovens, and fiber testing instruments.",
+        "sections": [
+            {
+                "name": "Instrument Identity & Specs",
+                "code": "LAB_SPECS",
+                "sort_order": 10,
+                "collapsible": False,
+                "fields": [
+                    {"name": "Testing Instrument Subtype", "code": "lab_subtype", "type": "dropdown", "required": True, "sort": 1, "options": ["Moisture Meter", "Digital Weighing Balance", "Precision Balance", "PH Meter", "TDS Meter", "Conductivity Meter", "Temperature Sensor", "Humidity Meter", "Testing Machine", "Fibre Testing Equipment", "Laboratory Oven", "Microscope", "Sample Grinder", "Other Laboratory Equipment"]},
+                    {"name": "Make & Model Number", "code": "lab_make_model", "type": "text", "required": False, "sort": 2},
+                    {"name": "Moisture Range (%)", "code": "lab_moisture_range", "type": "text", "required": False, "sort": 3, "unit": "%"},
+                    {"name": "Instrument Accuracy / Least Count", "code": "lab_accuracy", "type": "text", "required": False, "sort": 4},
+                ]
+            },
+            {
+                "name": "Calibration & Traceability",
+                "code": "LAB_CALIB",
+                "sort_order": 20,
+                "collapsible": True,
+                "fields": [
+                    {"name": "NABL Calibration Due Date", "code": "lab_calibration_due", "type": "date", "required": True, "sort": 1},
+                    {"name": "Calibration Certificate Number", "code": "lab_calib_cert_no", "type": "text", "required": False, "sort": 2},
+                    {"name": "Calibration Agency / Lab Name", "code": "lab_agency", "type": "text", "required": False, "sort": 3},
+                    {"name": "Calibration Frequency (Months)", "code": "lab_frequency_months", "type": "number", "required": False, "sort": 4, "unit": "Months"},
+                ]
+            }
+        ]
+    },
+    {
+        "name": "Water, Waste & Environmental Equipment",
+        "code": "ENVIRONMENTAL",
+        "category": "Environmental & Waste",
+        "icon": "water_drop",
+        "description": "Effluent treatment plants (ETP), sewage treatment (STP), reverse osmosis (RO), bag filters, and dust collection systems.",
+        "sections": [
+            {
+                "name": "Plant & Effluent Parameters",
+                "code": "ENV_PARAMS",
+                "sort_order": 10,
+                "collapsible": False,
+                "fields": [
+                    {"name": "Environmental Asset Subtype", "code": "env_subtype", "type": "dropdown", "required": True, "sort": 1, "options": ["Effluent Treatment Plant", "Sewage Treatment Plant", "Water Treatment Plant", "Reverse Osmosis Plant", "Water Filter System", "Rainwater Harvesting System", "Wastewater Pump", "Waste Collection Equipment", "Air Pollution Control Equipment", "Dust Collector", "Other Environmental Equipment"]},
+                    {"name": "Design Hydraulic Capacity (KLD)", "code": "env_kld_capacity", "type": "decimal", "required": False, "sort": 2, "unit": "KLD"},
+                    {"name": "Filter Bag Count / Spec", "code": "env_bag_filter_count", "type": "text", "required": False, "sort": 3},
+                    {"name": "Discharge / Operating Mode", "code": "env_op_mode", "type": "dropdown", "required": False, "sort": 4, "options": ["Zero Liquid Discharge (ZLD)", "Gardening / Recycled Reuse", "ETP Recirculation to Washing", "Batch Settling Tank"]},
+                ]
+            },
+            {
+                "name": "PCB Compliance & Discharge Limits",
+                "code": "ENV_COMPLIANCE",
+                "sort_order": 20,
+                "collapsible": True,
+                "fields": [
+                    {"name": "TNPCB Consent to Operate (CTO) Expiry", "code": "env_pcb_consent_expiry", "type": "date", "required": True, "sort": 1},
+                    {"name": "Pollution Consent Order Number", "code": "env_consent_order_no", "type": "text", "required": False, "sort": 2},
+                    {"name": "Treated Water Target pH Range", "code": "env_ph_target", "type": "text", "required": False, "sort": 3},
+                    {"name": "Last Water / Emission Testing Report Date", "code": "env_last_test_date", "type": "date", "required": False, "sort": 4},
                 ]
             }
         ]
@@ -956,6 +1491,9 @@ def seed_templates(
     Safely creates Logistics Vehicle, Coir Machinery, Electrical Equipment, and IT Infrastructure.
     """
     _verify_can_manage_config(db, current_user, company_id)
+
+    # 1. Also ensure master lookup field library is seeded
+    _ensure_lookup_library_seeded(db)
 
     seeded_types = []
     for tmpl in PREDEFINED_TEMPLATES:
@@ -1020,6 +1558,7 @@ def seed_templates(
                         field_name=f_data["name"],
                         field_code=f_data["code"],
                         field_type=f_data["type"],
+                        unit=f_data.get("unit"),
                         is_required=f_data.get("required", False),
                         options_json=opt_json,
                         sort_order=f_data.get("sort", 0),

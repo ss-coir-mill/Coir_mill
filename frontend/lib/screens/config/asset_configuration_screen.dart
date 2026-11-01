@@ -8,7 +8,8 @@ class AssetConfigurationScreen extends StatefulWidget {
   State<AssetConfigurationScreen> createState() => _AssetConfigurationScreenState();
 }
 
-class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> with SingleTickerProviderStateMixin {
+class _AssetConfigurationScreenState extends State<AssetConfigurationScreen>
+    with SingleTickerProviderStateMixin {
   late TabController _tabController;
   final AssetConfigService _configService = AssetConfigService();
 
@@ -19,11 +20,18 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> wit
   List<Map<String, dynamic>> _sections = [];
   List<Map<String, dynamic>> _fields = [];
 
+  // Lookup Library state
+  List<Map<String, dynamic>> _lookupFields = [];
+  bool _isLoadingLookup = false;
+  String _selectedLookupCategory = 'All';
+  String _lookupSearchQuery = '';
+
   @override
   void initState() {
     super.initState();
     _tabController = TabController(length: 4, vsync: this);
     _loadAssetTypes();
+    _loadLookupLibrary();
   }
 
   @override
@@ -40,7 +48,6 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> wit
       _assetTypes = types;
       _isLoading = false;
       if (_assetTypes.isNotEmpty) {
-        // Keep selected type or pick first
         if (_selectedType == null || !_assetTypes.any((t) => t['id'] == _selectedType!['id'])) {
           _selectedType = _assetTypes.first;
         } else {
@@ -67,7 +74,20 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> wit
     });
   }
 
-  // ── Seed Templates Action ──────────────────────────────────────────────────
+  Future<void> _loadLookupLibrary() async {
+    setState(() => _isLoadingLookup = true);
+    final categoryFilter = _selectedLookupCategory == 'All' ? null : _selectedLookupCategory;
+    final res = await _configService.getLookupLibrary(
+      category: categoryFilter,
+      search: _lookupSearchQuery.isNotEmpty ? _lookupSearchQuery : null,
+    );
+    if (!mounted) return;
+    setState(() {
+      _lookupFields = res;
+      _isLoadingLookup = false;
+    });
+  }
+
   Future<void> _handleSeedTemplates({bool force = false}) async {
     setState(() => _isLoading = true);
     final res = await _configService.seedTemplates(forceReseed: force);
@@ -82,6 +102,7 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> wit
         ),
       );
       _loadAssetTypes();
+      _loadLookupLibrary();
     } else {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -92,20 +113,71 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> wit
     }
   }
 
+  Future<void> _handleRestoreDefaults() async {
+    if (_selectedType == null) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Restore Defaults for ${_selectedType!['name']}?'),
+        content: const Text(
+          'This will re-synchronize standard industry sections and fields for this category. Existing custom fields and historical values will remain completely safe.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Restore Defaults')),
+        ],
+      ),
+    );
+
+    if (confirmed == true) {
+      setState(() => _isLoading = true);
+      final res = await _configService.restoreTypeDefaults(_selectedType!['id']);
+      if (!mounted) return;
+      setState(() => _isLoading = false);
+      if (res != null && res['status'] == 'success') {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(res['message'] ?? 'Defaults restored!'), backgroundColor: Colors.green),
+        );
+        _loadSectionsAndFields();
+      }
+    }
+  }
+
+  // ── Field Operations ───────────────────────────────────────────────────────
+  Future<void> _toggleFieldVisibility(Map<String, dynamic> f) async {
+    final res = await _configService.toggleFieldVisibility(f['id']);
+    if (res != null) {
+      _loadSectionsAndFields();
+    }
+  }
+
+  Future<void> _moveField(Map<String, dynamic> f, bool up) async {
+    final int currentSort = f['sort_order'] ?? 0;
+    final int targetSort = up ? (currentSort - 1) : (currentSort + 1);
+
+    await _configService.reorderFields([
+      {'field_id': f['id'], 'sort_order': targetSort, 'section_id': f['section_id']}
+    ]);
+    _loadSectionsAndFields();
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Asset Configuration & Metadata'),
+        title: const Text('Universal Asset Field Configuration & Builder'),
         actions: [
           IconButton(
             icon: const Icon(Icons.refresh),
             tooltip: 'Refresh',
-            onPressed: _loadAssetTypes,
+            onPressed: () {
+              _loadAssetTypes();
+              _loadLookupLibrary();
+            },
           ),
           IconButton(
             icon: const Icon(Icons.auto_fix_high),
-            tooltip: 'Seed Industry Templates',
+            tooltip: 'Seed All 12 Industry Templates',
             onPressed: () => _showSeedConfirmDialog(),
           ),
         ],
@@ -113,10 +185,10 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> wit
           controller: _tabController,
           isScrollable: true,
           tabs: const [
-            Tab(icon: Icon(Icons.category), text: 'Asset Types'),
-            Tab(icon: Icon(Icons.view_agenda), text: 'Layout Sections'),
-            Tab(icon: Icon(Icons.dynamic_form), text: 'Dynamic Fields'),
-            Tab(icon: Icon(Icons.inventory_2), text: 'Predefined Templates'),
+            Tab(icon: Icon(Icons.category), text: 'Asset Categories (12)'),
+            Tab(icon: Icon(Icons.tune), text: 'Form Builder & Fields'),
+            Tab(icon: Icon(Icons.library_books), text: 'Field Lookup Library'),
+            Tab(icon: Icon(Icons.inventory_2), text: 'Templates Overview'),
           ],
         ),
       ),
@@ -126,21 +198,21 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> wit
               controller: _tabController,
               children: [
                 _buildAssetTypesTab(),
-                _buildSectionsTab(),
-                _buildFieldsTab(),
-                _buildPredefinedTemplatesTab(),
+                _buildFormBuilderTab(),
+                _buildLookupLibraryTab(),
+                _buildTemplatesOverviewTab(),
               ],
             ),
     );
   }
 
-  // ── TAB 1: Asset Types ─────────────────────────────────────────────────────
+  // ── TAB 1: Asset Types & Categories ────────────────────────────────────────
   Widget _buildAssetTypesTab() {
     return Scaffold(
       floatingActionButton: FloatingActionButton.extended(
         onPressed: () => _showAddEditTypeDialog(),
         icon: const Icon(Icons.add),
-        label: const Text('Add Asset Type'),
+        label: const Text('Add Asset Category'),
       ),
       body: _assetTypes.isEmpty
           ? Center(
@@ -154,7 +226,7 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> wit
                   FilledButton.icon(
                     onPressed: () => _handleSeedTemplates(),
                     icon: const Icon(Icons.auto_fix_high),
-                    label: const Text('Seed Standard Industry Templates'),
+                    label: const Text('Seed All 12 Industry Templates'),
                   ),
                 ],
               ),
@@ -184,8 +256,12 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> wit
                     ),
                     title: Row(
                       children: [
-                        Text(type['name'] ?? '', style: const TextStyle(fontWeight: FontWeight.bold)),
-                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            type['name'] ?? '',
+                            style: const TextStyle(fontWeight: FontWeight.bold),
+                          ),
+                        ),
                         Chip(
                           label: Text(type['code'] ?? '', style: const TextStyle(fontSize: 11)),
                           padding: EdgeInsets.zero,
@@ -202,26 +278,30 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> wit
                         ],
                       ],
                     ),
-                    subtitle: Text(
-                      '${type['category']} • ${type['description'] ?? 'No description'}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+                    subtitle: Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Text(
+                        '${type['category']} • ${type['description'] ?? 'No description'}',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
                     trailing: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        IconButton(
-                          icon: const Icon(Icons.tune),
-                          tooltip: 'Configure Layout & Fields',
+                        FilledButton.tonalIcon(
+                          icon: const Icon(Icons.build, size: 16),
+                          label: const Text('Form Builder'),
                           onPressed: () {
                             setState(() => _selectedType = type);
                             _loadSectionsAndFields();
                             _tabController.animateTo(1);
                           },
                         ),
+                        const SizedBox(width: 8),
                         IconButton(
                           icon: const Icon(Icons.edit_outlined),
-                          tooltip: 'Edit Type',
+                          tooltip: 'Edit Category',
                           onPressed: () => _showAddEditTypeDialog(type: type),
                         ),
                       ],
@@ -237,304 +317,142 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> wit
     );
   }
 
-  // ── TAB 2: Layout Sections (Decision 05: Option C) ──────────────────────────
-  Widget _buildSectionsTab() {
+  // ── TAB 2: Dynamic Asset Form Builder ──────────────────────────────────────
+  Widget _buildFormBuilderTab() {
     if (_selectedType == null) {
-      return const Center(child: Text('Select an Asset Type from Tab 1 to configure layout sections.'));
+      return const Center(child: Text('Select an Asset Category from Tab 1 to configure fields.'));
     }
 
     return Scaffold(
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: () => _showAddEditSectionDialog(),
-        icon: const Icon(Icons.add),
-        label: const Text('Add Section'),
-      ),
       body: Column(
         children: [
-          _buildTypeSelectorHeader(),
+          _buildCategoryHeaderBar(),
           Expanded(
-            child: _sections.isEmpty
-                ? Center(
-                    child: Text('No layout sections configured for ${_selectedType!['name']}.'),
-                  )
-                : ListView.builder(
-                    padding: const EdgeInsets.all(16),
-                    itemCount: _sections.length,
-                    itemBuilder: (context, index) {
-                      final sec = _sections[index];
-                      final isCollapsible = sec['is_collapsible'] == true;
+            child: ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                // Quick actions toolbar
+                Row(
+                  children: [
+                    FilledButton.icon(
+                      onPressed: () => _showAddFromLookupDialog(),
+                      icon: const Icon(Icons.library_add),
+                      label: const Text('Add Field from Library'),
+                    ),
+                    const SizedBox(width: 8),
+                    OutlinedButton.icon(
+                      onPressed: () => _showAddEditFieldDialog(),
+                      icon: const Icon(Icons.add),
+                      label: const Text('Create Custom Field'),
+                    ),
+                    const SizedBox(width: 8),
+                    OutlinedButton.icon(
+                      onPressed: () => _showAddEditSectionDialog(),
+                      icon: const Icon(Icons.view_agenda),
+                      label: const Text('Add Section'),
+                    ),
+                    const Spacer(),
+                    TextButton.icon(
+                      onPressed: () => _handleRestoreDefaults(),
+                      icon: const Icon(Icons.restore),
+                      label: const Text('Restore Defaults'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
 
-                      return Card(
-                        margin: const EdgeInsets.only(bottom: 12),
-                        child: ListTile(
-                          leading: CircleAvatar(
-                            backgroundColor: Colors.purple.shade50,
-                            child: Text('${sec['sort_order']}', style: TextStyle(color: Colors.purple.shade800, fontWeight: FontWeight.bold)),
+                // Group fields by sections
+                if (_sections.isEmpty && _fields.isEmpty)
+                  Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(40),
+                      child: Column(
+                        children: [
+                          const Icon(Icons.dynamic_form_outlined, size: 56, color: Colors.grey),
+                          const SizedBox(height: 16),
+                          Text('No fields configured yet for ${_selectedType!['name']}.'),
+                          const SizedBox(height: 12),
+                          FilledButton.icon(
+                            onPressed: () => _handleRestoreDefaults(),
+                            icon: const Icon(Icons.auto_fix_high),
+                            label: const Text('Apply Predefined Category Fields'),
                           ),
-                          title: Text(sec['name'] ?? '', style: const TextStyle(fontWeight: FontWeight.bold)),
-                          subtitle: Text('Code: ${sec['section_code']} • ${isCollapsible ? "Collapsible Accordion" : "Fixed Group"}'),
-                          trailing: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              IconButton(
-                                icon: const Icon(Icons.edit_outlined),
-                                onPressed: () => _showAddEditSectionDialog(section: sec),
-                              ),
-                              IconButton(
-                                icon: const Icon(Icons.delete_outline, color: Colors.red),
-                                onPressed: () => _confirmDeleteSection(sec),
-                              ),
-                            ],
-                          ),
-                        ),
-                      );
-                    },
-                  ),
+                        ],
+                      ),
+                    ),
+                  )
+                else ...[
+                  ..._sections.map((sec) {
+                    final secFields = _fields.where((f) => f['section_id'] == sec['id']).toList()
+                      ..sort((a, b) => (a['sort_order'] ?? 0).compareTo(b['sort_order'] ?? 0));
+
+                    return _buildSectionBuilderCard(sec, secFields);
+                  }),
+
+                  // Unsectioned fields
+                  if (_fields.any((f) => f['section_id'] == null)) ...[
+                    _buildSectionBuilderCard(
+                      {'name': 'Additional / Unsectioned Specifications', 'section_code': 'UNSECTIONED'},
+                      _fields.where((f) => f['section_id'] == null).toList(),
+                      isUnsectioned: true,
+                    ),
+                  ],
+                ],
+              ],
+            ),
           ),
         ],
       ),
     );
   }
 
-  // ── TAB 3: Dynamic Fields ──────────────────────────────────────────────────
-  Widget _buildFieldsTab() {
-    if (_selectedType == null) {
-      return const Center(child: Text('Select an Asset Type to configure custom fields.'));
-    }
+  Widget _buildCategoryHeaderBar() {
+    final activeCount = _fields.where((f) => f['is_active'] == true).length;
+    final totalCount = _fields.length;
 
-    return Scaffold(
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: () => _showAddEditFieldDialog(),
-        icon: const Icon(Icons.add),
-        label: const Text('Add Field'),
-      ),
-      body: Column(
-        children: [
-          _buildTypeSelectorHeader(),
-          Expanded(
-            child: _fields.isEmpty
-                ? Center(
-                    child: Text('No custom fields configured for ${_selectedType!['name']}.'),
-                  )
-                : ListView.builder(
-                    padding: const EdgeInsets.all(16),
-                    itemCount: _fields.length,
-                    itemBuilder: (context, index) {
-                      final f = _fields[index];
-                      final isRequired = f['is_required'] == true;
-                      final isActive = f['is_active'] == true;
-
-                      // Find section name
-                      String sectionName = 'Unsectioned';
-                      if (f['section_id'] != null) {
-                        final matched = _sections.firstWhere(
-                          (s) => s['id'] == f['section_id'],
-                          orElse: () => {'name': 'Unsectioned'},
-                        );
-                        sectionName = matched['name'] ?? 'Unsectioned';
-                      }
-
-                      return Card(
-                        margin: const EdgeInsets.only(bottom: 12),
-                        child: ListTile(
-                          leading: CircleAvatar(
-                            backgroundColor: _getFieldColor(f['field_type']).withValues(alpha: 0.2),
-                            child: Icon(_getFieldIcon(f['field_type']), color: _getFieldColor(f['field_type'])),
-                          ),
-                          title: Row(
-                            children: [
-                              Text(f['field_name'] ?? '', style: const TextStyle(fontWeight: FontWeight.bold)),
-                              if (isRequired) ...[
-                                const SizedBox(width: 6),
-                                const Text('*', style: TextStyle(color: Colors.red, fontWeight: FontWeight.bold)),
-                              ],
-                            ],
-                          ),
-                          subtitle: Text('Code: ${f['field_code']} • Type: ${f['field_type']} • Section: $sectionName'),
-                          trailing: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              IconButton(
-                                icon: const Icon(Icons.edit_outlined),
-                                onPressed: () => _showAddEditFieldDialog(field: f),
-                              ),
-                              IconButton(
-                                icon: Icon(isActive ? Icons.toggle_on : Icons.toggle_off,
-                                    color: isActive ? Colors.green : Colors.grey, size: 28),
-                                tooltip: isActive ? 'Deactivate Field' : 'Reactivate Field',
-                                onPressed: () => _toggleFieldActive(f),
-                              ),
-                            ],
-                          ),
-                        ),
-                      );
-                    },
-                  ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  // ── TAB 4: Predefined Industry Templates ───────────────────────────────────
-  Widget _buildPredefinedTemplatesTab() {
-    return ListView(
-      padding: const EdgeInsets.all(16),
-      children: [
-        Card(
-          color: Colors.blue.shade50,
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Row(
-              children: [
-                const Icon(Icons.info_outline, color: Colors.blue, size: 32),
-                const SizedBox(width: 16),
-                const Expanded(
-                  child: Text(
-                    'Predefined industry templates instantly configure standardized asset types, collapsible sections, and statutory compliance fields tailored for coir manufacturing and transport fleets.',
-                    style: TextStyle(fontSize: 13),
-                  ),
-                ),
-                FilledButton.icon(
-                  onPressed: () => _handleSeedTemplates(),
-                  icon: const Icon(Icons.auto_fix_high),
-                  label: const Text('Apply Standard Templates'),
-                ),
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(height: 16),
-        _buildTemplatePreviewCard(
-          'Logistics & Transport Vehicles',
-          'VEHICLE',
-          'Commercial trucks, lorries, tractors, trailers, pickups, forklifts, and delivery vehicles.',
-          Icons.local_shipping,
-          Colors.orange,
-          ['General & Registration', 'Operational & Assignment', 'Statutory Compliance (FC, Insurance, PUC)'],
-        ),
-        _buildTemplatePreviewCard(
-          'Factory & Manufacturing Machinery',
-          'MACHINERY',
-          'De-fibering units, hydraulic bale presses, decorticators, screening tumblers, and block machines.',
-          Icons.precision_manufacturing,
-          Colors.teal,
-          ['Machine Identity & Profile', 'Drive & Electrical Specs (HP, Phase, VFD)', 'Location & Maintenance Limits'],
-        ),
-        _buildTemplatePreviewCard(
-          'Electronics, IT & Surveillance',
-          'ELECTRONIC',
-          'Weighbridge indicators, CCTV surveillance NVR/cameras, biometric terminals, inverters/UPS, and workstations.',
-          Icons.computer,
-          Colors.indigo,
-          ['Device Identity & Hardware', 'Network & Power Parameters (IP, MAC)', 'Warranty, License & AMC'],
-        ),
-        _buildTemplatePreviewCard(
-          'Pipelines, Pumps & Utility Networks',
-          'PIPELINE',
-          'Deep borewell lines, raw water supply, slurry/washing pipes, ETP discharge, and compressed air networks.',
-          Icons.plumbing,
-          Colors.cyan.shade700,
-          ['Pipeline Profile & Sizing (HDPE/GI/UPVC)', 'Pumping Equipment & Head Specs', 'Route Layout & Pressure Testing'],
-        ),
-        _buildTemplatePreviewCard(
-          'Real Estate, Land & Facilities',
-          'REAL_ESTATE',
-          'Industrial land parcels, concrete drying yards, production sheds, godowns, warehouses, and compound fencing.',
-          Icons.apartment,
-          Colors.deepPurple,
-          ['Property Classification & Title (Survey/Patta)', 'Structural & Civil Engineering (Sq.Ft, Height)', 'Statutory Compliance (DTCP, Fire NOC, PCB)'],
-        ),
-        _buildTemplatePreviewCard(
-          'Agriculture & Coconut Plantation',
-          'AGRICULTURE',
-          'Coconut palm groves, agricultural farmland, compost yards, seedling nurseries, and drip irrigation systems.',
-          Icons.agriculture,
-          Colors.green.shade700,
-          ['Plantation & Farm Profile (Acres, Variety)', 'Plantation Health, Water & Yield (Age, Harvest Cycle)', 'Agronomic Practices & Soil Testing'],
-        ),
-        _buildTemplatePreviewCard(
-          'Electrical & Power Equipment',
-          'ELECTRICAL',
-          'Transformers, diesel generators (DG sets), power factor capacitor panels, and high-voltage switchgear.',
-          Icons.bolt,
-          Colors.amber.shade800,
-          ['Power Equipment Details (KVA, Voltage)', 'Operational & Efficiency Metrics (Power Factor, BDV)', 'Statutory & Safety Checks (CEIG, Earth Pit)'],
-        ),
-        _buildTemplatePreviewCard(
-          'Furniture, Tools & Yard Equipment',
-          'FURNITURE_FIXTURES',
-          '50-100 Ton electronic weighbridge platform, workshop lathe machines, welding stations, heavy tools, and racks.',
-          Icons.handyman,
-          Colors.brown,
-          ['Equipment / Fixture Details (Dimensions, Material)', 'Location & Calibration Compliance (Legal Metrology, Stamping)'],
-        ),
-      ],
-    );
-  }
-
-  Widget _buildTemplatePreviewCard(
-      String title, String code, String desc, IconData icon, Color color, List<String> sections) {
-    return Card(
-      margin: const EdgeInsets.only(bottom: 16),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                CircleAvatar(backgroundColor: color.withValues(alpha: 0.15), child: Icon(icon, color: color)),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(title, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-                      Text(desc, style: TextStyle(color: Colors.grey.shade700, fontSize: 12)),
-                    ],
-                  ),
-                ),
-                Chip(label: Text(code, style: const TextStyle(fontSize: 11))),
-              ],
-            ),
-            const Divider(height: 24),
-            const Text('Preconfigured Layout Sections & Attribute Groups:',
-                style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12)),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 4,
-              children: sections
-                  .map((s) => Chip(
-                        label: Text(s, style: const TextStyle(fontSize: 11)),
-                        backgroundColor: Colors.grey.shade100,
-                        visualDensity: VisualDensity.compact,
-                      ))
-                  .toList(),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildTypeSelectorHeader() {
     return Container(
-      color: Colors.grey.shade100,
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      decoration: BoxDecoration(
+        color: Colors.blue.shade50,
+        border: Border(bottom: BorderSide(color: Colors.blue.shade100)),
+      ),
       child: Row(
         children: [
-          const Text('Configuring Category: ', style: TextStyle(fontWeight: FontWeight.bold)),
-          const SizedBox(width: 8),
+          CircleAvatar(
+            backgroundColor: Colors.blue.shade100,
+            child: Icon(_getIconData(_selectedType!['icon']), color: Colors.blue.shade900),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Text(
+                      _selectedType!['name'] ?? '',
+                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                    ),
+                    const SizedBox(width: 8),
+                    Chip(
+                      label: Text(_selectedType!['code'] ?? '', style: const TextStyle(fontSize: 10)),
+                      visualDensity: VisualDensity.compact,
+                      padding: EdgeInsets.zero,
+                    ),
+                  ],
+                ),
+                Text(
+                  'Form layout: ${_sections.length} sections • $activeCount visible fields ($totalCount configured)',
+                  style: TextStyle(color: Colors.grey.shade700, fontSize: 12),
+                ),
+              ],
+            ),
+          ),
           DropdownButton<Map<String, dynamic>>(
             value: _selectedType,
             underline: const SizedBox(),
             items: _assetTypes.map((t) {
-              return DropdownMenuItem(
-                value: t,
-                child: Text('${t['name']} (${t['code']})'),
-              );
+              return DropdownMenuItem(value: t, child: Text(t['name'] ?? ''));
             }).toList(),
             onChanged: (val) {
               if (val != null) {
@@ -548,47 +466,564 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> wit
     );
   }
 
-  // ── Dialogs: Add/Edit Type ─────────────────────────────────────────────────
-  void _showAddEditTypeDialog({Map<String, dynamic>? type}) {
-    final isEdit = type != null;
-    final nameCtrl = TextEditingController(text: type?['name'] ?? '');
-    final codeCtrl = TextEditingController(text: type?['code'] ?? '');
-    final descCtrl = TextEditingController(text: type?['description'] ?? '');
-    String category = type?['category'] ?? 'General';
-    String icon = type?['icon'] ?? 'category';
+  Widget _buildSectionBuilderCard(Map<String, dynamic> sec, List<Map<String, dynamic>> secFields,
+      {bool isUnsectioned = false}) {
+    return Card(
+      margin: const EdgeInsets.only(bottom: 16),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(isUnsectioned ? Icons.dashboard_customize : Icons.view_agenda,
+                    color: Colors.blue.shade700, size: 20),
+                const SizedBox(width: 8),
+                Text(
+                  sec['name'] ?? '',
+                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                ),
+                const SizedBox(width: 8),
+                Chip(
+                  label: Text('${secFields.length} fields', style: const TextStyle(fontSize: 11)),
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                ),
+                const Spacer(),
+                if (!isUnsectioned) ...[
+                  IconButton(
+                    icon: const Icon(Icons.edit_outlined, size: 18),
+                    tooltip: 'Edit Section',
+                    onPressed: () => _showAddEditSectionDialog(section: sec),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.delete_outline, size: 18, color: Colors.red),
+                    tooltip: 'Delete Section',
+                    onPressed: () => _confirmDeleteSection(sec),
+                  ),
+                ],
+              ],
+            ),
+            const Divider(height: 16),
+
+            if (secFields.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Text('No fields in this section.', style: TextStyle(color: Colors.grey.shade600, fontSize: 13)),
+              )
+            else
+              ...secFields.map((f) => _buildFieldRow(f)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildFieldRow(Map<String, dynamic> f) {
+    final bool isRequired = f['is_required'] == true;
+    final bool isActive = f['is_active'] == true;
+    final String? unit = f['unit']?.toString();
+    final String fieldType = f['field_type'] ?? 'text';
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: isActive ? Colors.white : Colors.grey.shade100,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: isActive ? Colors.grey.shade300 : Colors.grey.shade200),
+      ),
+      child: Row(
+        children: [
+          // Up / Down order buttons
+          Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              InkWell(
+                onTap: () => _moveField(f, true),
+                child: const Icon(Icons.arrow_drop_up, size: 18),
+              ),
+              InkWell(
+                onTap: () => _moveField(f, false),
+                child: const Icon(Icons.arrow_drop_down, size: 18),
+              ),
+            ],
+          ),
+          const SizedBox(width: 8),
+          CircleAvatar(
+            radius: 14,
+            backgroundColor: _getFieldColor(fieldType).withValues(alpha: 0.15),
+            child: Icon(_getFieldIcon(fieldType), size: 16, color: _getFieldColor(fieldType)),
+          ),
+          const SizedBox(width: 12),
+
+          // Field details
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Text(
+                      f['field_name'] ?? '',
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 14,
+                        color: isActive ? Colors.black87 : Colors.grey.shade600,
+                        decoration: isActive ? null : TextDecoration.lineThrough,
+                      ),
+                    ),
+                    if (isRequired) ...[
+                      const SizedBox(width: 4),
+                      const Text('*', style: TextStyle(color: Colors.red, fontWeight: FontWeight.bold)),
+                    ],
+                    if (unit != null && unit.isNotEmpty) ...[
+                      const SizedBox(width: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: Colors.blueGrey.shade50,
+                          borderRadius: BorderRadius.circular(4),
+                          border: Border.all(color: Colors.blueGrey.shade200),
+                        ),
+                        child: Text(unit, style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w600)),
+                      ),
+                    ],
+                  ],
+                ),
+                Text(
+                  'Key: ${f['field_code']} • Type: $fieldType${f['help_text'] != null ? " • ${f['help_text']}" : ""}',
+                  style: TextStyle(color: Colors.grey.shade600, fontSize: 11),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+            ),
+          ),
+
+          // Visibility Switch
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                isActive ? 'Visible' : 'Hidden',
+                style: TextStyle(fontSize: 11, color: isActive ? Colors.green.shade700 : Colors.grey),
+              ),
+              Switch(
+                value: isActive,
+                onChanged: (val) => _toggleFieldVisibility(f),
+              ),
+              IconButton(
+                icon: const Icon(Icons.edit_outlined, size: 18),
+                tooltip: 'Edit Field Properties',
+                onPressed: () => _showAddEditFieldDialog(field: f),
+              ),
+              IconButton(
+                icon: const Icon(Icons.delete_outline, size: 18, color: Colors.red),
+                tooltip: 'Remove from Form (Deactivate)',
+                onPressed: () => _confirmDeactivateField(f),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ── TAB 3: Central Lookup Field Library ────────────────────────────────────
+  Widget _buildLookupLibraryTab() {
+    return Column(
+      children: [
+        // Filter bar
+        Padding(
+          padding: const EdgeInsets.all(16),
+          child: Row(
+            children: [
+              Expanded(
+                flex: 2,
+                child: TextField(
+                  decoration: const InputDecoration(
+                    prefixIcon: Icon(Icons.search),
+                    hintText: 'Search fields by name, code, description...',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                  onChanged: (val) {
+                    _lookupSearchQuery = val.trim();
+                    _loadLookupLibrary();
+                  },
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                flex: 1,
+                child: DropdownButtonFormField<String>(
+                  value: _selectedLookupCategory,
+                  decoration: const InputDecoration(labelText: 'Category Filter', border: OutlineInputBorder(), isDense: true),
+                  items: const [
+                    DropdownMenuItem(value: 'All', child: Text('All Categories')),
+                    DropdownMenuItem(value: 'Common Asset Fields', child: Text('Common Universal Fields')),
+                    DropdownMenuItem(value: 'Electronics, IT & Surveillance', child: Text('Electronics & IT')),
+                    DropdownMenuItem(value: 'Pipelines, Pumps & Utility Networks', child: Text('Pipelines & Pumps')),
+                    DropdownMenuItem(value: 'Logistics & Transport Vehicles', child: Text('Logistics Vehicles')),
+                    DropdownMenuItem(value: 'Factory & Manufacturing Machinery', child: Text('Manufacturing Machinery')),
+                    DropdownMenuItem(value: 'Real Estate, Land & Facilities', child: Text('Real Estate & Land')),
+                    DropdownMenuItem(value: 'Agriculture & Coconut Plantation', child: Text('Agriculture & Coconut')),
+                    DropdownMenuItem(value: 'Electrical & Power Equipment', child: Text('Electrical & Power')),
+                    DropdownMenuItem(value: 'Furniture, Tools & Yard Equipment', child: Text('Furniture & Tools')),
+                    DropdownMenuItem(value: 'Safety, Fire & Security Equipment', child: Text('Safety & Fire')),
+                    DropdownMenuItem(value: 'Material Handling & Storage Equipment', child: Text('Material Handling')),
+                    DropdownMenuItem(value: 'Laboratory & Quality Control Equipment', child: Text('Laboratory & QC')),
+                    DropdownMenuItem(value: 'Water, Waste & Environmental Equipment', child: Text('Environmental & Waste')),
+                  ],
+                  onChanged: (val) {
+                    setState(() => _selectedLookupCategory = val ?? 'All');
+                    _loadLookupLibrary();
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+
+        // Library list
+        Expanded(
+          child: _isLoadingLookup
+              ? const Center(child: CircularProgressIndicator())
+              : _lookupFields.isEmpty
+                  ? Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Icons.library_books_outlined, size: 56, color: Colors.grey),
+                          const SizedBox(height: 12),
+                          const Text('No lookup fields match your search filter.'),
+                          const SizedBox(height: 8),
+                          FilledButton.icon(
+                            onPressed: () {
+                              setState(() {
+                                _selectedLookupCategory = 'All';
+                                _lookupSearchQuery = '';
+                              });
+                              _loadLookupLibrary();
+                            },
+                            icon: const Icon(Icons.refresh),
+                            label: const Text('Reset Filters'),
+                          ),
+                        ],
+                      ),
+                    )
+                  : ListView.builder(
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      itemCount: _lookupFields.length,
+                      itemBuilder: (context, index) {
+                        final item = _lookupFields[index];
+                        final String category = item['category'] ?? '';
+                        final String? unit = item['unit']?.toString();
+                        final String dataType = item['data_type'] ?? 'short_text';
+
+                        return Card(
+                          margin: const EdgeInsets.only(bottom: 10),
+                          child: ListTile(
+                            leading: CircleAvatar(
+                              backgroundColor: Colors.blue.shade50,
+                              child: Icon(_getFieldIcon(dataType), color: Colors.blue.shade800),
+                            ),
+                            title: Row(
+                              children: [
+                                Text(item['display_label'] ?? '', style: const TextStyle(fontWeight: FontWeight.bold)),
+                                const SizedBox(width: 8),
+                                Chip(
+                                  label: Text(item['field_code'] ?? '', style: const TextStyle(fontSize: 10)),
+                                  padding: EdgeInsets.zero,
+                                  visualDensity: VisualDensity.compact,
+                                ),
+                                if (unit != null && unit.isNotEmpty) ...[
+                                  const SizedBox(width: 6),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                    decoration: BoxDecoration(
+                                      color: Colors.teal.shade50,
+                                      borderRadius: BorderRadius.circular(4),
+                                    ),
+                                    child: Text(unit, style: TextStyle(fontSize: 10, color: Colors.teal.shade800, fontWeight: FontWeight.bold)),
+                                  ),
+                                ],
+                              ],
+                            ),
+                            subtitle: Text(
+                              '$category • Type: $dataType${item['description'] != null ? " • ${item['description']}" : ""}',
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            trailing: FilledButton.tonalIcon(
+                              icon: const Icon(Icons.add, size: 16),
+                              label: const Text('Add to Form'),
+                              onPressed: () => _addLookupFieldToSelectedType(item),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+        ),
+      ],
+    );
+  }
+
+  // ── TAB 4: Templates Overview ──────────────────────────────────────────────
+  Widget _buildTemplatesOverviewTab() {
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        Card(
+          color: Colors.blue.shade50,
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Row(
+              children: [
+                const Icon(Icons.info_outline, color: Colors.blue, size: 32),
+                const SizedBox(width: 16),
+                const Expanded(
+                  child: Text(
+                    'Predefined industry templates configure all 12 asset categories with complete layout sections, statutory compliance attributes, and technical specifications for SS Coir Mill.',
+                    style: TextStyle(fontSize: 13),
+                  ),
+                ),
+                FilledButton.icon(
+                  onPressed: () => _handleSeedTemplates(),
+                  icon: const Icon(Icons.auto_fix_high),
+                  label: const Text('Seed All 12 Templates'),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 16),
+        _buildTemplatePreviewCard('1. Electronics, IT & Surveillance', 'ELECTRONIC', 'Weighbridge indicators, CCTV surveillance, biometric terminals, inverters/UPS, and workstations.', Icons.computer, Colors.indigo, ['Device Identity & Hardware', 'Network & Power Parameters', 'Warranty, License & AMC']),
+        _buildTemplatePreviewCard('2. Pipelines, Pumps & Utility Networks', 'PIPELINE', 'Deep borewell lines, raw water supply, slurry/washing pipes, ETP discharge, and compressed air networks.', Icons.plumbing, Colors.cyan.shade700, ['Pipeline Profile & Sizing', 'Pumping Equipment & Head Specs', 'Route Layout & Pressure Testing']),
+        _buildTemplatePreviewCard('3. Logistics & Transport Vehicles', 'VEHICLE', 'Commercial trucks, lorries, tractors, trailers, pickups, forklifts, and delivery vehicles.', Icons.local_shipping, Colors.orange, ['General & Registration', 'Operational & Assignment', 'Statutory Compliance (FC, Insurance, PUC)']),
+        _buildTemplatePreviewCard('4. Factory & Manufacturing Machinery', 'MACHINERY', 'De-fibering units, hydraulic bale presses, decorticators, screening tumblers, and block machines.', Icons.precision_manufacturing, Colors.teal, ['Machine Identity & Profile', 'Drive & Electrical Specs (HP, Phase)', 'Location & Maintenance Limits']),
+        _buildTemplatePreviewCard('5. Real Estate, Land & Facilities', 'REAL_ESTATE', 'Industrial land parcels, concrete drying yards, production sheds, godowns, warehouses, and compound fencing.', Icons.apartment, Colors.deepPurple, ['Property Classification & Title', 'Structural & Civil Engineering', 'Statutory Compliance (DTCP, Fire NOC, PCB)']),
+        _buildTemplatePreviewCard('6. Agriculture & Coconut Plantation', 'AGRICULTURE', 'Coconut palm groves, agricultural farmland, compost yards, seedling nurseries, and drip irrigation.', Icons.agriculture, Colors.green.shade700, ['Plantation & Farm Profile', 'Plantation Health, Water & Yield', 'Agronomic Practices & Soil Testing']),
+        _buildTemplatePreviewCard('7. Electrical & Power Equipment', 'ELECTRICAL', 'Transformers, diesel generators (DG sets), power factor capacitor panels, and switchgear.', Icons.bolt, Colors.amber.shade800, ['Power Equipment Details (KVA, Voltage)', 'Operational & Efficiency Metrics', 'Statutory & Safety Checks (CEIG, Earth Pit)']),
+        _buildTemplatePreviewCard('8. Furniture, Tools & Yard Equipment', 'FURNITURE_FIXTURES', '50-100 Ton electronic weighbridge platform, workshop lathe machines, welding stations, and heavy tools.', Icons.handyman, Colors.brown, ['Equipment / Fixture Details', 'Location & Calibration Compliance']),
+        _buildTemplatePreviewCard('9. Safety, Fire & Security Equipment', 'SAFETY', 'Fire extinguishers, fire hydrant network, smoke detectors, alarms, and security gates.', Icons.security, Colors.red.shade700, ['Safety Device Identification', 'Compliance & Maintenance Schedule']),
+        _buildTemplatePreviewCard('10. Material Handling & Storage Equipment', 'MATERIAL_HANDLING', 'Forklifts, pallet trucks, stackers, overhead hoists, conveyors, storage bins, and silos.', Icons.conveyor_belt, Colors.blueGrey, ['Handling Equipment Profile (SWL, Lift Height)', 'Safety & Load Testing']),
+        _buildTemplatePreviewCard('11. Laboratory & Quality Control Equipment', 'LAB_QC', 'Moisture meters, precision digital balances, pH & conductivity meters, and testing ovens.', Icons.science, Colors.purple, ['Instrument Identity & Specs (Moisture Range)', 'Calibration & Traceability']),
+        _buildTemplatePreviewCard('12. Water, Waste & Environmental Equipment', 'ENVIRONMENTAL', 'Effluent treatment plants (ETP), sewage treatment (STP), reverse osmosis (RO), and dust collectors.', Icons.water_drop, Colors.lightBlue.shade700, ['Plant & Effluent Parameters (KLD Capacity)', 'PCB Compliance & Discharge Limits']),
+      ],
+    );
+  }
+
+  Widget _buildTemplatePreviewCard(String title, String code, String desc, IconData icon, Color color, List<String> sections) {
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                CircleAvatar(backgroundColor: color.withValues(alpha: 0.15), child: Icon(icon, color: color)),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(title, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+                      Text(desc, style: TextStyle(color: Colors.grey.shade700, fontSize: 12)),
+                    ],
+                  ),
+                ),
+                Chip(label: Text(code, style: const TextStyle(fontSize: 11))),
+              ],
+            ),
+            const Divider(height: 20),
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              children: sections.map((s) => Chip(
+                label: Text(s, style: const TextStyle(fontSize: 11)),
+                backgroundColor: Colors.grey.shade100,
+                visualDensity: VisualDensity.compact,
+              )).toList(),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ── Dialogs & Interactions ─────────────────────────────────────────────────
+  void _addLookupFieldToSelectedType(Map<String, dynamic> item) {
+    if (_selectedType == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Please select an Asset Category first.')),
+      );
+      return;
+    }
+
+    final labelCtrl = TextEditingController(text: item['display_label'] ?? '');
+    int? targetSectionId = _sections.isNotEmpty ? _sections.first['id'] as int : null;
+    bool isRequired = item['is_required_by_default'] == true;
 
     showDialog(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
-          title: Text(isEdit ? 'Edit Asset Type' : 'Add Asset Type'),
+          title: Text('Add "${item['display_label']}" to ${_selectedType!['name']}'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: labelCtrl,
+                decoration: const InputDecoration(labelText: 'Display Label in Form'),
+              ),
+              const SizedBox(height: 12),
+              DropdownButtonFormField<int?>(
+                value: targetSectionId,
+                decoration: const InputDecoration(labelText: 'Target Form Section'),
+                items: [
+                  const DropdownMenuItem(value: null, child: Text('(Unsectioned Pool)')),
+                  ..._sections.map((s) => DropdownMenuItem(value: s['id'] as int, child: Text(s['name']))),
+                ],
+                onChanged: (val) => setDialogState(() => targetSectionId = val),
+              ),
+              const SizedBox(height: 12),
+              SwitchListTile(
+                title: const Text('Mandatory / Required Field'),
+                value: isRequired,
+                onChanged: (val) => setDialogState(() => isRequired = val),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+            FilledButton(
+              onPressed: () async {
+                Navigator.pop(ctx);
+                final res = await _configService.addFromLookup(
+                  _selectedType!['id'],
+                  lookupFieldId: item['id'],
+                  sectionId: targetSectionId,
+                  isRequired: isRequired,
+                  customLabel: labelCtrl.text.trim(),
+                );
+                if (res != null && mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text('Added "${item['display_label']}" to form!'), backgroundColor: Colors.green),
+                  );
+                  _loadSectionsAndFields();
+                  _tabController.animateTo(1);
+                }
+              },
+              child: const Text('Add to Form'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _showAddFromLookupDialog() {
+    _tabController.animateTo(2);
+  }
+
+  void _showAddEditFieldDialog({Map<String, dynamic>? field}) {
+    if (_selectedType == null) return;
+    final isEdit = field != null;
+    final nameCtrl = TextEditingController(text: field?['field_name'] ?? '');
+    final codeCtrl = TextEditingController(text: field?['field_code'] ?? '');
+    final unitCtrl = TextEditingController(text: field?['unit'] ?? '');
+    final sortCtrl = TextEditingController(text: '${field?['sort_order'] ?? (_fields.length + 1)}');
+    final optionsCtrl = TextEditingController(text: field?['options_json'] ?? '');
+    final helpCtrl = TextEditingController(text: field?['help_text'] ?? '');
+    String fieldType = field?['field_type'] ?? 'text';
+    int? sectionId = field?['section_id'];
+    bool isRequired = field?['is_required'] ?? false;
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: Text(isEdit ? 'Edit Field Definition' : 'Create Custom Dynamic Field'),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Asset Type Name *')),
+                TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Field Display Name *')),
                 const SizedBox(height: 12),
                 TextField(
                   controller: codeCtrl,
                   enabled: !isEdit,
-                  decoration: const InputDecoration(labelText: 'Type Code (e.g. VEHICLE) *'),
+                  decoration: const InputDecoration(labelText: 'Field Key / Code (e.g. pressure_rating) *'),
                 ),
                 const SizedBox(height: 12),
                 DropdownButtonFormField<String>(
-                  value: category,
-                  decoration: const InputDecoration(labelText: 'Category Group'),
+                  value: fieldType,
+                  decoration: const InputDecoration(labelText: 'Data Type (23 Supported Types)'),
                   items: const [
-                    DropdownMenuItem(value: 'Vehicle', child: Text('Vehicle / Fleet')),
-                    DropdownMenuItem(value: 'Machinery', child: Text('Factory Machinery')),
-                    DropdownMenuItem(value: 'Electrical', child: Text('Electrical Equipment')),
-                    DropdownMenuItem(value: 'IT', child: Text('IT & Office Infrastructure')),
-                    DropdownMenuItem(value: 'Land & Building', child: Text('Land & Buildings')),
-                    DropdownMenuItem(value: 'General', child: Text('General Physical Asset')),
+                    DropdownMenuItem(value: 'text', child: Text('Short Text')),
+                    DropdownMenuItem(value: 'multiline', child: Text('Long Text / Notes')),
+                    DropdownMenuItem(value: 'number', child: Text('Integer Number')),
+                    DropdownMenuItem(value: 'decimal', child: Text('Decimal Number')),
+                    DropdownMenuItem(value: 'currency', child: Text('Currency (₹ INR)')),
+                    DropdownMenuItem(value: 'percentage', child: Text('Percentage (%)')),
+                    DropdownMenuItem(value: 'measurement', child: Text('Measurement with Unit')),
+                    DropdownMenuItem(value: 'date', child: Text('Date Picker')),
+                    DropdownMenuItem(value: 'datetime', child: Text('Date & Time Picker')),
+                    DropdownMenuItem(value: 'time', child: Text('Time Picker')),
+                    DropdownMenuItem(value: 'dropdown', child: Text('Dropdown Selection')),
+                    DropdownMenuItem(value: 'multi_select', child: Text('Multi-Select Chips')),
+                    DropdownMenuItem(value: 'checkbox', child: Text('Checkbox (Boolean)')),
+                    DropdownMenuItem(value: 'yes_no', child: Text('Yes / No Toggle')),
+                    DropdownMenuItem(value: 'email', child: Text('Email Address')),
+                    DropdownMenuItem(value: 'phone', child: Text('Phone Number')),
+                    DropdownMenuItem(value: 'url', child: Text('URL / Web Link')),
+                    DropdownMenuItem(value: 'gps', child: Text('GPS Coordinates')),
+                    DropdownMenuItem(value: 'duration', child: Text('Duration')),
                   ],
-                  onChanged: (val) => setDialogState(() => category = val ?? 'General'),
+                  onChanged: (val) => setDialogState(() => fieldType = val ?? 'text'),
                 ),
                 const SizedBox(height: 12),
-                TextField(controller: descCtrl, decoration: const InputDecoration(labelText: 'Description')),
+                TextField(
+                  controller: unitCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Unit of Measurement (Optional)',
+                    hintText: 'e.g. Tons, HP, Bar, Litres, Sq.Ft, KM, %',
+                  ),
+                ),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<int?>(
+                  value: sectionId,
+                  decoration: const InputDecoration(labelText: 'Assign to Section'),
+                  items: [
+                    const DropdownMenuItem(value: null, child: Text('(Unsectioned Pool)')),
+                    ..._sections.map((s) => DropdownMenuItem(value: s['id'] as int, child: Text(s['name']))),
+                  ],
+                  onChanged: (val) => setDialogState(() => sectionId = val),
+                ),
+                if (fieldType == 'dropdown' || fieldType == 'multi_select') ...[
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: optionsCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Options JSON (e.g. ["Option 1", "Option 2"])',
+                      hintText: '["Option 1", "Option 2"]',
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 12),
+                TextField(controller: helpCtrl, decoration: const InputDecoration(labelText: 'Help Text / Description')),
+                const SizedBox(height: 12),
+                SwitchListTile(
+                  title: const Text('Mandatory / Required Field'),
+                  value: isRequired,
+                  onChanged: (val) => setDialogState(() => isRequired = val),
+                ),
               ],
             ),
           ),
@@ -598,24 +1033,37 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> wit
               onPressed: () async {
                 if (nameCtrl.text.trim().isEmpty) return;
                 Navigator.pop(ctx);
+                final sortOrder = int.tryParse(sortCtrl.text.trim()) ?? 0;
+                String? optJson = optionsCtrl.text.trim().isNotEmpty ? optionsCtrl.text.trim() : null;
+                String? unit = unitCtrl.text.trim().isNotEmpty ? unitCtrl.text.trim() : null;
+
                 if (isEdit) {
-                  await _configService.updateAssetType(type['id'], {
-                    'name': nameCtrl.text.trim(),
-                    'category': category,
-                    'description': descCtrl.text.trim(),
+                  await _configService.updateField(field['id'], {
+                    'field_name': nameCtrl.text.trim(),
+                    'field_type': fieldType,
+                    'unit': unit,
+                    'section_id': sectionId,
+                    'is_required': isRequired,
+                    'sort_order': sortOrder,
+                    'options_json': optJson,
+                    'help_text': helpCtrl.text.trim(),
                   });
                 } else {
-                  await _configService.createAssetType({
-                    'name': nameCtrl.text.trim(),
-                    'code': codeCtrl.text.trim().toUpperCase(),
-                    'category': category,
-                    'icon': icon,
-                    'description': descCtrl.text.trim(),
+                  await _configService.createField(_selectedType!['id'], {
+                    'section_id': sectionId,
+                    'field_name': nameCtrl.text.trim(),
+                    'field_code': codeCtrl.text.trim().toLowerCase(),
+                    'field_type': fieldType,
+                    'unit': unit,
+                    'is_required': isRequired,
+                    'sort_order': sortOrder,
+                    'options_json': optJson,
+                    'help_text': helpCtrl.text.trim(),
                   });
                 }
-                _loadAssetTypes();
+                _loadSectionsAndFields();
               },
-              child: Text(isEdit ? 'Save Changes' : 'Create Type'),
+              child: Text(isEdit ? 'Save Changes' : 'Create Field'),
             ),
           ],
         ),
@@ -623,7 +1071,6 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> wit
     );
   }
 
-  // ── Dialogs: Add/Edit Section (Decision 05: Option C) ───────────────────────
   void _showAddEditSectionDialog({Map<String, dynamic>? section}) {
     if (_selectedType == null) return;
     final isEdit = section != null;
@@ -636,16 +1083,16 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> wit
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
-          title: Text(isEdit ? 'Edit Section' : 'Add Layout Section'),
+          title: Text(isEdit ? 'Edit Layout Section' : 'Add Layout Section'),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Section Name *')),
+              TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Section Title *')),
               const SizedBox(height: 12),
               TextField(
                 controller: codeCtrl,
                 enabled: !isEdit,
-                decoration: const InputDecoration(labelText: 'Section Code (e.g. GEN_INFO) *'),
+                decoration: const InputDecoration(labelText: 'Section Code (e.g. TECH_SPECS) *'),
               ),
               const SizedBox(height: 12),
               TextField(
@@ -656,7 +1103,7 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> wit
               const SizedBox(height: 12),
               SwitchListTile(
                 title: const Text('Collapsible Accordion'),
-                subtitle: const Text('Can be collapsed to save screen space'),
+                subtitle: const Text('Users can expand or collapse this group in form'),
                 value: isCollapsible,
                 onChanged: (val) => setDialogState(() => isCollapsible = val),
               ),
@@ -693,12 +1140,93 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> wit
     );
   }
 
+  void _showAddEditTypeDialog({Map<String, dynamic>? type}) {
+    final isEdit = type != null;
+    final nameCtrl = TextEditingController(text: type?['name'] ?? '');
+    final codeCtrl = TextEditingController(text: type?['code'] ?? '');
+    final descCtrl = TextEditingController(text: type?['description'] ?? '');
+    String category = type?['category'] ?? 'General';
+    String icon = type?['icon'] ?? 'category';
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: Text(isEdit ? 'Edit Asset Category' : 'Add New Asset Category'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Category Name *')),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: codeCtrl,
+                  enabled: !isEdit,
+                  decoration: const InputDecoration(labelText: 'Category Code (e.g. SOLAR_PLANT) *'),
+                ),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<String>(
+                  value: category,
+                  decoration: const InputDecoration(labelText: 'Category Group'),
+                  items: const [
+                    DropdownMenuItem(value: 'Vehicle', child: Text('Logistics & Fleet')),
+                    DropdownMenuItem(value: 'Machinery', child: Text('Factory & Manufacturing')),
+                    DropdownMenuItem(value: 'Electronic', child: Text('Electronics & IT')),
+                    DropdownMenuItem(value: 'Pipeline', child: Text('Pipelines & Utility Networks')),
+                    DropdownMenuItem(value: 'Real Estate', child: Text('Real Estate & Facilities')),
+                    DropdownMenuItem(value: 'Agriculture', child: Text('Agriculture & Coconut')),
+                    DropdownMenuItem(value: 'Electrical', child: Text('Electrical & Power')),
+                    DropdownMenuItem(value: 'Furniture & Tools', child: Text('Furniture & Tools')),
+                    DropdownMenuItem(value: 'Safety & Security', child: Text('Safety, Fire & Security')),
+                    DropdownMenuItem(value: 'Material Handling', child: Text('Material Handling & Storage')),
+                    DropdownMenuItem(value: 'Laboratory & QC', child: Text('Laboratory & Quality Control')),
+                    DropdownMenuItem(value: 'Environmental & Waste', child: Text('Water & Environmental')),
+                    DropdownMenuItem(value: 'General', child: Text('General Physical Asset')),
+                  ],
+                  onChanged: (val) => setDialogState(() => category = val ?? 'General'),
+                ),
+                const SizedBox(height: 12),
+                TextField(controller: descCtrl, decoration: const InputDecoration(labelText: 'Description')),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+            FilledButton(
+              onPressed: () async {
+                if (nameCtrl.text.trim().isEmpty) return;
+                Navigator.pop(ctx);
+                if (isEdit) {
+                  await _configService.updateAssetType(type['id'], {
+                    'name': nameCtrl.text.trim(),
+                    'category': category,
+                    'description': descCtrl.text.trim(),
+                  });
+                } else {
+                  await _configService.createAssetType({
+                    'name': nameCtrl.text.trim(),
+                    'code': codeCtrl.text.trim().toUpperCase(),
+                    'category': category,
+                    'icon': icon,
+                    'description': descCtrl.text.trim(),
+                  });
+                }
+                _loadAssetTypes();
+              },
+              child: Text(isEdit ? 'Save Changes' : 'Create Category'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   void _confirmDeleteSection(Map<String, dynamic> section) {
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Delete Section?'),
-        content: Text('Are you sure you want to delete section "${section['name']}"? Child fields will be moved to unsectioned.'),
+        content: Text('Are you sure you want to delete "${section['name']}"? Child fields will be moved to the unsectioned pool.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
           FilledButton(
@@ -715,139 +1243,37 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> wit
     );
   }
 
-  // ── Dialogs: Add/Edit Dynamic Field ────────────────────────────────────────
-  void _showAddEditFieldDialog({Map<String, dynamic>? field}) {
-    if (_selectedType == null) return;
-    final isEdit = field != null;
-    final nameCtrl = TextEditingController(text: field?['field_name'] ?? '');
-    final codeCtrl = TextEditingController(text: field?['field_code'] ?? '');
-    final sortCtrl = TextEditingController(text: '${field?['sort_order'] ?? (_fields.length + 1)}');
-    final optionsCtrl = TextEditingController(text: field?['options_json'] ?? '');
-    String fieldType = field?['field_type'] ?? 'text';
-    int? sectionId = field?['section_id'];
-    bool isRequired = field?['is_required'] ?? false;
-
+  void _confirmDeactivateField(Map<String, dynamic> field) {
     showDialog(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          title: Text(isEdit ? 'Edit Dynamic Field' : 'Add Dynamic Field'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Field Display Name *')),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: codeCtrl,
-                  enabled: !isEdit,
-                  decoration: const InputDecoration(labelText: 'Field Code (e.g. odometer_km) *'),
-                ),
-                const SizedBox(height: 12),
-                DropdownButtonFormField<String>(
-                  value: fieldType,
-                  decoration: const InputDecoration(labelText: 'Data Type'),
-                  items: const [
-                    DropdownMenuItem(value: 'text', child: Text('Single-line Text')),
-                    DropdownMenuItem(value: 'number', child: Text('Integer Number')),
-                    DropdownMenuItem(value: 'decimal', child: Text('Decimal Number')),
-                    DropdownMenuItem(value: 'currency', child: Text('Currency (₹ INR)')),
-                    DropdownMenuItem(value: 'date', child: Text('Date Picker')),
-                    DropdownMenuItem(value: 'dropdown', child: Text('Dropdown Selection')),
-                    DropdownMenuItem(value: 'multi_select', child: Text('Multi-Select Chips')),
-                    DropdownMenuItem(value: 'checkbox', child: Text('Checkbox (Boolean)')),
-                    DropdownMenuItem(value: 'yes_no', child: Text('Yes / No Toggle')),
-                    DropdownMenuItem(value: 'multiline', child: Text('Multi-line Notes')),
-                    DropdownMenuItem(value: 'employee_lookup', child: Text('Employee Lookup')),
-                    DropdownMenuItem(value: 'account_lookup', child: Text('Financial Account Lookup')),
-                  ],
-                  onChanged: (val) => setDialogState(() => fieldType = val ?? 'text'),
-                ),
-                const SizedBox(height: 12),
-                DropdownButtonFormField<int?>(
-                  value: sectionId,
-                  decoration: const InputDecoration(labelText: 'Assign to Section'),
-                  items: [
-                    const DropdownMenuItem(value: null, child: Text('(Unsectioned Pool)')),
-                    ..._sections.map((s) => DropdownMenuItem(value: s['id'] as int, child: Text(s['name']))),
-                  ],
-                  onChanged: (val) => setDialogState(() => sectionId = val),
-                ),
-                if (fieldType == 'dropdown' || fieldType == 'multi_select') ...[
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: optionsCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Options JSON (e.g. ["Diesel", "Petrol"])',
-                      hintText: '["Option 1", "Option 2"]',
-                    ),
-                  ),
-                ],
-                const SizedBox(height: 12),
-                SwitchListTile(
-                  title: const Text('Mandatory / Required Field'),
-                  value: isRequired,
-                  onChanged: (val) => setDialogState(() => isRequired = val),
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-            FilledButton(
-              onPressed: () async {
-                if (nameCtrl.text.trim().isEmpty) return;
-                Navigator.pop(ctx);
-                final sortOrder = int.tryParse(sortCtrl.text.trim()) ?? 0;
-                String? optJson = optionsCtrl.text.trim().isNotEmpty ? optionsCtrl.text.trim() : null;
-
-                if (isEdit) {
-                  await _configService.updateField(field['id'], {
-                    'field_name': nameCtrl.text.trim(),
-                    'field_type': fieldType,
-                    'section_id': sectionId,
-                    'is_required': isRequired,
-                    'sort_order': sortOrder,
-                    'options_json': optJson,
-                  });
-                } else {
-                  await _configService.createField(_selectedType!['id'], {
-                    'section_id': sectionId,
-                    'field_name': nameCtrl.text.trim(),
-                    'field_code': codeCtrl.text.trim().toLowerCase(),
-                    'field_type': fieldType,
-                    'is_required': isRequired,
-                    'sort_order': sortOrder,
-                    'options_json': optJson,
-                  });
-                }
-                _loadSectionsAndFields();
-              },
-              child: Text(isEdit ? 'Save Changes' : 'Create Field'),
-            ),
-          ],
+      builder: (ctx) => AlertDialog(
+        title: const Text('Remove Field from Form?'),
+        content: Text(
+          'Field "${field['field_name']}" will be removed from future asset entry forms. All existing values recorded against historical assets remain completely safe.',
         ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () async {
+              Navigator.pop(ctx);
+              await _configService.deleteField(field['id']);
+              _loadSectionsAndFields();
+            },
+            child: const Text('Remove Field'),
+          ),
+        ],
       ),
     );
-  }
-
-  Future<void> _toggleFieldActive(Map<String, dynamic> field) async {
-    final bool current = field['is_active'] == true;
-    if (current) {
-      await _configService.deleteField(field['id']);
-    } else {
-      await _configService.updateField(field['id'], {'is_active': true});
-    }
-    _loadSectionsAndFields();
   }
 
   void _showSeedConfirmDialog() {
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Seed Industry Templates?'),
+        title: const Text('Seed All 12 Industry Templates?'),
         content: const Text(
-          'This will configure standard templates for Logistics Vehicles, Factory Machinery, Electronics & IT, Pipelines & Utility Networks, Real Estate & Facilities, Agriculture & Coconut Plantation, Electrical Power Equipment, and Workshop Furniture & Tools. Existing custom fields will not be affected.',
+          'This will configure standard templates for all 12 asset categories including Logistics Vehicles, Factory Machinery, Electronics & IT, Pipelines, Real Estate, Agriculture, Electrical Power, Workshop Tools, Safety & Fire, Material Handling, Laboratory & QC, and Environmental Equipment. Existing custom fields will not be affected.',
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
@@ -883,8 +1309,14 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> wit
         return Icons.agriculture;
       case 'handyman':
         return Icons.handyman;
-      case 'landscape':
-        return Icons.landscape;
+      case 'security':
+        return Icons.security;
+      case 'conveyor_belt':
+        return Icons.conveyor_belt;
+      case 'science':
+        return Icons.science;
+      case 'water_drop':
+        return Icons.water_drop;
       default:
         return Icons.category;
     }
@@ -893,13 +1325,20 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> wit
   IconData _getFieldIcon(String? type) {
     switch (type) {
       case 'number':
+      case 'integer':
       case 'decimal':
       case 'currency':
+      case 'percentage':
+      case 'measurement':
         return Icons.pin;
       case 'date':
+      case 'datetime':
         return Icons.calendar_today;
+      case 'time':
+        return Icons.schedule;
       case 'dropdown':
       case 'multi_select':
+      case 'radio':
         return Icons.list;
       case 'employee_lookup':
         return Icons.badge;
@@ -908,6 +1347,14 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> wit
       case 'checkbox':
       case 'yes_no':
         return Icons.check_circle_outline;
+      case 'email':
+        return Icons.email_outlined;
+      case 'phone':
+        return Icons.phone_outlined;
+      case 'url':
+        return Icons.link;
+      case 'gps':
+        return Icons.my_location;
       default:
         return Icons.text_fields;
     }
@@ -917,13 +1364,21 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> wit
     switch (type) {
       case 'currency':
         return Colors.green;
+      case 'percentage':
+        return Colors.amber.shade900;
       case 'date':
+      case 'datetime':
+      case 'time':
         return Colors.blue;
       case 'employee_lookup':
       case 'account_lookup':
         return Colors.purple;
       case 'dropdown':
+      case 'multi_select':
+      case 'radio':
         return Colors.orange;
+      case 'gps':
+        return Colors.teal;
       default:
         return Colors.blueGrey;
     }

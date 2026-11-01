@@ -102,7 +102,7 @@ def get_token(client, username, password):
 
 
 def test_01_seed_templates(client):
-    """Seed out-of-the-box templates (Vehicles, Machinery, Electronics, Pipelines, Real Estate, Agriculture, Electrical, Furniture)."""
+    """Seed out-of-the-box templates across all 12 asset categories."""
     token = get_token(client, "admin", "admin123")
     headers = {"Authorization": f"Bearer {token}", "X-Company-Id": "1"}
 
@@ -110,9 +110,13 @@ def test_01_seed_templates(client):
     assert resp.status_code == 200, resp.text
     data = resp.json()
     assert data["status"] == "success"
-    assert len(data["seeded_categories"]) == 8
+    assert len(data["seeded_categories"]) == 12
     assert "Logistics & Transport Vehicles" in data["seeded_categories"]
     assert "Factory & Manufacturing Machinery" in data["seeded_categories"]
+    assert "Safety, Fire & Security Equipment" in data["seeded_categories"]
+    assert "Material Handling & Storage Equipment" in data["seeded_categories"]
+    assert "Laboratory & Quality Control Equipment" in data["seeded_categories"]
+    assert "Water, Waste & Environmental Equipment" in data["seeded_categories"]
 
 
 def test_02_list_asset_types(client):
@@ -123,9 +127,14 @@ def test_02_list_asset_types(client):
     resp = client.get("/api/v1/asset-config/types", headers=headers)
     assert resp.status_code == 200
     types = resp.json()
-    assert len(types) >= 8
+    assert len(types) >= 12
     codes = {t["code"] for t in types}
-    assert {"VEHICLE", "MACHINERY", "ELECTRICAL", "ELECTRONIC", "PIPELINE", "REAL_ESTATE", "AGRICULTURE", "FURNITURE_FIXTURES"}.issubset(codes)
+    expected_12 = {
+        "VEHICLE", "MACHINERY", "ELECTRICAL", "ELECTRONIC", "PIPELINE",
+        "REAL_ESTATE", "AGRICULTURE", "FURNITURE_FIXTURES",
+        "SAFETY", "MATERIAL_HANDLING", "LAB_QC", "ENVIRONMENTAL"
+    }
+    assert expected_12.issubset(codes)
 
 
 def test_03_query_sections_and_fields(client):
@@ -300,3 +309,64 @@ def test_07_rbac_read_only_mutation_lockout(client):
         json={"name": "Hacked Type", "code": "HACK", "category": "General", "scope": "company"}
     )
     assert create_resp.status_code == 403
+
+
+def test_08_lookup_library_and_field_builder(client):
+    """Test lookup library querying, attaching from lookup, visibility toggling, and reordering."""
+    token = get_token(client, "admin", "admin123")
+    headers = {"Authorization": f"Bearer {token}", "X-Company-Id": "1"}
+
+    # 1. Query Central Lookup Library
+    lookup_resp = client.get("/api/v1/asset-config/lookup-library", headers=headers)
+    assert lookup_resp.status_code == 200
+    lookup_fields = lookup_resp.json()
+    assert len(lookup_fields) >= 20
+    field_codes = [f["field_code"] for f in lookup_fields]
+    assert "common_asset_tag" in field_codes
+    assert "elec_cpu_model" in field_codes
+
+    # 2. Filter Lookup Library by Category
+    elec_resp = client.get("/api/v1/asset-config/lookup-library?category=Electronics,%20IT%20%26%20Surveillance", headers=headers)
+    assert elec_resp.status_code == 200
+    elec_fields = elec_resp.json()
+    assert any(f["field_code"] == "elec_cpu_model" for f in elec_fields)
+
+    # 3. Attach a lookup field to an asset type (e.g. VEHICLE)
+    types = client.get("/api/v1/asset-config/types", headers=headers).json()
+    vehicle_type = next(t for t in types if t["code"] == "VEHICLE")
+    tag_field = next(f for f in lookup_fields if f["field_code"] == "common_asset_tag")
+
+    add_resp = client.post(
+        f"/api/v1/asset-config/types/{vehicle_type['id']}/add-from-lookup",
+        headers=headers,
+        json={"lookup_field_id": tag_field["id"], "is_required": True, "custom_label": "Vehicle QR Tag"}
+    )
+    assert add_resp.status_code == 200
+    attached = add_resp.json()
+    assert attached["field_code"] == "common_asset_tag"
+    assert attached["field_name"] == "Vehicle QR Tag"
+    assert attached["is_required"] is True
+
+    # 4. Toggle Visibility
+    toggle_resp = client.put(f"/api/v1/asset-config/fields/{attached['id']}/toggle-visibility", headers=headers)
+    assert toggle_resp.status_code == 200
+    assert toggle_resp.json()["is_active"] is False
+
+    # Toggle back to active
+    toggle_resp2 = client.put(f"/api/v1/asset-config/fields/{attached['id']}/toggle-visibility", headers=headers)
+    assert toggle_resp2.status_code == 200
+    assert toggle_resp2.json()["is_active"] is True
+
+    # 5. Bulk Reorder
+    reorder_resp = client.put(
+        "/api/v1/asset-config/fields/reorder",
+        headers=headers,
+        json={"items": [{"field_id": attached["id"], "sort_order": 99}]}
+    )
+    assert reorder_resp.status_code == 200
+    assert reorder_resp.json()["updated_count"] >= 1
+
+    # 6. Restore Defaults
+    restore_resp = client.post(f"/api/v1/asset-config/types/{vehicle_type['id']}/restore-defaults", headers=headers)
+    assert restore_resp.status_code == 200
+    assert restore_resp.json()["status"] == "success"

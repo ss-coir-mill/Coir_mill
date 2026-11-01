@@ -21,6 +21,7 @@ class DynamicFormRenderer extends StatefulWidget {
 class DynamicFormRendererState extends State<DynamicFormRenderer> {
   final Map<int, dynamic> _values = {};
   final DateFormat _dateFormat = DateFormat('yyyy-MM-dd');
+  final DateFormat _dateTimeFormat = DateFormat('yyyy-MM-dd HH:mm');
 
   @override
   void initState() {
@@ -51,20 +52,25 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
 
     for (final f in allFields) {
       final int fieldId = f['id'];
-      final String fieldType = f['field_type'] ?? 'text';
+      final String fieldType = (f['field_type'] ?? 'text').toString().toLowerCase();
       final dynamic rawVal = _values[fieldId];
 
       if (rawVal == null) continue;
 
       final Map<String, dynamic> item = {'field_def_id': fieldId};
 
-      if (fieldType == 'number' || fieldType == 'decimal' || fieldType == 'currency') {
+      if (fieldType == 'number' ||
+          fieldType == 'integer' ||
+          fieldType == 'decimal' ||
+          fieldType == 'currency' ||
+          fieldType == 'percentage' ||
+          fieldType == 'duration') {
         if (rawVal is num) {
           item['value_number'] = rawVal.toDouble();
-        } else if (rawVal is String) {
+        } else if (rawVal is String && rawVal.isNotEmpty) {
           item['value_number'] = double.tryParse(rawVal);
         }
-      } else if (fieldType == 'date') {
+      } else if (fieldType == 'date' || fieldType == 'datetime') {
         if (rawVal is DateTime) {
           item['value_date'] = rawVal.toIso8601String();
         } else if (rawVal is String && rawVal.isNotEmpty) {
@@ -72,6 +78,8 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
         }
       } else if (fieldType == 'checkbox' || fieldType == 'yes_no') {
         item['value_boolean'] = rawVal == true;
+      } else if (fieldType == 'multi_select' && rawVal is List) {
+        item['value_text'] = jsonEncode(rawVal);
       } else {
         item['value_text'] = rawVal.toString();
       }
@@ -103,14 +111,16 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        // ── Render Configurable Sections (Decision 05: Option C) ─────────────
-        ...sections.map((s) {
-          final sec = s['section'] as Map<String, dynamic>;
-          final fields = (s['fields'] as List<dynamic>?) ?? [];
-          final bool isCollapsible = sec['is_collapsible'] == true;
-          final bool initiallyExpanded = !(sec['is_collapsed_by_default'] == true);
+        // ── Render Form Sections ─────────────────────────────────────────────
+        ...sections.map((secData) {
+          final sec = secData['section'] as Map<String, dynamic>;
+          final fields = (secData['fields'] as List<dynamic>?) ?? [];
+          final activeFields = fields.where((f) => f['is_active'] != false).toList();
 
-          if (fields.isEmpty) return const SizedBox.shrink();
+          if (activeFields.isEmpty) return const SizedBox.shrink();
+
+          final bool isCollapsible = sec['is_collapsible'] == true;
+          final String title = sec['name'] ?? 'Section';
 
           if (isCollapsible) {
             return Card(
@@ -118,13 +128,13 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
               clipBehavior: Clip.antiAlias,
               child: ExpansionTile(
-                initiallyExpanded: initiallyExpanded,
+                initiallyExpanded: sec['is_collapsed_by_default'] != true,
                 title: Text(
-                  sec['name'] ?? 'Section',
+                  title,
                   style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
                 ),
                 childrenPadding: const EdgeInsets.all(16),
-                children: fields.map((f) => _buildFieldWidget(f)).toList(),
+                children: activeFields.map((f) => _buildFieldWidget(f)).toList(),
               ),
             );
           } else {
@@ -136,12 +146,9 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      sec['name'] ?? 'Section',
-                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
-                    ),
+                    Text(title, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
                     const Divider(height: 16),
-                    ...fields.map((f) => _buildFieldWidget(f)),
+                    ...activeFields.map((f) => _buildFieldWidget(f)),
                   ],
                 ),
               ),
@@ -150,7 +157,7 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
         }),
 
         // ── Render Unsectioned Fields Pool ───────────────────────────────────
-        if (unsectioned.isNotEmpty) ...[
+        if (unsectioned.any((f) => f['is_active'] != false)) ...[
           Card(
             margin: const EdgeInsets.only(bottom: 12),
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
@@ -161,7 +168,7 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
                 children: [
                   const Text('Additional Specifications', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
                   const Divider(height: 16),
-                  ...unsectioned.map((f) => _buildFieldWidget(f)),
+                  ...unsectioned.where((f) => f['is_active'] != false).map((f) => _buildFieldWidget(f)),
                 ],
               ),
             ),
@@ -174,21 +181,26 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
   Widget _buildFieldWidget(Map<String, dynamic> f) {
     final int fieldId = f['id'];
     final String name = f['field_name'] ?? '';
-    final String type = f['field_type'] ?? 'text';
+    final String type = (f['field_type'] ?? 'text').toString().toLowerCase();
+    final String? unit = f['unit']?.toString();
     final bool isRequired = f['is_required'] == true;
     final String? help = f['help_text'];
     final dynamic currentVal = _values[fieldId];
 
+    final label = '$name${unit != null && unit.isNotEmpty ? " ($unit)" : ""}${isRequired ? " *" : ""}';
+
     switch (type) {
       case 'number':
+      case 'integer':
         return Padding(
           padding: const EdgeInsets.only(bottom: 12),
           child: TextFormField(
             initialValue: currentVal != null ? currentVal.toString() : '',
             keyboardType: TextInputType.number,
             decoration: InputDecoration(
-              labelText: '$name${isRequired ? " *" : ""}',
+              labelText: label,
               helperText: help,
+              suffixText: unit,
               border: const OutlineInputBorder(),
             ),
             validator: isRequired ? (v) => (v == null || v.trim().isEmpty) ? 'Required' : null : null,
@@ -197,6 +209,23 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
         );
 
       case 'decimal':
+      case 'duration':
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: TextFormField(
+            initialValue: currentVal != null ? currentVal.toString() : '',
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            decoration: InputDecoration(
+              labelText: label,
+              helperText: help,
+              suffixText: unit,
+              border: const OutlineInputBorder(),
+            ),
+            validator: isRequired ? (v) => (v == null || v.trim().isEmpty) ? 'Required' : null : null,
+            onChanged: (v) => _updateValue(fieldId, double.tryParse(v.trim())),
+          ),
+        );
+
       case 'currency':
         return Padding(
           padding: const EdgeInsets.only(bottom: 12),
@@ -204,13 +233,46 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
             initialValue: currentVal != null ? currentVal.toString() : '',
             keyboardType: const TextInputType.numberWithOptions(decimal: true),
             decoration: InputDecoration(
-              labelText: '$name${isRequired ? " *" : ""}',
-              prefixText: type == 'currency' ? '₹ ' : null,
+              labelText: label,
+              prefixText: '₹ ',
               helperText: help,
               border: const OutlineInputBorder(),
             ),
             validator: isRequired ? (v) => (v == null || v.trim().isEmpty) ? 'Required' : null : null,
             onChanged: (v) => _updateValue(fieldId, double.tryParse(v.trim())),
+          ),
+        );
+
+      case 'percentage':
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: TextFormField(
+            initialValue: currentVal != null ? currentVal.toString() : '',
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            decoration: InputDecoration(
+              labelText: label,
+              suffixText: '%',
+              helperText: help,
+              border: const OutlineInputBorder(),
+            ),
+            validator: isRequired ? (v) => (v == null || v.trim().isEmpty) ? 'Required' : null : null,
+            onChanged: (v) => _updateValue(fieldId, double.tryParse(v.trim())),
+          ),
+        );
+
+      case 'measurement':
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: TextFormField(
+            initialValue: currentVal != null ? currentVal.toString() : '',
+            decoration: InputDecoration(
+              labelText: label,
+              suffixText: unit,
+              helperText: help,
+              border: const OutlineInputBorder(),
+            ),
+            validator: isRequired ? (v) => (v == null || v.trim().isEmpty) ? 'Required' : null : null,
+            onChanged: (v) => _updateValue(fieldId, v.trim()),
           ),
         );
 
@@ -230,7 +292,7 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
                 context: context,
                 initialDate: parsedDate ?? DateTime.now(),
                 firstDate: DateTime(1990),
-                lastDate: DateTime(2040),
+                lastDate: DateTime(2045),
               );
               if (picked != null) {
                 _updateValue(fieldId, picked);
@@ -238,7 +300,7 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
             },
             child: InputDecorator(
               decoration: InputDecoration(
-                labelText: '$name${isRequired ? " *" : ""}',
+                labelText: label,
                 helperText: help,
                 border: const OutlineInputBorder(),
                 suffixIcon: const Icon(Icons.calendar_today),
@@ -246,6 +308,85 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
               child: Text(
                 parsedDate != null ? _dateFormat.format(parsedDate) : 'Select Date',
                 style: TextStyle(color: parsedDate != null ? Colors.black87 : Colors.grey.shade600),
+              ),
+            ),
+          ),
+        );
+
+      case 'datetime':
+        DateTime? parsedDt;
+        if (currentVal is DateTime) {
+          parsedDt = currentVal;
+        } else if (currentVal is String && currentVal.isNotEmpty) {
+          parsedDt = DateTime.tryParse(currentVal);
+        }
+
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: InkWell(
+            onTap: () async {
+              final datePicked = await showDatePicker(
+                context: context,
+                initialDate: parsedDt ?? DateTime.now(),
+                firstDate: DateTime(1990),
+                lastDate: DateTime(2045),
+              );
+              if (datePicked == null) return;
+              if (!mounted) return;
+              final timePicked = await showTimePicker(
+                // ignore: use_build_context_synchronously
+                context: context,
+                initialTime: parsedDt != null ? TimeOfDay.fromDateTime(parsedDt) : TimeOfDay.now(),
+              );
+              if (timePicked != null) {
+                final combined = DateTime(
+                  datePicked.year,
+                  datePicked.month,
+                  datePicked.day,
+                  timePicked.hour,
+                  timePicked.minute,
+                );
+                _updateValue(fieldId, combined);
+              }
+            },
+            child: InputDecorator(
+              decoration: InputDecoration(
+                labelText: label,
+                helperText: help,
+                border: const OutlineInputBorder(),
+                suffixIcon: const Icon(Icons.access_time),
+              ),
+              child: Text(
+                parsedDt != null ? _dateTimeFormat.format(parsedDt) : 'Select Date & Time',
+                style: TextStyle(color: parsedDt != null ? Colors.black87 : Colors.grey.shade600),
+              ),
+            ),
+          ),
+        );
+
+      case 'time':
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: InkWell(
+            onTap: () async {
+              final picked = await showTimePicker(
+                context: context,
+                initialTime: TimeOfDay.now(),
+              );
+              if (picked != null) {
+                _updateValue(fieldId, '${picked.hour.toString().padLeft(2, '0')}:${picked.minute.toString().padLeft(2, '0')}');
+              }
+            },
+            child: InputDecorator(
+              decoration: InputDecoration(
+                labelText: label,
+                helperText: help,
+                border: const OutlineInputBorder(),
+                suffixIcon: const Icon(Icons.schedule),
+              ),
+              child: Text(
+                currentVal?.toString() ?? 'Select Time',
+                style: TextStyle(color: currentVal != null ? Colors.black87 : Colors.grey.shade600),
               ),
             ),
           ),
@@ -267,7 +408,7 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
           child: DropdownButtonFormField<String>(
             value: options.contains(currentVal?.toString()) ? currentVal?.toString() : null,
             decoration: InputDecoration(
-              labelText: '$name${isRequired ? " *" : ""}',
+              labelText: label,
               helperText: help,
               border: const OutlineInputBorder(),
             ),
@@ -277,12 +418,70 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
           ),
         );
 
+      case 'multi_select':
+        List<String> options = [];
+        if (f['options_json'] != null && f['options_json'].toString().isNotEmpty) {
+          try {
+            final parsed = jsonDecode(f['options_json']);
+            if (parsed is List) {
+              options = parsed.map((e) => e.toString()).toList();
+            }
+          } catch (_) {}
+        }
+
+        List<String> selectedList = [];
+        if (currentVal is List) {
+          selectedList = currentVal.map((e) => e.toString()).toList();
+        } else if (currentVal is String && currentVal.isNotEmpty) {
+          try {
+            final parsed = jsonDecode(currentVal);
+            if (parsed is List) selectedList = parsed.map((e) => e.toString()).toList();
+          } catch (_) {
+            selectedList = [currentVal];
+          }
+        }
+
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(label, style: const TextStyle(fontWeight: FontWeight.w500, fontSize: 14)),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                children: options.map((opt) {
+                  final isSelected = selectedList.contains(opt);
+                  return FilterChip(
+                    label: Text(opt),
+                    selected: isSelected,
+                    onSelected: (selected) {
+                      final updated = List<String>.from(selectedList);
+                      if (selected) {
+                        updated.add(opt);
+                      } else {
+                        updated.remove(opt);
+                      }
+                      _updateValue(fieldId, updated);
+                    },
+                  );
+                }).toList(),
+              ),
+              if (help != null) ...[
+                const SizedBox(height: 4),
+                Text(help, style: TextStyle(color: Colors.grey.shade600, fontSize: 12)),
+              ],
+            ],
+          ),
+        );
+
       case 'checkbox':
         final bool isChecked = currentVal == true;
         return Padding(
           padding: const EdgeInsets.only(bottom: 8),
           child: CheckboxListTile(
-            title: Text('$name${isRequired ? " *" : ""}'),
+            title: Text(label),
             subtitle: help != null ? Text(help) : null,
             value: isChecked,
             onChanged: (val) => _updateValue(fieldId, val ?? false),
@@ -295,7 +494,7 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
           padding: const EdgeInsets.only(bottom: 12),
           child: Row(
             children: [
-              Expanded(child: Text('$name${isRequired ? " *" : ""}', style: const TextStyle(fontSize: 15))),
+              Expanded(child: Text(label, style: const TextStyle(fontSize: 15))),
               SegmentedButton<bool>(
                 segments: const [
                   ButtonSegment(value: true, label: Text('Yes')),
@@ -308,14 +507,83 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
           ),
         );
 
+      case 'email':
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: TextFormField(
+            initialValue: currentVal != null ? currentVal.toString() : '',
+            keyboardType: TextInputType.emailAddress,
+            decoration: InputDecoration(
+              labelText: label,
+              prefixIcon: const Icon(Icons.email_outlined),
+              helperText: help,
+              border: const OutlineInputBorder(),
+            ),
+            validator: isRequired ? (v) => (v == null || v.trim().isEmpty) ? 'Required' : null : null,
+            onChanged: (v) => _updateValue(fieldId, v.trim()),
+          ),
+        );
+
+      case 'phone':
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: TextFormField(
+            initialValue: currentVal != null ? currentVal.toString() : '',
+            keyboardType: TextInputType.phone,
+            decoration: InputDecoration(
+              labelText: label,
+              prefixIcon: const Icon(Icons.phone_outlined),
+              helperText: help,
+              border: const OutlineInputBorder(),
+            ),
+            validator: isRequired ? (v) => (v == null || v.trim().isEmpty) ? 'Required' : null : null,
+            onChanged: (v) => _updateValue(fieldId, v.trim()),
+          ),
+        );
+
+      case 'url':
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: TextFormField(
+            initialValue: currentVal != null ? currentVal.toString() : '',
+            keyboardType: TextInputType.url,
+            decoration: InputDecoration(
+              labelText: label,
+              prefixIcon: const Icon(Icons.link),
+              helperText: help,
+              border: const OutlineInputBorder(),
+            ),
+            validator: isRequired ? (v) => (v == null || v.trim().isEmpty) ? 'Required' : null : null,
+            onChanged: (v) => _updateValue(fieldId, v.trim()),
+          ),
+        );
+
+      case 'gps':
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: TextFormField(
+            initialValue: currentVal != null ? currentVal.toString() : '',
+            decoration: InputDecoration(
+              labelText: label,
+              hintText: 'e.g. 11.0168° N, 76.9558° E',
+              prefixIcon: const Icon(Icons.my_location),
+              helperText: help,
+              border: const OutlineInputBorder(),
+            ),
+            validator: isRequired ? (v) => (v == null || v.trim().isEmpty) ? 'Required' : null : null,
+            onChanged: (v) => _updateValue(fieldId, v.trim()),
+          ),
+        );
+
       case 'multiline':
+      case 'long_text':
         return Padding(
           padding: const EdgeInsets.only(bottom: 12),
           child: TextFormField(
             initialValue: currentVal != null ? currentVal.toString() : '',
             maxLines: 3,
             decoration: InputDecoration(
-              labelText: '$name${isRequired ? " *" : ""}',
+              labelText: label,
               helperText: help,
               border: const OutlineInputBorder(),
             ),
@@ -325,13 +593,14 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
         );
 
       case 'text':
+      case 'short_text':
       default:
         return Padding(
           padding: const EdgeInsets.only(bottom: 12),
           child: TextFormField(
             initialValue: currentVal != null ? currentVal.toString() : '',
             decoration: InputDecoration(
-              labelText: '$name${isRequired ? " *" : ""}',
+              labelText: label,
               helperText: help,
               border: const OutlineInputBorder(),
             ),
@@ -342,4 +611,3 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
     }
   }
 }
-

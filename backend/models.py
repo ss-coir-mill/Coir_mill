@@ -1217,6 +1217,7 @@ class NotificationDeliveryAttempt(Base):
 from models_assets import (
     AssetType,
     AssetSection,
+    AssetLookupField,
     AssetFieldDefinition,
     UniversalAsset,
     AssetFieldValue,
