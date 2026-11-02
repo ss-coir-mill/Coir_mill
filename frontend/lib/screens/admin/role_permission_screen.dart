@@ -2942,7 +2942,10 @@ Widget _buildRoleCatalogHeader(List<Map<String, dynamic>> filteredRoles) {
                               final role = u['role'] ?? '';
                               return DropdownMenuItem<int>(
                                 value: uid,
-                                child: Text('$uname ($role)'),
+                                child: ConstrainedBox(
+                                  constraints: const BoxConstraints(maxWidth: 160),
+                                  child: Text('$uname ($role)', overflow: TextOverflow.ellipsis),
+                                ),
                               );
                             }).toList(),
                             onChanged: (newUid) {
@@ -2982,7 +2985,10 @@ Widget _buildRoleCatalogHeader(List<Map<String, dynamic>> filteredRoles) {
                               final cname = c['name'] ?? 'Company #$cid';
                               return DropdownMenuItem<int>(
                                 value: cid,
-                                child: Text(cname),
+                                child: ConstrainedBox(
+                                  constraints: const BoxConstraints(maxWidth: 160),
+                                  child: Text(cname, overflow: TextOverflow.ellipsis),
+                                ),
                               );
                             }).toList(),
                             onChanged: (newCid) {
