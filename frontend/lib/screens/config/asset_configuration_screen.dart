@@ -906,13 +906,14 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen>
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Row(
+                      Wrap(
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 8,
                         children: [
                           Text(
                             typeName,
                             style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
                           ),
-                          const SizedBox(width: 8),
                           Chip(
                             label: Text('Version V$curVer', style: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.indigo)),
                             backgroundColor: Colors.indigo.shade100,
