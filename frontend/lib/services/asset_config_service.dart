@@ -57,6 +57,25 @@ class AssetConfigService {
     return null;
   }
 
+  Future<Map<String, dynamic>?> createUnifiedAssetCategory(Map<String, dynamic> payload) async {
+    try {
+      await _initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/api/v1/asset-config/categories/unified-create');
+      final res = await http.post(uri, headers: headers, body: jsonEncode(payload)).timeout(const Duration(seconds: 30));
+      if (res.statusCode == 200 || res.statusCode == 201) {
+        return jsonDecode(res.body) as Map<String, dynamic>;
+      } else {
+        final err = jsonDecode(res.body);
+        final detail = err is Map ? err['detail'] ?? res.body : res.body;
+        throw Exception(detail.toString());
+      }
+    } catch (e) {
+      debugPrint('[AssetConfigService] createUnifiedAssetCategory error: $e');
+      rethrow;
+    }
+  }
+
   Future<bool> updateAssetType(int typeId, Map<String, dynamic> payload) async {
     try {
       await _initBaseUrl();

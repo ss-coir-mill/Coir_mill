@@ -291,6 +291,59 @@ class DynamicFormSchemaOut(BaseModel):
 # RBAC & Tenant Verification Helpers (Strict Deny-By-Default, No Admin Bypass)
 # =========================================================================
 
+class UnifiedFieldInput(BaseModel):
+    lookup_field_id: Optional[int] = None
+    field_name: str = Field(..., max_length=100)
+    field_code: Optional[str] = None
+    field_type: str = Field("text", max_length=50)
+    unit: Optional[str] = None
+    is_required: bool = False
+    default_value: Optional[str] = None
+    placeholder: Optional[str] = None
+    options_json: Optional[str] = None
+    sort_order: int = 0
+
+
+class UnifiedDocReqInput(BaseModel):
+    document_name: str = Field(..., max_length=150)
+    document_code: Optional[str] = None
+    description: Optional[str] = None
+    is_required: bool = False
+    allow_multiple: bool = False
+    track_expiry: bool = True
+    lead_days_critical: int = 7
+    lead_days_warning: int = 30
+    lead_days_upcoming: int = 60
+    sort_order: int = 0
+
+
+class UnifiedCategoryCreate(BaseModel):
+    name: str = Field(..., max_length=100)
+    code: Optional[str] = None
+    category: str = Field("General", max_length=50)
+    icon: Optional[str] = "category"
+    description: Optional[str] = None
+    scope: str = Field("organization", max_length=20)
+    fields: List[UnifiedFieldInput] = []
+    document_requirements: List[UnifiedDocReqInput] = []
+
+
+class UnifiedCategoryCreateOut(BaseModel):
+    id: int
+    name: str
+    code: str
+    category: str
+    icon: Optional[str] = None
+    description: Optional[str] = None
+    scope: str
+    current_version: int
+    fields_count: int
+    doc_requirements_count: int
+    version_id: Optional[int] = None
+    created_at: Optional[datetime] = None
+
+
+
 def _is_organization_level_user(db: Session, user: models.User) -> bool:
     """Check if the user is authorized at the organization or system scope."""
     if getattr(user, "is_global_admin", False) or user.role == "SuperAdmin":
@@ -317,7 +370,8 @@ def _verify_can_create_category(db: Session, user: models.User, company_id: int)
     if not any(p in effective for p in (
         "*:*", "*",
         "assets:*", "universal_assets:*",
-        "universal_assets.category.create", "universal_assets.config.create"
+        "universal_assets.category.create", "universal_assets.config.create",
+        "universal_assets.create", "universal_assets.category.add"
     )):
         raise HTTPException(status_code=403, detail="Permission denied: explicit Category Create permission is required.")
 
@@ -506,6 +560,205 @@ def list_asset_types(
     if not include_inactive:
         query = query.filter(AssetType.is_active == True)
     return query.order_by(AssetType.name.asc()).all()
+
+
+@router.post("/categories/unified-create", response_model=UnifiedCategoryCreateOut, status_code=status.HTTP_201_CREATED)
+@router.post("/types/unified", response_model=UnifiedCategoryCreateOut, status_code=status.HTTP_201_CREATED)
+def create_unified_asset_category(
+    payload: UnifiedCategoryCreate,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db)
+):
+    """
+    Unified Full-Page Asset Category Creation Workflow.
+    Atomically creates:
+    1. AssetType at Organization scope
+    2. Default AssetSection ("General Specifications")
+    3. All selected and custom AssetFieldDefinitions
+    4. All statutory AssetDocumentRequirements
+    5. Immutable initial Version 1 snapshot (AssetTypeVersion)
+    Safe atomic transaction: rolls back completely if any part fails.
+    """
+    _verify_can_create_category(db, current_user, company_id)
+
+    org_id = getattr(current_user, "organization_id", None) or getattr(current_user, "organisation_id", None)
+    if not org_id:
+        comp = db.query(models.Company).filter(models.Company.id == company_id).first()
+        if comp:
+            org_id = comp.organization_id or getattr(comp, "organisation_id", None)
+    if not org_id:
+        org_id = 1
+
+    target_scope = (payload.scope or "organization").lower().strip()
+    is_org_user = _is_organization_level_user(db, current_user)
+    if target_scope == "organization" and not is_org_user:
+        raise HTTPException(
+            status_code=403,
+            detail="Company-scoped users cannot create Organization-level categories. Organization scope required."
+        )
+
+    clean_name = payload.name.strip()
+    if not clean_name:
+        raise HTTPException(status_code=400, detail="Category name cannot be empty.")
+
+    import re
+    if payload.code and payload.code.strip():
+        clean_code = payload.code.strip().upper()
+    else:
+        clean_code = re.sub(r'[^A-Za-z0-9]+', '_', clean_name).strip('_').upper()
+
+    existing = db.query(AssetType).filter(
+        AssetType.scope == "organization",
+        AssetType.organization_id == org_id,
+        or_(
+            AssetType.code == clean_code,
+            AssetType.name == clean_name
+        )
+    ).first()
+    if existing:
+        raise HTTPException(
+            status_code=400,
+            detail=f"An asset category with name '{clean_name}' or code '{clean_code}' already exists in this organization."
+        )
+
+    try:
+        # 1. Create AssetType
+        new_type = AssetType(
+            name=clean_name,
+            code=clean_code,
+            category=payload.category or "General",
+            icon=payload.icon or "category",
+            description=payload.description,
+            scope="organization",
+            organization_id=org_id,
+            company_id=None,
+            current_version=1,
+            is_active=True,
+            created_at=datetime.utcnow(),
+            updated_at=datetime.utcnow()
+        )
+        db.add(new_type)
+        db.flush()
+
+        # 2. Create Section
+        default_section = AssetSection(
+            asset_type_id=new_type.id,
+            name="General Specifications",
+            section_code="general_specs",
+            scope="organization",
+            company_id=None,
+            sort_order=0,
+            is_collapsible=True,
+            is_collapsed_by_default=False,
+            is_active=True,
+            created_at=datetime.utcnow(),
+            updated_at=datetime.utcnow()
+        )
+        db.add(default_section)
+        db.flush()
+
+        # 3. Create Fields
+        fields_created = 0
+        for idx, f in enumerate(payload.fields):
+            f_name = f.field_name.strip()
+            if not f_name:
+                continue
+            if f.field_code and f.field_code.strip():
+                f_code = f.field_code.strip().lower()
+            else:
+                f_code = re.sub(r'[^A-Za-z0-9]+', '_', f_name).strip('_').lower()
+
+            f_def = AssetFieldDefinition(
+                asset_type_id=new_type.id,
+                section_id=default_section.id,
+                lookup_field_id=f.lookup_field_id,
+                field_name=f_name,
+                field_code=f_code,
+                field_type=(f.field_type or "text").strip().lower(),
+                scope="organization",
+                company_id=None,
+                unit=f.unit,
+                is_required=f.is_required,
+                default_value=f.default_value,
+                placeholder=f.placeholder,
+                options_json=f.options_json,
+                sort_order=f.sort_order if f.sort_order is not None else idx,
+                is_active=True,
+                created_at=datetime.utcnow(),
+                updated_at=datetime.utcnow()
+            )
+            db.add(f_def)
+            fields_created += 1
+
+        db.flush()
+
+        # 4. Create Document Requirements
+        docs_created = 0
+        for idx, dr in enumerate(payload.document_requirements):
+            d_name = dr.document_name.strip()
+            if not d_name:
+                continue
+            if dr.document_code and dr.document_code.strip():
+                d_code = dr.document_code.strip().lower()
+            else:
+                d_code = re.sub(r'[^A-Za-z0-9]+', '_', d_name).strip('_').lower()
+
+            doc_req = AssetDocumentRequirement(
+                asset_type_id=new_type.id,
+                document_name=d_name,
+                document_code=d_code,
+                description=dr.description or f"Statutory requirement for {clean_name}",
+                scope="organization",
+                company_id=None,
+                is_required=dr.is_required,
+                allow_multiple=dr.allow_multiple,
+                track_expiry=dr.track_expiry,
+                lead_days_critical=dr.lead_days_critical,
+                lead_days_warning=dr.lead_days_warning,
+                lead_days_upcoming=dr.lead_days_upcoming,
+                sort_order=dr.sort_order if dr.sort_order is not None else idx,
+                is_active=True,
+                created_at=datetime.utcnow(),
+                updated_at=datetime.utcnow()
+            )
+            db.add(doc_req)
+            docs_created += 1
+
+        db.flush()
+
+        # 5. Create Version 1 Snapshot
+        version_snapshot = _create_version_snapshot(
+            new_type,
+            current_user.id,
+            f"Initial Category Creation (V1) with {fields_created} fields and {docs_created} document requirements",
+            db
+        )
+        db.flush()
+
+        db.commit()
+        db.refresh(new_type)
+
+        return UnifiedCategoryCreateOut(
+            id=new_type.id,
+            name=new_type.name,
+            code=new_type.code,
+            category=new_type.category,
+            icon=new_type.icon,
+            description=new_type.description,
+            scope=new_type.scope,
+            current_version=new_type.current_version or 1,
+            fields_count=fields_created,
+            doc_requirements_count=docs_created,
+            version_id=version_snapshot.id if version_snapshot else None,
+            created_at=new_type.created_at
+        )
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception as e:
+        db.rollback()
+        raise HTTPException(status_code=500, detail=f"Failed to create asset category: {str(e)}")
 
 
 @router.post("/types", response_model=AssetTypeOut, status_code=status.HTTP_201_CREATED)
