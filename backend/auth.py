@@ -153,10 +153,25 @@ def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(
     return user
 
 def get_current_company_id(x_company_id: Optional[int] = Header(None), current_user: models.User = Depends(get_current_user), db: Session = Depends(database.get_db)):
-    target_id = x_company_id or current_user.company_id or 1
-    company = db.query(models.Company).filter(models.Company.id == target_id).first()
+    target_id = x_company_id or current_user.company_id
+    company = None
+    if target_id:
+        company = db.query(models.Company).filter(models.Company.id == target_id).first()
+
     if not company:
-        raise HTTPException(status_code=404, detail=f"Company with ID {target_id} does not exist.")
+        # If specified company doesn't exist (e.g. stale client fallback to 1), resolve to user's assigned company or first active company
+        if current_user.company_id:
+            company = db.query(models.Company).filter(models.Company.id == current_user.company_id, models.Company.is_active == True).first()
+            if company:
+                target_id = company.id
+
+        if not company:
+            company = db.query(models.Company).filter(models.Company.is_active == True).order_by(models.Company.id.asc()).first()
+            if company:
+                target_id = company.id
+
+        if not company:
+            raise HTTPException(status_code=404, detail=f"No active company found in database.")
 
     if company.status in ("Inactive", "Suspended") or not getattr(company, "is_active", True):
         raise HTTPException(status_code=403, detail=f"Company '{company.name}' is not active (current status: {company.status}).")

@@ -17,11 +17,11 @@ class AssetReportService {
   Future<Map<String, String>> _getHeaders() async {
     final prefs = await SharedPreferences.getInstance();
     final token = prefs.getString('jwt_token') ?? '';
-    final companyId = prefs.getInt('company_id') ?? 1;
+    final companyId = prefs.getInt('company_id') ?? prefs.getInt('selected_company_id');
     return {
       'Content-Type': 'application/json',
       'Authorization': 'Bearer $token',
-      'X-Company-ID': companyId.toString(),
+      if (companyId != null && companyId > 0) 'X-Company-ID': companyId.toString(),
     };
   }
 
@@ -84,6 +84,26 @@ class AssetReportService {
       debugPrint('[AssetReportService] getReminders error: $e');
     }
     return [];
+  }
+
+  // ── Multi-Stage Document Expiry Pipeline ──────────────────────────────────
+  Future<Map<String, dynamic>?> getDocumentExpiries({String? stage}) async {
+    try {
+      await _initBaseUrl();
+      final headers = await _getHeaders();
+      final params = <String, String>{};
+      if (stage != null && stage.isNotEmpty) params['stage'] = stage;
+
+      final uri = Uri.parse('$_baseUrl/api/v1/asset-reports/document-expiries').replace(queryParameters: params.isNotEmpty ? params : null);
+      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 15));
+
+      if (res.statusCode == 200) {
+        return Map<String, dynamic>.from(jsonDecode(res.body) as Map);
+      }
+    } catch (e) {
+      debugPrint('[AssetReportService] getDocumentExpiries error: $e');
+    }
+    return null;
   }
 
   // ── CSV Export URL ─────────────────────────────────────────────────────────

@@ -136,14 +136,31 @@ def test_delete_organisation_cascades_companies_and_records_automatically(setup_
     org_id = setup_test_companies["org_id"]
     clean_comp_id = setup_test_companies["comp_clean"]
 
-    # Org still has comp_clean (998)
+    # First test: default soft-delete lifecycle
     resp = client.delete(
         f"/organisations/{org_id}",
         headers={"Authorization": f"Bearer {sa_token}"}
     )
     assert resp.status_code == 200
     assert resp.json()["status"] == "success"
-    assert "deleted successfully" in resp.json()["message"]
+    assert "deactivated successfully (soft-delete)" in resp.json()["message"]
+
+    db = database.SessionLocal()
+    try:
+        org = db.query(models.Organisation).filter(models.Organisation.id == org_id).first()
+        assert org is not None
+        assert org.is_active is False
+    finally:
+        db.close()
+
+    # Second test: hard purge with hard_delete=True
+    resp = client.delete(
+        f"/organisations/{org_id}?hard_delete=true",
+        headers={"Authorization": f"Bearer {sa_token}"}
+    )
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "success"
+    assert "permanently deleted successfully" in resp.json()["message"]
 
     # Verify organisation and its companies are completely deleted
     db = database.SessionLocal()

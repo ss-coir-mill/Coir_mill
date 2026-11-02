@@ -1,6 +1,5 @@
 import 'dart:io';
 import 'dart:convert';
-import 'dart:math' as math;
 import 'package:http/http.dart' as http;
 import 'package:intl/intl.dart';
 import 'package:flutter/material.dart';
@@ -99,6 +98,15 @@ class ConfigScreen extends StatelessWidget {
     final company = Provider.of<CompanyProvider>(context);
     final isSys = company.isSuperAdmin;
     final isOrg = company.isOrgAdmin;
+    final canAccessAssetConfig = isSys ||
+        isOrg ||
+        company.hasPermission('assets', 'read') ||
+        company.hasPermission('assets', 'manage') ||
+        company.hasPermission('config', 'manage') ||
+        company.hasPermission('universal_assets', 'read') ||
+        company.hasPermission('universal_assets', 'manage') ||
+        company.hasModuleAccess('assets') ||
+        company.hasModuleAccess('universal_assets');
 
     final systemItems = <Widget>[
       if (isSys || company.hasPermission('organisation', 'read') || company.hasPermission('organisation', 'manage'))
@@ -187,14 +195,6 @@ class ConfigScreen extends StatelessWidget {
         Icons.settings_display,
         () => _push(context, 'Display Prefs', const DisplayPrefsTab()),
       ),
-      _buildConfigItem(
-        'Asset Configuration',
-        Icons.precision_manufacturing_outlined,
-        () => Navigator.push(
-          context,
-          MaterialPageRoute(builder: (_) => const AssetConfigurationScreen()),
-        ),
-      ),
       if (isSys)
         _buildConfigItem(
           'Notification Providers',
@@ -232,6 +232,56 @@ class ConfigScreen extends StatelessWidget {
                 systemItems,
               );
             }),
+          ],
+          if (canAccessAssetConfig) ...[
+            _buildCategoryCard(
+              context,
+              'Assets Configuration',
+              'Asset categories, dynamic form fields, lookup library, and templates',
+              Icons.precision_manufacturing_outlined,
+              [
+                _buildConfigItem(
+                  'Asset Categories',
+                  Icons.category,
+                  () => Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const AssetConfigurationScreen(initialTabIndex: 0)),
+                  ),
+                ),
+                _buildConfigItem(
+                  'Form Builder & Fields',
+                  Icons.tune,
+                  () => Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const AssetConfigurationScreen(initialTabIndex: 1)),
+                  ),
+                ),
+                _buildConfigItem(
+                  'Document Rules & Compliance',
+                  Icons.policy,
+                  () => Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const AssetConfigurationScreen(initialTabIndex: 2)),
+                  ),
+                ),
+                _buildConfigItem(
+                  'Field Lookup Library',
+                  Icons.library_books,
+                  () => Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const AssetConfigurationScreen(initialTabIndex: 3)),
+                  ),
+                ),
+                _buildConfigItem(
+                  'Templates Overview',
+                  Icons.inventory_2,
+                  () => Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const AssetConfigurationScreen(initialTabIndex: 4)),
+                  ),
+                ),
+              ],
+            ),
           ],
           _buildCategoryCard(
             context,

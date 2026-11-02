@@ -1,13 +1,16 @@
 """
 Universal Asset Management Configuration Router.
-SS Coir Account Manager - Phase 4 Implementation.
+SS Coir Account Manager - Phase 4 Implementation & RBAC/Org Extension.
 
 Provides REST API endpoints for:
 - Asset Types (System, Organisation, and Company hierarchy)
 - Asset Sections (UI Layout groupings - Decision 05 Option C)
 - Dynamic Field Definitions (Typed attributes, validations, options - Decisions 02, 04)
-- Predefined Industry Templates Seeding (Vehicles, Coir Machinery, Electrical, IT)
+- Central Asset Lookup Field Library integration
+- Asset Document Requirements Configuration (Multi-stage expiry, rules)
+- Category Versioning & Snapshot Publication (Immutable historical snapshots)
 - Consolidated Form Schema Generator for Flutter DynamicFormRenderer
+- Predefined Industry Templates Seeding
 """
 
 import json
@@ -21,7 +24,10 @@ from sqlalchemy import or_, and_
 import database
 import auth
 import models
-from models_assets import AssetType, AssetSection, AssetFieldDefinition, UniversalAsset, AssetLookupField
+from models_assets import (
+    AssetType, AssetSection, AssetFieldDefinition, UniversalAsset, AssetLookupField,
+    AssetTypeVersion, AssetDocumentRequirement, AssetDocumentNotification, UniversalAssetDocument
+)
 from asset_lookup_library import ASSET_LOOKUP_FIELDS
 from rbac import RBACService
 
@@ -39,7 +45,8 @@ class AssetTypeBase(BaseModel):
     category: str = Field("General", max_length=50)
     icon: Optional[str] = "category"
     description: Optional[str] = None
-    scope: str = Field("company", max_length=20)
+    scope: str = Field("organization", max_length=20)  # system, organization, company
+    current_version: int = 1
     is_active: bool = True
 
 
@@ -69,6 +76,8 @@ class AssetTypeOut(AssetTypeBase):
 class AssetSectionBase(BaseModel):
     name: str = Field(..., max_length=100)
     section_code: str = Field(..., max_length=50)
+    scope: str = Field("organization", max_length=20)
+    company_id: Optional[int] = None
     sort_order: int = 0
     is_collapsible: bool = True
     is_collapsed_by_default: bool = False
@@ -103,6 +112,8 @@ class AssetFieldDefBase(BaseModel):
     field_name: str = Field(..., max_length=100)
     field_code: str = Field(..., max_length=50)
     field_type: str = Field(..., max_length=50)
+    scope: str = Field("organization", max_length=20)
+    company_id: Optional[int] = None
     unit: Optional[str] = None
     is_required: bool = False
     default_value: Optional[str] = None
@@ -146,6 +157,7 @@ class AssetFieldDefOut(AssetFieldDefBase):
         from_attributes = True
 
 
+# Lookup Field Library Pydantic Schemas
 class AssetLookupFieldBase(BaseModel):
     category: str = Field(..., max_length=100)
     subtype: Optional[str] = None
@@ -177,7 +189,6 @@ class AssetLookupFieldCreate(AssetLookupFieldBase):
 class AssetLookupFieldOut(AssetLookupFieldBase):
     id: int
     company_id: Optional[int] = None
-    organization_id: Optional[int] = None
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
 
@@ -203,6 +214,66 @@ class BulkReorderPayload(BaseModel):
     items: List[ReorderFieldItem]
 
 
+# Document Requirement Pydantic Schemas
+class AssetDocumentRequirementBase(BaseModel):
+    document_name: str = Field(..., max_length=150)
+    document_code: str = Field(..., max_length=50)
+    description: Optional[str] = None
+    scope: str = Field("organization", max_length=20)
+    company_id: Optional[int] = None
+    is_required: bool = False
+    allow_multiple: bool = False
+    track_expiry: bool = True
+    lead_days_critical: int = 7
+    lead_days_warning: int = 30
+    lead_days_upcoming: int = 60
+    sort_order: int = 0
+    is_active: bool = True
+
+
+class AssetDocumentRequirementCreate(AssetDocumentRequirementBase):
+    pass
+
+
+class AssetDocumentRequirementUpdate(BaseModel):
+    document_name: Optional[str] = None
+    description: Optional[str] = None
+    is_required: Optional[bool] = None
+    allow_multiple: Optional[bool] = None
+    track_expiry: Optional[bool] = None
+    lead_days_critical: Optional[int] = None
+    lead_days_warning: Optional[int] = None
+    lead_days_upcoming: Optional[int] = None
+    sort_order: Optional[int] = None
+    is_active: Optional[bool] = None
+
+
+class AssetDocumentRequirementOut(AssetDocumentRequirementBase):
+    id: int
+    asset_type_id: int
+    created_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None
+
+    class Config:
+        from_attributes = True
+
+
+class PublishVersionIn(BaseModel):
+    change_summary: Optional[str] = "Version update"
+
+
+class AssetTypeVersionOut(BaseModel):
+    id: int
+    asset_type_id: int
+    version_number: int
+    change_summary: Optional[str] = None
+    published_by_user_id: Optional[int] = None
+    published_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
 class DynamicFormSectionSchema(BaseModel):
     section: AssetSectionOut
     fields: List[AssetFieldDefOut] = []
@@ -212,36 +283,199 @@ class DynamicFormSchemaOut(BaseModel):
     asset_type: AssetTypeOut
     sections: List[DynamicFormSectionSchema] = []
     unsectioned_fields: List[AssetFieldDefOut] = []
+    document_requirements: List[AssetDocumentRequirementOut] = []
+    version_number: int = 1
 
 
 # =========================================================================
-# RBAC & Tenant Verification Helpers
+# RBAC & Tenant Verification Helpers (Strict Deny-By-Default, No Admin Bypass)
 # =========================================================================
+
+def _is_organization_level_user(db: Session, user: models.User) -> bool:
+    """Check if the user is authorized at the organization or system scope."""
+    if getattr(user, "is_global_admin", False) or user.role == "SuperAdmin":
+        return True
+    if user.role in ("OrgAdmin", "SuperAdmin"):
+        return True
+    user_roles = db.query(models.UserRole).filter(
+        models.UserRole.user_id == user.id,
+        models.UserRole.is_active == True
+    ).all()
+    for ur in user_roles:
+        if ur.role_id:
+            r = db.query(models.Role).filter(models.Role.id == ur.role_id).first()
+            if r and getattr(r, "scope", "") in ("organization", "organisation", "system"):
+                return True
+    return False
+
+
+def _verify_can_create_category(db: Session, user: models.User, company_id: int):
+    """Enforce explicit Category Create permission (deny-by-default)."""
+    if RBACService.is_read_only_user(db, user, company_id):
+        raise HTTPException(status_code=403, detail="Read-only access: category creation is not permitted.")
+    effective = RBACService.get_user_effective_permissions(db, user.id, company_id)
+    if not any(p in effective for p in (
+        "*:*", "*",
+        "assets:*", "universal_assets:*",
+        "universal_assets.category.create", "universal_assets.config.create"
+    )):
+        raise HTTPException(status_code=403, detail="Permission denied: explicit Category Create permission is required.")
+
+
+def _verify_can_add_extensions(db: Session, user: models.User, company_id: int):
+    """Enforce explicit Category Add / Custom Extension permission (deny-by-default)."""
+    if RBACService.is_read_only_user(db, user, company_id):
+        raise HTTPException(status_code=403, detail="Read-only access: adding extensions is not permitted.")
+    effective = RBACService.get_user_effective_permissions(db, user.id, company_id)
+    if not any(p in effective for p in (
+        "*:*", "*",
+        "assets:*", "universal_assets:*",
+        "universal_assets.category.add", "universal_assets.category.create",
+        "universal_assets.form_builder.manage", "universal_assets.config.edit"
+    )):
+        raise HTTPException(status_code=403, detail="Permission denied: explicit Category Add permission is required.")
+
+
+def _verify_can_edit_category(db: Session, user: models.User, company_id: int):
+    """Enforce explicit Category Edit permission (deny-by-default)."""
+    if RBACService.is_read_only_user(db, user, company_id):
+        raise HTTPException(status_code=403, detail="Read-only access: editing configuration is not permitted.")
+    effective = RBACService.get_user_effective_permissions(db, user.id, company_id)
+    if not any(p in effective for p in (
+        "*:*", "*",
+        "assets:*", "universal_assets:*",
+        "universal_assets.category.edit", "universal_assets.config.edit",
+        "universal_assets.form_builder.manage"
+    )):
+        raise HTTPException(status_code=403, detail="Permission denied: explicit Category Edit permission is required.")
+
+
+def _verify_can_delete_category(db: Session, user: models.User, company_id: int):
+    """Enforce explicit Category Delete permission (deny-by-default)."""
+    if RBACService.is_read_only_user(db, user, company_id):
+        raise HTTPException(status_code=403, detail="Read-only access: deleting configuration is not permitted.")
+    effective = RBACService.get_user_effective_permissions(db, user.id, company_id)
+    if not any(p in effective for p in (
+        "*:*", "*",
+        "assets:*", "universal_assets:*",
+        "universal_assets.category.delete", "universal_assets.config.delete"
+    )):
+        raise HTTPException(status_code=403, detail="Permission denied: explicit Category Delete permission is required.")
+
+
+def _verify_can_view_config(db: Session, user: models.User, company_id: int):
+    """Enforce Category View permission."""
+    effective = RBACService.get_user_effective_permissions(db, user.id, company_id)
+    if not any(p in effective for p in (
+        "*:*", "*",
+        "assets:*", "universal_assets:*",
+        "universal_assets.category.view", "universal_assets.config.view",
+        "universal_assets.view", "assets.view",
+        "universal_assets.category.create", "universal_assets.category.add"
+    )):
+        raise HTTPException(status_code=403, detail="Permission denied: access to asset categories is not permitted.")
+
 
 def _verify_can_manage_config(db: Session, user: models.User, company_id: int):
-    """Enforce authorization for mutating asset configurations."""
-    # 1. SuperAdmin bypass
-    if (getattr(user, "is_global_admin", False) and user.role in ("SuperAdmin", "Admin")) or (user.role == "SuperAdmin" and (getattr(user, "is_global_admin", False) or user.id in (1, 16, 130))):
-        return True
-    # 2. Company Admin
-    if user.role == "Admin" and user.company_id == company_id:
-        return True
-    # 3. Read-Only lockout
-    if RBACService.is_read_only_user(db, user, company_id):
-        raise HTTPException(status_code=403, detail="Read-only access: configuration changes are not permitted.")
-    # 4. Permissions check
-    effective = RBACService.get_user_effective_permissions(db, user.id, company_id)
-    if any(p in effective for p in ("*:*", "*", "assets:*", "assets.types.manage", "config.items.manage", "config.settings.manage")):
-        return True
-    raise HTTPException(status_code=403, detail="Permission denied: requires asset configuration permissions.")
+    """Backward compatibility alias for category edit / extension permission."""
+    _verify_can_edit_category(db, user, company_id)
+
+
+def _create_version_snapshot(asset_type: AssetType, user_id: Optional[int], change_summary: str, db: Session) -> AssetTypeVersion:
+    """Takes a full schema snapshot of the asset type and saves as a version."""
+    sections = db.query(AssetSection).filter(
+        AssetSection.asset_type_id == asset_type.id,
+        AssetSection.is_active == True
+    ).order_by(AssetSection.sort_order.asc()).all()
+
+    fields = db.query(AssetFieldDefinition).filter(
+        AssetFieldDefinition.asset_type_id == asset_type.id,
+        AssetFieldDefinition.is_active == True
+    ).order_by(AssetFieldDefinition.sort_order.asc()).all()
+
+    doc_reqs = db.query(AssetDocumentRequirement).filter(
+        AssetDocumentRequirement.asset_type_id == asset_type.id,
+        AssetDocumentRequirement.is_active == True
+    ).order_by(AssetDocumentRequirement.sort_order.asc()).all()
+
+    snapshot_data = {
+        "asset_type": {
+            "id": asset_type.id,
+            "name": asset_type.name,
+            "code": asset_type.code,
+            "category": asset_type.category,
+            "scope": asset_type.scope,
+            "version_number": asset_type.current_version or 1,
+        },
+        "sections": [
+            {
+                "id": s.id,
+                "name": s.name,
+                "section_code": s.section_code,
+                "sort_order": s.sort_order,
+                "is_collapsible": s.is_collapsible,
+                "scope": s.scope,
+                "company_id": s.company_id,
+            }
+            for s in sections
+        ],
+        "fields": [
+            {
+                "id": f.id,
+                "section_id": f.section_id,
+                "field_name": f.field_name,
+                "field_code": f.field_code,
+                "field_type": f.field_type,
+                "unit": f.unit,
+                "is_required": f.is_required,
+                "options_json": f.options_json,
+                "default_value": f.default_value,
+                "sort_order": f.sort_order,
+                "scope": f.scope,
+                "company_id": f.company_id,
+            }
+            for f in fields
+        ],
+        "document_requirements": [
+            {
+                "id": dr.id,
+                "document_name": dr.document_name,
+                "document_code": dr.document_code,
+                "description": dr.description,
+                "is_required": dr.is_required,
+                "allow_multiple": dr.allow_multiple,
+                "track_expiry": dr.track_expiry,
+                "lead_days_critical": dr.lead_days_critical,
+                "lead_days_warning": dr.lead_days_warning,
+                "lead_days_upcoming": dr.lead_days_upcoming,
+                "sort_order": dr.sort_order,
+                "scope": dr.scope,
+                "company_id": dr.company_id,
+            }
+            for dr in doc_reqs
+        ],
+    }
+
+    version = AssetTypeVersion(
+        asset_type_id=asset_type.id,
+        version_number=asset_type.current_version or 1,
+        schema_snapshot_json=json.dumps(snapshot_data),
+        change_summary=change_summary,
+        published_by_user_id=user_id,
+        published_at=datetime.utcnow()
+    )
+    db.add(version)
+    db.flush()
+    return version
 
 
 # =========================================================================
-# 1. Asset Types Endpoints
+# 1. Asset Types Endpoints (Organization & Company Hierarchy)
 # =========================================================================
 
 @router.get("/types", response_model=List[AssetTypeOut])
 def list_asset_types(
+    scope: Optional[str] = Query(None),
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
     db: Session = Depends(database.get_db),
@@ -249,14 +483,26 @@ def list_asset_types(
 ):
     """
     List asset types accessible to the company:
-    System-wide templates (scope='system') + Company-specific types.
+    System templates (scope='system') + Organization categories (scope='organization') + Company-specific types.
     """
-    query = db.query(AssetType).filter(
-        or_(
-            AssetType.scope == "system",
-            AssetType.company_id == company_id
-        )
-    )
+    _verify_can_view_config(db, current_user, company_id)
+
+    org_id = getattr(current_user, "organization_id", None)
+    if not org_id:
+        comp = db.query(models.Company).filter(models.Company.id == company_id).first()
+        if comp:
+            org_id = comp.organization_id or getattr(comp, "organisation_id", None)
+
+    conditions = [
+        AssetType.scope == "system",
+        and_(AssetType.scope == "company", AssetType.company_id == company_id)
+    ]
+    if org_id:
+        conditions.append(and_(AssetType.scope == "organization", AssetType.organization_id == org_id))
+
+    query = db.query(AssetType).filter(or_(*conditions))
+    if scope:
+        query = query.filter(AssetType.scope == scope.strip().lower())
     if not include_inactive:
         query = query.filter(AssetType.is_active == True)
     return query.order_by(AssetType.name.asc()).all()
@@ -269,28 +515,66 @@ def create_asset_type(
     current_user: models.User = Depends(auth.get_current_user),
     db: Session = Depends(database.get_db)
 ):
-    """Register a new asset category scoped to the active company."""
-    _verify_can_manage_config(db, current_user, company_id)
+    """Register a new asset category scoped to organization or company."""
+    _verify_can_create_category(db, current_user, company_id)
 
-    # Check duplicate code in company
-    existing = db.query(AssetType).filter(
-        AssetType.company_id == company_id,
-        AssetType.code == payload.code.strip().upper()
-    ).first()
+    org_id = getattr(current_user, "organization_id", None)
+    if not org_id:
+        comp = db.query(models.Company).filter(models.Company.id == company_id).first()
+        if comp:
+            org_id = comp.organization_id or getattr(comp, "organisation_id", None)
+
+    target_scope = (payload.scope or "organization").lower().strip()
+    is_org_user = _is_organization_level_user(db, current_user)
+
+    if target_scope == "organization":
+        if not is_org_user:
+            raise HTTPException(
+                status_code=403,
+                detail="Company-scoped users cannot create Organization-level categories. Organization scope required."
+            )
+        target_company_id = None
+        target_org_id = org_id
+    else:
+        target_scope = "company"
+        target_company_id = company_id
+        target_org_id = org_id
+
+    # Check duplicate code in target scope
+    clean_code = payload.code.strip().upper()
+    existing_q = db.query(AssetType).filter(AssetType.code == clean_code)
+    if target_scope == "organization":
+        existing = existing_q.filter(
+            AssetType.scope == "organization",
+            AssetType.organization_id == target_org_id
+        ).first()
+    else:
+        existing = existing_q.filter(
+            AssetType.scope == "company",
+            AssetType.company_id == target_company_id
+        ).first()
+
     if existing:
-        raise HTTPException(status_code=400, detail=f"Asset type with code '{payload.code}' already exists.")
+        raise HTTPException(status_code=400, detail=f"Asset category with code '{clean_code}' already exists in this {target_scope}.")
 
     new_type = AssetType(
-        company_id=company_id,
+        organization_id=target_org_id,
+        company_id=target_company_id,
         name=payload.name.strip(),
-        code=payload.code.strip().upper(),
+        code=clean_code,
         category=payload.category.strip(),
         icon=payload.icon or "category",
         description=payload.description,
-        scope="company",
+        scope=target_scope,
+        current_version=1,
         is_active=payload.is_active
     )
     db.add(new_type)
+    db.flush()
+
+    # Create initial Version 1 snapshot
+    _create_version_snapshot(new_type, current_user.id, "Initial Version 1 Publication", db)
+
     db.commit()
     db.refresh(new_type)
     return new_type
@@ -305,14 +589,20 @@ def update_asset_type(
     db: Session = Depends(database.get_db)
 ):
     """Update asset type metadata."""
-    _verify_can_manage_config(db, current_user, company_id)
+    _verify_can_edit_category(db, current_user, company_id)
 
-    target = db.query(AssetType).filter(
-        AssetType.id == type_id,
-        or_(AssetType.company_id == company_id, AssetType.scope == "system")
-    ).first()
+    target = db.query(AssetType).filter(AssetType.id == type_id).first()
     if not target:
         raise HTTPException(status_code=404, detail="Asset type not found.")
+
+    is_org_user = _is_organization_level_user(db, current_user)
+    if target.scope == "organization" and not is_org_user:
+        raise HTTPException(
+            status_code=403,
+            detail="Company users cannot modify Organization-level categories."
+        )
+    if target.scope == "company" and target.company_id != company_id and not is_org_user:
+        raise HTTPException(status_code=403, detail="Cannot modify category belonging to another company.")
 
     update_dict = payload.dict(exclude_unset=True)
     for k, v in update_dict.items():
@@ -331,28 +621,33 @@ def delete_asset_type(
     db: Session = Depends(database.get_db)
 ):
     """
-    Deactivate an asset type.
-    Blocks deletion if universal assets are currently assigned to this type.
+    Deactivate or delete an asset category with dependency checking.
+    Company users cannot delete Organization categories.
     """
-    _verify_can_manage_config(db, current_user, company_id)
+    _verify_can_delete_category(db, current_user, company_id)
 
-    target = db.query(AssetType).filter(
-        AssetType.id == type_id,
-        AssetType.company_id == company_id
-    ).first()
+    target = db.query(AssetType).filter(AssetType.id == type_id).first()
     if not target:
-        raise HTTPException(status_code=404, detail="Asset type not found or is a system template.")
+        raise HTTPException(status_code=404, detail="Asset type not found.")
+
+    is_org_user = _is_organization_level_user(db, current_user)
+    if target.scope == "organization" and not is_org_user:
+        raise HTTPException(
+            status_code=403,
+            detail="Company users cannot delete Organization-level categories."
+        )
+    if target.scope == "company" and target.company_id != company_id and not is_org_user:
+        raise HTTPException(status_code=403, detail="Cannot delete category belonging to another company.")
 
     linked_assets_count = db.query(UniversalAsset).filter(UniversalAsset.asset_type_id == type_id).count()
     if linked_assets_count > 0:
-        # Enforce non-destructive deactivation (Decision 08)
         target.is_active = False
         db.commit()
-        return {"status": "deactivated", "message": f"Asset type has {linked_assets_count} linked assets. Marked inactive."}
+        return {"status": "deactivated", "message": f"Asset category has {linked_assets_count} linked assets. Marked inactive."}
 
     db.delete(target)
     db.commit()
-    return {"status": "deleted", "message": "Asset type deleted successfully."}
+    return {"status": "deleted", "message": "Asset category deleted successfully."}
 
 
 # =========================================================================
@@ -367,8 +662,16 @@ def list_sections(
     db: Session = Depends(database.get_db),
     include_inactive: bool = Query(False)
 ):
-    """List layout sections configured for an asset type."""
-    query = db.query(AssetSection).filter(AssetSection.asset_type_id == type_id)
+    """List layout sections configured for an asset type (system, org standard + company extensions)."""
+    _verify_can_view_config(db, current_user, company_id)
+
+    query = db.query(AssetSection).filter(
+        AssetSection.asset_type_id == type_id,
+        or_(
+            AssetSection.scope.in_(["system", "organization"]),
+            and_(AssetSection.scope == "company", AssetSection.company_id == company_id)
+        )
+    )
     if not include_inactive:
         query = query.filter(AssetSection.is_active == True)
     return query.order_by(AssetSection.sort_order.asc()).all()
@@ -383,16 +686,30 @@ def create_section(
     db: Session = Depends(database.get_db)
 ):
     """Add a layout section block to an asset type."""
-    _verify_can_manage_config(db, current_user, company_id)
+    _verify_can_add_extensions(db, current_user, company_id)
 
     asset_type = db.query(AssetType).filter(AssetType.id == type_id).first()
     if not asset_type:
         raise HTTPException(status_code=404, detail="Asset type not found.")
 
+    is_org_user = _is_organization_level_user(db, current_user)
+    target_scope = (payload.scope or "company").lower().strip()
+    if target_scope == "organization":
+        if not is_org_user:
+            raise HTTPException(status_code=403, detail="Company users cannot create organization-level sections.")
+        target_company_id = None
+    else:
+        target_scope = "company"
+        target_company_id = company_id
+
     clean_code = payload.section_code.strip().upper()
     existing = db.query(AssetSection).filter(
         AssetSection.asset_type_id == type_id,
-        AssetSection.section_code == clean_code
+        AssetSection.section_code == clean_code,
+        or_(
+            AssetSection.scope == target_scope,
+            AssetSection.company_id == target_company_id
+        )
     ).first()
     if existing:
         raise HTTPException(status_code=400, detail=f"Section with code '{clean_code}' already exists for this asset type.")
@@ -401,6 +718,8 @@ def create_section(
         asset_type_id=type_id,
         name=payload.name.strip(),
         section_code=clean_code,
+        scope=target_scope,
+        company_id=target_company_id,
         sort_order=payload.sort_order,
         is_collapsible=payload.is_collapsible,
         is_collapsed_by_default=payload.is_collapsed_by_default,
@@ -421,11 +740,17 @@ def update_section(
     db: Session = Depends(database.get_db)
 ):
     """Update section properties (name, sort order, collapsible)."""
-    _verify_can_manage_config(db, current_user, company_id)
+    _verify_can_edit_category(db, current_user, company_id)
 
     sec = db.query(AssetSection).filter(AssetSection.id == section_id).first()
     if not sec:
         raise HTTPException(status_code=404, detail="Section not found.")
+
+    is_org_user = _is_organization_level_user(db, current_user)
+    if sec.scope in ("system", "organization") and not is_org_user:
+        raise HTTPException(status_code=403, detail="Company users cannot modify organization-level standard sections.")
+    if sec.scope == "company" and sec.company_id != company_id and not is_org_user:
+        raise HTTPException(status_code=403, detail="Cannot modify section belonging to another company.")
 
     update_dict = payload.dict(exclude_unset=True)
     for k, v in update_dict.items():
@@ -444,11 +769,17 @@ def delete_section(
     db: Session = Depends(database.get_db)
 ):
     """Delete a layout section. Safely reassigns child fields to unsectioned (NULL)."""
-    _verify_can_manage_config(db, current_user, company_id)
+    _verify_can_delete_category(db, current_user, company_id)
 
     sec = db.query(AssetSection).filter(AssetSection.id == section_id).first()
     if not sec:
         raise HTTPException(status_code=404, detail="Section not found.")
+
+    is_org_user = _is_organization_level_user(db, current_user)
+    if sec.scope in ("system", "organization") and not is_org_user:
+        raise HTTPException(status_code=403, detail="Company users cannot delete organization-level standard sections.")
+    if sec.scope == "company" and sec.company_id != company_id and not is_org_user:
+        raise HTTPException(status_code=403, detail="Cannot delete section belonging to another company.")
 
     # Reassign child fields to unsectioned before removing section
     db.query(AssetFieldDefinition).filter(AssetFieldDefinition.section_id == section_id).update(
@@ -471,8 +802,16 @@ def list_fields(
     db: Session = Depends(database.get_db),
     include_inactive: bool = Query(False)
 ):
-    """List dynamic field definitions for an asset type."""
-    query = db.query(AssetFieldDefinition).filter(AssetFieldDefinition.asset_type_id == type_id)
+    """List dynamic field definitions for an asset type (system, org + company extensions)."""
+    _verify_can_view_config(db, current_user, company_id)
+
+    query = db.query(AssetFieldDefinition).filter(
+        AssetFieldDefinition.asset_type_id == type_id,
+        or_(
+            AssetFieldDefinition.scope.in_(["system", "organization"]),
+            and_(AssetFieldDefinition.scope == "company", AssetFieldDefinition.company_id == company_id)
+        )
+    )
     if not include_inactive:
         query = query.filter(AssetFieldDefinition.is_active == True)
     return query.order_by(AssetFieldDefinition.sort_order.asc()).all()
@@ -487,16 +826,30 @@ def create_field(
     db: Session = Depends(database.get_db)
 ):
     """Configure a new dynamic typed field for an asset type."""
-    _verify_can_manage_config(db, current_user, company_id)
+    _verify_can_add_extensions(db, current_user, company_id)
 
     asset_type = db.query(AssetType).filter(AssetType.id == type_id).first()
     if not asset_type:
         raise HTTPException(status_code=404, detail="Asset type not found.")
 
+    is_org_user = _is_organization_level_user(db, current_user)
+    target_scope = (payload.scope or "company").lower().strip()
+    if target_scope == "organization":
+        if not is_org_user:
+            raise HTTPException(status_code=403, detail="Company users cannot create organization-level fields.")
+        target_company_id = None
+    else:
+        target_scope = "company"
+        target_company_id = company_id
+
     clean_code = payload.field_code.strip().lower()
     existing = db.query(AssetFieldDefinition).filter(
         AssetFieldDefinition.asset_type_id == type_id,
-        AssetFieldDefinition.field_code == clean_code
+        AssetFieldDefinition.field_code == clean_code,
+        or_(
+            AssetFieldDefinition.scope == target_scope,
+            AssetFieldDefinition.company_id == target_company_id
+        )
     ).first()
     if existing:
         raise HTTPException(status_code=400, detail=f"Field with code '{clean_code}' already exists for this asset type.")
@@ -508,6 +861,8 @@ def create_field(
         field_name=payload.field_name.strip(),
         field_code=clean_code,
         field_type=payload.field_type.strip().lower(),
+        scope=target_scope,
+        company_id=target_company_id,
         unit=payload.unit,
         is_required=payload.is_required,
         default_value=payload.default_value,
@@ -533,7 +888,7 @@ def bulk_reorder_fields(
     db: Session = Depends(database.get_db)
 ):
     """Bulk update sort orders and section allocations for dynamic fields."""
-    _verify_can_manage_config(db, current_user, company_id)
+    _verify_can_edit_category(db, current_user, company_id)
 
     updated_count = 0
     for item in payload.items:
@@ -557,11 +912,17 @@ def update_field(
     db: Session = Depends(database.get_db)
 ):
     """Update dynamic field definition properties."""
-    _verify_can_manage_config(db, current_user, company_id)
+    _verify_can_edit_category(db, current_user, company_id)
 
     field_def = db.query(AssetFieldDefinition).filter(AssetFieldDefinition.id == field_id).first()
     if not field_def:
         raise HTTPException(status_code=404, detail="Field definition not found.")
+
+    is_org_user = _is_organization_level_user(db, current_user)
+    if field_def.scope in ("system", "organization") and not is_org_user:
+        raise HTTPException(status_code=403, detail="Company users cannot modify organization-level standard fields.")
+    if field_def.scope == "company" and field_def.company_id != company_id and not is_org_user:
+        raise HTTPException(status_code=403, detail="Cannot modify field belonging to another company.")
 
     update_dict = payload.dict(exclude_unset=True)
     for k, v in update_dict.items():
@@ -583,11 +944,17 @@ def deactivate_field(
     Deactivate a field definition.
     Decision 04: Never deletes historical asset_field_values! Historical data is strictly preserved.
     """
-    _verify_can_manage_config(db, current_user, company_id)
+    _verify_can_delete_category(db, current_user, company_id)
 
     field_def = db.query(AssetFieldDefinition).filter(AssetFieldDefinition.id == field_id).first()
     if not field_def:
         raise HTTPException(status_code=404, detail="Field definition not found.")
+
+    is_org_user = _is_organization_level_user(db, current_user)
+    if field_def.scope in ("system", "organization") and not is_org_user:
+        raise HTTPException(status_code=403, detail="Company users cannot delete organization-level standard fields.")
+    if field_def.scope == "company" and field_def.company_id != company_id and not is_org_user:
+        raise HTTPException(status_code=403, detail="Cannot delete field belonging to another company.")
 
     field_def.is_active = False
     field_def.updated_at = datetime.utcnow()
@@ -606,11 +973,17 @@ def toggle_field_visibility(
     Toggle field visibility on the entry form.
     When is_active=False, the field is hidden from register asset page, but historical data is preserved.
     """
-    _verify_can_manage_config(db, current_user, company_id)
+    _verify_can_edit_category(db, current_user, company_id)
 
     field_def = db.query(AssetFieldDefinition).filter(AssetFieldDefinition.id == field_id).first()
     if not field_def:
         raise HTTPException(status_code=404, detail="Field definition not found.")
+
+    is_org_user = _is_organization_level_user(db, current_user)
+    if field_def.scope in ("system", "organization") and not is_org_user:
+        raise HTTPException(status_code=403, detail="Company users cannot toggle organization-level standard fields.")
+    if field_def.scope == "company" and field_def.company_id != company_id and not is_org_user:
+        raise HTTPException(status_code=403, detail="Cannot modify field belonging to another company.")
 
     field_def.is_active = not field_def.is_active
     field_def.updated_at = datetime.utcnow()
@@ -681,7 +1054,6 @@ def get_lookup_library(
     )
 
     if category and category.strip():
-        # Match category or common fields
         c = category.strip()
         query = query.filter(
             or_(
@@ -725,7 +1097,7 @@ def create_custom_lookup_field(
     db: Session = Depends(database.get_db)
 ):
     """Create a company-scoped custom field in the central lookup library."""
-    _verify_can_manage_config(db, current_user, company_id)
+    _verify_can_add_extensions(db, current_user, company_id)
 
     code = payload.field_code.strip().lower()
     existing = db.query(AssetLookupField).filter(
@@ -777,7 +1149,7 @@ def add_field_from_lookup_library(
     Attach a predefined field from the Central Lookup Library to an asset type.
     Creates or re-activates the field definition under the specified section.
     """
-    _verify_can_manage_config(db, current_user, company_id)
+    _verify_can_add_extensions(db, current_user, company_id)
 
     asset_type = db.query(AssetType).filter(AssetType.id == type_id).first()
     if not asset_type:
@@ -787,14 +1159,26 @@ def add_field_from_lookup_library(
     if not lookup:
         raise HTTPException(status_code=404, detail="Lookup field not found in library.")
 
+    # Determine scope
+    is_org_user = _is_organization_level_user(db, current_user)
+    if asset_type.scope == "organization" and is_org_user:
+        f_scope = "organization"
+        f_company_id = None
+    else:
+        f_scope = "company"
+        f_company_id = company_id
+
     # Check if field already exists on this asset type
     existing = db.query(AssetFieldDefinition).filter(
         AssetFieldDefinition.asset_type_id == type_id,
-        AssetFieldDefinition.field_code == lookup.field_code
+        AssetFieldDefinition.field_code == lookup.field_code,
+        or_(
+            AssetFieldDefinition.scope == f_scope,
+            AssetFieldDefinition.company_id == f_company_id
+        )
     ).first()
 
     if existing:
-        # Re-activate and update section/order if needed
         existing.is_active = True
         if payload.section_id is not None:
             existing.section_id = payload.section_id
@@ -809,7 +1193,6 @@ def add_field_from_lookup_library(
         db.refresh(existing)
         return existing
 
-    # Create new field definition from lookup metadata
     new_field = AssetFieldDefinition(
         asset_type_id=type_id,
         section_id=payload.section_id,
@@ -817,6 +1200,8 @@ def add_field_from_lookup_library(
         field_name=payload.custom_label.strip() if payload.custom_label else lookup.display_label,
         field_code=lookup.field_code,
         field_type=lookup.data_type,
+        scope=f_scope,
+        company_id=f_company_id,
         unit=lookup.unit,
         is_required=payload.is_required if payload.is_required is not None else lookup.is_required_by_default,
         default_value=lookup.default_value,
@@ -833,6 +1218,379 @@ def add_field_from_lookup_library(
     return new_field
 
 
+# =========================================================================
+# 3c. Asset Document Requirements Endpoints
+# =========================================================================
+
+@router.get("/types/{type_id}/document-requirements", response_model=List[AssetDocumentRequirementOut])
+def list_document_requirements(
+    type_id: int,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db),
+    include_inactive: bool = Query(False)
+):
+    """List document requirements configured for an asset type (system/org standard + company extensions)."""
+    _verify_can_view_config(db, current_user, company_id)
+
+    query = db.query(AssetDocumentRequirement).filter(
+        AssetDocumentRequirement.asset_type_id == type_id,
+        or_(
+            AssetDocumentRequirement.scope.in_(["system", "organization"]),
+            and_(AssetDocumentRequirement.scope == "company", AssetDocumentRequirement.company_id == company_id)
+        )
+    )
+    if not include_inactive:
+        query = query.filter(AssetDocumentRequirement.is_active == True)
+    return query.order_by(AssetDocumentRequirement.sort_order.asc(), AssetDocumentRequirement.document_name.asc()).all()
+
+
+@router.post("/types/{type_id}/document-requirements", response_model=AssetDocumentRequirementOut, status_code=status.HTTP_201_CREATED)
+def create_document_requirement(
+    type_id: int,
+    payload: AssetDocumentRequirementCreate,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db)
+):
+    """Add a document requirement specification to an asset category."""
+    _verify_can_add_extensions(db, current_user, company_id)
+
+    asset_type = db.query(AssetType).filter(AssetType.id == type_id).first()
+    if not asset_type:
+        raise HTTPException(status_code=404, detail="Asset type not found.")
+
+    is_org_user = _is_organization_level_user(db, current_user)
+    target_scope = (payload.scope or "organization").lower().strip()
+    if target_scope == "organization":
+        if not is_org_user:
+            raise HTTPException(status_code=403, detail="Company users cannot create organization-level document requirements.")
+        target_company_id = None
+    else:
+        target_scope = "company"
+        target_company_id = company_id
+
+    clean_code = payload.document_code.strip().upper()
+    existing = db.query(AssetDocumentRequirement).filter(
+        AssetDocumentRequirement.asset_type_id == type_id,
+        AssetDocumentRequirement.document_code == clean_code,
+        or_(
+            AssetDocumentRequirement.scope == target_scope,
+            AssetDocumentRequirement.company_id == target_company_id
+        )
+    ).first()
+    if existing:
+        raise HTTPException(status_code=400, detail=f"Document requirement with code '{clean_code}' already exists for this category.")
+
+    new_req = AssetDocumentRequirement(
+        asset_type_id=type_id,
+        document_name=payload.document_name.strip(),
+        document_code=clean_code,
+        description=payload.description,
+        scope=target_scope,
+        company_id=target_company_id,
+        is_required=payload.is_required,
+        allow_multiple=payload.allow_multiple,
+        track_expiry=payload.track_expiry,
+        lead_days_critical=payload.lead_days_critical,
+        lead_days_warning=payload.lead_days_warning,
+        lead_days_upcoming=payload.lead_days_upcoming,
+        sort_order=payload.sort_order,
+        is_active=payload.is_active
+    )
+    db.add(new_req)
+    db.commit()
+    db.refresh(new_req)
+    return new_req
+
+
+@router.put("/document-requirements/{req_id}", response_model=AssetDocumentRequirementOut)
+def update_document_requirement(
+    req_id: int,
+    payload: AssetDocumentRequirementUpdate,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db)
+):
+    """Update document requirement rules."""
+    _verify_can_edit_category(db, current_user, company_id)
+
+    req = db.query(AssetDocumentRequirement).filter(AssetDocumentRequirement.id == req_id).first()
+    if not req:
+        raise HTTPException(status_code=404, detail="Document requirement not found.")
+
+    is_org_user = _is_organization_level_user(db, current_user)
+    if req.scope in ("system", "organization") and not is_org_user:
+        raise HTTPException(status_code=403, detail="Company users cannot modify organization-level document requirements.")
+    if req.scope == "company" and req.company_id != company_id and not is_org_user:
+        raise HTTPException(status_code=403, detail="Cannot modify document requirement belonging to another company.")
+
+    update_dict = payload.dict(exclude_unset=True)
+    for k, v in update_dict.items():
+        setattr(req, k, v)
+    req.updated_at = datetime.utcnow()
+    db.commit()
+    db.refresh(req)
+    return req
+
+
+@router.delete("/document-requirements/{req_id}", status_code=status.HTTP_200_OK)
+def delete_document_requirement(
+    req_id: int,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db)
+):
+    """Delete or deactivate a document requirement."""
+    _verify_can_delete_category(db, current_user, company_id)
+
+    req = db.query(AssetDocumentRequirement).filter(AssetDocumentRequirement.id == req_id).first()
+    if not req:
+        raise HTTPException(status_code=404, detail="Document requirement not found.")
+
+    is_org_user = _is_organization_level_user(db, current_user)
+    if req.scope in ("system", "organization") and not is_org_user:
+        raise HTTPException(status_code=403, detail="Company users cannot delete organization-level document requirements.")
+    if req.scope == "company" and req.company_id != company_id and not is_org_user:
+        raise HTTPException(status_code=403, detail="Cannot delete document requirement belonging to another company.")
+
+    linked_docs = db.query(UniversalAssetDocument).filter(UniversalAssetDocument.requirement_id == req_id).count()
+    if linked_docs > 0:
+        req.is_active = False
+        db.commit()
+        return {"status": "deactivated", "message": f"Document requirement has {linked_docs} linked documents. Marked inactive."}
+
+    db.delete(req)
+    db.commit()
+    return {"status": "deleted", "message": "Document requirement deleted successfully."}
+
+
+# =========================================================================
+# 3d. Category Versioning & Snapshots Endpoints
+# =========================================================================
+
+@router.post("/types/{type_id}/publish-version", response_model=AssetTypeVersionOut, status_code=status.HTTP_201_CREATED)
+def publish_category_version(
+    type_id: int,
+    payload: PublishVersionIn,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db)
+):
+    """
+    Publish an immutable version snapshot of the current category schema.
+    Increments the version counter and stores JSON snapshot.
+    """
+    _verify_can_edit_category(db, current_user, company_id)
+
+    asset_type = db.query(AssetType).filter(AssetType.id == type_id).first()
+    if not asset_type:
+        raise HTTPException(status_code=404, detail="Asset type not found.")
+
+    is_org_user = _is_organization_level_user(db, current_user)
+    if asset_type.scope == "organization" and not is_org_user:
+        raise HTTPException(status_code=403, detail="Company users cannot publish versions for organization-level categories.")
+
+    asset_type.current_version = (asset_type.current_version or 1) + 1
+    asset_type.updated_at = datetime.utcnow()
+    version = _create_version_snapshot(asset_type, current_user.id, payload.change_summary or f"Version {asset_type.current_version} Publication", db)
+    db.commit()
+    db.refresh(version)
+    return version
+
+
+@router.get("/types/{type_id}/versions", response_model=List[AssetTypeVersionOut])
+def list_category_versions(
+    type_id: int,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db)
+):
+    """List historical schema version snapshots for a category."""
+    _verify_can_view_config(db, current_user, company_id)
+    return db.query(AssetTypeVersion).filter(
+        AssetTypeVersion.asset_type_id == type_id
+    ).order_by(AssetTypeVersion.version_number.desc()).all()
+
+
+# =========================================================================
+# 4. Consolidated Form Schema Generator (For DynamicFormRenderer)
+# =========================================================================
+
+@router.get("/types/{type_id}/schema", response_model=DynamicFormSchemaOut)
+def get_form_schema(
+    type_id: int,
+    version_id: Optional[int] = Query(None),
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db)
+):
+    """
+    Returns the consolidated layout schema for an asset type:
+    All active sections with their sorted active fields + unsectioned active fields + document requirements.
+    Supports version_id to return immutable historical snapshots for existing assets.
+    """
+    _verify_can_view_config(db, current_user, company_id)
+
+    asset_type = db.query(AssetType).filter(
+        AssetType.id == type_id,
+        or_(
+            AssetType.company_id == company_id,
+            AssetType.scope.in_(["system", "organization"])
+        )
+    ).first()
+    if not asset_type:
+        raise HTTPException(status_code=404, detail="Asset type not found.")
+
+    if version_id:
+        v_snap = db.query(AssetTypeVersion).filter(
+            AssetTypeVersion.id == version_id,
+            AssetTypeVersion.asset_type_id == type_id
+        ).first()
+        if v_snap:
+            try:
+                snap_data = json.loads(v_snap.schema_snapshot_json)
+                sec_schemas = [
+                    DynamicFormSectionSchema(
+                        section=AssetSectionOut(
+                            id=s["id"],
+                            asset_type_id=type_id,
+                            name=s["name"],
+                            section_code=s["section_code"],
+                            scope=s.get("scope", "organization"),
+                            company_id=s.get("company_id"),
+                            sort_order=s.get("sort_order", 0),
+                            is_collapsible=s.get("is_collapsible", True),
+                            is_collapsed_by_default=s.get("is_collapsed_by_default", False),
+                            is_active=True
+                        ),
+                        fields=[
+                            AssetFieldDefOut(
+                                id=f["id"],
+                                asset_type_id=type_id,
+                                section_id=f.get("section_id"),
+                                field_name=f["field_name"],
+                                field_code=f["field_code"],
+                                field_type=f["field_type"],
+                                scope=f.get("scope", "organization"),
+                                company_id=f.get("company_id"),
+                                unit=f.get("unit"),
+                                is_required=f.get("is_required", False),
+                                default_value=f.get("default_value"),
+                                options_json=f.get("options_json"),
+                                sort_order=f.get("sort_order", 0),
+                                is_active=True
+                            )
+                            for f in snap_data.get("fields", []) if f.get("section_id") == s["id"]
+                        ]
+                    )
+                    for s in snap_data.get("sections", [])
+                ]
+                unsectioned = [
+                    AssetFieldDefOut(
+                        id=f["id"],
+                        asset_type_id=type_id,
+                        section_id=None,
+                        field_name=f["field_name"],
+                        field_code=f["field_code"],
+                        field_type=f["field_type"],
+                        scope=f.get("scope", "organization"),
+                        company_id=f.get("company_id"),
+                        unit=f.get("unit"),
+                        is_required=f.get("is_required", False),
+                        default_value=f.get("default_value"),
+                        options_json=f.get("options_json"),
+                        sort_order=f.get("sort_order", 0),
+                        is_active=True
+                    )
+                    for f in snap_data.get("fields", []) if f.get("section_id") is None
+                ]
+                doc_reqs = [
+                    AssetDocumentRequirementOut(
+                        id=dr["id"],
+                        asset_type_id=type_id,
+                        document_name=dr["document_name"],
+                        document_code=dr["document_code"],
+                        description=dr.get("description"),
+                        scope=dr.get("scope", "organization"),
+                        company_id=dr.get("company_id"),
+                        is_required=dr.get("is_required", False),
+                        allow_multiple=dr.get("allow_multiple", False),
+                        track_expiry=dr.get("track_expiry", True),
+                        lead_days_critical=dr.get("lead_days_critical", 7),
+                        lead_days_warning=dr.get("lead_days_warning", 30),
+                        lead_days_upcoming=dr.get("lead_days_upcoming", 60),
+                        sort_order=dr.get("sort_order", 0),
+                        is_active=True
+                    )
+                    for dr in snap_data.get("document_requirements", [])
+                ]
+                return DynamicFormSchemaOut(
+                    asset_type=AssetTypeOut.from_orm(asset_type),
+                    sections=sec_schemas,
+                    unsectioned_fields=unsectioned,
+                    document_requirements=doc_reqs,
+                    version_number=v_snap.version_number
+                )
+            except Exception:
+                pass  # Fall back to live schema if parsing fails
+
+    # Live merged schema
+    sections = db.query(AssetSection).filter(
+        AssetSection.asset_type_id == type_id,
+        or_(
+            AssetSection.scope.in_(["system", "organization"]),
+            and_(AssetSection.scope == "company", AssetSection.company_id == company_id)
+        ),
+        AssetSection.is_active == True
+    ).order_by(AssetSection.sort_order.asc()).all()
+
+    all_fields = db.query(AssetFieldDefinition).filter(
+        AssetFieldDefinition.asset_type_id == type_id,
+        or_(
+            AssetFieldDefinition.scope.in_(["system", "organization"]),
+            and_(AssetFieldDefinition.scope == "company", AssetFieldDefinition.company_id == company_id)
+        ),
+        AssetFieldDefinition.is_active == True
+    ).order_by(AssetFieldDefinition.sort_order.asc()).all()
+
+    doc_requirements = db.query(AssetDocumentRequirement).filter(
+        AssetDocumentRequirement.asset_type_id == type_id,
+        or_(
+            AssetDocumentRequirement.scope.in_(["system", "organization"]),
+            and_(AssetDocumentRequirement.scope == "company", AssetDocumentRequirement.company_id == company_id)
+        ),
+        AssetDocumentRequirement.is_active == True
+    ).order_by(AssetDocumentRequirement.sort_order.asc()).all()
+
+    fields_by_section: Dict[int, List[AssetFieldDefOut]] = {}
+    unsectioned: List[AssetFieldDefOut] = []
+
+    for f in all_fields:
+        f_out = AssetFieldDefOut.from_orm(f)
+        if f.section_id is not None:
+            fields_by_section.setdefault(f.section_id, []).append(f_out)
+        else:
+            unsectioned.append(f_out)
+
+    section_schemas: List[DynamicFormSectionSchema] = []
+    for s in sections:
+        section_schemas.append(
+            DynamicFormSectionSchema(
+                section=AssetSectionOut.from_orm(s),
+                fields=fields_by_section.get(s.id, [])
+            )
+        )
+
+    return DynamicFormSchemaOut(
+        asset_type=AssetTypeOut.from_orm(asset_type),
+        sections=section_schemas,
+        unsectioned_fields=unsectioned,
+        document_requirements=[AssetDocumentRequirementOut.from_orm(dr) for dr in doc_requirements],
+        version_number=asset_type.current_version or 1
+    )
+
+
 @router.post("/types/{type_id}/restore-defaults", status_code=status.HTTP_200_OK)
 def restore_type_defaults(
     type_id: int,
@@ -844,13 +1602,12 @@ def restore_type_defaults(
     Restore system default sections and fields for this asset type from its template.
     Preserves all existing custom fields and historical field values.
     """
-    _verify_can_manage_config(db, current_user, company_id)
+    _verify_can_edit_category(db, current_user, company_id)
 
     asset_type = db.query(AssetType).filter(AssetType.id == type_id).first()
     if not asset_type:
         raise HTTPException(status_code=404, detail="Asset type not found.")
 
-    # Match template by code or name
     tmpl = next((t for t in PREDEFINED_TEMPLATES if t["code"] == asset_type.code), None)
     if not tmpl:
         raise HTTPException(status_code=400, detail="No system template matches this asset type code.")
@@ -869,6 +1626,7 @@ def restore_type_defaults(
                 asset_type_id=asset_type.id,
                 name=sec_data["name"],
                 section_code=sec_data["code"],
+                scope="organization",
                 sort_order=sec_data["sort_order"],
                 is_collapsible=sec_data["collapsible"],
                 is_active=True
@@ -893,6 +1651,7 @@ def restore_type_defaults(
                     field_name=f_data["name"],
                     field_code=f_data["code"],
                     field_type=f_data["type"],
+                    scope="organization",
                     unit=f_data.get("unit"),
                     is_required=f_data.get("required", False),
                     options_json=opt_json,
@@ -909,66 +1668,6 @@ def restore_type_defaults(
         "status": "success",
         "message": f"Restored default configuration for {asset_type.name}. Restored {restored_sections} sections and {restored_fields} fields."
     }
-
-
-# =========================================================================
-# 4. Consolidated Form Schema Generator (For DynamicFormRenderer)
-# =========================================================================
-
-@router.get("/types/{type_id}/schema", response_model=DynamicFormSchemaOut)
-def get_form_schema(
-    type_id: int,
-    company_id: int = Depends(auth.get_current_company_id),
-    current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(database.get_db)
-):
-    """
-    Returns the consolidated layout schema for an asset type:
-    All active sections with their sorted active fields + unsectioned active fields.
-    Enables Flutter DynamicFormRenderer to build the entire UI in a single HTTP request.
-    """
-    asset_type = db.query(AssetType).filter(
-        AssetType.id == type_id,
-        or_(AssetType.company_id == company_id, AssetType.scope == "system")
-    ).first()
-    if not asset_type:
-        raise HTTPException(status_code=404, detail="Asset type not found.")
-
-    sections = db.query(AssetSection).filter(
-        AssetSection.asset_type_id == type_id,
-        AssetSection.is_active == True
-    ).order_by(AssetSection.sort_order.asc()).all()
-
-    all_fields = db.query(AssetFieldDefinition).filter(
-        AssetFieldDefinition.asset_type_id == type_id,
-        AssetFieldDefinition.is_active == True
-    ).order_by(AssetFieldDefinition.sort_order.asc()).all()
-
-    # Map fields to sections
-    fields_by_section: Dict[int, List[AssetFieldDefOut]] = {}
-    unsectioned: List[AssetFieldDefOut] = []
-
-    for f in all_fields:
-        f_out = AssetFieldDefOut.from_orm(f)
-        if f.section_id is not None:
-            fields_by_section.setdefault(f.section_id, []).append(f_out)
-        else:
-            unsectioned.append(f_out)
-
-    section_schemas: List[DynamicFormSectionSchema] = []
-    for s in sections:
-        section_schemas.append(
-            DynamicFormSectionSchema(
-                section=AssetSectionOut.from_orm(s),
-                fields=fields_by_section.get(s.id, [])
-            )
-        )
-
-    return DynamicFormSchemaOut(
-        asset_type=AssetTypeOut.from_orm(asset_type),
-        sections=section_schemas,
-        unsectioned_fields=unsectioned
-    )
 
 
 # =========================================================================

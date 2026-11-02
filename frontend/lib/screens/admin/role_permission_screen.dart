@@ -10,6 +10,10 @@ class RolePermissionScreen extends StatefulWidget {
 
   const RolePermissionScreen({Key? key, this.initialRoleId}) : super(key: key);
 
+  static String formatModuleName(String module) => _RolePermissionScreenState._formatModuleName(module);
+  static String formatProcessName(String proc) => _RolePermissionScreenState._formatProcessName(proc);
+  static IconData getModuleIcon(String module) => _RolePermissionScreenState._getModuleIcon(module);
+
   @override
   State<RolePermissionScreen> createState() => _RolePermissionScreenState();
 }
@@ -33,6 +37,7 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
   // Role Catalog Filters
   int? _selectedOrgFilter; // null means All
   String _roleSearchQuery = '';
+  String _selectedLevelFilter = 'all'; // 'all', 'system', 'organisation', 'company'
 
   // Selected Role & Permissions State
   int? _selectedRoleId;
@@ -159,14 +164,42 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
       final users = futures[4];
 
       int? initialRoleId = widget.initialRoleId;
+      String userLevel = 'company';
+      if (mounted) {
+        try {
+          final cp = Provider.of<CompanyProvider>(context, listen: false);
+          if (cp.isSuperAdmin || cp.isSystemAdmin) {
+            userLevel = 'system';
+          } else if (cp.isOrgAdmin) {
+            userLevel = 'organisation';
+          } else {
+            userLevel = 'company';
+          }
+        } catch (_) {}
+      }
+      _selectedLevelFilter = userLevel;
+
       if (initialRoleId == null && roles.isNotEmpty) {
-        final nonSuper = roles.firstWhere(
-          (r) => r['name'] != 'SuperAdmin',
-          orElse: () => roles.first,
-        );
-        initialRoleId = nonSuper['id'] is int
-            ? nonSuper['id'] as int
-            : int.tryParse(nonSuper['id']?.toString() ?? '');
+        Map<String, dynamic>? matchingRole;
+        if (userLevel == 'system') {
+          matchingRole = roles.firstWhere(
+            (r) => (r['scope'] ?? '').toString().toLowerCase() == 'system',
+            orElse: () => roles.first,
+          );
+        } else if (userLevel == 'organisation') {
+          matchingRole = roles.firstWhere(
+            (r) => ['organisation', 'organization'].contains((r['scope'] ?? '').toString().toLowerCase()),
+            orElse: () => roles.first,
+          );
+        } else {
+          matchingRole = roles.firstWhere(
+            (r) => (r['scope'] ?? 'company').toString().toLowerCase() == 'company',
+            orElse: () => roles.first,
+          );
+        }
+        initialRoleId = matchingRole['id'] is int
+            ? matchingRole['id'] as int
+            : int.tryParse(matchingRole['id']?.toString() ?? '');
       }
 
       int? defaultEffUser;
@@ -235,6 +268,10 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
             final pid = p['id'] is int ? p['id'] as int : int.parse(p['id'].toString());
             _selectedPermissionIds.add(pid);
           }
+        } else if (grantedIds.isEmpty) {
+          // Auto-select default baseline permissions based on role's level (system, org, company)
+          final levelKey = _scopeToDefaultLevel(role['scope'] ?? 'company');
+          _autoApplyLevelDefaults(levelKey);
         } else {
           _selectedPermissionIds.addAll(grantedIds);
         }
@@ -288,7 +325,8 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
       case 'ledger':
         return 'Finance & Accounts';
       case 'assets':
-        return 'Machinery & Maintenance';
+      case 'universal_assets':
+        return 'Assets & Equipment';
       case 'vehicles':
       case 'transport':
         return 'Vehicles & Transport';
@@ -339,6 +377,7 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
       case 'ledger':
         return Icons.account_balance_wallet_outlined;
       case 'assets':
+      case 'universal_assets':
         return Icons.precision_manufacturing_outlined;
       case 'vehicles':
       case 'transport':
@@ -377,6 +416,26 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
       return 'Core Operations';
     }
     switch (lower) {
+      case 'asset configuration':
+      case 'asset_configuration':
+      case 'assets configuration':
+        return 'Asset Configuration';
+      case 'asset category':
+      case 'category':
+        return 'Asset Categories & Governance';
+      case 'asset document':
+      case 'document':
+      case 'documents':
+        return 'Asset Documents & Expiry';
+      case 'universal assets':
+      case 'asset register':
+      case 'universal_assets':
+        return 'Asset Register';
+      case 'assets maintenance':
+      case 'asset maintenance':
+        return 'Asset Maintenance';
+      case 'asset reports':
+        return 'Asset Reports';
       case 'raw_material_purchases':
       case 'raw materials':
         return 'Raw Material Purchases';
@@ -601,6 +660,16 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
       // Filter out test artifacts if any
       if (name.toLowerCase().contains('mod_admin')) return false;
 
+      // Level / Scope filter (system, org, company)
+      if (_selectedLevelFilter != 'all') {
+        if (_selectedLevelFilter == 'system' && scope != 'system') return false;
+        if ((_selectedLevelFilter == 'organisation' || _selectedLevelFilter == 'organization') &&
+            scope != 'organisation' && scope != 'organization') {
+          return false;
+        }
+        if (_selectedLevelFilter == 'company' && scope != 'company') return false;
+      }
+
       // Search query filter
       if (_roleSearchQuery.trim().isNotEmpty) {
         final q = _roleSearchQuery.trim().toLowerCase();
@@ -649,6 +718,22 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
       default:
         return 'company';
     }
+  }
+
+  Future<void> _autoApplyLevelDefaults(String level) async {
+    try {
+      final data = await _api.fetchRoleDefaults(level);
+      final defIds = (data?['permission_ids'] as List?)
+              ?.map((e) => e is int ? e : int.tryParse(e.toString()) ?? 0)
+              .where((id) => id > 0)
+              .toList() ??
+          [];
+      if (mounted && defIds.isNotEmpty) {
+        setState(() {
+          _selectedPermissionIds.addAll(defIds);
+        });
+      }
+    } catch (_) {}
   }
 
   Future<void> _applyDefaultPermissions({String? overrideLevel}) async {
@@ -1231,6 +1316,21 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
       // Filter out test artifacts and internal/admin-only modules
       if (mod.contains('mod_admin') || mod == 'lookups' || mod == 'sync') continue;
 
+      // Filter out inactive permissions
+      final dynamic isActiveVal = p['is_active'];
+      if (isActiveVal == false || isActiveVal == 0) continue;
+
+      final code = (p['permission_code'] ?? p['code'] ?? '').toString();
+      // Filter out legacy vehicle and machinery management permissions
+      if (code.startsWith('assets.vehicles.') || code.startsWith('assets.machinery.')) {
+        continue;
+      }
+
+      // Unify universal_assets under assets module
+      if (mod == 'universal_assets') {
+        mod = 'assets';
+      }
+
       // Remap legacy module='lookup' rows to correct parent module
       if (mod == 'lookup') {
         final code = (p['permission_code'] ?? p['code'] ?? '').toString();
@@ -1422,6 +1522,67 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
     return !_selectedPermissionIds.containsAll(_initialPermissionIds);
   }
 
+  Widget _buildLevelTab(String levelKey, String label, IconData icon, int count) {
+    final isSelected = _selectedLevelFilter == levelKey;
+    return InkWell(
+      onTap: () {
+        setState(() {
+          _selectedLevelFilter = levelKey;
+          final roles = _filteredRoles;
+          if (roles.isNotEmpty && !roles.any((r) => r['id'] == _selectedRoleId)) {
+            final nextRole = roles.first;
+            _selectedRoleId = nextRole['id'] is int ? nextRole['id'] as int : int.parse(nextRole['id'].toString());
+            _selectedRole = nextRole;
+            _loadPermissionsForRole(_selectedRoleId!);
+          }
+        });
+      },
+      borderRadius: BorderRadius.circular(20),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 150),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+        decoration: BoxDecoration(
+          color: isSelected ? Colors.teal.shade700 : Colors.grey.shade100,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(
+            color: isSelected ? Colors.teal.shade800 : Colors.grey.shade300,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 14, color: isSelected ? Colors.white : Colors.grey.shade700),
+            const SizedBox(width: 5),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
+                color: isSelected ? Colors.white : Colors.grey.shade800,
+              ),
+            ),
+            const SizedBox(width: 4),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+              decoration: BoxDecoration(
+                color: isSelected ? Colors.teal.shade900 : Colors.grey.shade300,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Text(
+                '$count',
+                style: TextStyle(
+                  fontSize: 9,
+                  fontWeight: FontWeight.bold,
+                  color: isSelected ? Colors.white : Colors.grey.shade700,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
 Widget _buildRoleCatalogHeader(List<Map<String, dynamic>> filteredRoles) {
     final roleName = _selectedRole?['name']?.toString() ?? 'Select Role';
     final roleScope = _getFriendlyScopeName((_selectedRole?['scope'] ?? '').toString());
@@ -1448,7 +1609,7 @@ Widget _buildRoleCatalogHeader(List<Map<String, dynamic>> filteredRoles) {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Section Title
+          // Section Title & Level Selector
           Row(
             children: [
               Container(
@@ -1469,13 +1630,35 @@ Widget _buildRoleCatalogHeader(List<Map<String, dynamic>> filteredRoles) {
                       style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
                     ),
                     Text(
-                      'Tap any role below to view and customize its permissions (Currently viewing: $roleName - $roleScope)',
+                      'Tap any role below to view and customize its permissions (Viewing: $roleName - $roleScope)',
                       style: TextStyle(fontSize: 11, color: Colors.grey.shade600),
+                      overflow: TextOverflow.ellipsis,
                     ),
                   ],
                 ),
               ),
             ],
+          ),
+          const SizedBox(height: 10),
+
+          // Level Filter Tabs (All, System, Org, Company)
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            physics: const BouncingScrollPhysics(),
+            child: Row(
+              children: [
+                _buildLevelTab('all', 'All Roles', Icons.apps, filteredRoles.length),
+                const SizedBox(width: 6),
+                _buildLevelTab('system', 'System Level', Icons.verified_user,
+                    _roles.where((r) => (r['scope'] ?? '').toString().toLowerCase() == 'system').length),
+                const SizedBox(width: 6),
+                _buildLevelTab('organisation', 'Org Level', Icons.corporate_fare,
+                    _roles.where((r) => ['organisation', 'organization'].contains((r['scope'] ?? '').toString().toLowerCase())).length),
+                const SizedBox(width: 6),
+                _buildLevelTab('company', 'Company Level', Icons.business,
+                    _roles.where((r) => (r['scope'] ?? 'company').toString().toLowerCase() == 'company').length),
+              ],
+            ),
           ),
           const SizedBox(height: 10),
 
@@ -2006,20 +2189,26 @@ Widget _buildRoleCatalogHeader(List<Map<String, dynamic>> filteredRoles) {
             spacing: 12,
             runSpacing: 8,
             children: [
-              Row(
-                mainAxisSize: MainAxisSize.min,
+              Wrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 10,
+                runSpacing: 6,
                 children: [
-                  Icon(modIcon, size: 24, color: Colors.teal.shade800),
-                  const SizedBox(width: 10),
-                  Text(
-                    friendlyModName,
-                    style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.bold,
-                      color: Colors.teal.shade900,
-                    ),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(modIcon, size: 24, color: Colors.teal.shade800),
+                      const SizedBox(width: 8),
+                      Text(
+                        friendlyModName,
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.teal.shade900,
+                        ),
+                      ),
+                    ],
                   ),
-                  const SizedBox(width: 10),
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                     decoration: BoxDecoration(
@@ -2153,11 +2342,14 @@ Widget _buildRoleCatalogHeader(List<Map<String, dynamic>> filteredRoles) {
                           color: Colors.teal.shade800,
                         ),
                         const SizedBox(width: 6),
-                        Text(
-                          friendlyScreen,
-                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                        Expanded(
+                          child: Text(
+                            friendlyScreen,
+                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ),
-                        const SizedBox(width: 10),
+                        const SizedBox(width: 8),
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                           decoration: BoxDecoration(
@@ -2176,11 +2368,11 @@ Widget _buildRoleCatalogHeader(List<Map<String, dynamic>> filteredRoles) {
                             ),
                           ),
                         ),
-                        const Spacer(),
                         if (!isReadOnly) ...[
+                          const SizedBox(width: 6),
                           TextButton(
                             style: TextButton.styleFrom(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                               visualDensity: VisualDensity.compact,
                             ),
                             onPressed: () {
@@ -2195,7 +2387,7 @@ Widget _buildRoleCatalogHeader(List<Map<String, dynamic>> filteredRoles) {
                           ),
                           TextButton(
                             style: TextButton.styleFrom(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                               visualDensity: VisualDensity.compact,
                               foregroundColor: Colors.grey.shade600,
                             ),
@@ -2219,31 +2411,98 @@ Widget _buildRoleCatalogHeader(List<Map<String, dynamic>> filteredRoles) {
                   const Divider(height: 1, thickness: 1),
 
                   // 1. Core Feature Permissions
-                  if (corePerms.isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.all(14),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
+                  if (corePerms.isNotEmpty) ...[
+                    Builder(
+                      builder: (context) {
+                        final tabGroups = <String, List<Map<String, dynamic>>>{};
+                        for (final cp in corePerms) {
+                          final t = (cp['tab_name'] ?? '').toString().trim();
+                          if (t.isNotEmpty && t != screenName && t != 'Overview') {
+                            tabGroups.putIfAbsent(t, () => []).add(cp);
+                          }
+                        }
+
+                        if (tabGroups.length > 1) {
+                          return Padding(
+                            padding: const EdgeInsets.all(14),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: tabGroups.entries.map((tabEntry) {
+                                final tabTitle = tabEntry.key;
+                                final tabPerms = tabEntry.value;
+                                IconData tabIcon = Icons.folder_outlined;
+                                if (tabTitle.contains('Categories')) {
+                                  tabIcon = Icons.category_outlined;
+                                } else if (tabTitle.contains('Form') || tabTitle.contains('Fields')) {
+                                  tabIcon = Icons.dynamic_form_outlined;
+                                } else if (tabTitle.contains('Lookup')) {
+                                  tabIcon = Icons.menu_book_outlined;
+                                } else if (tabTitle.contains('Template')) {
+                                  tabIcon = Icons.content_copy_outlined;
+                                }
+
+                                return Container(
+                                  margin: const EdgeInsets.only(bottom: 12),
+                                  padding: const EdgeInsets.all(12),
+                                  decoration: BoxDecoration(
+                                    color: Colors.indigo.shade50.withOpacity(0.4),
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(color: Colors.indigo.shade100),
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Row(
+                                        children: [
+                                          Icon(tabIcon, size: 16, color: Colors.indigo.shade800),
+                                          const SizedBox(width: 8),
+                                          Text(
+                                            tabTitle,
+                                            style: TextStyle(
+                                              fontWeight: FontWeight.bold,
+                                              fontSize: 13,
+                                              color: Colors.indigo.shade900,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                      const SizedBox(height: 8),
+                                      _buildPermissionPills(tabPerms, isReadOnly: isReadOnly),
+                                    ],
+                                  ),
+                                );
+                              }).toList(),
+                            ),
+                          );
+                        }
+
+                        return Padding(
+                          padding: const EdgeInsets.all(14),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Icon(Icons.shield_outlined, size: 15, color: Colors.indigo.shade700),
-                              const SizedBox(width: 6),
-                              Text(
-                                '$friendlyScreen Operations',
-                                style: TextStyle(
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 12,
-                                  color: Colors.indigo.shade900,
-                                ),
+                              Row(
+                                children: [
+                                  Icon(Icons.shield_outlined, size: 15, color: Colors.indigo.shade700),
+                                  const SizedBox(width: 6),
+                                  Text(
+                                    '$friendlyScreen Operations',
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 12,
+                                      color: Colors.indigo.shade900,
+                                    ),
+                                  ),
+                                ],
                               ),
+                              const SizedBox(height: 8),
+                              _buildPermissionPills(corePerms, isReadOnly: isReadOnly),
                             ],
                           ),
-                          const SizedBox(height: 8),
-                          _buildPermissionPills(corePerms, isReadOnly: isReadOnly),
-                        ],
-                      ),
+                        );
+                      },
                     ),
+                  ],
 
                   // 2. Integrated Lookup Permissions
                   if (lookupPermsByTopic.isNotEmpty) ...[

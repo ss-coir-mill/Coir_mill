@@ -17,11 +17,11 @@ class AssetConfigService {
   Future<Map<String, String>> _getHeaders() async {
     final prefs = await SharedPreferences.getInstance();
     final token = prefs.getString('jwt_token') ?? '';
-    final companyId = prefs.getInt('company_id') ?? 1;
+    final companyId = prefs.getInt('company_id') ?? prefs.getInt('selected_company_id');
     return {
       'Content-Type': 'application/json',
       'Authorization': 'Bearer $token',
-      'X-Company-ID': companyId.toString(),
+      if (companyId != null && companyId > 0) 'X-Company-ID': companyId.toString(),
     };
   }
 
@@ -200,11 +200,15 @@ class AssetConfigService {
   }
 
   // ── Consolidated Form Schema (For DynamicFormRenderer) ─────────────────────
-  Future<Map<String, dynamic>?> getFormSchema(int typeId) async {
+  Future<Map<String, dynamic>?> getFormSchema(int typeId, {int? versionId}) async {
     try {
       await _initBaseUrl();
       final headers = await _getHeaders();
-      final uri = Uri.parse('$_baseUrl/api/v1/asset-config/types/$typeId/schema');
+      var urlStr = '$_baseUrl/api/v1/asset-config/types/$typeId/schema';
+      if (versionId != null) {
+        urlStr += '?version_id=$versionId';
+      }
+      final uri = Uri.parse(urlStr);
       final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 15));
       if (res.statusCode == 200) {
         return jsonDecode(res.body) as Map<String, dynamic>;
@@ -213,6 +217,97 @@ class AssetConfigService {
       debugPrint('[AssetConfigService] getFormSchema error: $e');
     }
     return null;
+  }
+
+  // ── Asset Document Requirements ──────────────────────────────────────────
+  Future<List<Map<String, dynamic>>> getDocumentRequirements(int typeId, {bool includeInactive = false}) async {
+    try {
+      await _initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/api/v1/asset-config/types/$typeId/document-requirements?include_inactive=$includeInactive');
+      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 15));
+      if (res.statusCode == 200) {
+        final List<dynamic> data = jsonDecode(res.body);
+        return data.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      }
+    } catch (e) {
+      debugPrint('[AssetConfigService] getDocumentRequirements error: $e');
+    }
+    return [];
+  }
+
+  Future<Map<String, dynamic>?> createDocumentRequirement(int typeId, Map<String, dynamic> payload) async {
+    try {
+      await _initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/api/v1/asset-config/types/$typeId/document-requirements');
+      final res = await http.post(uri, headers: headers, body: jsonEncode(payload)).timeout(const Duration(seconds: 15));
+      if (res.statusCode == 200 || res.statusCode == 201) {
+        return jsonDecode(res.body) as Map<String, dynamic>;
+      }
+    } catch (e) {
+      debugPrint('[AssetConfigService] createDocumentRequirement error: $e');
+    }
+    return null;
+  }
+
+  Future<bool> updateDocumentRequirement(int reqId, Map<String, dynamic> payload) async {
+    try {
+      await _initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/api/v1/asset-config/document-requirements/$reqId');
+      final res = await http.put(uri, headers: headers, body: jsonEncode(payload)).timeout(const Duration(seconds: 15));
+      return res.statusCode == 200;
+    } catch (e) {
+      debugPrint('[AssetConfigService] updateDocumentRequirement error: $e');
+      return false;
+    }
+  }
+
+  Future<bool> deleteDocumentRequirement(int reqId) async {
+    try {
+      await _initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/api/v1/asset-config/document-requirements/$reqId');
+      final res = await http.delete(uri, headers: headers).timeout(const Duration(seconds: 15));
+      return res.statusCode == 200;
+    } catch (e) {
+      debugPrint('[AssetConfigService] deleteDocumentRequirement error: $e');
+      return false;
+    }
+  }
+
+  // ── Category Versioning ──────────────────────────────────────────────────
+  Future<Map<String, dynamic>?> publishCategoryVersion(int typeId, {String? changeSummary}) async {
+    try {
+      await _initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/api/v1/asset-config/types/$typeId/publish-version');
+      final payload = {'change_summary': changeSummary ?? 'Version update'};
+      final res = await http.post(uri, headers: headers, body: jsonEncode(payload)).timeout(const Duration(seconds: 15));
+      if (res.statusCode == 200 || res.statusCode == 201) {
+        return jsonDecode(res.body) as Map<String, dynamic>;
+      }
+    } catch (e) {
+      debugPrint('[AssetConfigService] publishCategoryVersion error: $e');
+    }
+    return null;
+  }
+
+  Future<List<Map<String, dynamic>>> getCategoryVersions(int typeId) async {
+    try {
+      await _initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/api/v1/asset-config/types/$typeId/versions');
+      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 15));
+      if (res.statusCode == 200) {
+        final List<dynamic> data = jsonDecode(res.body);
+        return data.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      }
+    } catch (e) {
+      debugPrint('[AssetConfigService] getCategoryVersions error: $e');
+    }
+    return [];
   }
 
   // ── Seeding Predefined Templates ───────────────────────────────────────────
@@ -273,9 +368,9 @@ class AssetConfigService {
       final uri = Uri.parse('$_baseUrl/api/v1/asset-config/types/$typeId/add-from-lookup');
       final payload = <String, dynamic>{
         'lookup_field_id': lookupFieldId,
-        if (sectionId != null) 'section_id': sectionId!,
-        if (sortOrder != null) 'sort_order': sortOrder!,
-        if (isRequired != null) 'is_required': isRequired!,
+        if (sectionId != null) 'section_id': sectionId,
+        if (sortOrder != null) 'sort_order': sortOrder,
+        if (isRequired != null) 'is_required': isRequired,
         if (customLabel != null && customLabel.trim().isNotEmpty) 'custom_label': customLabel.trim(),
       };
       final res = await http.post(uri, headers: headers, body: jsonEncode(payload)).timeout(const Duration(seconds: 15));

@@ -17,11 +17,11 @@ class NotificationService {
   Future<Map<String, String>> _getHeaders() async {
     final prefs = await SharedPreferences.getInstance();
     final token = prefs.getString('jwt_token') ?? '';
-    final companyId = prefs.getInt('company_id') ?? 1;
+    final companyId = prefs.getInt('company_id') ?? prefs.getInt('selected_company_id');
     return {
       'Content-Type': 'application/json',
       'Authorization': 'Bearer $token',
-      'X-Company-ID': companyId.toString(),
+      if (companyId != null && companyId > 0) 'X-Company-ID': companyId.toString(),
     };
   }
 

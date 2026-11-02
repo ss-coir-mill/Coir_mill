@@ -1,8 +1,10 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import '../../services/asset_config_service.dart';
 
 class AssetConfigurationScreen extends StatefulWidget {
-  const AssetConfigurationScreen({super.key});
+  final int initialTabIndex;
+  const AssetConfigurationScreen({super.key, this.initialTabIndex = 0});
 
   @override
   State<AssetConfigurationScreen> createState() => _AssetConfigurationScreenState();
@@ -19,6 +21,7 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen>
 
   List<Map<String, dynamic>> _sections = [];
   List<Map<String, dynamic>> _fields = [];
+  List<Map<String, dynamic>> _docRequirements = [];
 
   // Lookup Library state
   List<Map<String, dynamic>> _lookupFields = [];
@@ -29,7 +32,10 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen>
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 4, vsync: this);
+    final initialIdx = (widget.initialTabIndex >= 0 && widget.initialTabIndex < 5)
+        ? widget.initialTabIndex
+        : 0;
+    _tabController = TabController(length: 5, vsync: this, initialIndex: initialIdx);
     _loadAssetTypes();
     _loadLookupLibrary();
   }
@@ -38,6 +44,35 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen>
   void dispose() {
     _tabController.dispose();
     super.dispose();
+  }
+
+  List<String> _parseOptions(dynamic raw) {
+    if (raw == null) return [];
+    if (raw is List) {
+      return raw.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList();
+    }
+    final str = raw.toString().trim();
+    if (str.isEmpty) return [];
+    if (str.startsWith('[') && str.endsWith(']')) {
+      try {
+        final parsed = jsonDecode(str);
+        if (parsed is List) {
+          return parsed.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList();
+        }
+      } catch (_) {
+        final inner = str.substring(1, str.length - 1);
+        return inner
+            .split(',')
+            .map((e) => e.replaceAll('"', '').replaceAll("'", '').trim())
+            .where((e) => e.isNotEmpty)
+            .toList();
+      }
+    }
+    return str
+        .split(RegExp(r'[,;\n]'))
+        .map((e) => e.replaceAll('"', '').replaceAll("'", '').trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
   }
 
   Future<void> _loadAssetTypes() async {
@@ -67,10 +102,12 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen>
     final typeId = _selectedType!['id'] as int;
     final sections = await _configService.getSections(typeId, includeInactive: true);
     final fields = await _configService.getFields(typeId, includeInactive: true);
+    final docReqs = await _configService.getDocumentRequirements(typeId, includeInactive: true);
     if (!mounted) return;
     setState(() {
       _sections = sections;
       _fields = fields;
+      _docRequirements = docReqs;
     });
   }
 
@@ -187,6 +224,7 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen>
           tabs: const [
             Tab(icon: Icon(Icons.category), text: 'Asset Categories (12)'),
             Tab(icon: Icon(Icons.tune), text: 'Form Builder & Fields'),
+            Tab(icon: Icon(Icons.description), text: 'Document Rules'),
             Tab(icon: Icon(Icons.library_books), text: 'Field Lookup Library'),
             Tab(icon: Icon(Icons.inventory_2), text: 'Templates Overview'),
           ],
@@ -199,6 +237,7 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen>
               children: [
                 _buildAssetTypesTab(),
                 _buildFormBuilderTab(),
+                _buildDocumentRequirementsTab(),
                 _buildLookupLibraryTab(),
                 _buildTemplatesOverviewTab(),
               ],
@@ -237,7 +276,6 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen>
               itemBuilder: (context, index) {
                 final type = _assetTypes[index];
                 final isSelected = _selectedType != null && _selectedType!['id'] == type['id'];
-                final isSystem = type['scope'] == 'system';
                 final isActive = type['is_active'] == true;
 
                 return Card(
@@ -249,67 +287,131 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen>
                         : BorderSide.none,
                   ),
                   margin: const EdgeInsets.only(bottom: 12),
-                  child: ListTile(
-                    leading: CircleAvatar(
-                      backgroundColor: isActive ? Colors.blue.shade100 : Colors.grey.shade200,
-                      child: Icon(_getIconData(type['icon']), color: isActive ? Colors.blue.shade800 : Colors.grey),
-                    ),
-                    title: Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            type['name'] ?? '',
-                            style: const TextStyle(fontWeight: FontWeight.bold),
-                          ),
-                        ),
-                        Chip(
-                          label: Text(type['code'] ?? '', style: const TextStyle(fontSize: 11)),
-                          padding: EdgeInsets.zero,
-                          visualDensity: VisualDensity.compact,
-                        ),
-                        if (isSystem) ...[
-                          const SizedBox(width: 6),
-                          Chip(
-                            label: const Text('System Template', style: TextStyle(fontSize: 10, color: Colors.indigo)),
-                            backgroundColor: Colors.indigo.shade50,
-                            padding: EdgeInsets.zero,
-                            visualDensity: VisualDensity.compact,
-                          ),
-                        ],
-                      ],
-                    ),
-                    subtitle: Padding(
-                      padding: const EdgeInsets.only(top: 4),
-                      child: Text(
-                        '${type['category']} • ${type['description'] ?? 'No description'}',
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    trailing: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        FilledButton.tonalIcon(
-                          icon: const Icon(Icons.build, size: 16),
-                          label: const Text('Form Builder'),
-                          onPressed: () {
-                            setState(() => _selectedType = type);
-                            _loadSectionsAndFields();
-                            _tabController.animateTo(1);
-                          },
-                        ),
-                        const SizedBox(width: 8),
-                        IconButton(
-                          icon: const Icon(Icons.edit_outlined),
-                          tooltip: 'Edit Category',
-                          onPressed: () => _showAddEditTypeDialog(type: type),
-                        ),
-                      ],
-                    ),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(12),
                     onTap: () {
                       setState(() => _selectedType = type);
                       _loadSectionsAndFields();
                     },
+                    child: Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: LayoutBuilder(
+                        builder: (context, constraints) {
+                          final isCompact = constraints.maxWidth < 680;
+
+                          final headerInfo = Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              CircleAvatar(
+                                backgroundColor: isActive ? Colors.blue.shade100 : Colors.grey.shade200,
+                                child: Icon(_getIconData(type['icon']), color: isActive ? Colors.blue.shade800 : Colors.grey),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Wrap(
+                                      spacing: 6,
+                                      runSpacing: 4,
+                                      crossAxisAlignment: WrapCrossAlignment.center,
+                                      children: [
+                                        Text(
+                                          type['name'] ?? '',
+                                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                                        ),
+                                        Chip(
+                                          label: Text(type['code'] ?? '', style: const TextStyle(fontSize: 10)),
+                                          padding: EdgeInsets.zero,
+                                          visualDensity: VisualDensity.compact,
+                                        ),
+                                        Chip(
+                                          label: Text(
+                                            type['scope'] == 'organization'
+                                                ? 'Org Standard'
+                                                : (type['scope'] == 'company' ? 'Company Custom' : 'System Template'),
+                                            style: TextStyle(
+                                              fontSize: 9,
+                                              fontWeight: FontWeight.bold,
+                                              color: type['scope'] == 'organization'
+                                                  ? Colors.blue.shade900
+                                                  : (type['scope'] == 'company' ? Colors.teal.shade900 : Colors.indigo),
+                                            ),
+                                          ),
+                                          backgroundColor: type['scope'] == 'organization'
+                                              ? Colors.blue.shade50
+                                              : (type['scope'] == 'company' ? Colors.teal.shade50 : Colors.indigo.shade50),
+                                          padding: EdgeInsets.zero,
+                                          visualDensity: VisualDensity.compact,
+                                        ),
+                                        Chip(
+                                          label: Text('V${type['current_version'] ?? 1}', style: const TextStyle(fontSize: 9, fontWeight: FontWeight.bold, color: Colors.purple)),
+                                          backgroundColor: Colors.purple.shade50,
+                                          padding: EdgeInsets.zero,
+                                          visualDensity: VisualDensity.compact,
+                                        ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      '${type['category']} • ${type['description'] ?? 'No description'}',
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(color: Colors.grey.shade700, fontSize: 12),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          );
+
+                          final actions = Wrap(
+                            spacing: 8,
+                            runSpacing: 4,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            alignment: WrapAlignment.end,
+                            children: [
+                              FilledButton.tonalIcon(
+                                icon: const Icon(Icons.build, size: 16),
+                                label: const Text('Form Builder'),
+                                onPressed: () {
+                                  setState(() => _selectedType = type);
+                                  _loadSectionsAndFields();
+                                  _tabController.animateTo(1);
+                                },
+                              ),
+                              IconButton(
+                                icon: const Icon(Icons.edit_outlined),
+                                tooltip: 'Edit Category',
+                                onPressed: () => _showAddEditTypeDialog(type: type),
+                              ),
+                            ],
+                          );
+
+                          if (isCompact) {
+                            return Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                headerInfo,
+                                const SizedBox(height: 8),
+                                Align(
+                                  alignment: Alignment.centerRight,
+                                  child: actions,
+                                ),
+                              ],
+                            );
+                          }
+
+                          return Row(
+                            children: [
+                              Expanded(child: headerInfo),
+                              const SizedBox(width: 12),
+                              actions,
+                            ],
+                          );
+                        },
+                      ),
+                    ),
                   ),
                 );
               },
@@ -332,26 +434,26 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen>
               padding: const EdgeInsets.all(16),
               children: [
                 // Quick actions toolbar
-                Row(
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     FilledButton.icon(
                       onPressed: () => _showAddFromLookupDialog(),
                       icon: const Icon(Icons.library_add),
                       label: const Text('Add Field from Library'),
                     ),
-                    const SizedBox(width: 8),
                     OutlinedButton.icon(
                       onPressed: () => _showAddEditFieldDialog(),
                       icon: const Icon(Icons.add),
                       label: const Text('Create Custom Field'),
                     ),
-                    const SizedBox(width: 8),
                     OutlinedButton.icon(
                       onPressed: () => _showAddEditSectionDialog(),
                       icon: const Icon(Icons.view_agenda),
                       label: const Text('Add Section'),
                     ),
-                    const Spacer(),
                     TextButton.icon(
                       onPressed: () => _handleRestoreDefaults(),
                       icon: const Icon(Icons.restore),
@@ -416,41 +518,53 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen>
         color: Colors.blue.shade50,
         border: Border(bottom: BorderSide(color: Colors.blue.shade100)),
       ),
-      child: Row(
-        children: [
-          CircleAvatar(
-            backgroundColor: Colors.blue.shade100,
-            child: Icon(_getIconData(_selectedType!['icon']), color: Colors.blue.shade900),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final isCompact = constraints.maxWidth < 640;
+
+          final categoryInfo = Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              CircleAvatar(
+                backgroundColor: Colors.blue.shade100,
+                child: Icon(_getIconData(_selectedType!['icon']), color: Colors.blue.shade900),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      _selectedType!['name'] ?? '',
-                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(
+                          _selectedType!['name'] ?? '',
+                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                        ),
+                        Chip(
+                          label: Text(_selectedType!['code'] ?? '', style: const TextStyle(fontSize: 10)),
+                          visualDensity: VisualDensity.compact,
+                          padding: EdgeInsets.zero,
+                        ),
+                      ],
                     ),
-                    const SizedBox(width: 8),
-                    Chip(
-                      label: Text(_selectedType!['code'] ?? '', style: const TextStyle(fontSize: 10)),
-                      visualDensity: VisualDensity.compact,
-                      padding: EdgeInsets.zero,
+                    const SizedBox(height: 2),
+                    Text(
+                      'Form layout: ${_sections.length} sections • $activeCount visible fields ($totalCount configured)',
+                      style: TextStyle(color: Colors.grey.shade700, fontSize: 12),
                     ),
                   ],
                 ),
-                Text(
-                  'Form layout: ${_sections.length} sections • $activeCount visible fields ($totalCount configured)',
-                  style: TextStyle(color: Colors.grey.shade700, fontSize: 12),
-                ),
-              ],
-            ),
-          ),
-          DropdownButton<Map<String, dynamic>>(
+              ),
+            ],
+          );
+
+          final dropdown = DropdownButton<Map<String, dynamic>>(
             value: _selectedType,
             underline: const SizedBox(),
+            isDense: true,
             items: _assetTypes.map((t) {
               return DropdownMenuItem(value: t, child: Text(t['name'] ?? ''));
             }).toList(),
@@ -460,8 +574,32 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen>
                 _loadSectionsAndFields();
               }
             },
-          ),
-        ],
+          );
+
+          if (isCompact) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                categoryInfo,
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    const Text('Category: ', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12)),
+                    Expanded(child: dropdown),
+                  ],
+                ),
+              ],
+            );
+          }
+
+          return Row(
+            children: [
+              Expanded(child: categoryInfo),
+              const SizedBox(width: 16),
+              dropdown,
+            ],
+          );
+        },
       ),
     );
   }
@@ -476,35 +614,69 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen>
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              children: [
-                Icon(isUnsectioned ? Icons.dashboard_customize : Icons.view_agenda,
-                    color: Colors.blue.shade700, size: 20),
-                const SizedBox(width: 8),
-                Text(
-                  sec['name'] ?? '',
-                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
-                ),
-                const SizedBox(width: 8),
-                Chip(
-                  label: Text('${secFields.length} fields', style: const TextStyle(fontSize: 11)),
-                  visualDensity: VisualDensity.compact,
-                  padding: EdgeInsets.zero,
-                ),
-                const Spacer(),
-                if (!isUnsectioned) ...[
-                  IconButton(
-                    icon: const Icon(Icons.edit_outlined, size: 18),
-                    tooltip: 'Edit Section',
-                    onPressed: () => _showAddEditSectionDialog(section: sec),
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.delete_outline, size: 18, color: Colors.red),
-                    tooltip: 'Delete Section',
-                    onPressed: () => _confirmDeleteSection(sec),
-                  ),
-                ],
-              ],
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final isNarrow = constraints.maxWidth < 460;
+                final titleWidget = Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(isUnsectioned ? Icons.dashboard_customize : Icons.view_agenda,
+                        color: Colors.blue.shade700, size: 20),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        sec['name'] ?? '',
+                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Chip(
+                      label: Text('${secFields.length} fields', style: const TextStyle(fontSize: 11)),
+                      visualDensity: VisualDensity.compact,
+                      padding: EdgeInsets.zero,
+                    ),
+                  ],
+                );
+
+                if (isUnsectioned) {
+                  return titleWidget;
+                }
+
+                final sectionActions = Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      icon: const Icon(Icons.edit_outlined, size: 18),
+                      tooltip: 'Edit Section',
+                      onPressed: () => _showAddEditSectionDialog(section: sec),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.delete_outline, size: 18, color: Colors.red),
+                      tooltip: 'Delete Section',
+                      onPressed: () => _confirmDeleteSection(sec),
+                    ),
+                  ],
+                );
+
+                if (isNarrow) {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      titleWidget,
+                      const SizedBox(height: 4),
+                      Align(alignment: Alignment.centerRight, child: sectionActions),
+                    ],
+                  );
+                }
+
+                return Row(
+                  children: [
+                    Expanded(child: titleWidget),
+                    sectionActions,
+                  ],
+                );
+              },
             ),
             const Divider(height: 16),
 
@@ -535,77 +707,122 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen>
         borderRadius: BorderRadius.circular(8),
         border: Border.all(color: isActive ? Colors.grey.shade300 : Colors.grey.shade200),
       ),
-      child: Row(
-        children: [
-          // Up / Down order buttons
-          Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              InkWell(
-                onTap: () => _moveField(f, true),
-                child: const Icon(Icons.arrow_drop_up, size: 18),
-              ),
-              InkWell(
-                onTap: () => _moveField(f, false),
-                child: const Icon(Icons.arrow_drop_down, size: 18),
-              ),
-            ],
-          ),
-          const SizedBox(width: 8),
-          CircleAvatar(
-            radius: 14,
-            backgroundColor: _getFieldColor(fieldType).withValues(alpha: 0.15),
-            child: Icon(_getFieldIcon(fieldType), size: 16, color: _getFieldColor(fieldType)),
-          ),
-          const SizedBox(width: 12),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final isCompact = constraints.maxWidth < 680;
 
-          // Field details
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
+          final fieldDetails = Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // Up / Down order buttons
+              Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  InkWell(
+                    onTap: () => _moveField(f, true),
+                    child: const Icon(Icons.arrow_drop_up, size: 18),
+                  ),
+                  InkWell(
+                    onTap: () => _moveField(f, false),
+                    child: const Icon(Icons.arrow_drop_down, size: 18),
+                  ),
+                ],
+              ),
+              const SizedBox(width: 8),
+              CircleAvatar(
+                radius: 14,
+                backgroundColor: _getFieldColor(fieldType).withValues(alpha: 0.15),
+                child: Icon(_getFieldIcon(fieldType), size: 16, color: _getFieldColor(fieldType)),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      f['field_name'] ?? '',
-                      style: TextStyle(
-                        fontWeight: FontWeight.bold,
-                        fontSize: 14,
-                        color: isActive ? Colors.black87 : Colors.grey.shade600,
-                        decoration: isActive ? null : TextDecoration.lineThrough,
-                      ),
-                    ),
-                    if (isRequired) ...[
-                      const SizedBox(width: 4),
-                      const Text('*', style: TextStyle(color: Colors.red, fontWeight: FontWeight.bold)),
-                    ],
-                    if (unit != null && unit.isNotEmpty) ...[
-                      const SizedBox(width: 6),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                        decoration: BoxDecoration(
-                          color: Colors.blueGrey.shade50,
-                          borderRadius: BorderRadius.circular(4),
-                          border: Border.all(color: Colors.blueGrey.shade200),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 2,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(
+                          f['field_name'] ?? '',
+                          style: TextStyle(
+                            fontWeight: FontWeight.bold,
+                            fontSize: 14,
+                            color: isActive ? Colors.black87 : Colors.grey.shade600,
+                            decoration: isActive ? null : TextDecoration.lineThrough,
+                          ),
                         ),
-                        child: Text(unit, style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w600)),
-                      ),
-                    ],
+                        if (isRequired)
+                          const Text('*', style: TextStyle(color: Colors.red, fontWeight: FontWeight.bold)),
+                        if (unit != null && unit.isNotEmpty)
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: Colors.blueGrey.shade50,
+                              borderRadius: BorderRadius.circular(4),
+                              border: Border.all(color: Colors.blueGrey.shade200),
+                            ),
+                            child: Text(unit, style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w600)),
+                          ),
+                      ],
+                    ),
+                    Text(
+                      'Key: ${f['field_code']} • Type: $fieldType${f['help_text'] != null ? " • ${f['help_text']}" : ""}',
+                      style: TextStyle(color: Colors.grey.shade600, fontSize: 11),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    Builder(builder: (context) {
+                      final formFieldOptions = _parseOptions(f['options_json'] ?? f['options']);
+                      if (formFieldOptions.isEmpty) return const SizedBox.shrink();
+                      return Padding(
+                        padding: const EdgeInsets.only(top: 4),
+                        child: Wrap(
+                          spacing: 4,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            const Text('Values: ', style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.blueGrey)),
+                            ...formFieldOptions.take(5).map((opt) => Container(
+                              constraints: const BoxConstraints(maxWidth: 150),
+                              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+                              decoration: BoxDecoration(
+                                color: Colors.blue.shade50,
+                                borderRadius: BorderRadius.circular(4),
+                                border: Border.all(color: Colors.blue.shade200),
+                              ),
+                              child: Text(
+                                opt,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: 9.5, color: Colors.blue.shade900),
+                              ),
+                            )),
+                            if (formFieldOptions.length > 5)
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+                                decoration: BoxDecoration(
+                                  color: Colors.grey.shade100,
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                                child: Text('+${formFieldOptions.length - 5} more', style: TextStyle(fontSize: 9.5, color: Colors.grey.shade700, fontStyle: FontStyle.italic)),
+                              ),
+                          ],
+                        ),
+                      );
+                    }),
                   ],
                 ),
-                Text(
-                  'Key: ${f['field_code']} • Type: $fieldType${f['help_text'] != null ? " • ${f['help_text']}" : ""}',
-                  style: TextStyle(color: Colors.grey.shade600, fontSize: 11),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ],
-            ),
-          ),
+              ),
+            ],
+          );
 
-          // Visibility Switch
-          Row(
-            mainAxisSize: MainAxisSize.min,
+          final actions = Wrap(
+            spacing: 4,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            alignment: WrapAlignment.end,
             children: [
               Text(
                 isActive ? 'Visible' : 'Hidden',
@@ -626,6 +843,463 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen>
                 onPressed: () => _confirmDeactivateField(f),
               ),
             ],
+          );
+
+          if (isCompact) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                fieldDetails,
+                const SizedBox(height: 6),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: actions,
+                ),
+              ],
+            );
+          }
+
+          return Row(
+            children: [
+              Expanded(child: fieldDetails),
+              const SizedBox(width: 8),
+              actions,
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  // ── TAB: Document Requirements & Compliance ─────────────────────────────
+  Widget _buildDocumentRequirementsTab() {
+    if (_selectedType == null) {
+      return const Center(child: Text('Select an Asset Category to configure document rules.'));
+    }
+
+    final type = _selectedType!;
+    final typeName = type['name'] ?? '';
+    final curVer = type['current_version'] ?? 1;
+
+    return Scaffold(
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: () => _showAddEditDocRequirementDialog(),
+        icon: const Icon(Icons.add),
+        label: const Text('Add Document Rule'),
+      ),
+      body: Column(
+        children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            decoration: BoxDecoration(
+              color: Colors.indigo.shade50,
+              border: Border(bottom: BorderSide(color: Colors.indigo.shade100)),
+            ),
+            child: Row(
+              children: [
+                CircleAvatar(
+                  backgroundColor: Colors.indigo.shade100,
+                  child: Icon(Icons.description, color: Colors.indigo.shade900),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Text(
+                            typeName,
+                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                          ),
+                          const SizedBox(width: 8),
+                          Chip(
+                            label: Text('Version V$curVer', style: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.indigo)),
+                            backgroundColor: Colors.indigo.shade100,
+                            visualDensity: VisualDensity.compact,
+                            padding: EdgeInsets.zero,
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        'Statutory document specifications & multi-stage expiry monitoring (${_docRequirements.length} rules)',
+                        style: TextStyle(color: Colors.grey.shade700, fontSize: 12),
+                      ),
+                    ],
+                  ),
+                ),
+                FilledButton.tonalIcon(
+                  onPressed: () => _showPublishVersionDialog(),
+                  icon: const Icon(Icons.publish, size: 16),
+                  label: Text('Publish V${curVer + 1}'),
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            child: _docRequirements.isEmpty
+                ? Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.file_copy_outlined, size: 56, color: Colors.grey),
+                        const SizedBox(height: 12),
+                        Text(
+                          'No document requirements configured for $typeName.',
+                          style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w500),
+                        ),
+                        const SizedBox(height: 4),
+                        const Text(
+                          'Configure required statutory documents (e.g. RC, FC, Insurance Policy, Pollution Certificate).',
+                          style: TextStyle(fontSize: 12, color: Colors.grey),
+                        ),
+                        const SizedBox(height: 16),
+                        FilledButton.icon(
+                          onPressed: () => _showAddEditDocRequirementDialog(),
+                          icon: const Icon(Icons.add),
+                          label: const Text('Add Document Rule'),
+                        ),
+                      ],
+                    ),
+                  )
+                : ListView.builder(
+                    padding: const EdgeInsets.all(16),
+                    itemCount: _docRequirements.length,
+                    itemBuilder: (context, index) {
+                      final req = _docRequirements[index];
+                      final isRequired = req['is_required'] == true;
+                      final allowMultiple = req['allow_multiple'] == true;
+                      final trackExpiry = req['track_expiry'] == true;
+                      final isOrg = req['scope'] == 'organization';
+
+                      return Card(
+                        margin: const EdgeInsets.only(bottom: 12),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                        child: Padding(
+                          padding: const EdgeInsets.all(14),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  CircleAvatar(
+                                    radius: 18,
+                                    backgroundColor: isRequired ? Colors.red.shade100 : Colors.blue.shade100,
+                                    child: Icon(
+                                      trackExpiry ? Icons.security_update_good : Icons.description,
+                                      size: 20,
+                                      color: isRequired ? Colors.red.shade900 : Colors.blue.shade900,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          req['document_name'] ?? '',
+                                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                                        ),
+                                        Text(
+                                          'Code: ${req['document_code']} ${req['description'] != null ? '• ${req['description']}' : ''}',
+                                          style: TextStyle(color: Colors.grey.shade600, fontSize: 12),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  IconButton(
+                                    icon: const Icon(Icons.edit, size: 18),
+                                    onPressed: () => _showAddEditDocRequirementDialog(req: req),
+                                    tooltip: 'Edit Rule',
+                                  ),
+                                  IconButton(
+                                    icon: const Icon(Icons.delete_outline, size: 18, color: Colors.red),
+                                    onPressed: () => _confirmDeleteDocRequirement(req),
+                                    tooltip: 'Delete Rule',
+                                  ),
+                                ],
+                              ),
+                              const Divider(height: 16),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 4,
+                                children: [
+                                  Chip(
+                                    label: Text(
+                                      isOrg ? 'Org Standard' : 'Company Custom',
+                                      style: TextStyle(
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.bold,
+                                        color: isOrg ? Colors.blue.shade900 : Colors.teal.shade900,
+                                      ),
+                                    ),
+                                    backgroundColor: isOrg ? Colors.blue.shade50 : Colors.teal.shade50,
+                                    visualDensity: VisualDensity.compact,
+                                    padding: EdgeInsets.zero,
+                                  ),
+                                  Chip(
+                                    label: Text(
+                                      isRequired ? 'Mandatory Requirement' : 'Optional Upload',
+                                      style: TextStyle(
+                                        fontSize: 10,
+                                        color: isRequired ? Colors.red.shade900 : Colors.grey.shade800,
+                                      ),
+                                    ),
+                                    backgroundColor: isRequired ? Colors.red.shade50 : Colors.grey.shade100,
+                                    visualDensity: VisualDensity.compact,
+                                    padding: EdgeInsets.zero,
+                                  ),
+                                  Chip(
+                                    label: Text(
+                                      allowMultiple ? 'Multi-File Uploads Allowed' : 'Single Document (Versioning)',
+                                      style: const TextStyle(fontSize: 10, color: Colors.indigo),
+                                    ),
+                                    backgroundColor: Colors.indigo.shade50,
+                                    visualDensity: VisualDensity.compact,
+                                    padding: EdgeInsets.zero,
+                                  ),
+                                  if (trackExpiry)
+                                    Chip(
+                                      avatar: const Icon(Icons.notifications_active, size: 14, color: Colors.orange),
+                                      label: Text(
+                                        'Expiry Alerts: Critical <= ${req['lead_days_critical']}d, Warning <= ${req['lead_days_warning']}d, Upcoming <= ${req['lead_days_upcoming']}d',
+                                        style: const TextStyle(fontSize: 10, color: Colors.orange),
+                                      ),
+                                      backgroundColor: Colors.orange.shade50,
+                                      visualDensity: VisualDensity.compact,
+                                      padding: EdgeInsets.zero,
+                                    ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showAddEditDocRequirementDialog({Map<String, dynamic>? req}) {
+    final isEdit = req != null;
+    final nameCtrl = TextEditingController(text: req?['document_name'] ?? '');
+    final codeCtrl = TextEditingController(text: req?['document_code'] ?? '');
+    final descCtrl = TextEditingController(text: req?['description'] ?? '');
+    bool isRequired = req?['is_required'] ?? false;
+    bool allowMultiple = req?['allow_multiple'] ?? false;
+    bool trackExpiry = req?['track_expiry'] ?? true;
+    int leadCritical = req?['lead_days_critical'] ?? 7;
+    int leadWarning = req?['lead_days_warning'] ?? 30;
+    int leadUpcoming = req?['lead_days_upcoming'] ?? 60;
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: Text(isEdit ? 'Edit Document Rule' : 'Add Document Rule'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                TextField(
+                  controller: nameCtrl,
+                  decoration: const InputDecoration(labelText: 'Document Name * (e.g. Registration Certificate (RC))'),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: codeCtrl,
+                  enabled: !isEdit,
+                  decoration: const InputDecoration(labelText: 'Document Code * (e.g. VEH_RC)'),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: descCtrl,
+                  decoration: const InputDecoration(labelText: 'Description / Instructions'),
+                ),
+                const SizedBox(height: 16),
+                SwitchListTile(
+                  title: const Text('Mandatory Document'),
+                  subtitle: const Text('Asset registration warns if this document is missing'),
+                  value: isRequired,
+                  onChanged: (val) => setDialogState(() => isRequired = val),
+                  contentPadding: EdgeInsets.zero,
+                ),
+                SwitchListTile(
+                  title: const Text('Allow Multiple Files'),
+                  subtitle: const Text('Off = Replaces older versions automatically'),
+                  value: allowMultiple,
+                  onChanged: (val) => setDialogState(() => allowMultiple = val),
+                  contentPadding: EdgeInsets.zero,
+                ),
+                SwitchListTile(
+                  title: const Text('Track Expiry Date'),
+                  subtitle: const Text('Enables automated renewal warning alerts'),
+                  value: trackExpiry,
+                  onChanged: (val) => setDialogState(() => trackExpiry = val),
+                  contentPadding: EdgeInsets.zero,
+                ),
+                if (trackExpiry) ...[
+                  const SizedBox(height: 8),
+                  const Text('Expiry Lead Times (Days Ahead):', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextFormField(
+                          initialValue: leadCritical.toString(),
+                          decoration: const InputDecoration(labelText: 'Critical (d)', border: OutlineInputBorder()),
+                          keyboardType: TextInputType.number,
+                          onChanged: (v) => leadCritical = int.tryParse(v) ?? 7,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextFormField(
+                          initialValue: leadWarning.toString(),
+                          decoration: const InputDecoration(labelText: 'Warning (d)', border: OutlineInputBorder()),
+                          keyboardType: TextInputType.number,
+                          onChanged: (v) => leadWarning = int.tryParse(v) ?? 30,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextFormField(
+                          initialValue: leadUpcoming.toString(),
+                          decoration: const InputDecoration(labelText: 'Upcoming (d)', border: OutlineInputBorder()),
+                          keyboardType: TextInputType.number,
+                          onChanged: (v) => leadUpcoming = int.tryParse(v) ?? 60,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+            FilledButton(
+              onPressed: () async {
+                if (nameCtrl.text.trim().isEmpty) return;
+                Navigator.pop(ctx);
+                if (_selectedType == null) return;
+                final typeId = _selectedType!['id'] as int;
+
+                if (isEdit) {
+                  await _configService.updateDocumentRequirement(req['id'], {
+                    'document_name': nameCtrl.text.trim(),
+                    'description': descCtrl.text.trim(),
+                    'is_required': isRequired,
+                    'allow_multiple': allowMultiple,
+                    'track_expiry': trackExpiry,
+                    'lead_days_critical': leadCritical,
+                    'lead_days_warning': leadWarning,
+                    'lead_days_upcoming': leadUpcoming,
+                  });
+                } else {
+                  await _configService.createDocumentRequirement(typeId, {
+                    'document_name': nameCtrl.text.trim(),
+                    'document_code': codeCtrl.text.trim().toUpperCase(),
+                    'description': descCtrl.text.trim(),
+                    'is_required': isRequired,
+                    'allow_multiple': allowMultiple,
+                    'track_expiry': trackExpiry,
+                    'lead_days_critical': leadCritical,
+                    'lead_days_warning': leadWarning,
+                    'lead_days_upcoming': leadUpcoming,
+                  });
+                }
+                _loadSectionsAndFields();
+              },
+              child: Text(isEdit ? 'Save Changes' : 'Create Rule'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _confirmDeleteDocRequirement(Map<String, dynamic> req) {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete Document Rule?'),
+        content: Text('Are you sure you want to remove rule "${req['document_name']}"? Existing document instances are safely preserved.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () async {
+              Navigator.pop(ctx);
+              await _configService.deleteDocumentRequirement(req['id']);
+              _loadSectionsAndFields();
+            },
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showPublishVersionDialog() {
+    if (_selectedType == null) return;
+    final typeId = _selectedType!['id'] as int;
+    final curVer = _selectedType!['current_version'] ?? 1;
+    final nextVer = curVer + 1;
+    final summaryCtrl = TextEditingController(text: 'Updated category specifications and statutory document rules');
+
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Publish Version V$nextVer Snapshot'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Publishing creates an immutable snapshot of all sections, fields, and document requirements for "${_selectedType!['name']}". Assets created from now on will bind to Version $nextVer, while historical assets retain their original versions.',
+              style: const TextStyle(fontSize: 13, color: Colors.grey),
+            ),
+            const SizedBox(height: 16),
+            TextField(
+              controller: summaryCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Change Summary *',
+                hintText: 'e.g. Added GPS tracking section and PUC document rule',
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          FilledButton.icon(
+            onPressed: () async {
+              Navigator.pop(ctx);
+              final res = await _configService.publishCategoryVersion(typeId, changeSummary: summaryCtrl.text.trim());
+              if (res != null) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text('Successfully published Version V$nextVer snapshot!'),
+                    backgroundColor: Colors.green,
+                  ),
+                );
+                await _loadAssetTypes();
+              } else {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text('Failed to publish version. Check permissions.'),
+                    backgroundColor: Colors.red,
+                  ),
+                );
+              }
+            },
+            icon: const Icon(Icons.publish),
+            label: Text('Publish V$nextVer'),
           ),
         ],
       ),
@@ -639,52 +1313,66 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen>
         // Filter bar
         Padding(
           padding: const EdgeInsets.all(16),
-          child: Row(
-            children: [
-              Expanded(
-                flex: 2,
-                child: TextField(
-                  decoration: const InputDecoration(
-                    prefixIcon: Icon(Icons.search),
-                    hintText: 'Search fields by name, code, description...',
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                  ),
-                  onChanged: (val) {
-                    _lookupSearchQuery = val.trim();
-                    _loadLookupLibrary();
-                  },
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final isCompact = constraints.maxWidth < 600;
+              final searchField = TextField(
+                decoration: const InputDecoration(
+                  prefixIcon: Icon(Icons.search),
+                  hintText: 'Search fields by name, code, description...',
+                  border: OutlineInputBorder(),
+                  isDense: true,
                 ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                flex: 1,
-                child: DropdownButtonFormField<String>(
-                  value: _selectedLookupCategory,
-                  decoration: const InputDecoration(labelText: 'Category Filter', border: OutlineInputBorder(), isDense: true),
-                  items: const [
-                    DropdownMenuItem(value: 'All', child: Text('All Categories')),
-                    DropdownMenuItem(value: 'Common Asset Fields', child: Text('Common Universal Fields')),
-                    DropdownMenuItem(value: 'Electronics, IT & Surveillance', child: Text('Electronics & IT')),
-                    DropdownMenuItem(value: 'Pipelines, Pumps & Utility Networks', child: Text('Pipelines & Pumps')),
-                    DropdownMenuItem(value: 'Logistics & Transport Vehicles', child: Text('Logistics Vehicles')),
-                    DropdownMenuItem(value: 'Factory & Manufacturing Machinery', child: Text('Manufacturing Machinery')),
-                    DropdownMenuItem(value: 'Real Estate, Land & Facilities', child: Text('Real Estate & Land')),
-                    DropdownMenuItem(value: 'Agriculture & Coconut Plantation', child: Text('Agriculture & Coconut')),
-                    DropdownMenuItem(value: 'Electrical & Power Equipment', child: Text('Electrical & Power')),
-                    DropdownMenuItem(value: 'Furniture, Tools & Yard Equipment', child: Text('Furniture & Tools')),
-                    DropdownMenuItem(value: 'Safety, Fire & Security Equipment', child: Text('Safety & Fire')),
-                    DropdownMenuItem(value: 'Material Handling & Storage Equipment', child: Text('Material Handling')),
-                    DropdownMenuItem(value: 'Laboratory & Quality Control Equipment', child: Text('Laboratory & QC')),
-                    DropdownMenuItem(value: 'Water, Waste & Environmental Equipment', child: Text('Environmental & Waste')),
+                onChanged: (val) {
+                  _lookupSearchQuery = val.trim();
+                  _loadLookupLibrary();
+                },
+              );
+
+              final categoryFilter = DropdownButtonFormField<String>(
+                value: _selectedLookupCategory,
+                isExpanded: true,
+                decoration: const InputDecoration(labelText: 'Category Filter', border: OutlineInputBorder(), isDense: true),
+                items: const [
+                  DropdownMenuItem(value: 'All', child: Text('All Categories')),
+                  DropdownMenuItem(value: 'Common Asset Fields', child: Text('Common Universal Fields')),
+                  DropdownMenuItem(value: 'Electronics, IT & Surveillance', child: Text('Electronics & IT')),
+                  DropdownMenuItem(value: 'Pipelines, Pumps & Utility Networks', child: Text('Pipelines & Pumps')),
+                  DropdownMenuItem(value: 'Logistics & Transport Vehicles', child: Text('Logistics Vehicles')),
+                  DropdownMenuItem(value: 'Factory & Manufacturing Machinery', child: Text('Manufacturing Machinery')),
+                  DropdownMenuItem(value: 'Real Estate, Land & Facilities', child: Text('Real Estate & Land')),
+                  DropdownMenuItem(value: 'Agriculture & Coconut Plantation', child: Text('Agriculture & Coconut')),
+                  DropdownMenuItem(value: 'Electrical & Power Equipment', child: Text('Electrical & Power')),
+                  DropdownMenuItem(value: 'Furniture, Tools & Yard Equipment', child: Text('Furniture & Tools')),
+                  DropdownMenuItem(value: 'Safety, Fire & Security Equipment', child: Text('Safety & Fire')),
+                  DropdownMenuItem(value: 'Material Handling & Storage Equipment', child: Text('Material Handling')),
+                  DropdownMenuItem(value: 'Laboratory & Quality Control Equipment', child: Text('Laboratory & QC')),
+                  DropdownMenuItem(value: 'Water, Waste & Environmental Equipment', child: Text('Environmental & Waste')),
+                ],
+                onChanged: (val) {
+                  setState(() => _selectedLookupCategory = val ?? 'All');
+                  _loadLookupLibrary();
+                },
+              );
+
+              if (isCompact) {
+                return Column(
+                  children: [
+                    searchField,
+                    const SizedBox(height: 10),
+                    categoryFilter,
                   ],
-                  onChanged: (val) {
-                    setState(() => _selectedLookupCategory = val ?? 'All');
-                    _loadLookupLibrary();
-                  },
-                ),
-              ),
-            ],
+                );
+              }
+
+              return Row(
+                children: [
+                  Expanded(flex: 2, child: searchField),
+                  const SizedBox(width: 12),
+                  Expanded(flex: 1, child: categoryFilter),
+                ],
+              );
+            },
           ),
         ),
 
@@ -726,42 +1414,126 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen>
 
                         return Card(
                           margin: const EdgeInsets.only(bottom: 10),
-                          child: ListTile(
-                            leading: CircleAvatar(
-                              backgroundColor: Colors.blue.shade50,
-                              child: Icon(_getFieldIcon(dataType), color: Colors.blue.shade800),
-                            ),
-                            title: Row(
-                              children: [
-                                Text(item['display_label'] ?? '', style: const TextStyle(fontWeight: FontWeight.bold)),
-                                const SizedBox(width: 8),
-                                Chip(
-                                  label: Text(item['field_code'] ?? '', style: const TextStyle(fontSize: 10)),
-                                  padding: EdgeInsets.zero,
-                                  visualDensity: VisualDensity.compact,
-                                ),
-                                if (unit != null && unit.isNotEmpty) ...[
-                                  const SizedBox(width: 6),
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                    decoration: BoxDecoration(
-                                      color: Colors.teal.shade50,
-                                      borderRadius: BorderRadius.circular(4),
+                          child: Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: LayoutBuilder(
+                              builder: (context, constraints) {
+                                final isCompact = constraints.maxWidth < 680;
+
+                                final itemInfo = Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    CircleAvatar(
+                                      backgroundColor: Colors.blue.shade50,
+                                      child: Icon(_getFieldIcon(dataType), color: Colors.blue.shade800),
                                     ),
-                                    child: Text(unit, style: TextStyle(fontSize: 10, color: Colors.teal.shade800, fontWeight: FontWeight.bold)),
-                                  ),
-                                ],
-                              ],
-                            ),
-                            subtitle: Text(
-                              '$category • Type: $dataType${item['description'] != null ? " • ${item['description']}" : ""}',
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                            trailing: FilledButton.tonalIcon(
-                              icon: const Icon(Icons.add, size: 16),
-                              label: const Text('Add to Form'),
-                              onPressed: () => _addLookupFieldToSelectedType(item),
+                                    const SizedBox(width: 12),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Wrap(
+                                            spacing: 6,
+                                            runSpacing: 4,
+                                            crossAxisAlignment: WrapCrossAlignment.center,
+                                            children: [
+                                              Text(item['display_label'] ?? '', style: const TextStyle(fontWeight: FontWeight.bold)),
+                                              Chip(
+                                                label: Text(item['field_code'] ?? '', style: const TextStyle(fontSize: 10)),
+                                                padding: EdgeInsets.zero,
+                                                visualDensity: VisualDensity.compact,
+                                              ),
+                                              if (unit != null && unit.isNotEmpty)
+                                                Container(
+                                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                                  decoration: BoxDecoration(
+                                                    color: Colors.teal.shade50,
+                                                    borderRadius: BorderRadius.circular(4),
+                                                  ),
+                                                  child: Text(unit, style: TextStyle(fontSize: 10, color: Colors.teal.shade800, fontWeight: FontWeight.bold)),
+                                                ),
+                                            ],
+                                          ),
+                                          const SizedBox(height: 4),
+                                          Text(
+                                            '$category • Type: $dataType${item['description'] != null ? " • ${item['description']}" : ""}',
+                                            maxLines: 2,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(color: Colors.grey.shade700, fontSize: 12),
+                                          ),
+                                          Builder(builder: (context) {
+                                            final lookupOptions = _parseOptions(item['options_json'] ?? item['options']);
+                                            if (lookupOptions.isEmpty) return const SizedBox.shrink();
+                                            return Padding(
+                                              padding: const EdgeInsets.only(top: 6),
+                                              child: Wrap(
+                                                spacing: 4,
+                                                runSpacing: 4,
+                                                crossAxisAlignment: WrapCrossAlignment.center,
+                                                children: [
+                                                  const Text('Default Values: ', style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.blueGrey)),
+                                                  ...lookupOptions.take(6).map((opt) => Container(
+                                                    constraints: const BoxConstraints(maxWidth: 150),
+                                                    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+                                                    decoration: BoxDecoration(
+                                                      color: Colors.blue.shade50,
+                                                      borderRadius: BorderRadius.circular(4),
+                                                      border: Border.all(color: Colors.blue.shade200),
+                                                    ),
+                                                    child: Text(
+                                                      opt,
+                                                      maxLines: 1,
+                                                      overflow: TextOverflow.ellipsis,
+                                                      style: TextStyle(fontSize: 9.5, color: Colors.blue.shade900),
+                                                    ),
+                                                  )),
+                                                  if (lookupOptions.length > 6)
+                                                    Container(
+                                                      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+                                                      decoration: BoxDecoration(
+                                                        color: Colors.grey.shade100,
+                                                        borderRadius: BorderRadius.circular(4),
+                                                      ),
+                                                      child: Text('+${lookupOptions.length - 6} more', style: TextStyle(fontSize: 9.5, color: Colors.grey.shade700, fontStyle: FontStyle.italic)),
+                                                    ),
+                                                ],
+                                              ),
+                                            );
+                                          }),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                );
+
+                                final addButton = FilledButton.tonalIcon(
+                                  icon: const Icon(Icons.add, size: 16),
+                                  label: const Text('Add to Form'),
+                                  onPressed: () => _addLookupFieldToSelectedType(item),
+                                );
+
+                                if (isCompact) {
+                                  return Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      itemInfo,
+                                      const SizedBox(height: 8),
+                                      Align(
+                                        alignment: Alignment.centerRight,
+                                        child: addButton,
+                                      ),
+                                    ],
+                                  );
+                                }
+
+                                return Row(
+                                  children: [
+                                    Expanded(child: itemInfo),
+                                    const SizedBox(width: 12),
+                                    addButton,
+                                  ],
+                                );
+                              },
                             ),
                           ),
                         );
@@ -781,22 +1553,49 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen>
           color: Colors.blue.shade50,
           child: Padding(
             padding: const EdgeInsets.all(16),
-            child: Row(
-              children: [
-                const Icon(Icons.info_outline, color: Colors.blue, size: 32),
-                const SizedBox(width: 16),
-                const Expanded(
-                  child: Text(
-                    'Predefined industry templates configure all 12 asset categories with complete layout sections, statutory compliance attributes, and technical specifications for SS Coir Mill.',
-                    style: TextStyle(fontSize: 13),
-                  ),
-                ),
-                FilledButton.icon(
-                  onPressed: () => _handleSeedTemplates(),
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final isCompact = constraints.maxWidth < 620;
+
+                final info = Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Icon(Icons.info_outline, color: Colors.blue, size: 30),
+                    const SizedBox(width: 12),
+                    const Expanded(
+                      child: Text(
+                        'Predefined industry templates configure all 12 asset categories with complete layout sections, statutory compliance attributes, and technical specifications for SS Coir Mill.',
+                        style: TextStyle(fontSize: 13),
+                      ),
+                    ),
+                  ],
+                );
+
+                final seedBtn = FilledButton.icon(
+                  onPressed: () => _showSeedConfirmDialog(),
                   icon: const Icon(Icons.auto_fix_high),
                   label: const Text('Seed All 12 Templates'),
-                ),
-              ],
+                );
+
+                if (isCompact) {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      info,
+                      const SizedBox(height: 12),
+                      SizedBox(width: double.infinity, child: seedBtn),
+                    ],
+                  );
+                }
+
+                return Row(
+                  children: [
+                    Expanded(child: info),
+                    const SizedBox(width: 16),
+                    seedBtn,
+                  ],
+                );
+              },
             ),
           ),
         ),
@@ -875,30 +1674,55 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen>
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
           title: Text('Add "${item['display_label']}" to ${_selectedType!['name']}'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: labelCtrl,
-                decoration: const InputDecoration(labelText: 'Display Label in Form'),
-              ),
-              const SizedBox(height: 12),
-              DropdownButtonFormField<int?>(
-                value: targetSectionId,
-                decoration: const InputDecoration(labelText: 'Target Form Section'),
-                items: [
-                  const DropdownMenuItem(value: null, child: Text('(Unsectioned Pool)')),
-                  ..._sections.map((s) => DropdownMenuItem(value: s['id'] as int, child: Text(s['name']))),
-                ],
-                onChanged: (val) => setDialogState(() => targetSectionId = val),
-              ),
-              const SizedBox(height: 12),
-              SwitchListTile(
-                title: const Text('Mandatory / Required Field'),
-                value: isRequired,
-                onChanged: (val) => setDialogState(() => isRequired = val),
-              ),
-            ],
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: labelCtrl,
+                  decoration: const InputDecoration(labelText: 'Display Label in Form'),
+                ),
+                Builder(builder: (context) {
+                  final opts = _parseOptions(item['options_json'] ?? item['options']);
+                  if (opts.isEmpty) return const SizedBox.shrink();
+                  return Padding(
+                    padding: const EdgeInsets.only(top: 8, bottom: 4),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text('Default Lookup Values Attached:', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.blueGrey)),
+                        const SizedBox(height: 4),
+                        Wrap(
+                          spacing: 4,
+                          runSpacing: 4,
+                          children: opts.map((o) => Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                            decoration: BoxDecoration(color: Colors.blue.shade50, borderRadius: BorderRadius.circular(4), border: Border.all(color: Colors.blue.shade200)),
+                            child: Text(o, style: TextStyle(fontSize: 10, color: Colors.blue.shade900)),
+                          )).toList(),
+                        ),
+                      ],
+                    ),
+                  );
+                }),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<int?>(
+                  value: targetSectionId,
+                  decoration: const InputDecoration(labelText: 'Target Form Section'),
+                  items: [
+                    const DropdownMenuItem(value: null, child: Text('(Unsectioned Pool)')),
+                    ..._sections.map((s) => DropdownMenuItem(value: s['id'] as int, child: Text(s['name']))),
+                  ],
+                  onChanged: (val) => setDialogState(() => targetSectionId = val),
+                ),
+                const SizedBox(height: 12),
+                SwitchListTile(
+                  title: const Text('Mandatory / Required Field'),
+                  value: isRequired,
+                  onChanged: (val) => setDialogState(() => isRequired = val),
+                ),
+              ],
+            ),
           ),
           actions: [
             TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
@@ -1084,30 +1908,32 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen>
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
           title: Text(isEdit ? 'Edit Layout Section' : 'Add Layout Section'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Section Title *')),
-              const SizedBox(height: 12),
-              TextField(
-                controller: codeCtrl,
-                enabled: !isEdit,
-                decoration: const InputDecoration(labelText: 'Section Code (e.g. TECH_SPECS) *'),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: sortCtrl,
-                keyboardType: TextInputType.number,
-                decoration: const InputDecoration(labelText: 'Sort Order (e.g. 10, 20)'),
-              ),
-              const SizedBox(height: 12),
-              SwitchListTile(
-                title: const Text('Collapsible Accordion'),
-                subtitle: const Text('Users can expand or collapse this group in form'),
-                value: isCollapsible,
-                onChanged: (val) => setDialogState(() => isCollapsible = val),
-              ),
-            ],
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Section Title *')),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: codeCtrl,
+                  enabled: !isEdit,
+                  decoration: const InputDecoration(labelText: 'Section Code (e.g. TECH_SPECS) *'),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: sortCtrl,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(labelText: 'Sort Order (e.g. 10, 20)'),
+                ),
+                const SizedBox(height: 12),
+                SwitchListTile(
+                  title: const Text('Collapsible Accordion'),
+                  subtitle: const Text('Users can expand or collapse this group in form'),
+                  value: isCollapsible,
+                  onChanged: (val) => setDialogState(() => isCollapsible = val),
+                ),
+              ],
+            ),
           ),
           actions: [
             TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),

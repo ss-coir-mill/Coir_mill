@@ -102,13 +102,10 @@ def reconcile_schema(engine: Engine):
                     # Link users to company organization
                     conn.execute(text("""
                         UPDATE users u
-                        LEFT JOIN companies c ON u.company_id = c.id
-                        SET u.organization_id = COALESCE(u.organization_id, c.organization_id)
+                        INNER JOIN companies c ON u.company_id = c.id
+                        SET u.organization_id = c.organization_id
                         WHERE u.organization_id IS NULL AND c.organization_id IS NOT NULL
                     """))
-                    
-                    if default_org_id:
-                        conn.execute(text(f"UPDATE users SET organization_id = {default_org_id} WHERE organization_id IS NULL"))
 
                     # Ensure system admin has full SuperAdmin privileges
                     conn.execute(text("""

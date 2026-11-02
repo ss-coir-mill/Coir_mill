@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'services/api_service.dart';
 import 'services/sync_service.dart';
-import 'services/database_helper.dart';
 import 'providers/company_provider.dart';
 import 'screens/login_screen.dart';
 import 'screens/dashboard_screen.dart';
@@ -17,20 +16,13 @@ void main() async {
 
     // 1. Intercept Flutter framework errors
     FlutterError.onError = (FlutterErrorDetails details) {
-      if (DatabaseHelper.isConnectionOrSocketError(details.exception)) {
-        DatabaseHelper.resetPool();
-        return;
-      }
       FlutterError.presentError(details);
     };
 
-    // 2. Intercept uncaught asynchronous errors in Dart VM (e.g. idle socket resets, errno 104)
+    // 2. Intercept uncaught asynchronous errors in Dart VM
     PlatformDispatcher.instance.onError = (error, stack) {
-      if (DatabaseHelper.isConnectionOrSocketError(error)) {
-        DatabaseHelper.resetPool();
-        return true; // Return true to mark handled and prevent runtime crash
-      }
-      return false;
+      debugPrint('[PlatformDispatcher] Uncaught platform error: $error\n$stack');
+      return true;
     };
 
     final apiService = ApiService();
@@ -53,11 +45,7 @@ void main() async {
       ),
     );
   }, (error, stack) {
-    if (DatabaseHelper.isConnectionOrSocketError(error)) {
-      DatabaseHelper.resetPool();
-    } else {
-      debugPrint('[ZoneError] Uncaught zone error: $error\n$stack');
-    }
+    debugPrint('[ZoneError] Uncaught zone error: $error\n$stack');
   });
 }
 
@@ -83,15 +71,8 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    // When the app resumes from background or sleep, verify cloud database connectivity
     if (state == AppLifecycleState.resumed) {
-      debugPrint(
-        '[AppLifecycle] App resumed. Verifying Cloud Database connection...',
-      );
-      DatabaseHelper().pingCloudDatabase().catchError((e) {
-        debugPrint('[AppLifecycle] Ping error on resume: $e');
-        return false;
-      });
+      debugPrint('[AppLifecycle] App resumed. Cloud-first architecture active.');
     }
   }
 

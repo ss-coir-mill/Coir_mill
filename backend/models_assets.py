@@ -44,6 +44,7 @@ class AssetType(Base):
     icon = Column(String(50), default="category")
     description = Column(Text, nullable=True)
     scope = Column(String(20), default="company", nullable=False)  # system, organization, company
+    current_version = Column(Integer, default=1, nullable=False)
     is_active = Column(Boolean, default=True, nullable=False)
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
@@ -66,6 +67,18 @@ class AssetType(Base):
         order_by="AssetFieldDefinition.sort_order.asc()"
     )
     assets = relationship("UniversalAsset", back_populates="asset_type")
+    versions = relationship(
+        "AssetTypeVersion",
+        back_populates="asset_type",
+        cascade="all, delete-orphan",
+        order_by="AssetTypeVersion.version_number.desc()"
+    )
+    document_requirements = relationship(
+        "AssetDocumentRequirement",
+        back_populates="asset_type",
+        cascade="all, delete-orphan",
+        order_by="AssetDocumentRequirement.sort_order.asc()"
+    )
 
 
 class AssetSection(Base):
@@ -79,6 +92,8 @@ class AssetSection(Base):
     asset_type_id = Column(Integer, ForeignKey("asset_types.id", ondelete="CASCADE"), nullable=False, index=True)
     name = Column(String(100), nullable=False)
     section_code = Column(String(50), nullable=False)
+    scope = Column(String(20), default="organization", nullable=False)  # organization, company
+    company_id = Column(Integer, ForeignKey("companies.id", ondelete="CASCADE"), nullable=True, index=True)
     sort_order = Column(Integer, default=0, nullable=False)
     is_collapsible = Column(Boolean, default=True, nullable=False)
     is_collapsed_by_default = Column(Boolean, default=False, nullable=False)
@@ -153,6 +168,8 @@ class AssetFieldDefinition(Base):
     field_name = Column(String(100), nullable=False)
     field_code = Column(String(50), nullable=False, index=True)
     field_type = Column(String(50), nullable=False)  # text, number, decimal, currency, date, dropdown, multi_select, checkbox, yes_no, multiline, employee_lookup, account_lookup, percentage, datetime, time, email, phone, url, document, image, gps, duration, measurement, formula
+    scope = Column(String(20), default="organization", nullable=False)  # organization, company
+    company_id = Column(Integer, ForeignKey("companies.id", ondelete="CASCADE"), nullable=True, index=True)
     unit = Column(String(50), nullable=True)
     is_required = Column(Boolean, default=False, nullable=False)
     default_value = Column(Text, nullable=True)
@@ -189,6 +206,7 @@ class UniversalAsset(Base):
     company_id = Column(Integer, ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
     organization_id = Column(Integer, ForeignKey("organizations.organization_id", ondelete="SET NULL"), nullable=True, index=True)
     asset_type_id = Column(Integer, ForeignKey("asset_types.id", ondelete="RESTRICT"), nullable=False, index=True)
+    category_version_id = Column(Integer, ForeignKey("asset_type_versions.id", ondelete="RESTRICT"), nullable=True, index=True)
     asset_code = Column(String(100), nullable=False, index=True)
     name = Column(String(255), nullable=False)
     description = Column(Text, nullable=True)
@@ -212,6 +230,7 @@ class UniversalAsset(Base):
 
     # Relationships
     asset_type = relationship("AssetType", back_populates="assets")
+    category_version = relationship("AssetTypeVersion")
     field_values = relationship("AssetFieldValue", back_populates="asset", cascade="all, delete-orphan")
     documents = relationship("UniversalAssetDocument", back_populates="asset", cascade="all, delete-orphan")
     maintenance_records = relationship("AssetMaintenanceRecord", back_populates="asset", cascade="all, delete-orphan")
@@ -254,6 +273,7 @@ class UniversalAssetDocument(Base):
     id = Column(Integer, primary_key=True, index=True)
     company_id = Column(Integer, ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
     asset_id = Column(Integer, ForeignKey("universal_assets.id", ondelete="CASCADE"), nullable=True, index=True)
+    requirement_id = Column(Integer, ForeignKey("asset_document_requirements.id", ondelete="SET NULL"), nullable=True, index=True)
     maintenance_id = Column(Integer, nullable=True, index=True)
     document_category = Column(String(50), default="General", nullable=False)  # RC, Insurance, FC, Pollution, Invoice, Warranty, Contract, Photo
     title = Column(String(255), nullable=False)
@@ -263,6 +283,9 @@ class UniversalAssetDocument(Base):
     sha256_hash = Column(String(64), nullable=True)
     provider = Column(String(255), nullable=True)
     document_number = Column(String(100), nullable=True)
+    version_number = Column(Integer, default=1, nullable=False)
+    is_current_version = Column(Boolean, default=True, nullable=False)
+    verification_status = Column(String(50), default="Pending", nullable=False)
     effective_date = Column(DateTime, nullable=True)
     expiry_date = Column(DateTime, nullable=True)
     comments = Column(Text, nullable=True)
@@ -272,7 +295,86 @@ class UniversalAssetDocument(Base):
 
     # Relationships
     asset = relationship("UniversalAsset", back_populates="documents")
+    requirement = relationship("AssetDocumentRequirement", back_populates="documents")
+    notifications = relationship("AssetDocumentNotification", back_populates="document", cascade="all, delete-orphan")
     blob_data = relationship("AssetDocumentBlob", back_populates="document", uselist=False, cascade="all, delete-orphan")
+
+
+class AssetTypeVersion(Base):
+    """
+    Immutable version snapshot for an asset category schema.
+    Guarantees historical assets render faithfully to the version active at their registration time.
+    """
+    __tablename__ = "asset_type_versions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    asset_type_id = Column(Integer, ForeignKey("asset_types.id", ondelete="CASCADE"), nullable=False, index=True)
+    version_number = Column(Integer, nullable=False)
+    schema_snapshot_json = Column(Text, nullable=False)
+    change_summary = Column(String(255), nullable=True)
+    published_by_user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    published_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("asset_type_id", "version_number", name="uq_asset_type_version"),
+    )
+
+    asset_type = relationship("AssetType", back_populates="versions")
+
+
+class AssetDocumentRequirement(Base):
+    """
+    Category-level document requirement configuration (e.g. RC, Insurance, FC, Pollution).
+    Supports organization-wide requirements and company-specific extensions.
+    """
+    __tablename__ = "asset_document_requirements"
+
+    id = Column(Integer, primary_key=True, index=True)
+    asset_type_id = Column(Integer, ForeignKey("asset_types.id", ondelete="CASCADE"), nullable=False, index=True)
+    document_name = Column(String(150), nullable=False)
+    document_code = Column(String(50), nullable=False)
+    description = Column(Text, nullable=True)
+    scope = Column(String(20), default="organization", nullable=False)  # organization, company
+    company_id = Column(Integer, ForeignKey("companies.id", ondelete="CASCADE"), nullable=True, index=True)
+    is_required = Column(Boolean, default=False, nullable=False)
+    allow_multiple = Column(Boolean, default=False, nullable=False)
+    track_expiry = Column(Boolean, default=True, nullable=False)
+    lead_days_critical = Column(Integer, default=7, nullable=False)
+    lead_days_warning = Column(Integer, default=30, nullable=False)
+    lead_days_upcoming = Column(Integer, default=60, nullable=False)
+    sort_order = Column(Integer, default=0, nullable=False)
+    is_active = Column(Boolean, default=True, nullable=False)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("asset_type_id", "scope", "company_id", "document_code", name="uq_doc_req_type_code"),
+    )
+
+    asset_type = relationship("AssetType", back_populates="document_requirements")
+    documents = relationship("UniversalAssetDocument", back_populates="requirement")
+
+
+class AssetDocumentNotification(Base):
+    """
+    Deduplication log for document expiry alerts.
+    Prevents duplicate notifications across multi-stage expiry evaluations (Upcoming, Warning, Critical, Expired).
+    """
+    __tablename__ = "asset_document_notifications"
+
+    id = Column(Integer, primary_key=True, index=True)
+    document_id = Column(Integer, ForeignKey("universal_asset_documents.id", ondelete="CASCADE"), nullable=False, index=True)
+    asset_id = Column(Integer, ForeignKey("universal_assets.id", ondelete="CASCADE"), nullable=False, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
+    notification_stage = Column(String(30), nullable=False)  # Upcoming, Warning, Critical, Expired
+    days_remaining = Column(Integer, nullable=False)
+    notified_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("document_id", "notification_stage", name="uq_doc_notif_stage"),
+    )
+
+    document = relationship("UniversalAssetDocument", back_populates="notifications")
 
 
 class AssetDocumentBlob(Base):

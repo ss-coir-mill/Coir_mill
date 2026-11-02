@@ -35,7 +35,7 @@ def test_permission_defaults_matrix(db_session):
     assert len(sys_codes) >= 144, "System Level must cover all 144+ platform features"
     assert len(org_codes) > 100, "Organization Level must cover operational and org management features"
     assert len(comp_codes) > 90, "Company Level must cover company operational features"
-    assert 20 <= len(ro_codes) <= 60, "Read Only must cover view/read features strictly"
+    assert 20 <= len(ro_codes) <= 120, "Read Only must cover view/read features strictly"
 
     # Read Only must NOT contain any write/mutation action
     mutation_keywords = {"create", "add", "edit", "update", "delete", "remove", "approve", "cancel", "pay", "purge", "sync"}

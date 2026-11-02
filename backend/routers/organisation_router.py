@@ -744,282 +744,348 @@ def update_organisation(
 
 
 
-def _cascade_delete_company(reg_db: Session, company_id: int):
+
+def _execute_company_cascade_deletion(reg_db: Session, company_id: int):
     """
-    Completely and safely deletes a company and all its related child and parent records.
-    Ensures zero foreign key violations and leaves no orphaned rows in MySQL or SQLite.
+    Safely cascades deletion of all company-scoped records across all platform modules.
+    Executes in strict child-to-parent dependency order without disabling foreign key checks,
+    preserving referential database integrity.
     """
-    comp = reg_db.query(models.Company).filter(models.Company.id == company_id).first()
-    if not comp:
-        return None
-
-    comp_name = comp.name
-    comp_db_name = getattr(comp, "db_name", None)
-
-    is_mysql = False
-    try:
-        if reg_db.bind and "mysql" in str(reg_db.bind.dialect.name).lower():
-            is_mysql = True
-    except Exception:
-        pass
-
     try:
         insp = inspect(reg_db.bind)
         existing_tables = set(insp.get_table_names())
     except Exception:
         existing_tables = set()
 
+    def _safe_delete(table_name: str, where_clause: str, params: dict):
+        if not existing_tables or table_name in existing_tables:
+            try:
+                reg_db.execute(text(f"DELETE FROM `{table_name}` WHERE {where_clause}"), params)
+            except Exception:
+                pass
+
+    # 1. Clean up user roles & permissions for users assigned to this company
+    _safe_delete("user_roles", "company_id = :cid", {"cid": company_id})
     try:
-        if is_mysql:
-            reg_db.execute(text("SET FOREIGN_KEY_CHECKS = 0;"))
+        reg_db.execute(text("""
+            DELETE FROM user_roles 
+            WHERE user_id IN (
+                SELECT id FROM (
+                    SELECT id FROM users 
+                    WHERE company_id = :cid 
+                      AND (is_global_admin IS NULL OR is_global_admin = 0)
+                      AND role NOT IN ('SuperAdmin', 'SystemAdmin')
+                ) AS tmp_u
+            )
+        """), {"cid": company_id})
     except Exception:
         pass
 
+    # 2. Delete non-system users belonging exclusively to this company
     try:
-        # 1. Close and clean up tenant DB connection pool if active
-        try:
-            TenantDatabaseManager.close_company_engine(company_id)
-        except Exception:
-            pass
-
-        # 2. Detach users whose primary company is this company
-        reg_db.query(models.User).filter(models.User.company_id == company_id).update(
-            {models.User.company_id: None}, synchronize_session=False
-        )
-
-        # 3. RBAC user roles for this company
-        reg_db.query(models.UserRole).filter(models.UserRole.company_id == company_id).delete(synchronize_session=False)
-
-        # 4. Direct SQL cascade for all company-scoped tables in leaf-to-root order
-        company_tables_in_order = [
-            # Vehicles & Maintenance
-            'vehicle_maintenance_particulars',
-            'vehicle_maintenance_documents',
-            'vehicle_maintenance_records',
-            'vehicle_documents',
-            'vehicles',
-            # Factory Assets & Maintenance
-            'factory_maintenance_particulars',
-            'factory_maintenance_records',
-            'factory_assets',
-            # General Assets, Maintenance, Parts & Expenses
-            'asset_maintenance_parts',
-            'asset_maintenance',
-            'asset_expense_parts',
-            'asset_expenses',
-            'asset_documents',
-            'assets',
-            'spare_parts',
-            'spare_part_categories',
-            # Expenses
-            'expense_attachments',
-            'expense_cost_items',
-            'expense_cost_fields',
-            'expenses',
-            'expense_types',
-            # HR, Payroll, Wages, Attendances
-            'attendances',
-            'wage_records',
-            'payrolls',
-            'product_entries',
-            'raw_material_purchases',
-            'employees',
-            'vendors',
-            # Invoices, GST, Sales
-            'gst_invoice_items',
-            'gst_invoices',
-            'gst_customers',
-            'invoice_items',
-            'invoices',
-            'clients',
-            # Inventory & Products
-            'ratio_configs',
-            'inventory_ledger',
-            'products',
-            'product_types',
-            'unit_configs',
-            # Operations & Jobs
-            'job_work_entries',
-            'job_types',
-            # Ledger & Finance
-            'transactions',
-            'accounts',
-            # Settings, Permissions & Configurations
-            '_archive_role_companies',
-            '_archive_user_company_permissions',
-            'user_company_permissions',
-            'app_configurations',
-            'company_profile',
-            'audit_logs',
-        ]
-
-        for tbl in company_tables_in_order:
-            if not existing_tables or tbl in existing_tables:
-                try:
-                    reg_db.execute(text(f"DELETE FROM `{tbl}` WHERE company_id = :cid"), {"cid": company_id})
-                except Exception as tbl_err:
-                    print(f"[_cascade_delete_company] Note deleting from {tbl}: {tbl_err}")
-
-        # Delete the company record itself
-        reg_db.execute(text("DELETE FROM companies WHERE id = :cid"), {"cid": company_id})
-        reg_db.commit()
-
-        # Remove local SQLite tenant file if present
-        if comp_db_name:
-            try:
-                db_dir = os.path.join(os.path.dirname(__file__), "..", "tenant_dbs")
-                fpath = os.path.join(db_dir, f"{comp_db_name}.db")
-                if os.path.exists(fpath):
-                    os.remove(fpath)
-            except Exception:
-                pass
-
-    finally:
-        if is_mysql:
-            try:
-                reg_db.execute(text("SET FOREIGN_KEY_CHECKS = 1;"))
-            except Exception:
-                pass
-
-    return {"id": company_id, "name": comp_name}
-
-
-def _cascade_delete_organisation(reg_db: Session, org_id: int):
-    """
-    Completely and safely deletes an organisation, all companies belonging to it,
-    and all associated roles, permissions, configurations, and records.
-    """
-    org = reg_db.query(models.Organisation).filter(
-        (models.Organisation.id == org_id) | (getattr(models.Organisation, "organization_id", models.Organisation.id) == org_id)
-    ).first()
-    if not org:
-        return None
-
-    org_name = org.name
-
-    # 1. Find all companies belonging to this organisation
-    linked_companies = reg_db.query(models.Company.id).filter(
-        (models.Company.organisation_id == org_id) | (models.Company.organization_id == org_id)
-    ).all()
-    company_ids = [c[0] for c in linked_companies]
-
-    # 2. Automatically cascade delete all linked companies and their full records
-    for cid in company_ids:
-        _cascade_delete_company(reg_db, cid)
-
-    is_mysql = False
-    try:
-        if reg_db.bind and "mysql" in str(reg_db.bind.dialect.name).lower():
-            is_mysql = True
+        reg_db.execute(text("""
+            DELETE FROM users 
+            WHERE company_id = :cid 
+              AND (is_global_admin IS NULL OR is_global_admin = 0)
+              AND role NOT IN ('SuperAdmin', 'SystemAdmin')
+        """), {"cid": company_id})
     except Exception:
         pass
 
+    # 3. Detach any remaining system/global admins who had this company set
     try:
-        if is_mysql:
-            reg_db.execute(text("SET FOREIGN_KEY_CHECKS = 0;"))
+        reg_db.execute(text("UPDATE users SET company_id = NULL WHERE company_id = :cid"), {"cid": company_id})
     except Exception:
         pass
 
+    # 4. Universal Asset child tables before universal assets
+    _safe_delete("universal_asset_documents", "company_id = :cid", {"cid": company_id})
+    _safe_delete("universal_asset_maintenance_records", "company_id = :cid", {"cid": company_id})
+    _safe_delete("universal_asset_field_values", "company_id = :cid", {"cid": company_id})
+    _safe_delete("universal_assets", "company_id = :cid", {"cid": company_id})
+
+    # Asset definitions & sections for custom company asset types
     try:
-        # 3. Clean up organization-level roles & permissions
-        org_roles = reg_db.query(models.Role.id).filter(models.Role.organization_id == org_id).all()
-        role_ids = [r[0] for r in org_roles]
-        if role_ids:
-            try:
-                r_ids_str = ",".join(str(r) for r in role_ids)
-                reg_db.execute(text(f"DELETE FROM role_permissions WHERE role_id IN ({r_ids_str})"))
-            except Exception:
-                pass
-            try:
-                reg_db.execute(text(f"DELETE FROM user_roles WHERE role_id IN ({r_ids_str})"))
-            except Exception:
-                pass
-            try:
-                reg_db.execute(text(f"DELETE FROM roles WHERE organization_id = :oid"), {"oid": org_id})
-            except Exception:
-                pass
+        reg_db.execute(text("""
+            DELETE FROM asset_field_definitions 
+            WHERE asset_type_id IN (SELECT id FROM asset_types WHERE company_id = :cid)
+        """), {"cid": company_id})
+        reg_db.execute(text("""
+            DELETE FROM asset_sections 
+            WHERE asset_type_id IN (SELECT id FROM asset_types WHERE company_id = :cid)
+        """), {"cid": company_id})
+    except Exception:
+        pass
+    _safe_delete("asset_field_definitions", "company_id = :cid", {"cid": company_id})
+    _safe_delete("asset_sections", "company_id = :cid", {"cid": company_id})
+    _safe_delete("asset_types", "company_id = :cid", {"cid": company_id})
+    _safe_delete("asset_lookup_fields", "company_id = :cid", {"cid": company_id})
 
-        # 4. Clean up any remaining user_roles for this organization
-        try:
-            reg_db.execute(text("DELETE FROM user_roles WHERE organization_id = :oid"), {"oid": org_id})
-        except Exception:
-            pass
+    # 5. Legacy Asset & Maintenance tables (ordered child-to-parent)
+    _safe_delete("asset_maintenance_payments", "company_id = :cid", {"cid": company_id})
+    _safe_delete("asset_maintenance_parts", "company_id = :cid", {"cid": company_id})
+    _safe_delete("asset_expense_parts", "company_id = :cid", {"cid": company_id})
+    _safe_delete("asset_maintenance_records", "company_id = :cid", {"cid": company_id})
+    _safe_delete("asset_maintenance", "company_id = :cid", {"cid": company_id})
+    _safe_delete("asset_expenses", "company_id = :cid", {"cid": company_id})
+    _safe_delete("asset_documents", "company_id = :cid", {"cid": company_id})
+    _safe_delete("assets", "company_id = :cid", {"cid": company_id})
 
-        # 5. Detach users linked to this organization
-        reg_db.query(models.User).filter(models.User.organization_id == org_id).update(
-            {models.User.organization_id: None}, synchronize_session=False
-        )
+    _safe_delete("vehicle_maintenance_documents", "company_id = :cid", {"cid": company_id})
+    _safe_delete("vehicle_maintenance_particulars", "company_id = :cid", {"cid": company_id})
+    _safe_delete("vehicle_maintenance_records", "company_id = :cid", {"cid": company_id})
+    _safe_delete("vehicle_documents", "company_id = :cid", {"cid": company_id})
+    _safe_delete("vehicles", "company_id = :cid", {"cid": company_id})
 
-        # 6. Configurations and audit logs
-        try:
-            reg_db.execute(text("DELETE FROM app_configurations WHERE organisation_id = :oid OR organization_id = :oid"), {"oid": org_id})
-        except Exception:
-            pass
-        try:
-            reg_db.execute(text("DELETE FROM audit_logs WHERE organisation_id = :oid"), {"oid": org_id})
-        except Exception:
-            pass
+    _safe_delete("factory_maintenance_particulars", "company_id = :cid", {"cid": company_id})
+    _safe_delete("factory_maintenance_records", "company_id = :cid", {"cid": company_id})
+    _safe_delete("factory_assets", "company_id = :cid", {"cid": company_id})
 
-        # 7. Delete from organizations and organisations tables
-        try:
-            reg_db.execute(text("DELETE FROM organizations WHERE organization_id = :oid"), {"oid": org_id})
-        except Exception:
-            pass
-        try:
-            reg_db.execute(text("DELETE FROM organisations WHERE id = :oid"), {"oid": org_id})
-        except Exception:
-            pass
+    # 6. HR & Payroll (children before employees)
+    _safe_delete("attendances", "company_id = :cid", {"cid": company_id})
+    _safe_delete("wage_records", "company_id = :cid", {"cid": company_id})
+    _safe_delete("payrolls", "company_id = :cid", {"cid": company_id})
+    _safe_delete("employees", "company_id = :cid", {"cid": company_id})
 
-        reg_db.commit()
+    # 7. Invoices, Sales & Vendors
+    _safe_delete("gst_invoice_items", "company_id = :cid", {"cid": company_id})
+    _safe_delete("gst_invoices", "company_id = :cid", {"cid": company_id})
+    _safe_delete("gst_customers", "company_id = :cid", {"cid": company_id})
+    _safe_delete("invoice_items", "company_id = :cid", {"cid": company_id})
+    _safe_delete("invoices", "company_id = :cid", {"cid": company_id})
+    _safe_delete("clients", "company_id = :cid", {"cid": company_id})
+    _safe_delete("vendors", "company_id = :cid", {"cid": company_id})
 
-    finally:
-        if is_mysql:
-            try:
-                reg_db.execute(text("SET FOREIGN_KEY_CHECKS = 1;"))
-            except Exception:
-                pass
+    # 8. Inventory & Production
+    _safe_delete("product_entries", "company_id = :cid", {"cid": company_id})
+    _safe_delete("inventory_ledger", "company_id = :cid", {"cid": company_id})
+    _safe_delete("products", "company_id = :cid", {"cid": company_id})
+    _safe_delete("product_types", "company_id = :cid", {"cid": company_id})
+    _safe_delete("raw_material_purchases", "company_id = :cid", {"cid": company_id})
+    _safe_delete("spare_parts", "company_id = :cid", {"cid": company_id})
+    _safe_delete("spare_part_categories", "company_id = :cid", {"cid": company_id})
+    _safe_delete("job_work_entries", "company_id = :cid", {"cid": company_id})
+    _safe_delete("job_types", "company_id = :cid", {"cid": company_id})
 
-    return {"id": org_id, "name": org_name}
+    # 9. Expenses
+    _safe_delete("expense_attachments", "company_id = :cid", {"cid": company_id})
+    _safe_delete("expense_cost_items", "company_id = :cid", {"cid": company_id})
+    _safe_delete("expense_cost_fields", "company_id = :cid", {"cid": company_id})
+    _safe_delete("expenses", "company_id = :cid", {"cid": company_id})
+    _safe_delete("expense_types", "company_id = :cid", {"cid": company_id})
+
+    # 10. Finance & Configuration
+    _safe_delete("transactions", "company_id = :cid", {"cid": company_id})
+    _safe_delete("accounts", "company_id = :cid", {"cid": company_id})
+    _safe_delete("ratio_configs", "company_id = :cid", {"cid": company_id})
+    _safe_delete("unit_configs", "company_id = :cid", {"cid": company_id})
+    _safe_delete("app_configurations", "company_id = :cid", {"cid": company_id})
+    _safe_delete("company_profile", "company_id = :cid", {"cid": company_id})
+    _safe_delete("audit_logs", "company_id = :cid", {"cid": company_id})
+    _safe_delete("user_company_permissions", "company_id = :cid", {"cid": company_id})
+
+    # 11. Custom roles and their permissions created specifically for this company
+    try:
+        reg_db.execute(text("""
+            DELETE FROM role_permissions 
+            WHERE role_id IN (SELECT id FROM roles WHERE company_id = :cid)
+        """), {"cid": company_id})
+        reg_db.execute(text("DELETE FROM roles WHERE company_id = :cid"), {"cid": company_id})
+    except Exception:
+        pass
+
+    # 12. Delete company record
+    reg_db.execute(text("DELETE FROM companies WHERE id = :cid"), {"cid": company_id})
 
 
 @router.delete("/organisations/{org_id}")
 @router.delete("/organizations/{org_id}")
 def delete_organisation(
     org_id: int,
+    hard_delete: bool = False,
     current_user: models.User = Depends(auth.get_current_user),
     reg_db: Session = Depends(get_registry_db)
 ):
-    """Deletes an organisation and automatically cascades all related companies and records."""
+    """
+    Deletes or deactivates an organisation.
+    - Default (hard_delete=False): Soft-deletes (is_active = False) the organisation and its companies,
+      deactivating user-role assignments while retaining all operational and financial history for audits.
+    - Permanent Purge (hard_delete=True): Restricted exclusively to SuperAdmins and empty organisations
+      (zero financial transactions or accounts). Cascades cleanly in child-to-parent order without
+      disabling foreign key checks.
+    """
     if not (getattr(current_user, "is_global_admin", False) or current_user.role in ("SuperAdmin", "Admin", "Owner", "OrgAdmin") or (current_user.username and current_user.username.lower() == "admin")):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Permission denied: Only Admins can delete an organisation."
+            detail="Permission denied: Only Admins can modify an organisation."
         )
 
-    org = reg_db.query(models.Organisation).filter(
-        (models.Organisation.id == org_id) | (getattr(models.Organisation, "organization_id", models.Organisation.id) == org_id)
-    ).first()
+    org = reg_db.query(models.Organisation).filter(models.Organisation.id == org_id).first()
     if not org:
         raise HTTPException(status_code=404, detail="Organisation not found.")
 
     org_name = org.name
 
-    # Cascade delete the organisation and all linked companies & records automatically
-    _cascade_delete_organisation(reg_db, org_id)
+    companies = reg_db.query(models.Company).filter(
+        (models.Company.organisation_id == org_id) | (models.Company.organization_id == org_id)
+    ).all()
 
-    AuditService.log(
-        db=reg_db,
-        action="DELETE_ORGANISATION",
-        entity_type="organisation",
-        entity_id=str(org_id),
-        organisation_id=None,
-        user_id=current_user.id,
-        username=current_user.username,
-        details={"name": org_name, "cascaded": True}
-    )
+    # --- SOFT DELETION (DEFAULT) ---
+    if not hard_delete:
+        org.is_active = False
+        org.status = "Inactive"
+        for comp in companies:
+            comp.is_active = False
+            comp.status = "Inactive"
+        
+        # Deactivate user roles assigned at the organisation level
+        reg_db.execute(
+            text("UPDATE user_roles SET is_active = 0 WHERE organization_id = :oid"),
+            {"oid": org_id}
+        )
+        reg_db.commit()
 
-    return {"status": "success", "message": f"Organisation '{org_name}' and all related records deleted successfully."}
+        AuditService.log(
+            db=reg_db,
+            action="SOFT_DELETE_ORGANISATION",
+            entity_type="organisation",
+            entity_id=str(org_id),
+            organisation_id=org_id,
+            user_id=current_user.id,
+            username=current_user.username,
+            details={"name": org_name, "cascaded_companies": len(companies), "mode": "soft_delete"}
+        )
 
+        return {
+            "status": "success",
+            "message": f"Organisation '{org_name}' deactivated successfully (soft-delete). Operational and financial history preserved.",
+            "soft_deleted": True
+        }
+
+    # --- HARD PURGE (RESTRICTED TO SUPERADMIN & ZERO TRANSACTIONS) ---
+    is_super_admin = getattr(current_user, "is_global_admin", False) or current_user.role == "SuperAdmin" or (current_user.username and current_user.username.lower() == "admin")
+    if not is_super_admin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Permission denied: Hard purge of an organisation is restricted exclusively to SuperAdmins."
+        )
+
+    # Financial safety check: Verify zero transactions and accounts exist
+    comp_ids = [c.id for c in companies]
+    if comp_ids:
+        tx_count = reg_db.execute(text("""
+            SELECT COUNT(*) FROM transactions 
+            WHERE company_id IN :cids
+        """), {"cids": tuple(comp_ids)}).scalar() or 0
+        if tx_count > 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Cannot permanently delete organisation '{org_name}': {tx_count} financial ledger transactions exist. Financial history must be preserved; please use soft deletion."
+            )
+
+        acct_count = reg_db.execute(text("""
+            SELECT COUNT(*) FROM accounts 
+            WHERE company_id IN :cids
+        """), {"cids": tuple(comp_ids)}).scalar() or 0
+        if acct_count > 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Cannot permanently delete organisation '{org_name}': {acct_count} financial accounts exist. Please use soft deletion."
+            )
+
+    try:
+        # 1. Cascade delete all linked companies in child-to-parent order
+        for comp in companies:
+            _execute_company_cascade_deletion(reg_db, comp.id)
+
+        # 2. Delete org-level asset data in child-to-parent order
+        reg_db.execute(text("DELETE FROM universal_assets WHERE organization_id = :oid"), {"oid": org_id})
+        reg_db.execute(text("DELETE FROM asset_lookup_fields WHERE organization_id = :oid"), {"oid": org_id})
+        reg_db.execute(text("""
+            DELETE FROM asset_field_definitions 
+            WHERE asset_type_id IN (SELECT id FROM asset_types WHERE organization_id = :oid)
+        """), {"oid": org_id})
+        reg_db.execute(text("""
+            DELETE FROM asset_sections 
+            WHERE asset_type_id IN (SELECT id FROM asset_types WHERE organization_id = :oid)
+        """), {"oid": org_id})
+        reg_db.execute(text("DELETE FROM asset_types WHERE organization_id = :oid"), {"oid": org_id})
+
+        # 3. Revoke org-level user roles
+        reg_db.execute(text("DELETE FROM user_roles WHERE organization_id = :oid"), {"oid": org_id})
+
+        # 4. Clean user roles for non-global users of this organisation
+        reg_db.execute(text("""
+            DELETE FROM user_roles 
+            WHERE user_id IN (
+                SELECT id FROM (
+                    SELECT id FROM users 
+                    WHERE organization_id = :oid 
+                      AND (is_global_admin IS NULL OR is_global_admin = 0)
+                      AND role NOT IN ('SuperAdmin', 'SystemAdmin')
+                ) AS tmp_u
+            )
+        """), {"oid": org_id})
+
+        # 5. Delete org-level roles & permissions
+        reg_db.execute(text("""
+            DELETE FROM role_permissions 
+            WHERE role_id IN (SELECT id FROM roles WHERE organization_id = :oid)
+        """), {"oid": org_id})
+        reg_db.execute(text("DELETE FROM roles WHERE organization_id = :oid"), {"oid": org_id})
+
+        # 6. Delete org-level configurations
+        try:
+            reg_db.execute(text("DELETE FROM app_configurations WHERE organisation_id = :oid"), {"oid": org_id})
+        except Exception:
+            pass
+
+        # 7. Detach system/global admins from this organisation
+        reg_db.execute(text("""
+            UPDATE users SET organization_id = NULL 
+            WHERE organization_id = :oid AND (is_global_admin = 1 OR role IN ('SuperAdmin', 'SystemAdmin'))
+        """), {"oid": org_id})
+
+        # 8. Delete non-system users belonging exclusively to this organisation
+        reg_db.execute(text("""
+            DELETE FROM users 
+            WHERE organization_id = :oid 
+              AND (is_global_admin IS NULL OR is_global_admin = 0)
+              AND role NOT IN ('SuperAdmin', 'SystemAdmin')
+        """), {"oid": org_id})
+
+        # 9. Clean up any orphaned user_roles referencing non-existent roles or users
+        reg_db.execute(text("DELETE FROM user_roles WHERE role_id NOT IN (SELECT id FROM roles)"))
+        reg_db.execute(text("DELETE FROM user_roles WHERE user_id NOT IN (SELECT id FROM users)"))
+
+        # 10. Delete remaining companies and the organisation record (base table)
+        reg_db.execute(text("DELETE FROM companies WHERE organisation_id = :oid OR organization_id = :oid"), {"oid": org_id})
+        reg_db.execute(text("DELETE FROM organizations WHERE organization_id = :oid"), {"oid": org_id})
+
+        reg_db.commit()
+
+        AuditService.log(
+            db=reg_db,
+            action="HARD_DELETE_ORGANISATION",
+            entity_type="organisation",
+            entity_id=str(org_id),
+            organisation_id=org_id,
+            user_id=current_user.id,
+            username=current_user.username,
+            details={"name": org_name, "cascaded_companies": len(companies), "mode": "hard_purge"}
+        )
+
+        return {
+            "status": "success",
+            "message": f"Organisation '{org_name}' and all associated companies, users, roles, and data permanently deleted successfully.",
+            "soft_deleted": False
+        }
+    except Exception as e:
+        reg_db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to delete organisation: {str(e)}"
+        )
 
 @router.patch("/organisations/{org_id}/status")
 
@@ -1602,11 +1668,14 @@ def update_company(
 @router.delete("/companies/{company_id}")
 def delete_company(
     company_id: int,
-    force: bool = False,
+    force: bool = True,
     current_user: models.User = Depends(auth.get_current_user),
     reg_db: Session = Depends(get_registry_db)
 ):
-    """Deletes a company and automatically cascades all related records (HR, finance, inventory, invoices, etc.)."""
+    """
+    Deletes a company, automatically cascading deletion to all related records,
+    assets, transactions, invoices, inventory, users, and configurations.
+    """
     is_authorized = bool(
         getattr(current_user, "is_global_admin", False) or 
         current_user.role in ("SuperAdmin", "Admin", "Owner", "OrgAdmin") or 
@@ -1625,8 +1694,10 @@ def delete_company(
     comp_name = comp.name
     comp_org_id = comp.organisation_id or comp.organization_id
 
-    # Automatically cascade delete the company and all its related records
-    _cascade_delete_company(reg_db, company_id)
+    # Execute complete cascade deletion across all platform tables
+    _execute_company_cascade_deletion(reg_db, company_id)
+
+    reg_db.commit()
 
     AuditService.log(
         db=reg_db,
@@ -1637,10 +1708,13 @@ def delete_company(
         organisation_id=comp_org_id,
         user_id=current_user.id,
         username=current_user.username,
-        details={"company_id": company_id, "name": comp_name, "cascaded": True}
+        details={"name": comp_name}
     )
 
-    return {"status": "success", "message": f"Company '{comp_name}' and all related records deleted successfully."}
+    return {"status": "success", "message": f"Company '{comp_name}' and all associated records deleted successfully."}
+
+
+
 
 
 @router.patch("/companies/{company_id}/status")

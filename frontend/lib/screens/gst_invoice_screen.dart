@@ -11,7 +11,6 @@ import '../services/api_service.dart';
 import '../templates/gst_invoice_template.dart';
 import '../services/pdf_invoice_service.dart';
 import '../services/calculation_service.dart';
-import '../services/database_helper.dart';
 import 'package:path/path.dart' as p;
 
 class InvoicesTab extends StatelessWidget {
@@ -879,21 +878,6 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
           invoiceData: invData,
           items: itemList,
         );
-      }
-
-      final effectiveSaleId = _saleId ?? invData['sale_id'];
-      if (effectiveSaleId != null) {
-        try {
-          final db = await DatabaseHelper().database;
-          await db.update('invoices', {
-            'paid_amount': paidAmt,
-            'payment_status': computedStatus,
-            if (_selectedPaymentAccount != null) 'payment_account': _selectedPaymentAccount,
-            'payment_date': DateTime.now().toIso8601String(),
-          }, where: 'id = ?', whereArgs: [effectiveSaleId]);
-        } catch (e) {
-          debugPrint('Error syncing GST invoice payment to sale: $e');
-        }
       }
 
       if (widget.onSaved != null) {

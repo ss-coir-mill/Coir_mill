@@ -19,11 +19,11 @@ class AssetMaintenanceService {
   Future<Map<String, String>> _getHeaders() async {
     final prefs = await SharedPreferences.getInstance();
     final token = prefs.getString('jwt_token') ?? '';
-    final companyId = prefs.getInt('company_id') ?? 1;
+    final companyId = prefs.getInt('company_id') ?? prefs.getInt('selected_company_id');
     return {
       'Content-Type': 'application/json',
       'Authorization': 'Bearer $token',
-      'X-Company-ID': companyId.toString(),
+      if (companyId != null && companyId > 0) 'X-Company-ID': companyId.toString(),
     };
   }
 
@@ -197,12 +197,14 @@ class AssetMaintenanceService {
       await _initBaseUrl();
       final prefs = await SharedPreferences.getInstance();
       final token = prefs.getString('jwt_token') ?? '';
-      final companyId = prefs.getInt('company_id') ?? 1;
+      final companyId = prefs.getInt('company_id') ?? prefs.getInt('selected_company_id');
 
       final uri = Uri.parse('$_baseUrl/api/v1/asset-maintenance/$maintenanceId/documents');
       final request = http.MultipartRequest('POST', uri);
       request.headers['Authorization'] = 'Bearer $token';
-      request.headers['X-Company-ID'] = companyId.toString();
+      if (companyId != null && companyId > 0) {
+        request.headers['X-Company-ID'] = companyId.toString();
+      }
 
       request.fields['title'] = title;
       request.fields['document_category'] = documentCategory;

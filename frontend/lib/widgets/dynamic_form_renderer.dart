@@ -23,6 +23,35 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
   final DateFormat _dateFormat = DateFormat('yyyy-MM-dd');
   final DateFormat _dateTimeFormat = DateFormat('yyyy-MM-dd HH:mm');
 
+  List<String> _parseOptions(dynamic raw) {
+    if (raw == null) return [];
+    if (raw is List) {
+      return raw.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList();
+    }
+    final str = raw.toString().trim();
+    if (str.isEmpty) return [];
+    if (str.startsWith('[') && str.endsWith(']')) {
+      try {
+        final parsed = jsonDecode(str);
+        if (parsed is List) {
+          return parsed.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList();
+        }
+      } catch (_) {
+        final inner = str.substring(1, str.length - 1);
+        return inner
+            .split(',')
+            .map((e) => e.replaceAll('"', '').replaceAll("'", '').trim())
+            .where((e) => e.isNotEmpty)
+            .toList();
+      }
+    }
+    return str
+        .split(RegExp(r'[,;\n]'))
+        .map((e) => e.replaceAll('"', '').replaceAll("'", '').trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+  }
+
   @override
   void initState() {
     super.initState();
@@ -393,15 +422,10 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
         );
 
       case 'dropdown':
-        List<String> options = [];
-        if (f['options_json'] != null && f['options_json'].toString().isNotEmpty) {
-          try {
-            final parsed = jsonDecode(f['options_json']);
-            if (parsed is List) {
-              options = parsed.map((e) => e.toString()).toList();
-            }
-          } catch (_) {}
-        }
+      case 'select':
+      case 'lookup':
+      case 'choice':
+        final List<String> options = _parseOptions(f['options_json'] ?? f['options']);
 
         return Padding(
           padding: const EdgeInsets.only(bottom: 12),
@@ -419,15 +443,7 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
         );
 
       case 'multi_select':
-        List<String> options = [];
-        if (f['options_json'] != null && f['options_json'].toString().isNotEmpty) {
-          try {
-            final parsed = jsonDecode(f['options_json']);
-            if (parsed is List) {
-              options = parsed.map((e) => e.toString()).toList();
-            }
-          } catch (_) {}
-        }
+        final List<String> options = _parseOptions(f['options_json'] ?? f['options']);
 
         List<String> selectedList = [];
         if (currentVal is List) {

@@ -2,9 +2,18 @@ import os
 from sqlalchemy import create_engine
 from sqlalchemy.orm import declarative_base, sessionmaker
 
-SQLALCHEMY_DATABASE_URL = os.getenv("DATABASE_URL", "mysql+pymysql://u528000132_ssms_user:Saravaa100%25@srv1493.hstgr.io:3306/u528000132_ssms_db")
+SQLALCHEMY_DATABASE_URL = os.getenv(
+    "DATABASE_URL", 
+    "mysql+pymysql://u528000132_ssms_user:Saravaa100%25@srv1493.hstgr.io:3306/u528000132_ssms_db"
+)
 
 if SQLALCHEMY_DATABASE_URL.startswith("sqlite"):
+    # Enforce Hostinger Cloud MySQL for operational business database; disallow local SQLite business storage
+    if "PYTEST_CURRENT_TEST" not in os.environ and os.getenv("ENV") != "testing":
+        raise RuntimeError(
+            "Production architecture requires Hostinger Cloud MySQL. "
+            "Local SQLite business database fallback is strictly disabled."
+        )
     engine = create_engine(
         SQLALCHEMY_DATABASE_URL, connect_args={"check_same_thread": False}
     )
@@ -14,9 +23,9 @@ else:
         pool_pre_ping=True, 
         pool_recycle=60,
         connect_args={
-            "connect_timeout": 4,
-            "read_timeout": 15,
-            "write_timeout": 15
+            "connect_timeout": 10,
+            "read_timeout": 30,
+            "write_timeout": 30
         }
     )
 
@@ -31,4 +40,3 @@ def get_db():
         yield db
     finally:
         db.close()
-

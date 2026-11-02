@@ -130,17 +130,14 @@ def run_master_restructure_migration():
         # Synchronize values in 'users'
         conn.execute(text("""
             UPDATE users u
-            LEFT JOIN companies c ON u.company_id = c.id
+            INNER JOIN companies c ON u.company_id = c.id
             SET 
-                u.organization_id = COALESCE(c.organization_id, 1),
-                u.is_active = CASE WHEN u.status = 'Active' THEN 1 ELSE 0 END;
+                u.organization_id = c.organization_id,
+                u.is_active = CASE WHEN u.status = 'Active' THEN 1 ELSE 0 END
+            WHERE u.organization_id IS NULL AND c.organization_id IS NOT NULL;
         """))
         conn.commit()
-        
-        # Ensure any remaining NULL organization_id gets set to 1
-        conn.execute(text("UPDATE users SET organization_id = 1 WHERE organization_id IS NULL;"))
-        conn.commit()
-        print("  -> 'users' columns synchronized (organization_id populated for 100% of users).")
+        print("  -> 'users' columns synchronized (company users linked to organization).")
 
         # -------------------------------------------------------------
         # STEP 5: NORMALIZE `roles` TABLE COLUMNS
@@ -354,11 +351,11 @@ def run_master_restructure_migration():
         # 3. User counts & Passwords
         user_cnt = conn.execute(text("SELECT COUNT(*) FROM users")).scalar()
         assert user_cnt >= 1, f"Expected >= 1 users, got {user_cnt}"
-        null_org_users = conn.execute(text("SELECT COUNT(*) FROM users WHERE organization_id IS NULL")).scalar()
-        assert null_org_users == 0, f"Found {null_org_users} users with NULL organization_id"
+        null_org_company_users = conn.execute(text("SELECT COUNT(*) FROM users WHERE company_id IS NOT NULL AND organization_id IS NULL")).scalar()
+        assert null_org_company_users == 0, f"Found {null_org_company_users} company users with NULL organization_id"
         null_hash_users = conn.execute(text("SELECT COUNT(*) FROM users WHERE hashed_password IS NULL")).scalar()
         assert null_hash_users == 0, f"Found {null_hash_users} users with NULL hashed_password"
-        print(f"  [PASS] Users Count: {user_cnt} (0 NULL organization_id, 0 NULL hashed_password)")
+        print(f"  [PASS] Users Count: {user_cnt} (0 company users with NULL organization_id, 0 NULL hashed_password)")
 
         # 4. Roles & Permissions
         role_cnt = conn.execute(text("SELECT COUNT(*) FROM roles")).scalar()

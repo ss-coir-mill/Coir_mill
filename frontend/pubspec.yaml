@@ -38,8 +38,6 @@ dependencies:
   provider: ^6.1.5+1
   shared_preferences: ^2.5.5
   image_picker: ^1.2.1
-  # Database: Direct Cloud MySQL Database
-  mysql_client: ^0.0.27
   path: ^1.9.1
   path_provider: ^2.1.5
   url_launcher: ^6.3.0

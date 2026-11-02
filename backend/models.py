@@ -215,7 +215,7 @@ class UserRole(Base):
         UniqueConstraint("company_id", "user_id", "role_id", name="uq_user_company_role"),
     )
     user_role_id = Column(Integer, primary_key=True, index=True)
-    organization_id = Column(Integer, nullable=True, index=True)
+    organization_id = Column(Integer, ForeignKey("organizations.organization_id", ondelete="CASCADE"), nullable=True, index=True)
     company_id = Column(Integer, ForeignKey("companies.id", ondelete="RESTRICT"), nullable=True)
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     role_id = Column(Integer, ForeignKey("roles.id", ondelete="CASCADE"), nullable=True)
@@ -277,7 +277,7 @@ class AuditLog(Base):
 class User(Base):
     __tablename__ = "users"
     company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
-    organization_id = Column(Integer, nullable=True)
+    organization_id = Column(Integer, ForeignKey("organizations.organization_id", ondelete="SET NULL"), nullable=True, index=True)
     offline_id = Column(String(255), nullable=True, index=True)
     id = Column(Integer, primary_key=True, index=True)
     username = Column(String(255), unique=True, index=True)

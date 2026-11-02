@@ -122,10 +122,6 @@ def push_table_records(
     count = 0
     try:
         # Disable foreign key checks during batch ingestion
-        try:
-            db.execute(text("SET FOREIGN_KEY_CHECKS = 0;"))
-        except Exception:
-            pass
         
         id_mappings = {}
         for rec in records:
@@ -307,13 +303,6 @@ def push_table_records(
     except Exception as e:
         db.rollback()
         raise HTTPException(status_code=500, detail=f"Database error pushing {table_name}: {str(e)}")
-    finally:
-        try:
-            db.execute(text("SET FOREIGN_KEY_CHECKS = 1;"))
-            db.commit()
-        except Exception:
-            pass
-
     return {"status": "ok", "table": table_name, "processed": count, "id_mappings": id_mappings}
 
 @router.post("/delete/{table_name}")
@@ -339,10 +328,6 @@ def delete_table_records(
 
     deleted_count = 0
     try:
-        try:
-            db.execute(text("SET FOREIGN_KEY_CHECKS = 0;"))
-        except Exception:
-            pass
 
         for idx, item in enumerate(deletions):
             off_id = item.get("offline_id")
@@ -381,13 +366,6 @@ def delete_table_records(
     except Exception as e:
         db.rollback()
         raise HTTPException(status_code=500, detail=f"Database error deleting from {table_name}: {str(e)}")
-    finally:
-        try:
-            db.execute(text("SET FOREIGN_KEY_CHECKS = 1;"))
-            db.commit()
-        except Exception:
-            pass
-
     return {"status": "ok", "table": table_name, "deleted": deleted_count}
 
 @router.get("/pull/{table_name}")
@@ -483,10 +461,6 @@ def wipe_user_data(
     existing_tables = set(inspector.get_table_names())
 
     try:
-        try:
-            db.execute(text("SET FOREIGN_KEY_CHECKS = 0;"))
-        except Exception:
-            pass
 
         for table in USER_DATA_TABLES:
             if table in existing_tables:
@@ -500,11 +474,208 @@ def wipe_user_data(
     except Exception as e:
         db.rollback()
         raise HTTPException(status_code=500, detail=f"Failed to wipe user data: {str(e)}")
-    finally:
-        try:
-            db.execute(text("SET FOREIGN_KEY_CHECKS = 1;"))
-            db.commit()
-        except Exception:
-            pass
-
     return {"status": "ok", "message": "All user entered data successfully wiped.", "deleted": deleted_counts}
+
+# -----------------------------------------------------------------------------
+# REST DATABASE PROXY ENDPOINTS (Decoupling Flutter from direct MySQL TCP)
+# -----------------------------------------------------------------------------
+
+def _convert_positional_to_named(where_sql: str, args: list) -> tuple[str, dict]:
+    params = {}
+    converted = where_sql
+    for idx, arg in enumerate(args):
+        pname = f"p{idx}"
+        converted = converted.replace("?", f":{pname}", 1)
+        params[pname] = arg
+    return converted, params
+
+
+@router.post("/query")
+def db_query(
+    payload: dict = Body(...),
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(get_tenant_db)
+):
+    table = payload.get("table", "").strip().replace("`", "")
+    if not table:
+        raise HTTPException(status_code=400, detail="Missing 'table'")
+    if table.lower() == "organisations":
+        table = "organizations"
+
+    columns = payload.get("columns")
+    where = payload.get("where")
+    where_args = payload.get("where_args", [])
+    order_by = payload.get("order_by")
+    limit = payload.get("limit")
+    offset = payload.get("offset")
+    distinct = payload.get("distinct", False)
+
+    col_str = "*"
+    if columns and isinstance(columns, list) and len(columns) > 0:
+        col_str = ", ".join(f"`{c.strip().replace('`', '')}`" for c in columns)
+
+    sql = f"SELECT {'DISTINCT ' if distinct else ''}{col_str} FROM `{table}`"
+    params = {}
+    if where:
+        converted_where, params = _convert_positional_to_named(where, where_args)
+        sql += f" WHERE {converted_where}"
+
+    if order_by:
+        sql += f" ORDER BY {order_by}"
+    if limit is not None:
+        sql += f" LIMIT {int(limit)}"
+    if offset is not None:
+        sql += f" OFFSET {int(offset)}"
+
+    try:
+        rows = db.execute(text(sql), params).mappings().all()
+        result = []
+        for r in rows:
+            d = dict(r)
+            for k, v in d.items():
+                if hasattr(v, "isoformat"):
+                    d[k] = v.isoformat()
+            result.append(d)
+        return result
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Query failed: {str(e)}")
+
+
+@router.post("/raw-query")
+def db_raw_query(
+    payload: dict = Body(...),
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(get_tenant_db)
+):
+    sql = payload.get("sql", "").strip()
+    args = payload.get("args", [])
+    if not sql:
+        raise HTTPException(status_code=400, detail="Missing 'sql'")
+
+    # Convert ? placeholders to :p0, :p1
+    converted_sql, params = _convert_positional_to_named(sql, args)
+    try:
+        rows = db.execute(text(converted_sql), params).mappings().all()
+        result = []
+        for r in rows:
+            d = dict(r)
+            for k, v in d.items():
+                if hasattr(v, "isoformat"):
+                    d[k] = v.isoformat()
+            result.append(d)
+        return result
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Raw query failed: {str(e)}")
+
+
+@router.post("/insert")
+def db_insert(
+    payload: dict = Body(...),
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(get_tenant_db)
+):
+    table = payload.get("table", "").strip().replace("`", "")
+    values = payload.get("values", {})
+    if not table or not values:
+        raise HTTPException(status_code=400, detail="Missing 'table' or 'values'")
+    if table.lower() == "organisations":
+        table = "organizations"
+
+    insp = inspect(db.bind)
+    existing_tables = set(insp.get_table_names())
+    if table not in existing_tables:
+        raise HTTPException(status_code=404, detail=f"Table '{table}' does not exist")
+
+    valid_cols = {col["name"] for col in insp.get_columns(table)}
+    data = {k: v for k, v in values.items() if k in valid_cols}
+    if "company_id" in valid_cols and "company_id" not in data and company_id:
+        data["company_id"] = company_id
+
+    cols = [f"`{k}`" for k in data.keys()]
+    placeholders = [f":{k}" for k in data.keys()]
+    sql = f"INSERT INTO `{table}` ({', '.join(cols)}) VALUES ({', '.join(placeholders)})"
+
+    try:
+        res = db.execute(text(sql), data)
+        db.commit()
+        last_id = res.lastrowid
+        return {"id": last_id, "status": "success"}
+    except Exception as e:
+        db.rollback()
+        raise HTTPException(status_code=500, detail=f"Insert failed: {str(e)}")
+
+
+@router.post("/update")
+def db_update(
+    payload: dict = Body(...),
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(get_tenant_db)
+):
+    table = payload.get("table", "").strip().replace("`", "")
+    values = payload.get("values", {})
+    where = payload.get("where")
+    where_args = payload.get("where_args", [])
+    if not table or not values:
+        raise HTTPException(status_code=400, detail="Missing 'table' or 'values'")
+    if table.lower() == "organisations":
+        table = "organizations"
+
+    insp = inspect(db.bind)
+    existing_tables = set(insp.get_table_names())
+    if table not in existing_tables:
+        raise HTTPException(status_code=404, detail=f"Table '{table}' does not exist")
+
+    valid_cols = {col["name"] for col in insp.get_columns(table)}
+    data = {k: v for k, v in values.items() if k in valid_cols and k != "id"}
+
+    set_clauses = [f"`{k}` = :val_{k}" for k in data.keys()]
+    params = {f"val_{k}": v for k, v in data.items()}
+
+    sql = f"UPDATE `{table}` SET {', '.join(set_clauses)}"
+    if where:
+        converted_where, where_params = _convert_positional_to_named(where, where_args)
+        params.update(where_params)
+        sql += f" WHERE {converted_where}"
+
+    try:
+        res = db.execute(text(sql), params)
+        db.commit()
+        return {"rows_affected": res.rowcount, "status": "success"}
+    except Exception as e:
+        db.rollback()
+        raise HTTPException(status_code=500, detail=f"Update failed: {str(e)}")
+
+
+@router.post("/delete")
+def db_delete(
+    payload: dict = Body(...),
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(get_tenant_db)
+):
+    table = payload.get("table", "").strip().replace("`", "")
+    where = payload.get("where")
+    where_args = payload.get("where_args", [])
+    if not table:
+        raise HTTPException(status_code=400, detail="Missing 'table'")
+    if table.lower() == "organisations":
+        table = "organizations"
+
+    sql = f"DELETE FROM `{table}`"
+    params = {}
+    if where:
+        converted_where, params = _convert_positional_to_named(where, where_args)
+        sql += f" WHERE {converted_where}"
+
+    try:
+        res = db.execute(text(sql), params)
+        db.commit()
+        return {"rows_affected": res.rowcount, "status": "success"}
+    except Exception as e:
+        db.rollback()
+        raise HTTPException(status_code=500, detail=f"Delete failed: {str(e)}")
+
