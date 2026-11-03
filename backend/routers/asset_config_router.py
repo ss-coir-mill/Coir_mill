@@ -898,9 +898,15 @@ def delete_asset_type(
         db.commit()
         return {"status": "deactivated", "message": f"Asset category has {linked_assets_count} linked assets. Marked inactive."}
 
+    # Delete child configuration rows first to respect FK constraints
+    db.query(AssetDocumentRequirement).filter(AssetDocumentRequirement.asset_type_id == type_id).delete(synchronize_session=False)
+    db.query(AssetFieldDefinition).filter(AssetFieldDefinition.asset_type_id == type_id).delete(synchronize_session=False)
+    db.query(AssetSection).filter(AssetSection.asset_type_id == type_id).delete(synchronize_session=False)
+    db.query(AssetTypeVersion).filter(AssetTypeVersion.asset_type_id == type_id).delete(synchronize_session=False)
+
     db.delete(target)
     db.commit()
-    return {"status": "deleted", "message": "Asset category deleted successfully."}
+    return {"status": "deleted", "message": "Asset category and its configurations deleted successfully."}
 
 
 # =========================================================================

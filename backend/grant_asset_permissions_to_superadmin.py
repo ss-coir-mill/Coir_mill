@@ -89,4 +89,4 @@ def grant_permissions():
             print(f"Role {row[0]} ({row[1]}): {row[2]} universal_assets permissions assigned.")
 
 if __name__ == "__main__":
-    grant_permissions()
+    grant_permissions() 
