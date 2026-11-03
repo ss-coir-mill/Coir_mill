@@ -483,37 +483,28 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
               validator: (v) => v == null || v.trim().isEmpty ? 'Category Name is required' : null,
             ),
             const SizedBox(height: 14),
-            Row(
-              children: [
-                Expanded(
-                  flex: 3,
-                  child: TextFormField(
-                    controller: _codeCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Category Code *',
-                      hintText: 'e.g. HEAVY_EARTH_MOVERS',
-                      border: OutlineInputBorder(),
-                      prefixIcon: Icon(Icons.qr_code),
-                    ),
-                    validator: (v) => v == null || v.trim().isEmpty ? 'Category Code is required' : null,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  flex: 2,
-                  child: DropdownButtonFormField<String>(
-                    value: _selectedCategoryGroup,
-                    decoration: const InputDecoration(
-                      labelText: 'Industry Group',
-                      border: OutlineInputBorder(),
-                    ),
-                    items: _categoryGroups.map((g) => DropdownMenuItem(value: g, child: Text(g))).toList(),
-                    onChanged: (v) {
-                      if (v != null) setState(() => _selectedCategoryGroup = v);
-                    },
-                  ),
-                ),
-              ],
+            TextFormField(
+              controller: _codeCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Category Code *',
+                hintText: 'e.g. HEAVY_EARTH_MOVERS',
+                border: OutlineInputBorder(),
+                prefixIcon: Icon(Icons.qr_code),
+              ),
+              validator: (v) => v == null || v.trim().isEmpty ? 'Category Code is required' : null,
+            ),
+            const SizedBox(height: 14),
+            DropdownButtonFormField<String>(
+              value: _selectedCategoryGroup,
+              decoration: const InputDecoration(
+                labelText: 'Industry Group',
+                border: OutlineInputBorder(),
+                prefixIcon: Icon(Icons.business_center),
+              ),
+              items: _categoryGroups.map((g) => DropdownMenuItem(value: g, child: Text(g))).toList(),
+              onChanged: (v) {
+                if (v != null) setState(() => _selectedCategoryGroup = v);
+              },
             ),
             const SizedBox(height: 14),
             const Text('Category Icon', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.black87)),
@@ -705,23 +696,20 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
                   children: [
                     const Text('Custom Field Definition', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
                     const SizedBox(height: 10),
+                    TextField(
+                      controller: _customFieldNameCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Field Label *',
+                        hintText: 'e.g. Hydraulic Pressure',
+                        isDense: true,
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
                     Row(
                       children: [
                         Expanded(
                           flex: 3,
-                          child: TextField(
-                            controller: _customFieldNameCtrl,
-                            decoration: const InputDecoration(
-                              labelText: 'Field Label *',
-                              hintText: 'e.g. Hydraulic Pressure',
-                              isDense: true,
-                              border: OutlineInputBorder(),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          flex: 2,
                           child: DropdownButtonFormField<String>(
                             value: _customFieldType,
                             decoration: const InputDecoration(
@@ -787,17 +775,18 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
             const SizedBox(height: 8),
 
             // Configured Category Fields List
-            Row(
+            Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 Text(
                   'Configured Category Fields (${_categoryFields.length})',
                   style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
                 ),
-                const Spacer(),
                 TextButton.icon(
                   onPressed: () => setState(() => _showFormPreview = !_showFormPreview),
                   icon: Icon(_showFormPreview ? Icons.visibility_off : Icons.visibility, size: 16),
-                  label: Text(_showFormPreview ? 'Hide Form Preview' : 'Preview Asset Form'),
+                  label: Text(_showFormPreview ? 'Hide Preview' : 'Preview Form'),
                 ),
               ],
             ),
@@ -1005,43 +994,33 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
             // Inline Custom Document Builder
             const Text('Add Custom Document Requirement:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
             const SizedBox(height: 10),
-            Row(
-              children: [
-                Expanded(
-                  flex: 3,
-                  child: TextField(
-                    controller: _docNameCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Document Name *',
-                      hintText: 'e.g. Factory Emission License',
-                      isDense: true,
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  flex: 2,
-                  child: DropdownButtonFormField<int>(
-                    value: _docAlertDays,
-                    decoration: const InputDecoration(
-                      labelText: 'Alert Before',
-                      isDense: true,
-                      border: OutlineInputBorder(),
-                    ),
-                    items: const [
-                      DropdownMenuItem(value: 15, child: Text('15 Days')),
-                      DropdownMenuItem(value: 30, child: Text('30 Days')),
-                      DropdownMenuItem(value: 45, child: Text('45 Days')),
-                      DropdownMenuItem(value: 60, child: Text('60 Days')),
-                      DropdownMenuItem(value: 90, child: Text('90 Days')),
-                    ],
-                    onChanged: (v) {
-                      if (v != null) setState(() => _docAlertDays = v);
-                    },
-                  ),
-                ),
+            TextField(
+              controller: _docNameCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Document Name *',
+                hintText: 'e.g. Factory Emission License',
+                isDense: true,
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 8),
+            DropdownButtonFormField<int>(
+              value: _docAlertDays,
+              decoration: const InputDecoration(
+                labelText: 'Alert Before Expiry',
+                isDense: true,
+                border: OutlineInputBorder(),
+              ),
+              items: const [
+                DropdownMenuItem(value: 15, child: Text('15 Days Before')),
+                DropdownMenuItem(value: 30, child: Text('30 Days Before')),
+                DropdownMenuItem(value: 45, child: Text('45 Days Before')),
+                DropdownMenuItem(value: 60, child: Text('60 Days Before')),
+                DropdownMenuItem(value: 90, child: Text('90 Days Before')),
               ],
+              onChanged: (v) {
+                if (v != null) setState(() => _docAlertDays = v);
+              },
             ),
             const SizedBox(height: 10),
             Wrap(
@@ -1185,7 +1164,13 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
         const SizedBox(width: 10),
         Icon(icon, color: color, size: 22),
         const SizedBox(width: 8),
-        Text(title, style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: color)),
+        Expanded(
+          child: Text(
+            title,
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: color),
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
       ],
     );
   }
