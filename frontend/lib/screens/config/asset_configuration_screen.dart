@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import '../../services/asset_config_service.dart';
+import 'asset_category_create_screen.dart';
 
 class AssetConfigurationScreen extends StatefulWidget {
   final int initialTabIndex;
@@ -245,11 +246,21 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen>
     );
   }
 
+  Future<void> _openUnifiedCategoryCreate() async {
+    final created = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(builder: (_) => const AssetCategoryCreateScreen()),
+    );
+    if (created == true) {
+      _loadAssetTypes();
+    }
+  }
+
   // ── TAB 1: Asset Types & Categories ────────────────────────────────────────
   Widget _buildAssetTypesTab() {
     return Scaffold(
       floatingActionButton: FloatingActionButton.extended(
-        onPressed: () => _showAddEditTypeDialog(),
+        onPressed: () => _openUnifiedCategoryCreate(),
         icon: const Icon(Icons.add),
         label: const Text('Add Asset Category'),
       ),
