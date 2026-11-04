@@ -45,6 +45,8 @@ class AssetType(Base):
     description = Column(Text, nullable=True)
     scope = Column(String(20), default="company", nullable=False)  # system, organization, company
     current_version = Column(Integer, default=1, nullable=False)
+    is_maintenance_enabled = Column(Boolean, default=True, nullable=False)
+    show_core_specifications = Column(Boolean, default=True, nullable=False)
     is_active = Column(Boolean, default=True, nullable=False)
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
@@ -179,6 +181,7 @@ class AssetFieldDefinition(Base):
     lookup_category = Column(String(100), nullable=True)  # Links to app_configurations or contextual lookup
     options_json = Column(Text, nullable=True)  # JSON array for fixed dropdown options
     sort_order = Column(Integer, default=0, nullable=False)
+    target = Column(String(50), default='asset', nullable=False)  # asset, maintenance
     is_active = Column(Boolean, default=True, nullable=False)
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
@@ -343,6 +346,7 @@ class AssetDocumentRequirement(Base):
     lead_days_warning = Column(Integer, default=30, nullable=False)
     lead_days_upcoming = Column(Integer, default=60, nullable=False)
     sort_order = Column(Integer, default=0, nullable=False)
+    target = Column(String(50), default='asset', nullable=False)  # asset, maintenance
     is_active = Column(Boolean, default=True, nullable=False)
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
@@ -422,6 +426,7 @@ class AssetMaintenanceRecord(Base):
     payment_status = Column(String(50), default="Unpaid", nullable=False)  # Unpaid, Advance Paid, Partially Paid, Fully Paid, Refunded
     next_service_date = Column(DateTime, nullable=True)
     notes = Column(Text, nullable=True)
+    custom_fields_json = Column(Text, nullable=True)
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
 
@@ -461,6 +466,7 @@ class AssetMaintenanceParticular(Base):
     unit_price = Column(Float, default=0.0, nullable=False)
     amount = Column(Float, default=0.0, nullable=False)
     notes = Column(Text, nullable=True)
+    custom_fields_json = Column(Text, nullable=True)
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
 
     # Relationships

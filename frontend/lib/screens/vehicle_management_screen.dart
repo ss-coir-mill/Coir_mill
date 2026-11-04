@@ -11,6 +11,7 @@ import '../widgets/vehicle_document_dialog.dart';
 import '../services/spare_parts_catalog.dart';
 import 'asset_vehicle_detail_screen.dart';
 
+@Deprecated('Use UniversalAssetHomeScreen instead as part of Universal Asset Management architecture')
 class VehicleManagementScreen extends StatefulWidget {
   final int initialTabIndex;
   final bool embedded;

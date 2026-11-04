@@ -8,6 +8,7 @@ import 'factory_management_screen.dart';
 import 'asset_vehicle_detail_screen.dart';
 import 'daily_ledger_screen.dart';
 
+@Deprecated('Use UniversalAssetHomeScreen instead as part of Universal Asset Management architecture')
 class AssetManagementScreen extends StatefulWidget {
   final int initialTabIndex;
   const AssetManagementScreen({super.key, this.initialTabIndex = 0});

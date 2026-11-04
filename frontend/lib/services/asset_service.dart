@@ -1,3 +1,4 @@
+import 'dart:typed_data';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -9,16 +10,19 @@ class AssetService {
 
   Future<void> _initBaseUrl() async {
     final prefs = await SharedPreferences.getInstance();
-    final stored = prefs.getString('custom_base_url');
-    if (stored != null && stored.trim().isNotEmpty) {
-      _baseUrl = stored.trim();
+    String? stored = prefs.getString('custom_base_url');
+    if (stored == null || stored.isEmpty || stored.contains('veininfotech.com') || stored.contains('onrender.com')) {
+      stored = "http://127.0.0.1:8000";
+      await prefs.setString('custom_base_url', "http://127.0.0.1:8000");
     }
+    _baseUrl = stored.trim();
   }
 
   Future<Map<String, String>> _getHeaders() async {
     final prefs = await SharedPreferences.getInstance();
     final token = prefs.getString('jwt_token') ?? '';
-    final companyId = prefs.getInt('company_id') ?? prefs.getInt('selected_company_id');
+    final rawCompId = prefs.get('company_id') ?? prefs.get('selected_company_id');
+    final companyId = rawCompId is int ? rawCompId : int.tryParse(rawCompId?.toString() ?? '');
     return {
       'Content-Type': 'application/json',
       'Authorization': 'Bearer $token',
@@ -56,6 +60,9 @@ class AssetService {
     }
     return [];
   }
+
+  Future<List<Map<String, dynamic>>> listAssetDocuments(int assetId, {bool includeAllVersions = false}) =>
+      getAssetDocuments(assetId, includeAllVersions: includeAllVersions);
 
   // ── Asset 360 Profile ──────────────────────────────────────────────────────
   Future<Map<String, dynamic>?> getAssetDetail(int assetId) async {
@@ -130,15 +137,25 @@ class AssetService {
 
       if (res.statusCode == 200) {
         return jsonDecode(res.body) as Map<String, dynamic>;
+      } else {
+        String detail = 'Update failed (${res.statusCode})';
+        try {
+          final err = jsonDecode(res.body);
+          if (err is Map && err['detail'] != null) {
+            detail = err['detail'].toString();
+          }
+        } catch (_) {}
+        debugPrint('[AssetService] updateAsset failed: $detail');
+        throw Exception(detail);
       }
     } catch (e) {
       debugPrint('[AssetService] updateAsset error: $e');
+      rethrow;
     }
-    return null;
   }
 
   // ── Delete / Decommission Asset ────────────────────────────────────────────
-  Future<Map<String, dynamic>?> deleteAsset(int assetId) async {
+  Future<Map<String, dynamic>> deleteAsset(int assetId) async {
     try {
       await _initBaseUrl();
       final headers = await _getHeaders();
@@ -146,12 +163,23 @@ class AssetService {
       final res = await http.delete(uri, headers: headers).timeout(const Duration(seconds: 15));
 
       if (res.statusCode == 200) {
-        return jsonDecode(res.body) as Map<String, dynamic>;
+        final data = jsonDecode(res.body) as Map<String, dynamic>;
+        return {'success': true, 'status': data['status'], 'message': data['message'] ?? 'Asset removed or decommissioned.'};
+      } else {
+        String detail = 'Delete failed (${res.statusCode})';
+        try {
+          final err = jsonDecode(res.body);
+          if (err is Map && err['detail'] != null) {
+            detail = err['detail'].toString();
+          }
+        } catch (_) {}
+        debugPrint('[AssetService] deleteAsset failed: $detail');
+        return {'success': false, 'error': detail};
       }
     } catch (e) {
       debugPrint('[AssetService] deleteAsset error: $e');
+      return {'success': false, 'error': e.toString()};
     }
-    return null;
   }
 
   // ── Version Migration ──────────────────────────────────────────────────────
@@ -204,7 +232,8 @@ class AssetService {
       await _initBaseUrl();
       final prefs = await SharedPreferences.getInstance();
       final token = prefs.getString('jwt_token') ?? '';
-      final companyId = prefs.getInt('company_id') ?? prefs.getInt('selected_company_id');
+      final rawCompId = prefs.get('company_id') ?? prefs.get('selected_company_id');
+    final companyId = rawCompId is int ? rawCompId : int.tryParse(rawCompId?.toString() ?? '');
 
       final uri = Uri.parse('$_baseUrl/api/v1/assets/$assetId/documents');
       final request = http.MultipartRequest('POST', uri);
@@ -270,5 +299,197 @@ class AssetService {
       return false;
     }
   }
-}
 
+  Future<Uint8List?> downloadAssetDocument(int assetId, int docId) async {
+    try {
+      await _initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/api/v1/assets/$assetId/documents/$docId/download');
+      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 30));
+      if (res.statusCode == 200) {
+        return res.bodyBytes;
+      } else {
+        debugPrint('[AssetService] downloadAssetDocument failed: ${res.statusCode}');
+      }
+    } catch (e) {
+      debugPrint('[AssetService] downloadAssetDocument error: $e');
+    }
+    return null;
+  }
+
+  // ── Maintenance Operations ─────────────────────────────────────────────────
+  Future<List<Map<String, dynamic>>> listMaintenanceRecords({
+    int? assetId,
+    String? statusFilter,
+    String? search,
+  }) async {
+    try {
+      await _initBaseUrl();
+      final headers = await _getHeaders();
+      final params = <String, String>{};
+      if (assetId != null) params['asset_id'] = assetId.toString();
+      if (statusFilter != null && statusFilter.isNotEmpty && statusFilter != 'All') {
+        params['status_filter'] = statusFilter;
+      }
+      if (search != null && search.trim().isNotEmpty) params['search'] = search.trim();
+
+      final uri = Uri.parse('$_baseUrl/api/v1/asset-maintenance').replace(queryParameters: params);
+      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 15));
+      if (res.statusCode == 200) {
+        final List<dynamic> data = jsonDecode(res.body);
+        return data.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      }
+    } catch (e) {
+      debugPrint('[AssetService] listMaintenanceRecords error: $e');
+    }
+    return [];
+  }
+
+  Future<Map<String, dynamic>?> getMaintenanceDetail(int id) async {
+    try {
+      await _initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/api/v1/asset-maintenance/$id');
+      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 15));
+      if (res.statusCode == 200) {
+        return jsonDecode(res.body) as Map<String, dynamic>;
+      }
+    } catch (e) {
+      debugPrint('[AssetService] getMaintenanceDetail error: $e');
+    }
+    return null;
+  }
+
+  Future<Map<String, dynamic>?> getAssetMaintenanceConfig(int assetId) async {
+    try {
+      await _initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/api/v1/asset-maintenance/asset-config/$assetId');
+      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 15));
+      if (res.statusCode == 200) {
+        return jsonDecode(res.body) as Map<String, dynamic>;
+      }
+    } catch (e) {
+      debugPrint('[AssetService] getAssetMaintenanceConfig error: $e');
+    }
+    return null;
+  }
+
+  Future<Map<String, dynamic>?> createMaintenanceRecord(Map<String, dynamic> payload) async {
+    try {
+      await _initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/api/v1/asset-maintenance');
+      final res = await http.post(uri, headers: headers, body: jsonEncode(payload)).timeout(const Duration(seconds: 25));
+      if (res.statusCode == 200 || res.statusCode == 201) {
+        return jsonDecode(res.body) as Map<String, dynamic>;
+      } else {
+        final err = jsonDecode(res.body);
+        final detail = err is Map ? err['detail'] ?? res.body : res.body;
+        throw Exception(detail.toString());
+      }
+    } catch (e) {
+      debugPrint('[AssetService] createMaintenanceRecord error: $e');
+      rethrow;
+    }
+  }
+
+  Future<Map<String, dynamic>?> uploadMaintenanceDocument({
+    required int maintenanceId,
+    required String title,
+    required String documentCategory,
+    required String fileName,
+    required List<int> fileBytes,
+    int? requirementId,
+    String? documentNumber,
+    DateTime? effectiveDate,
+    DateTime? expiryDate,
+    String? comments,
+  }) async {
+    try {
+      await _initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/api/v1/asset-maintenance/$maintenanceId/documents');
+      final request = http.MultipartRequest('POST', uri);
+
+      request.headers['Authorization'] = headers['Authorization'] ?? '';
+      if (headers.containsKey('X-Company-ID')) {
+        request.headers['X-Company-ID'] = headers['X-Company-ID']!;
+      }
+
+      request.fields['title'] = title;
+      request.fields['document_category'] = documentCategory;
+      if (requirementId != null) request.fields['requirement_id'] = requirementId.toString();
+      if (documentNumber != null) request.fields['document_number'] = documentNumber;
+      if (effectiveDate != null) request.fields['effective_date'] = effectiveDate.toIso8601String();
+      if (expiryDate != null) request.fields['expiry_date'] = expiryDate.toIso8601String();
+      if (comments != null) request.fields['comments'] = comments;
+
+      request.files.add(http.MultipartFile.fromBytes(
+        'file',
+        fileBytes,
+        filename: fileName,
+      ));
+
+      final streamedResponse = await request.send().timeout(const Duration(seconds: 30));
+      final response = await http.Response.fromStream(streamedResponse);
+      if (response.statusCode == 200 || response.statusCode == 201) {
+        return jsonDecode(response.body) as Map<String, dynamic>;
+      }
+    } catch (e) {
+      debugPrint('[AssetService] uploadMaintenanceDocument error: $e');
+    }
+    return null;
+  }
+
+  Future<Map<String, dynamic>?> updateMaintenanceRecord(int maintenanceId, Map<String, dynamic> payload) async {
+    try {
+      await _initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/api/v1/asset-maintenance/$maintenanceId');
+      final res = await http.put(uri, headers: headers, body: jsonEncode(payload)).timeout(const Duration(seconds: 25));
+      if (res.statusCode == 200) {
+        return jsonDecode(res.body) as Map<String, dynamic>;
+      } else {
+        String detail = 'Failed to update maintenance (${res.statusCode})';
+        try {
+          final err = jsonDecode(res.body);
+          if (err is Map && err['detail'] != null) {
+            detail = err['detail'].toString();
+          }
+        } catch (_) {}
+        debugPrint('[AssetService] updateMaintenanceRecord failed: $detail');
+        throw Exception(detail);
+      }
+    } catch (e) {
+      debugPrint('[AssetService] updateMaintenanceRecord error: $e');
+      rethrow;
+    }
+  }
+
+  Future<Map<String, dynamic>> deleteMaintenanceRecord(int maintenanceId) async {
+    try {
+      await _initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/api/v1/asset-maintenance/$maintenanceId');
+      final res = await http.delete(uri, headers: headers).timeout(const Duration(seconds: 15));
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body) as Map<String, dynamic>;
+        return {'success': true, 'status': data['status'], 'message': data['message'] ?? 'Record removed or cancelled.'};
+      } else {
+        String detail = 'Failed to delete record (${res.statusCode})';
+        try {
+          final err = jsonDecode(res.body);
+          if (err is Map && err['detail'] != null) {
+            detail = err['detail'].toString();
+          }
+        } catch (_) {}
+        debugPrint('[AssetService] deleteMaintenanceRecord failed: $detail');
+        return {'success': false, 'error': detail};
+      }
+    } catch (e) {
+      debugPrint('[AssetService] deleteMaintenanceRecord error: $e');
+      return {'success': false, 'error': e.toString()};
+    }
+  }
+}

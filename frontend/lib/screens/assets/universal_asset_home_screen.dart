@@ -1,70 +1,63 @@
+import '../../widgets/maintenance_form_dialog.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../services/asset_service.dart';
 import '../../services/asset_config_service.dart';
-import '../../services/asset_maintenance_service.dart';
 import '../../services/asset_report_service.dart';
-import 'package:url_launcher/url_launcher.dart';
-import '../../widgets/maintenance_form_dialog.dart';
-import '../../widgets/maintenance_payment_dialog.dart';
-import '../../widgets/maintenance_document_dialog.dart';
 import '../config/asset_configuration_screen.dart';
 import 'asset_form_screen.dart';
 import 'asset_detail_screen.dart';
 
+/// Universal Asset Management
+/// Consolidated 3-Section Dashboard Entry:
+/// 1. Asset List (Physical Asset Core Registry)
+/// 2. Asset Maintenance (Category-Driven Dynamic Maintenance & Payment Vouchers)
+/// 3. Overview (Executive Asset & Maintenance KPIs)
 class UniversalAssetHomeScreen extends StatefulWidget {
-  const UniversalAssetHomeScreen({super.key});
+  final int initialTabIndex;
+  const UniversalAssetHomeScreen({super.key, this.initialTabIndex = 0});
 
   @override
   State<UniversalAssetHomeScreen> createState() => _UniversalAssetHomeScreenState();
 }
 
-class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen> with SingleTickerProviderStateMixin {
+class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
+    with SingleTickerProviderStateMixin {
   late TabController _tabController;
   final AssetService _assetService = AssetService();
   final AssetConfigService _configService = AssetConfigService();
-  final AssetMaintenanceService _maintenanceService = AssetMaintenanceService();
   final AssetReportService _reportService = AssetReportService();
-  final NumberFormat _currencyFormat = NumberFormat.currency(locale: 'en_IN', symbol: '₹', decimalDigits: 0);
+  final NumberFormat _currencyFormat =
+      NumberFormat.currency(locale: 'en_IN', symbol: '\u20B9', decimalDigits: 0);
 
   bool _isLoading = true;
   List<Map<String, dynamic>> _assets = [];
   List<Map<String, dynamic>> _assetTypes = [];
+  List<Map<String, dynamic>> _maintenanceRecords = [];
+  List<Map<String, dynamic>> _reminders = [];
+  Map<String, dynamic>? _registerReport;
 
-  // Filter States - Assets Tab
+  // Filter States - Tab 1 (Asset List)
   int? _selectedTypeId;
-  String _selectedStatus = 'All';
+  String _selectedStatus = 'All Active';
   final TextEditingController _searchCtrl = TextEditingController();
 
-  // Filter States - Maintenance Tab (Phase 6)
-  bool _isMaintenanceLoading = false;
-  List<Map<String, dynamic>> _maintenanceRecords = [];
-  String _maintFilterStatus = 'All';
-  String _maintFilterPayment = 'All';
+  // Filter States - Tab 2 (Maintenance)
+  int? _maintSelectedAssetId;
+  String _maintStatusFilter = 'All';
   final TextEditingController _maintSearchCtrl = TextEditingController();
-
-  // Filter States - Reports Tab (Phase 8)
-  bool _isReportLoading = false;
-  Map<String, dynamic>? _registerReport;
-  List<Map<String, dynamic>> _tcoItems = [];
-  List<Map<String, dynamic>> _reminders = [];
-  int _reportSubTab = 0; // 0: Register Summary, 1: TCO Analysis, 2: Service Reminders
 
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 3, vsync: this);
-    _tabController.addListener(() {
-      if (_tabController.indexIsChanging) {
-        setState(() {});
-        if (_tabController.index == 1) {
-          _loadMaintenanceData();
-        } else if (_tabController.index == 2) {
-          _loadReportData();
-        }
-      }
-    });
-    _loadData();
+    _tabController = TabController(
+      length: 3,
+      vsync: this,
+      initialIndex: (widget.initialTabIndex >= 0 && widget.initialTabIndex < 3)
+          ? widget.initialTabIndex
+          : 0,
+    );
+    _loadAllData();
   }
 
   @override
@@ -75,69 +68,401 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen> wit
     super.dispose();
   }
 
-  Future<void> _loadReportData() async {
-    setState(() => _isReportLoading = true);
-    final reg = await _reportService.getAssetRegisterReport();
-    final tco = await _reportService.getTCOReport();
-    final rem = await _reportService.getReminders();
-
-    if (!mounted) return;
-    setState(() {
-      _registerReport = reg;
-      _tcoItems = tco;
-      _reminders = rem;
-      _isReportLoading = false;
-    });
-  }
-
-  Future<void> _loadData() async {
+  Future<void> _loadAllData() async {
     setState(() => _isLoading = true);
-    final types = await _configService.getAssetTypes();
-    final assets = await _assetService.getAssets(
-      assetTypeId: _selectedTypeId,
-      statusFilter: _selectedStatus == 'All' ? null : _selectedStatus,
-      search: _searchCtrl.text.trim().isNotEmpty ? _searchCtrl.text.trim() : null,
-    );
+    try {
+      final types = await _configService.getAssetTypes();
+      final assets = await _assetService.getAssets(
+        assetTypeId: _selectedTypeId,
+        statusFilter: (_selectedStatus == 'All' || _selectedStatus == 'All Active') ? null : _selectedStatus,
+        search: _searchCtrl.text.trim().isNotEmpty ? _searchCtrl.text.trim() : null,
+        includeInactive: _selectedStatus == 'Disposed' || _selectedStatus == 'Decommissioned',
+      );
+      final maintRecords = await _assetService.listMaintenanceRecords(
+        assetId: _maintSelectedAssetId,
+        statusFilter: _maintStatusFilter == 'All' ? null : _maintStatusFilter,
+        search: _maintSearchCtrl.text.trim().isNotEmpty ? _maintSearchCtrl.text.trim() : null,
+      );
+      final reminders = await _reportService.getReminders(daysAhead: 90);
+      final regReport = await _reportService.getAssetRegisterReport();
 
-    if (!mounted) return;
-    setState(() {
-      _assetTypes = types;
-      _assets = assets;
-      _isLoading = false;
-    });
-  }
-
-  Future<void> _loadMaintenanceData() async {
-    setState(() => _isMaintenanceLoading = true);
-    final records = await _maintenanceService.getMaintenanceRecords(
-      statusFilter: _maintFilterStatus == 'All' ? null : _maintFilterStatus,
-      paymentStatus: _maintFilterPayment == 'All' ? null : _maintFilterPayment,
-      search: _maintSearchCtrl.text.trim().isNotEmpty ? _maintSearchCtrl.text.trim() : null,
-    );
-
-    if (!mounted) return;
-    setState(() {
-      _maintenanceRecords = records;
-      _isMaintenanceLoading = false;
-    });
-  }
-
-  Color _getStatusColor(String? status) {
-    switch (status) {
-      case 'Active':
-        return Colors.green;
-      case 'Under Maintenance':
-        return Colors.orange;
-      case 'Breakdown':
-        return Colors.red;
-      case 'Decommissioned':
-      case 'Disposed':
-        return Colors.grey;
-      default:
-        return Colors.blue;
+      if (!mounted) return;
+      setState(() {
+        _assetTypes = types;
+        _assets = assets;
+        _maintenanceRecords = maintRecords;
+        _reminders = reminders;
+        _registerReport = regReport;
+        _isLoading = false;
+      });
+    } catch (e) {
+      debugPrint('[UniversalAssetHomeScreen] _loadAllData error: $e');
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
+  IconData _getCategoryIcon(String? iconName) {
+    switch (iconName?.toLowerCase()) {
+      case 'directions_car':
+      case 'car':
+        return Icons.directions_car;
+      case 'factory':
+        return Icons.factory;
+      case 'devices':
+      case 'computer':
+        return Icons.devices;
+      case 'precision_manufacturing':
+        return Icons.precision_manufacturing;
+      case 'local_shipping':
+      case 'truck':
+        return Icons.local_shipping;
+      case 'agriculture':
+      case 'tractor':
+        return Icons.agriculture;
+      case 'domain':
+      case 'real_estate':
+        return Icons.domain;
+      case 'electrical_services':
+        return Icons.electrical_services;
+      case 'chair':
+      case 'furniture':
+        return Icons.chair;
+      case 'water_drop':
+      case 'pipeline':
+        return Icons.water_drop;
+      default:
+        return Icons.category;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Category-Driven Dynamic Maintenance Creation Dialog
+  // ---------------------------------------------------------------------------
+  Future<void> _showCreateMaintenanceDialog({int? preselectedAssetId}) async {
+    if (_assets.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('No assets available. Register an asset first.')),
+      );
+      return;
+    }
+
+    final saved = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => MaintenanceFormDialog(
+        preselectedAssetId: preselectedAssetId,
+        onSaved: () {
+          _loadAllData();
+        },
+      ),
+    );
+    if (saved == true) {
+      _loadAllData();
+    }
+  }
+
+  Future<void> _showEditMaintenanceDialog(Map<String, dynamic> maint) async {
+    final saved = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => MaintenanceFormDialog(
+        existingRecord: maint,
+        onSaved: () {
+          _loadAllData();
+        },
+      ),
+    );
+    if (saved == true) {
+      _loadAllData();
+    }
+  }
+
+  void _confirmDeleteAsset(Map<String, dynamic> asset) {
+    final assetId = asset['id'] as int;
+    final assetName = asset['name'] ?? asset['asset_code'] ?? 'Asset #$assetId';
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Delete $assetName?'),
+        content: const Text(
+          'Under Decision 08 Safeguards, if this asset has maintenance records or statutory documents, it will be safely transitioned to "Decommissioned" status to preserve accounting and statutory history.\n\nAre you sure you want to proceed?',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () async {
+              Navigator.pop(ctx);
+              final res = await _assetService.deleteAsset(assetId);
+              if (mounted) {
+                if (res['success'] == true) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(res['message'] ?? 'Asset removed or decommissioned.'),
+                      backgroundColor: Colors.green,
+                    ),
+                  );
+                  _loadAllData();
+                } else {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(res['error'] ?? 'Failed to delete asset.'),
+                      backgroundColor: Colors.red,
+                    ),
+                  );
+                }
+              }
+            },
+            child: const Text('Delete / Decommission'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _confirmDeleteMaintenance(Map<String, dynamic> maint) {
+    final maintId = maint['id'] as int;
+    final code = maint['maintenance_code'] ?? 'MNT #$maintId';
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Delete $code?'),
+        content: const Text(
+          'Under Decision 20 Safeguards, if this maintenance record has linked payment vouchers or financial transactions, it will be safely transitioned to "Cancelled" status to preserve accounting audit trails.\n\nAre you sure you want to proceed?',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () async {
+              Navigator.pop(ctx);
+              final res = await _assetService.deleteMaintenanceRecord(maintId);
+              if (mounted) {
+                if (res['success'] == true) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(res['message'] ?? 'Record removed or cancelled.'),
+                      backgroundColor: Colors.green,
+                    ),
+                  );
+                  _loadAllData();
+                } else {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(res['error'] ?? 'Failed to delete maintenance record.'),
+                      backgroundColor: Colors.red,
+                    ),
+                  );
+                }
+              }
+            },
+            child: const Text('Delete / Cancel'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Maintenance Details Dialog
+  // ---------------------------------------------------------------------------
+  Future<void> _showMaintenanceDetailDialog(Map<String, dynamic> maint) async {
+    final maintId = maint['id'] as int;
+    final detail = await _assetService.getMaintenanceDetail(maintId);
+    if (detail == null) return;
+
+    final particulars = (detail['particulars'] as List?) ?? [];
+    final payments = (detail['payments'] as List?) ?? [];
+    final customFields = (detail['custom_fields'] as Map?) ?? {};
+    final attachedDocs = (detail['documents'] as List?) ?? [];
+
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Row(
+          children: [
+            CircleAvatar(backgroundColor: Colors.teal.shade50, child: Icon(Icons.build, color: Colors.teal.shade700)),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(detail['maintenance_code'] ?? 'MNT', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                  Text('${detail['asset_name']} (${detail['asset_code']})', style: TextStyle(fontSize: 12, color: Colors.grey.shade600)),
+                ],
+              ),
+            ),
+          ],
+        ),
+        content: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxWidth: 600,
+            maxHeight: MediaQuery.of(context).size.height * 0.75,
+          ),
+          child: ListView(
+            shrinkWrap: true,
+            children: [
+              // Summary Row
+              Row(
+                children: [
+                  Expanded(
+                    child: Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(color: Colors.grey.shade50, borderRadius: BorderRadius.circular(8)),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text('Total Cost', style: TextStyle(fontSize: 11, color: Colors.grey)),
+                          Text(_currencyFormat.format(detail['total_cost'] ?? 0), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(color: Colors.green.shade50, borderRadius: BorderRadius.circular(8)),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text('Total Paid', style: TextStyle(fontSize: 11, color: Colors.green)),
+                          Text(_currencyFormat.format(detail['total_paid'] ?? 0), style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: Colors.green.shade900)),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(color: Colors.red.shade50, borderRadius: BorderRadius.circular(8)),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text('Outstanding', style: TextStyle(fontSize: 11, color: Colors.red)),
+                          Text(_currencyFormat.format(detail['total_outstanding'] ?? 0), style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: Colors.red.shade900)),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+
+              // Dynamic Custom Fields
+              if (customFields.isNotEmpty) ...[
+                const Text('Category Dynamic Attributes:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                const SizedBox(height: 6),
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: Colors.orange.shade50.withValues(alpha: 0.5),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: Colors.orange.shade200),
+                  ),
+                  child: Column(
+                    children: customFields.entries.map((e) {
+                      return Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 2),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(e.key.toString().replaceAll('_', ' ').toUpperCase(), style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600)),
+                            Text(e.value.toString(), style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                          ],
+                        ),
+                      );
+                    }).toList(),
+                  ),
+                ),
+                const SizedBox(height: 12),
+              ],
+
+              // Attached Maintenance Documents (Phase 2 FIX)
+              const Text('Attached Maintenance Documents:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+              const SizedBox(height: 6),
+              if (attachedDocs.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 4),
+                  child: Text('No compliance documents attached.', style: TextStyle(color: Colors.grey, fontSize: 12)),
+                )
+              else
+                ...attachedDocs.map((doc) => Card(
+                      margin: const EdgeInsets.only(bottom: 6),
+                      child: ListTile(
+                        dense: true,
+                        leading: const Icon(Icons.attach_file, color: Colors.teal),
+                        title: Text(doc['title'] ?? 'Document', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12)),
+                        subtitle: Text(
+                          '${doc['document_category']} • ${doc['file_name'] ?? ""}${doc['document_number'] != null ? " • #${doc['document_number']}" : ""}',
+                          style: const TextStyle(fontSize: 11),
+                        ),
+                        trailing: (doc['expiry_date'] != null)
+                            ? Text('Exp: ${DateFormat('dd/MM/yy').format(DateTime.parse(doc['expiry_date']))}', style: const TextStyle(fontSize: 10, color: Colors.orange))
+                            : null,
+                      ),
+                    )),
+              const SizedBox(height: 12),
+
+              // Line Particulars
+              const Text('Line Particulars:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+              const SizedBox(height: 6),
+              if (particulars.isEmpty)
+                const Text('No itemized particulars logged.', style: TextStyle(color: Colors.grey, fontSize: 12))
+              else
+                ...particulars.map((p) => ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.circle, size: 8, color: Colors.teal),
+                      title: Text(p['item_description'] ?? '', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                      subtitle: Text('${p['quantity']} ${p['unit'] ?? "Nos"} @ \u20B9${p['unit_price']}'),
+                      trailing: Text(_currencyFormat.format(p['amount'] ?? 0), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
+                    )),
+              const SizedBox(height: 12),
+
+              // Payment Vouchers
+              const Text('Payment Vouchers (Central Ledger):', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+              const SizedBox(height: 6),
+              if (payments.isEmpty)
+                const Text('No payment vouchers recorded.', style: TextStyle(color: Colors.grey, fontSize: 12))
+              else
+                ...payments.map((pv) => ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.receipt, size: 16, color: Colors.blue),
+                      title: Text(pv['voucher_number'] ?? '', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                      subtitle: Text('${pv['payment_type']} • ${pv['payment_mode']} • ${pv['payment_account']}'),
+                      trailing: Text(_currencyFormat.format(pv['amount'] ?? 0), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Colors.green)),
+                    )),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
+          FilledButton.tonal(
+            onPressed: () {
+              Navigator.pop(ctx);
+              _showEditMaintenanceDialog(detail);
+            },
+            child: const Text('Edit Record'),
+          ),
+          FilledButton.tonal(
+            style: FilledButton.styleFrom(foregroundColor: Colors.red),
+            onPressed: () {
+              Navigator.pop(ctx);
+              _confirmDeleteMaintenance(maint);
+            },
+            child: const Text('Delete Record'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Main Screen Build
+  // ---------------------------------------------------------------------------
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -145,690 +470,761 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen> wit
         title: const Text('Asset Management'),
         actions: [
           IconButton(
-            icon: const Icon(Icons.tune),
+            icon: const Icon(Icons.settings),
             tooltip: 'Asset Configuration',
             onPressed: () async {
               await Navigator.push(
                 context,
                 MaterialPageRoute(builder: (_) => const AssetConfigurationScreen()),
               );
-              _loadData();
+              _loadAllData();
             },
           ),
           IconButton(
             icon: const Icon(Icons.refresh),
-            tooltip: 'Refresh',
-            onPressed: _loadData,
+            tooltip: 'Refresh All',
+            onPressed: _loadAllData,
           ),
         ],
         bottom: TabBar(
           controller: _tabController,
+          indicatorColor: Colors.white,
           tabs: const [
-            Tab(icon: Icon(Icons.inventory_2_outlined), text: 'Assets'),
-            Tab(icon: Icon(Icons.build_circle_outlined), text: 'Assets Maintenance'),
-            Tab(icon: Icon(Icons.assessment_outlined), text: 'Asset Reports'),
+            Tab(icon: Icon(Icons.inventory_2), text: 'Asset List'),
+            Tab(icon: Icon(Icons.build), text: 'Asset Maintenance'),
+            Tab(icon: Icon(Icons.dashboard), text: 'Overview'),
           ],
         ),
       ),
-      body: TabBarView(
-        controller: _tabController,
-        children: [
-          _buildAssetListTab(),
-          _buildMaintenanceTab(),
-          _buildReportsTab(),
-        ],
-      ),
-      floatingActionButton: _tabController.index == 0
-          ? FloatingActionButton.extended(
-              onPressed: () async {
-                final created = await Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => const AssetFormScreen()),
-                );
-                if (created == true) _loadData();
-              },
-              icon: const Icon(Icons.add),
-              label: const Text('Register Asset'),
-            )
-          : _tabController.index == 1
-              ? FloatingActionButton.extended(
-                  onPressed: () {
-                    showDialog(
-                      context: context,
-                      builder: (_) => MaintenanceFormDialog(
-                        onSaved: _loadMaintenanceData,
-                      ),
-                    );
-                  },
-                  icon: const Icon(Icons.add_task),
-                  label: const Text('Log Maintenance'),
-                )
-              : null,
+      body: _isLoading
+          ? const Center(child: CircularProgressIndicator())
+          : TabBarView(
+              controller: _tabController,
+              children: [
+                _buildAssetListTab(),
+                _buildAssetMaintenanceTab(),
+                _buildOverviewTab(),
+              ],
+            ),
     );
   }
 
-  // ── TAB 1: Add Assets List ─────────────────────────────────────────────────
+  // ---------------------------------------------------------------------------
+  // 1. ASSET LIST TAB
+  // ---------------------------------------------------------------------------
   Widget _buildAssetListTab() {
-    return RefreshIndicator(
-      onRefresh: _loadData,
-      child: Column(
+    return Scaffold(
+      body: Column(
         children: [
-          // ── Search & Filter Controls ──────────────────────────────────────
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-            child: TextField(
-              controller: _searchCtrl,
-              decoration: InputDecoration(
-                hintText: 'Search by asset name, code, serial or model...',
-                prefixIcon: const Icon(Icons.search),
-                suffixIcon: _searchCtrl.text.isNotEmpty
-                    ? IconButton(
-                        icon: const Icon(Icons.clear),
-                        onPressed: () {
-                          _searchCtrl.clear();
-                          _loadData();
-                        },
-                      )
-                    : null,
-                contentPadding: const EdgeInsets.symmetric(vertical: 0, horizontal: 16),
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-              ),
-              onSubmitted: (_) => _loadData(),
-            ),
-          ),
-
-          // ── Category Filter Chips ─────────────────────────────────────────
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            child: Row(
+          // Filter & Search Header (Responsive Wrap)
+          Container(
+            color: Colors.grey.shade50,
+            padding: const EdgeInsets.all(12),
+            child: Column(
               children: [
-                ChoiceChip(
-                  label: const Text('All Categories'),
-                  selected: _selectedTypeId == null,
-                  onSelected: (selected) {
-                    if (selected) {
-                      setState(() => _selectedTypeId = null);
-                      _loadData();
+                TextField(
+                  controller: _searchCtrl,
+                  decoration: InputDecoration(
+                    hintText: 'Search by asset name, code, serial or model...',
+                    prefixIcon: const Icon(Icons.search),
+                    suffixIcon: _searchCtrl.text.isNotEmpty
+                        ? IconButton(
+                            icon: const Icon(Icons.clear),
+                            onPressed: () {
+                              _searchCtrl.clear();
+                              _loadAllData();
+                            },
+                          )
+                        : null,
+                    isDense: true,
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                    fillColor: Colors.white,
+                    filled: true,
+                  ),
+                  onSubmitted: (_) => _loadAllData(),
+                ),
+                const SizedBox(height: 8),
+                LayoutBuilder(
+                  builder: (context, constraints) {
+                    final isNarrow = constraints.maxWidth < 500;
+                    if (isNarrow) {
+                      return Column(
+                        children: [
+                          DropdownButtonFormField<int?>(
+                            initialValue: _selectedTypeId,
+                            isExpanded: true,
+                            decoration: const InputDecoration(labelText: 'Category', isDense: true, border: OutlineInputBorder()),
+                            items: [
+                              const DropdownMenuItem<int?>(value: null, child: Text('All Categories')),
+                              ..._assetTypes.map((t) => DropdownMenuItem<int?>(value: t['id'] as int, child: Text(t['name'] ?? '', overflow: TextOverflow.ellipsis))),
+                            ],
+                            onChanged: (v) {
+                              setState(() => _selectedTypeId = v);
+                              _loadAllData();
+                            },
+                          ),
+                          const SizedBox(height: 8),
+                          DropdownButtonFormField<String>(
+                            value: _selectedStatus,
+                            decoration: const InputDecoration(labelText: 'Status', isDense: true, border: OutlineInputBorder()),
+                            items: ['All Active', 'Active', 'Under Maintenance', 'Breakdown', 'Decommissioned', 'Disposed'].map((s) => DropdownMenuItem(value: s, child: Text(s))).toList(),
+                            onChanged: (v) {
+                              setState(() => _selectedStatus = v ?? 'All');
+                              _loadAllData();
+                            },
+                          ),
+                        ],
+                      );
                     }
+                    return Row(
+                      children: [
+                        Expanded(
+                          child: DropdownButtonFormField<int?>(
+                            initialValue: _selectedTypeId,
+                            isExpanded: true,
+                            decoration: const InputDecoration(labelText: 'Category', isDense: true, border: OutlineInputBorder()),
+                            items: [
+                              const DropdownMenuItem<int?>(value: null, child: Text('All Categories')),
+                              ..._assetTypes.map((t) => DropdownMenuItem<int?>(value: t['id'] as int, child: Text(t['name'] ?? '', overflow: TextOverflow.ellipsis))),
+                            ],
+                            onChanged: (v) {
+                              setState(() => _selectedTypeId = v);
+                              _loadAllData();
+                            },
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: DropdownButtonFormField<String>(
+                            value: _selectedStatus,
+                            decoration: const InputDecoration(labelText: 'Status', isDense: true, border: OutlineInputBorder()),
+                            items: ['All Active', 'Active', 'Under Maintenance', 'Breakdown', 'Decommissioned', 'Disposed'].map((s) => DropdownMenuItem(value: s, child: Text(s))).toList(),
+                            onChanged: (v) {
+                              setState(() => _selectedStatus = v ?? 'All');
+                              _loadAllData();
+                            },
+                          ),
+                        ),
+                      ],
+                    );
                   },
                 ),
-                ..._assetTypes.map((t) {
-                  final isSelected = _selectedTypeId == t['id'];
-                  return Padding(
-                    padding: const EdgeInsets.only(left: 8),
-                    child: ChoiceChip(
-                      label: Text(t['name']),
-                      selected: isSelected,
-                      onSelected: (selected) {
-                        setState(() => _selectedTypeId = selected ? t['id'] : null);
-                        _loadData();
-                      },
-                    ),
-                  );
-                }),
               ],
             ),
           ),
 
-          // ── Asset Cards List ──────────────────────────────────────────────
+          // Asset Records List
           Expanded(
-            child: _isLoading
-                ? const Center(child: CircularProgressIndicator())
-                : _assets.isEmpty
-                    ? Center(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const Icon(Icons.inventory_2_outlined, size: 64, color: Colors.grey),
-                            const SizedBox(height: 16),
-                            const Text('No assets found matching filters.', style: TextStyle(fontSize: 16)),
-                            const SizedBox(height: 12),
-                            FilledButton.icon(
-                              onPressed: () async {
-                                final created = await Navigator.push(
-                                  context,
-                                  MaterialPageRoute(builder: (_) => const AssetFormScreen()),
-                                );
-                                if (created == true) _loadData();
-                              },
-                              icon: const Icon(Icons.add),
-                              label: const Text('Register New Asset'),
-                            ),
-                          ],
+            child: _assets.isEmpty
+                ? Center(
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(Icons.inventory_2_outlined, size: 64, color: Colors.grey.shade400),
+                        const SizedBox(height: 12),
+                        const Text('No assets found matching filters', style: TextStyle(fontSize: 16, color: Colors.grey)),
+                        const SizedBox(height: 16),
+                        FilledButton.icon(
+                          onPressed: () async {
+                            final res = await Navigator.push(context, MaterialPageRoute(builder: (_) => const AssetFormScreen()));
+                            if (res == true) _loadAllData();
+                          },
+                          icon: const Icon(Icons.add),
+                          label: const Text('Register New Asset'),
                         ),
-                      )
-                    : ListView.builder(
-                        padding: const EdgeInsets.fromLTRB(16, 4, 16, 80),
-                        itemCount: _assets.length,
-                        itemBuilder: (context, index) {
-                          final a = _assets[index];
-                          final String status = a['status'] ?? 'Active';
-                          final double cost = (a['purchase_cost'] as num?)?.toDouble() ?? 0.0;
+                      ],
+                    ),
+                  )
+                : RefreshIndicator(
+                    onRefresh: _loadAllData,
+                    child: ListView.builder(
+                      padding: const EdgeInsets.all(12),
+                      itemCount: _assets.length,
+                      itemBuilder: (ctx, idx) {
+                        final asset = _assets[idx];
+                        final status = asset['status'] ?? 'Active';
+                        Color statusColor = Colors.green;
+                        if (status == 'Under Maintenance') statusColor = Colors.orange;
+                        if (status == 'Breakdown') statusColor = Colors.red;
+                        if (status == 'Disposed') statusColor = Colors.grey;
 
-                          return Card(
-                            elevation: 1.5,
-                            margin: const EdgeInsets.only(bottom: 12),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                            child: InkWell(
-                              borderRadius: BorderRadius.circular(12),
-                              onTap: () async {
-                                final result = await Navigator.push(
-                                  context,
-                                  MaterialPageRoute(builder: (_) => AssetDetailScreen(assetId: a['id'])),
-                                );
-                                if (result == true) _loadData();
-                              },
-                              child: Padding(
-                                padding: const EdgeInsets.all(16),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
+                        return Card(
+                          margin: const EdgeInsets.only(bottom: 10),
+                          elevation: 1,
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                          child: Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
                                   children: [
-                                    Row(
-                                      children: [
-                                        Expanded(
-                                          child: Text(
-                                            a['name'] ?? '',
-                                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-                                          ),
-                                        ),
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                                          decoration: BoxDecoration(
-                                            color: _getStatusColor(status).withValues(alpha: 0.15),
-                                            borderRadius: BorderRadius.circular(8),
-                                          ),
-                                          child: Text(
-                                            status,
-                                            style: TextStyle(
-                                              color: _getStatusColor(status),
-                                              fontWeight: FontWeight.bold,
-                                              fontSize: 11,
-                                            ),
-                                          ),
-                                        ),
-                                      ],
+                                    CircleAvatar(
+                                      backgroundColor: Colors.teal.shade50,
+                                      child: Icon(_getCategoryIcon(asset['category_icon']), color: Colors.teal.shade700, size: 20),
                                     ),
-                                    const SizedBox(height: 6),
-                                    Text(
-                                      'Code: ${a['asset_code']} • ${a['asset_type_name'] ?? ""}',
-                                      style: TextStyle(color: Colors.grey.shade700, fontSize: 13, fontWeight: FontWeight.w500),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Text(asset['name'] ?? 'Unnamed Asset', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                                          Text(
+                                            'Code: ${asset['asset_code'] ?? "-"} • Category: ${asset['asset_type_name'] ?? "General"}',
+                                            style: TextStyle(fontSize: 11, color: Colors.grey.shade600),
+                                          ),
+                                        ],
+                                      ),
                                     ),
-                                    const Divider(height: 16),
-                                    Row(
-                                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                      children: [
-                                        Text(
-                                          a['location'] != null && a['location'].toString().isNotEmpty
-                                              ? '📍 ${a['location']}'
-                                              : '📍 Main Facility',
-                                          style: TextStyle(color: Colors.grey.shade600, fontSize: 12),
-                                        ),
-                                        Text(
-                                          cost > 0 ? _currencyFormat.format(cost) : '—',
-                                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: Colors.indigo),
-                                        ),
-                                      ],
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                      decoration: BoxDecoration(color: statusColor.withValues(alpha: 0.15), borderRadius: BorderRadius.circular(6)),
+                                      child: Text(status, style: TextStyle(color: statusColor, fontWeight: FontWeight.bold, fontSize: 11)),
                                     ),
                                   ],
                                 ),
-                              ),
+                                const Divider(height: 16),
+                                Wrap(
+                                  spacing: 12,
+                                  runSpacing: 4,
+                                  children: [
+                                    if (asset['serial_number'] != null)
+                                      Text('SN: ${asset['serial_number']}', style: TextStyle(fontSize: 11, color: Colors.grey.shade700)),
+                                    if (asset['model_number'] != null)
+                                      Text('Model: ${asset['model_number']}', style: TextStyle(fontSize: 11, color: Colors.grey.shade700)),
+                                    if (asset['purchase_cost'] != null)
+                                      Text('Cost: ${_currencyFormat.format(asset['purchase_cost'])}', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.blueGrey)),
+                                  ],
+                                ),
+                                const SizedBox(height: 8),
+                                Align(
+                                  alignment: Alignment.centerRight,
+                                  child: FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    alignment: Alignment.centerRight,
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        OutlinedButton.icon(
+                                          style: OutlinedButton.styleFrom(
+                                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                            minimumSize: Size.zero,
+                                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                          ),
+                                          icon: const Icon(Icons.visibility, size: 14),
+                                          label: const Text('Details', style: TextStyle(fontSize: 11)),
+                                          onPressed: () {
+                                            Navigator.push(
+                                              context,
+                                              MaterialPageRoute(builder: (_) => AssetDetailScreen(assetId: asset['id'] as int)),
+                                            ).then((_) => _loadAllData());
+                                          },
+                                        ),
+                                        const SizedBox(width: 6),
+                                        OutlinedButton.icon(
+                                          style: OutlinedButton.styleFrom(
+                                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                            minimumSize: Size.zero,
+                                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                          ),
+                                          icon: const Icon(Icons.build, size: 14),
+                                          label: const Text('Log Maint', style: TextStyle(fontSize: 11)),
+                                          onPressed: () => _showCreateMaintenanceDialog(preselectedAssetId: asset['id'] as int),
+                                        ),
+                                        const SizedBox(width: 6),
+                                        FilledButton.tonalIcon(
+                                          style: FilledButton.styleFrom(
+                                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                            minimumSize: Size.zero,
+                                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                          ),
+                                          icon: const Icon(Icons.edit, size: 14),
+                                          label: const Text('Edit', style: TextStyle(fontSize: 11)),
+                                          onPressed: () async {
+                                            final res = await Navigator.push(
+                                              context,
+                                              MaterialPageRoute(builder: (_) => AssetFormScreen(asset: asset)),
+                                            );
+                                            if (res == true) _loadAllData();
+                                          },
+                                        ),
+                                        const SizedBox(width: 4),
+                                        IconButton(
+                                          padding: EdgeInsets.zero,
+                                          constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                                          icon: const Icon(Icons.delete_outline, size: 20, color: Colors.red),
+                                          tooltip: 'Delete Asset',
+                                          onPressed: () => _confirmDeleteAsset(asset),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ),
-                          );
-                        },
-                      ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
           ),
         ],
+      ),
+      floatingActionButton: FloatingActionButton.extended(
+        backgroundColor: Colors.teal.shade700,
+        foregroundColor: Colors.white,
+        icon: const Icon(Icons.add),
+        label: const Text('Add Asset'),
+        onPressed: () async {
+          final res = await Navigator.push(context, MaterialPageRoute(builder: (_) => const AssetFormScreen()));
+          if (res == true) _loadAllData();
+        },
       ),
     );
   }
 
-  // ── TAB 2: Assets Maintenance Hub (Phase 6) ──────────────────────────────
-  Widget _buildMaintenanceTab() {
-    final statusList = ['All', 'Scheduled', 'In Progress', 'Completed', 'Cancelled'];
-    final paymentFilterList = ['All', 'Unpaid', 'Partially Paid', 'Fully Paid', 'Advance Paid'];
-
-    return RefreshIndicator(
-      onRefresh: _loadMaintenanceData,
-      child: Column(
+  // ---------------------------------------------------------------------------
+  // 2. ASSET MAINTENANCE TAB
+  // ---------------------------------------------------------------------------
+  Widget _buildAssetMaintenanceTab() {
+    return Scaffold(
+      body: Column(
         children: [
-          // Search & Filter Bar
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-            child: Row(
+          // Filter & Search Header (Responsive Layout)
+          Container(
+            color: Colors.grey.shade50,
+            padding: const EdgeInsets.all(12),
+            child: Column(
               children: [
-                Expanded(
-                  child: TextField(
-                    controller: _maintSearchCtrl,
-                    decoration: InputDecoration(
-                      hintText: 'Search maintenance code, workshop, work order...',
-                      prefixIcon: const Icon(Icons.search, size: 20),
-                      suffixIcon: _maintSearchCtrl.text.isNotEmpty
-                          ? IconButton(
-                              icon: const Icon(Icons.clear, size: 18),
-                              onPressed: () {
-                                _maintSearchCtrl.clear();
-                                _loadMaintenanceData();
-                              },
-                            )
-                          : null,
-                      isDense: true,
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-                    ),
-                    onSubmitted: (_) => _loadMaintenanceData(),
+                TextField(
+                  controller: _maintSearchCtrl,
+                  decoration: InputDecoration(
+                    hintText: 'Search work order, technician, center...',
+                    prefixIcon: const Icon(Icons.search),
+                    suffixIcon: _maintSearchCtrl.text.isNotEmpty
+                        ? IconButton(
+                            icon: const Icon(Icons.clear),
+                            onPressed: () {
+                              _maintSearchCtrl.clear();
+                              _loadAllData();
+                            },
+                          )
+                        : null,
+                    isDense: true,
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                    fillColor: Colors.white,
+                    filled: true,
                   ),
+                  onSubmitted: (_) => _loadAllData(),
                 ),
-                const SizedBox(width: 8),
-                IconButton.filledTonal(
-                  onPressed: _loadMaintenanceData,
-                  icon: const Icon(Icons.filter_list, size: 20),
-                  tooltip: 'Apply Filters',
-                ),
-              ],
-            ),
-          ),
-
-          // Horizontal Status Filter Chips
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-            child: Row(
-              children: [
-                const Text('Status: ', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
-                ...statusList.map((st) {
-                  final isSelected = _maintFilterStatus == st;
-                  return Padding(
-                    padding: const EdgeInsets.only(right: 6),
-                    child: ChoiceChip(
-                      label: Text(st, style: const TextStyle(fontSize: 12)),
-                      selected: isSelected,
-                      onSelected: (selected) {
-                        setState(() => _maintFilterStatus = selected ? st : 'All');
-                        _loadMaintenanceData();
-                      },
-                    ),
-                  );
-                }),
-                const SizedBox(width: 12),
-                const Text('Payment: ', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
-                ...paymentFilterList.map((pf) {
-                  final isSelected = _maintFilterPayment == pf;
-                  return Padding(
-                    padding: const EdgeInsets.only(right: 6),
-                    child: ChoiceChip(
-                      label: Text(pf, style: const TextStyle(fontSize: 12)),
-                      selected: isSelected,
-                      onSelected: (selected) {
-                        setState(() => _maintFilterPayment = selected ? pf : 'All');
-                        _loadMaintenanceData();
-                      },
-                    ),
-                  );
-                }),
-              ],
-            ),
-          ),
-          const SizedBox(height: 4),
-
-          // Maintenance Records List
-          Expanded(
-            child: _isMaintenanceLoading
-                ? const Center(child: CircularProgressIndicator())
-                : _maintenanceRecords.isEmpty
-                    ? Center(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(Icons.build_circle_outlined, size: 64, color: Colors.grey.shade400),
-                            const SizedBox(height: 16),
-                            const Text('No maintenance records found.', style: TextStyle(fontSize: 16)),
-                            const SizedBox(height: 12),
-                            FilledButton.icon(
-                              onPressed: () {
-                                showDialog(
-                                  context: context,
-                                  builder: (_) => MaintenanceFormDialog(onSaved: _loadMaintenanceData),
-                                );
-                              },
-                              icon: const Icon(Icons.add),
-                              label: const Text('Log Maintenance Event'),
-                            ),
-                          ],
+                const SizedBox(height: 8),
+                LayoutBuilder(
+                  builder: (context, constraints) {
+                    final isNarrow = constraints.maxWidth < 500;
+                    if (isNarrow) {
+                      return Column(
+                        children: [
+                          DropdownButtonFormField<int?>(
+                            initialValue: _maintSelectedAssetId,
+                            isExpanded: true,
+                            decoration: const InputDecoration(labelText: 'Filter Asset', isDense: true, border: OutlineInputBorder()),
+                            items: [
+                              const DropdownMenuItem<int?>(value: null, child: Text('All Assets')),
+                              ..._assets.map((a) => DropdownMenuItem<int?>(value: a['id'] as int, child: Text('${a['name']} (${a['asset_code']})', overflow: TextOverflow.ellipsis))),
+                            ],
+                            onChanged: (v) {
+                              setState(() => _maintSelectedAssetId = v);
+                              _loadAllData();
+                            },
+                          ),
+                          const SizedBox(height: 8),
+                          DropdownButtonFormField<String>(
+                            value: _maintStatusFilter,
+                            decoration: const InputDecoration(labelText: 'Status', isDense: true, border: OutlineInputBorder()),
+                            items: ['All', 'Scheduled', 'In Progress', 'Completed', 'Cancelled'].map((s) => DropdownMenuItem(value: s, child: Text(s))).toList(),
+                            onChanged: (v) {
+                              setState(() => _maintStatusFilter = v ?? 'All');
+                              _loadAllData();
+                            },
+                          ),
+                        ],
+                      );
+                    }
+                    return Row(
+                      children: [
+                        Expanded(
+                          child: DropdownButtonFormField<int?>(
+                            initialValue: _maintSelectedAssetId,
+                            isExpanded: true,
+                            decoration: const InputDecoration(labelText: 'Filter Asset', isDense: true, border: OutlineInputBorder()),
+                            items: [
+                              const DropdownMenuItem<int?>(value: null, child: Text('All Assets')),
+                              ..._assets.map((a) => DropdownMenuItem<int?>(value: a['id'] as int, child: Text('${a['name']} (${a['asset_code']})', overflow: TextOverflow.ellipsis))),
+                            ],
+                            onChanged: (v) {
+                              setState(() => _maintSelectedAssetId = v);
+                              _loadAllData();
+                            },
+                          ),
                         ),
-                      )
-                    : ListView.builder(
-                        padding: const EdgeInsets.fromLTRB(16, 4, 16, 80),
-                        itemCount: _maintenanceRecords.length,
-                        itemBuilder: (context, index) {
-                          final m = _maintenanceRecords[index];
-                          final double cost = (m['total_cost'] as num?)?.toDouble() ?? 0.0;
-                          final double paid = (m['total_paid'] as num?)?.toDouble() ?? 0.0;
-                          final double outstanding = (m['total_outstanding'] as num?)?.toDouble() ?? 0.0;
-                          final String pStatus = m['payment_status'] ?? 'Unpaid';
-                          final String status = m['status'] ?? 'Scheduled';
-                          final dateStr = m['maintenance_date'] != null
-                              ? DateFormat('dd MMM yyyy').format(DateTime.parse(m['maintenance_date']))
-                              : '';
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: DropdownButtonFormField<String>(
+                            value: _maintStatusFilter,
+                            decoration: const InputDecoration(labelText: 'Status', isDense: true, border: OutlineInputBorder()),
+                            items: ['All', 'Scheduled', 'In Progress', 'Completed', 'Cancelled'].map((s) => DropdownMenuItem(value: s, child: Text(s))).toList(),
+                            onChanged: (v) {
+                              setState(() => _maintStatusFilter = v ?? 'All');
+                              _loadAllData();
+                            },
+                          ),
+                        ),
+                      ],
+                    );
+                  },
+                ),
+              ],
+            ),
+          ),
 
-                          return Card(
-                            elevation: 1.5,
-                            margin: const EdgeInsets.only(bottom: 12),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          // Maintenance Work Orders List
+          Expanded(
+            child: _maintenanceRecords.isEmpty
+                ? Center(
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(Icons.build_circle_outlined, size: 64, color: Colors.grey.shade400),
+                        const SizedBox(height: 12),
+                        const Text('No maintenance records found', style: TextStyle(fontSize: 16, color: Colors.grey)),
+                        const SizedBox(height: 16),
+                        FilledButton.icon(
+                          onPressed: () => _showCreateMaintenanceDialog(),
+                          icon: const Icon(Icons.add),
+                          label: const Text('Log Maintenance Event'),
+                        ),
+                      ],
+                    ),
+                  )
+                : RefreshIndicator(
+                    onRefresh: _loadAllData,
+                    child: ListView.builder(
+                      padding: const EdgeInsets.all(12),
+                      itemCount: _maintenanceRecords.length,
+                      itemBuilder: (ctx, idx) {
+                        final maint = _maintenanceRecords[idx];
+                        final status = maint['status'] ?? 'Scheduled';
+                        Color statusColor = Colors.purple;
+                        if (status == 'In Progress') statusColor = Colors.orange;
+                        if (status == 'Completed') statusColor = Colors.green;
+                        if (status == 'Cancelled') statusColor = Colors.red;
+
+                        final docCount = (maint['documents_count'] as num?)?.toInt() ?? 0;
+
+                        return Card(
+                          margin: const EdgeInsets.only(bottom: 10),
+                          elevation: 1,
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(10),
+                            onTap: () => _showMaintenanceDetailDialog(maint),
                             child: Padding(
-                              padding: const EdgeInsets.all(16),
+                              padding: const EdgeInsets.all(12),
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  // Top row: Code + Status Badge + Priority
                                   Row(
                                     children: [
-                                      Text(
-                                        m['maintenance_code'] ?? 'MNT',
-                                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                                      CircleAvatar(
+                                        backgroundColor: Colors.teal.shade50,
+                                        child: Icon(Icons.build, color: Colors.teal.shade700, size: 20),
                                       ),
-                                      const SizedBox(width: 8),
-                                      Container(
-                                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                                        decoration: BoxDecoration(
-                                          color: Colors.blue.shade50,
-                                          borderRadius: BorderRadius.circular(6),
-                                        ),
-                                        child: Text(
-                                          m['maintenance_type'] ?? 'Service',
-                                          style: TextStyle(fontSize: 11, color: Colors.blue.shade800, fontWeight: FontWeight.bold),
-                                        ),
-                                      ),
-                                      const Spacer(),
-                                      Container(
-                                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                                        decoration: BoxDecoration(
-                                          color: status == 'Completed' ? Colors.green.shade50 : Colors.orange.shade50,
-                                          borderRadius: BorderRadius.circular(6),
-                                        ),
-                                        child: Text(
-                                          status,
-                                          style: TextStyle(
-                                            fontSize: 11,
-                                            fontWeight: FontWeight.bold,
-                                            color: status == 'Completed' ? Colors.green.shade800 : Colors.orange.shade800,
-                                          ),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 6),
-
-                                  // Asset Name & Workshop
-                                  Text(
-                                    '${m['asset_code']} - ${m['asset_name']}',
-                                    style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
-                                  ),
-                                  if (m['service_center'] != null && m['service_center'].toString().isNotEmpty)
-                                    Padding(
-                                      padding: const EdgeInsets.only(top: 2),
-                                      child: Row(
-                                        children: [
-                                          Icon(Icons.store_outlined, size: 14, color: Colors.grey.shade600),
-                                          const SizedBox(width: 4),
-                                          Text(
-                                            m['service_center'],
-                                            style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
-                                          ),
-                                          if (dateStr.isNotEmpty) ...[
-                                            const SizedBox(width: 12),
-                                            Icon(Icons.calendar_today_outlined, size: 14, color: Colors.grey.shade600),
-                                            const SizedBox(width: 4),
-                                            Text(dateStr, style: TextStyle(fontSize: 12, color: Colors.grey.shade700)),
+                                      const SizedBox(width: 10),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          children: [
+                                            Text(maint['maintenance_code'] ?? 'MNT', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                                            Text(
+                                              '${maint['asset_name']} (${maint['asset_code']})',
+                                              style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
+                                            ),
                                           ],
-                                        ],
-                                      ),
-                                    ),
-                                  const Divider(height: 20),
-
-                                  // Financial Breakdown Row (Decision 20)
-                                  Row(
-                                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                    children: [
-                                      Column(
-                                        crossAxisAlignment: CrossAxisAlignment.start,
-                                        children: [
-                                          const Text('Total Cost', style: TextStyle(fontSize: 11, color: Colors.grey)),
-                                          Text('₹${cost.toStringAsFixed(0)}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                                        ],
-                                      ),
-                                      Column(
-                                        crossAxisAlignment: CrossAxisAlignment.start,
-                                        children: [
-                                          const Text('Paid', style: TextStyle(fontSize: 11, color: Colors.grey)),
-                                          Text('₹${paid.toStringAsFixed(0)}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.green)),
-                                        ],
-                                      ),
-                                      Column(
-                                        crossAxisAlignment: CrossAxisAlignment.start,
-                                        children: [
-                                          const Text('Outstanding', style: TextStyle(fontSize: 11, color: Colors.grey)),
-                                          Text(
-                                            '₹${outstanding.toStringAsFixed(0)}',
-                                            style: TextStyle(
-                                              fontWeight: FontWeight.bold,
-                                              fontSize: 13,
-                                              color: outstanding > 0 ? Colors.red : Colors.grey,
-                                            ),
-                                          ),
-                                        ],
+                                        ),
                                       ),
                                       Container(
-                                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                                        decoration: BoxDecoration(
-                                          color: pStatus == 'Fully Paid'
-                                              ? Colors.green.shade50
-                                              : pStatus == 'Unpaid'
-                                                  ? Colors.red.shade50
-                                                  : Colors.blue.shade50,
-                                          borderRadius: BorderRadius.circular(6),
-                                        ),
-                                        child: Text(
-                                          pStatus,
-                                          style: TextStyle(
-                                            fontSize: 11,
-                                            fontWeight: FontWeight.bold,
-                                            color: pStatus == 'Fully Paid'
-                                                ? Colors.green.shade800
-                                                : pStatus == 'Unpaid'
-                                                    ? Colors.red.shade800
-                                                    : Colors.blue.shade800,
-                                          ),
-                                        ),
+                                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                        decoration: BoxDecoration(color: statusColor.withValues(alpha: 0.15), borderRadius: BorderRadius.circular(6)),
+                                        child: Text(status, style: TextStyle(color: statusColor, fontWeight: FontWeight.bold, fontSize: 11)),
+                                      ),
+                                      const SizedBox(width: 4),
+                                      IconButton(
+                                        padding: EdgeInsets.zero,
+                                        constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                                        icon: const Icon(Icons.edit_outlined, color: Colors.teal, size: 18),
+                                        tooltip: 'Edit Maintenance',
+                                        onPressed: () => _showEditMaintenanceDialog(maint),
+                                      ),
+                                      const SizedBox(width: 2),
+                                      IconButton(
+                                        padding: EdgeInsets.zero,
+                                        constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                                        icon: const Icon(Icons.delete_outline, color: Colors.redAccent, size: 18),
+                                        tooltip: 'Delete / Cancel Record',
+                                        onPressed: () => _confirmDeleteMaintenance(maint),
                                       ),
                                     ],
                                   ),
-                                  const SizedBox(height: 12),
-
-                                  // Actions: Vouchers Dialog & Documents Dialog
-                                  Row(
-                                    mainAxisAlignment: MainAxisAlignment.end,
+                                  const Divider(height: 16),
+                                  Wrap(
+                                    spacing: 12,
+                                    runSpacing: 4,
                                     children: [
-                                      OutlinedButton.icon(
-                                        onPressed: () {
-                                          showDialog(
-                                            context: context,
-                                            builder: (_) => MaintenanceDocumentDialog(
-                                              maintenanceId: m['id'],
-                                              maintenanceCode: m['maintenance_code'],
-                                              onDocumentUploaded: _loadMaintenanceData,
-                                            ),
-                                          );
-                                        },
-                                        icon: const Icon(Icons.attach_file, size: 16),
-                                        label: Text('Docs (${m['documents_count'] ?? 0})'),
-                                        style: OutlinedButton.styleFrom(
-                                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                                          textStyle: const TextStyle(fontSize: 12),
+                                      if (maint['maintenance_date'] != null)
+                                        Text(
+                                          'Date: ${DateFormat('dd MMM yyyy').format(DateTime.parse(maint['maintenance_date']))}',
+                                          style: TextStyle(fontSize: 11, color: Colors.grey.shade700),
                                         ),
-                                      ),
-                                      const SizedBox(width: 8),
-                                      FilledButton.tonalIcon(
-                                        onPressed: () {
-                                          showDialog(
-                                            context: context,
-                                            builder: (_) => MaintenancePaymentDialog(
-                                              maintenanceId: m['id'],
-                                              maintenanceCode: m['maintenance_code'],
-                                              totalCost: cost,
-                                              totalPaid: paid,
-                                              totalOutstanding: outstanding,
-                                              onPaymentRecorded: _loadMaintenanceData,
-                                            ),
-                                          );
-                                        },
-                                        icon: const Icon(Icons.payments_outlined, size: 16),
-                                        label: Text('Vouchers (${m['payments_count'] ?? 0})'),
-                                        style: FilledButton.styleFrom(
-                                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                                          textStyle: const TextStyle(fontSize: 12),
+                                      if (maint['service_center'] != null)
+                                        Text('Workshop: ${maint['service_center']}', style: TextStyle(fontSize: 11, color: Colors.grey.shade700)),
+                                      if (maint['total_cost'] != null)
+                                        Text('Total: ${_currencyFormat.format(maint['total_cost'])}', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.blueGrey)),
+                                      if (docCount > 0)
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                                          decoration: BoxDecoration(color: Colors.blue.shade50, borderRadius: BorderRadius.circular(4)),
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              const Icon(Icons.attach_file, size: 12, color: Colors.blue),
+                                              const SizedBox(width: 2),
+                                              Text('$docCount docs', style: TextStyle(fontSize: 10, color: Colors.blue.shade900, fontWeight: FontWeight.bold)),
+                                            ],
+                                          ),
                                         ),
-                                      ),
                                     ],
                                   ),
                                 ],
                               ),
                             ),
-                          );
-                        },
-                      ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
           ),
+        ],
+      ),
+      floatingActionButton: FloatingActionButton.extended(
+        backgroundColor: Colors.teal.shade700,
+        foregroundColor: Colors.white,
+        icon: const Icon(Icons.add),
+        label: const Text('Log Maintenance'),
+        onPressed: () => _showCreateMaintenanceDialog(preselectedAssetId: _maintSelectedAssetId),
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // 3. OVERVIEW TAB
+  // ---------------------------------------------------------------------------
+  Widget _buildOverviewTab() {
+    final activeCount = _assets.where((a) => a['status'] == 'Active').length;
+    final inMaintCount = _assets.where((a) => a['status'] == 'Under Maintenance' || a['status'] == 'Breakdown').length;
+    final totalValuation = _assets.fold<double>(0.0, (sum, a) => sum + ((a['purchase_cost'] as num?)?.toDouble() ?? 0.0));
+
+    final upcomingMaint = _maintenanceRecords.where((m) => m['status'] == 'Scheduled').length;
+    final inProgressMaint = _maintenanceRecords.where((m) => m['status'] == 'In Progress').length;
+    final completedMaint = _maintenanceRecords.where((m) => m['status'] == 'Completed').length;
+    final totalMaintSpend = _maintenanceRecords.fold<double>(0.0, (sum, m) => sum + ((m['total_cost'] as num?)?.toDouble() ?? 0.0));
+
+    return RefreshIndicator(
+      onRefresh: _loadAllData,
+      child: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          // Row 1: Asset Core KPIs (Responsive 2x2 grid)
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final isSmall = constraints.maxWidth < 450;
+              if (isSmall) {
+                return Column(
+                  children: [
+                    _buildMetricCard('Total Assets', _assets.length.toString(), Icons.inventory_2, Colors.blue),
+                    const SizedBox(height: 8),
+                    _buildMetricCard('Active In-Service', activeCount.toString(), Icons.check_circle, Colors.green),
+                    const SizedBox(height: 8),
+                    _buildMetricCard('In Maintenance', inMaintCount.toString(), Icons.build, Colors.orange),
+                    const SizedBox(height: 8),
+                    _buildMetricCard('Total Valuation', _currencyFormat.format(totalValuation), Icons.account_balance_wallet, Colors.teal),
+                  ],
+                );
+              }
+              return Column(
+                children: [
+                  Row(
+                    children: [
+                      Expanded(child: _buildMetricCard('Total Assets', _assets.length.toString(), Icons.inventory_2, Colors.blue)),
+                      const SizedBox(width: 12),
+                      Expanded(child: _buildMetricCard('Active In-Service', activeCount.toString(), Icons.check_circle, Colors.green)),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(child: _buildMetricCard('In Maintenance', inMaintCount.toString(), Icons.build, Colors.orange)),
+                      const SizedBox(width: 12),
+                      Expanded(child: _buildMetricCard('Total Valuation', _currencyFormat.format(totalValuation), Icons.account_balance_wallet, Colors.teal)),
+                    ],
+                  ),
+                ],
+              );
+            },
+          ),
+          const SizedBox(height: 24),
+
+          // Row 2: Maintenance Work Order KPIs
+          const Text('Maintenance Activities & Performance', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+          const SizedBox(height: 12),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final isNarrow = constraints.maxWidth < 500;
+              if (isNarrow) {
+                return Column(
+                  children: [
+                    _buildMetricCard('Scheduled', upcomingMaint.toString(), Icons.schedule, Colors.purple),
+                    const SizedBox(height: 8),
+                    _buildMetricCard('In Progress', inProgressMaint.toString(), Icons.handyman, Colors.amber.shade800),
+                    const SizedBox(height: 8),
+                    _buildMetricCard('Completed', completedMaint.toString(), Icons.verified, Colors.green),
+                  ],
+                );
+              }
+              return Row(
+                children: [
+                  Expanded(child: _buildMetricCard('Scheduled', upcomingMaint.toString(), Icons.schedule, Colors.purple)),
+                  const SizedBox(width: 10),
+                  Expanded(child: _buildMetricCard('In Progress', inProgressMaint.toString(), Icons.handyman, Colors.amber.shade800)),
+                  const SizedBox(width: 10),
+                  Expanded(child: _buildMetricCard('Completed', completedMaint.toString(), Icons.verified, Colors.green)),
+                ],
+              );
+            },
+          ),
+          const SizedBox(height: 12),
+          _buildMetricCard('Total Maintenance Spend', _currencyFormat.format(totalMaintSpend), Icons.payments, Colors.indigo),
+          const SizedBox(height: 24),
+
+          // Row 3: Category Distribution
+          const Text('Registered Category Distribution', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+          const SizedBox(height: 12),
+          if (_assetTypes.isEmpty)
+            Card(
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+              child: const Padding(
+                padding: EdgeInsets.all(24),
+                child: Center(child: Text('No categories configured. Define categories under Settings & Config.', style: TextStyle(color: Colors.grey))),
+              ),
+            )
+          else
+            ..._assetTypes.map((type) {
+              final typeId = type['id'] as int;
+              final count = _assets.where((a) => a['asset_type_id'] == typeId).length;
+              final isMaintEnabled = type['is_maintenance_enabled'] == true || type['is_maintenance_enabled'] == 1;
+
+              return Card(
+                margin: const EdgeInsets.only(bottom: 8),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                child: ListTile(
+                  leading: CircleAvatar(
+                    backgroundColor: Colors.teal.shade50,
+                    child: Icon(_getCategoryIcon(type['icon']), color: Colors.teal.shade700),
+                  ),
+                  title: Text(type['name'] ?? '', style: const TextStyle(fontWeight: FontWeight.bold)),
+                  subtitle: Text(
+                    'Group: ${type['category']} • V${type['current_version'] ?? 1} • ${isMaintEnabled ? "Maintenance Enabled" : "Maintenance Disabled"}',
+                    style: const TextStyle(fontSize: 11),
+                  ),
+                  trailing: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(color: Colors.teal.shade50, borderRadius: BorderRadius.circular(12)),
+                    child: Text('$count Assets', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.teal.shade900)),
+                  ),
+                ),
+              );
+            }),
+          const SizedBox(height: 24),
+
+          // Row 4: Upcoming Service & Statutory Reminders
+          const Text('Upcoming Service & Statutory Reminders', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+          const SizedBox(height: 12),
+          if (_reminders.isEmpty)
+            Card(
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+              child: const Padding(
+                padding: EdgeInsets.all(24),
+                child: Center(child: Text('All maintenance & statutory compliance up to date!', style: TextStyle(color: Colors.green, fontWeight: FontWeight.bold))),
+              ),
+            )
+          else
+            ..._reminders.map((rem) {
+              final days = (rem['days_remaining'] as num?)?.toInt() ?? 0;
+              final isOverdue = days < 0;
+              final dateStr = rem['due_date'] != null ? DateFormat('dd MMM yyyy').format(DateTime.parse(rem['due_date'])) : '';
+
+              return Container(
+                margin: const EdgeInsets.only(bottom: 8),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: isOverdue ? Colors.red.shade50 : Colors.white,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: isOverdue ? Colors.red.shade200 : Colors.grey.shade300),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      isOverdue ? Icons.warning_amber_rounded : Icons.alarm,
+                      color: isOverdue ? Colors.red : Colors.green,
+                      size: 28,
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('${rem['asset_code']} - ${rem['asset_name']}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                          const SizedBox(height: 2),
+                          Text('Due Date: $dateStr • ${rem['service_center'] ?? "In-house"}', style: TextStyle(fontSize: 11, color: Colors.grey.shade700)),
+                        ],
+                      ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: isOverdue ? Colors.red : Colors.green,
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        isOverdue ? '${-days}d Overdue' : 'in ${days}d',
+                        style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }),
         ],
       ),
     );
   }
 
-  // ── TAB 3: Universal Asset Reports (Phase 8) ──────────────────────────────
-  Widget _buildReportsTab() {
-    final totalAssets = _registerReport?['total_assets'] ?? 0;
-    final totalValuation = (_registerReport?['total_valuation'] as num?)?.toDouble() ?? 0.0;
-    final totalLifetimeMaint = (_registerReport?['total_lifetime_maintenance'] as num?)?.toDouble() ?? 0.0;
-    final overdueCount = _reminders.where((r) => (r['days_remaining'] as num? ?? 0) < 0).length;
-
-    return RefreshIndicator(
-      onRefresh: _loadReportData,
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // 4 KPI Summary Cards
-            Row(
-              children: [
-                Expanded(
-                  child: _buildReportKPICard(
-                    label: 'Total Assets',
-                    value: '$totalAssets',
-                    subtext: '${_registerReport?['active_assets'] ?? 0} Active',
-                    icon: Icons.inventory_2,
-                    color: Colors.blue,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: _buildReportKPICard(
-                    label: 'Asset Valuation',
-                    value: '₹${(totalValuation / 100000).toStringAsFixed(1)}L',
-                    subtext: '₹${totalValuation.toStringAsFixed(0)}',
-                    icon: Icons.account_balance_wallet,
-                    color: Colors.teal,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: _buildReportKPICard(
-                    label: 'Lifetime Maint',
-                    value: '₹${(totalLifetimeMaint / 100000).toStringAsFixed(1)}L',
-                    subtext: '₹${totalLifetimeMaint.toStringAsFixed(0)}',
-                    icon: Icons.build,
-                    color: Colors.orange,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: _buildReportKPICard(
-                    label: 'Reminders',
-                    value: '${_reminders.length}',
-                    subtext: '$overdueCount Overdue',
-                    icon: Icons.notification_important,
-                    color: overdueCount > 0 ? Colors.red : Colors.green,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 20),
-
-            // Segmented Navigation & CSV Export
-            Row(
-              children: [
-                Expanded(
-                  child: SegmentedButton<int>(
-                    segments: [
-                      const ButtonSegment(value: 0, label: Text('Register')),
-                      const ButtonSegment(value: 1, label: Text('TCO')),
-                      ButtonSegment(value: 2, label: Text('Reminders (${_reminders.length})')),
-                    ],
-                    selected: {_reportSubTab},
-                    onSelectionChanged: (val) => setState(() => _reportSubTab = val.first),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                IconButton.filledTonal(
-                  tooltip: 'Export Register to CSV',
-                  icon: const Icon(Icons.download, size: 20),
-                  onPressed: () async {
-                    final url = await _reportService.getCsvExportUrl();
-                    final uri = Uri.parse(url);
-                    if (await canLaunchUrl(uri)) {
-                      await launchUrl(uri, mode: LaunchMode.externalApplication);
-                    } else if (mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(content: Text('Could not launch CSV URL: $url')),
-                      );
-                    }
-                  },
-                ),
-              ],
-            ),
-            const SizedBox(height: 16),
-
-            // Dynamic Sub-View Content
-            if (_isReportLoading)
-              const Center(child: Padding(padding: EdgeInsets.all(32), child: CircularProgressIndicator()))
-            else if (_reportSubTab == 0)
-              _buildRegisterSummaryView()
-            else if (_reportSubTab == 1)
-              _buildTCOLeaderboardView()
-            else
-              _buildRemindersView(),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildReportKPICard({
-    required String label,
-    required String value,
-    required String subtext,
-    required IconData icon,
-    required Color color,
-  }) {
+  Widget _buildMetricCard(String label, String value, IconData icon, Color color) {
     return Container(
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: color.withOpacity(0.08),
+        color: color.withValues(alpha: 0.08),
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: color.withOpacity(0.2)),
+        border: Border.all(color: color.withValues(alpha: 0.25)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -836,239 +1232,14 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen> wit
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(label, style: TextStyle(fontSize: 12, color: Colors.grey.shade700, fontWeight: FontWeight.w500)),
-              Icon(icon, size: 20, color: color),
+              Text(label, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.grey.shade700)),
+              Icon(icon, color: color, size: 22),
             ],
           ),
-          const SizedBox(height: 6),
+          const SizedBox(height: 8),
           Text(value, style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: color)),
-          const SizedBox(height: 2),
-          Text(subtext, style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
         ],
       ),
     );
   }
-
-  // Sub-View 0: Register Summary
-  Widget _buildRegisterSummaryView() {
-    final items = (_registerReport?['items'] as List<dynamic>?) ?? [];
-    if (items.isEmpty) {
-      return const Center(child: Padding(padding: EdgeInsets.all(24), child: Text('No assets in register.')));
-    }
-
-    return ListView.separated(
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      itemCount: items.length,
-      separatorBuilder: (_, __) => const SizedBox(height: 8),
-      itemBuilder: (ctx, idx) {
-        final item = items[idx] as Map<String, dynamic>;
-        final cost = (item['purchase_cost'] as num?)?.toDouble() ?? 0.0;
-        final maint = (item['total_maintenance_cost'] as num?)?.toDouble() ?? 0.0;
-        final tco = (item['tco'] as num?)?.toDouble() ?? 0.0;
-
-        return Card(
-          elevation: 1,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-          child: Padding(
-            padding: const EdgeInsets.all(12),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(item['asset_code'] ?? '', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                      decoration: BoxDecoration(color: Colors.blue.shade50, borderRadius: BorderRadius.circular(4)),
-                      child: Text(item['category'] ?? 'General', style: TextStyle(fontSize: 10, color: Colors.blue.shade900)),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 2),
-                Text(item['name'] ?? '', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500)),
-                const Divider(height: 16),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text('Cost: ₹${cost.toStringAsFixed(0)}', style: const TextStyle(fontSize: 12, color: Colors.grey)),
-                    Text('Maint: ₹${maint.toStringAsFixed(0)}', style: const TextStyle(fontSize: 12, color: Colors.orange)),
-                    Text('TCO: ₹${tco.toStringAsFixed(0)}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        );
-      },
-    );
-  }
-
-  // Sub-View 1: TCO Analysis
-  Widget _buildTCOLeaderboardView() {
-    if (_tcoItems.isEmpty) {
-      return const Center(child: Padding(padding: EdgeInsets.all(24), child: Text('No TCO data available.')));
-    }
-
-    return ListView.separated(
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      itemCount: _tcoItems.length,
-      separatorBuilder: (_, __) => const SizedBox(height: 8),
-      itemBuilder: (ctx, idx) {
-        final item = _tcoItems[idx];
-        final pc = (item['purchase_cost'] as num?)?.toDouble() ?? 0.0;
-        final parts = (item['parts_cost'] as num?)?.toDouble() ?? 0.0;
-        final labour = (item['labour_cost'] as num?)?.toDouble() ?? 0.0;
-        final other = (item['other_cost'] as num?)?.toDouble() ?? 0.0;
-        final totalMaint = (item['total_maintenance_cost'] as num?)?.toDouble() ?? 0.0;
-        final tco = (item['tco'] as num?)?.toDouble() ?? 0.0;
-
-        return Card(
-          elevation: 1,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-          child: Padding(
-            padding: const EdgeInsets.all(12),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    CircleAvatar(
-                      radius: 12,
-                      backgroundColor: idx == 0 ? Colors.amber : Colors.blueGrey.shade100,
-                      child: Text('${idx + 1}', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: idx == 0 ? Colors.black : Colors.blueGrey)),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        '${item['asset_code']} - ${item['name']}',
-                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    Text('TCO: ₹${tco.toStringAsFixed(0)}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.blue)),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text('Initial Cost: ₹${pc.toStringAsFixed(0)}', style: TextStyle(fontSize: 11, color: Colors.grey.shade700)),
-                    Text('Maint Events: ${item['maintenance_records_count']}', style: TextStyle(fontSize: 11, color: Colors.grey.shade700)),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 4,
-                  children: [
-                    _costChip('Parts', parts, Colors.blue),
-                    _costChip('Labour', labour, Colors.purple),
-                    _costChip('Other', other, Colors.teal),
-                    _costChip('Total Maint', totalMaint, Colors.orange),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        );
-      },
-    );
-  }
-
-  Widget _costChip(String label, double amount, Color color) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-      decoration: BoxDecoration(
-        color: color.withOpacity(0.1),
-        borderRadius: BorderRadius.circular(4),
-      ),
-      child: Text(
-        '$label: ₹${amount.toStringAsFixed(0)}',
-        style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: color),
-      ),
-    );
-  }
-
-  // Sub-View 2: Reminders View
-  Widget _buildRemindersView() {
-    if (_reminders.isEmpty) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            children: [
-              Icon(Icons.check_circle_outline, size: 48, color: Colors.green.shade400),
-              const SizedBox(height: 8),
-              const Text('All maintenance & compliance up to date!'),
-            ],
-          ),
-        ),
-      );
-    }
-
-    return ListView.separated(
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      itemCount: _reminders.length,
-      separatorBuilder: (_, __) => const SizedBox(height: 8),
-      itemBuilder: (ctx, idx) {
-        final rem = _reminders[idx];
-        final days = (rem['days_remaining'] as num?)?.toInt() ?? 0;
-        final isOverdue = days < 0;
-        final dateStr = rem['due_date'] != null
-            ? DateFormat('dd MMM yyyy').format(DateTime.parse(rem['due_date']))
-            : '';
-
-        return Container(
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            color: isOverdue ? Colors.red.shade50 : Colors.white,
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: isOverdue ? Colors.red.shade200 : Colors.grey.shade300),
-          ),
-          child: Row(
-            children: [
-              Icon(
-                isOverdue ? Icons.warning_amber_rounded : Icons.alarm,
-                color: isOverdue ? Colors.red : Colors.green,
-                size: 28,
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      '${rem['asset_code']} - ${rem['asset_name']}',
-                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      'Due Date: $dateStr • ${rem['service_center'] ?? "In-house"}',
-                      style: TextStyle(fontSize: 11, color: Colors.grey.shade700),
-                    ),
-                  ],
-                ),
-              ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                decoration: BoxDecoration(
-                  color: isOverdue ? Colors.red : Colors.green,
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: Text(
-                  isOverdue ? '${-days}d Overdue' : 'in ${days}d',
-                  style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
-                ),
-              ),
-            ],
-          ),
-        );
-      },
-    );
-  }
 }
-

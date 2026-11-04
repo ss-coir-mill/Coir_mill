@@ -9,6 +9,7 @@ import '../widgets/asset_dialogs.dart';
 import '../widgets/vehicle_maintenance_dialog.dart';
 import '../widgets/vehicle_document_dialog.dart';
 
+@Deprecated('Use AssetDetailScreen instead as part of Universal Asset Management architecture')
 class AssetVehicleDetailScreen extends StatefulWidget {
   final int vehicleId;
 

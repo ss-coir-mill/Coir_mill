@@ -9,6 +9,7 @@ Follows:
 """
 
 import hashlib
+import json
 from typing import List, Optional, Any, Dict
 from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File, Form, status
@@ -27,6 +28,10 @@ from models_assets import (
     AssetMaintenancePayment,
     UniversalAssetDocument,
     AssetDocumentBlob,
+    AssetType,
+    AssetFieldDefinition,
+    AssetDocumentRequirement,
+    AssetTypeVersion,
 )
 from rbac import RBACService
 
@@ -111,6 +116,7 @@ class MaintenanceCreateIn(BaseModel):
     invoice_date: Optional[datetime] = None
     next_service_date: Optional[datetime] = None
     notes: Optional[str] = None
+    custom_fields: Optional[Dict[str, Any]] = None
     particulars: Optional[List[ParticularIn]] = []
     initial_payment: Optional[PaymentVoucherIn] = None
 
@@ -128,6 +134,7 @@ class MaintenanceUpdateIn(BaseModel):
     invoice_date: Optional[datetime] = None
     next_service_date: Optional[datetime] = None
     notes: Optional[str] = None
+    custom_fields: Optional[Dict[str, Any]] = None
     particulars: Optional[List[ParticularIn]] = None
 
 
@@ -159,8 +166,10 @@ class MaintenanceSummaryOut(BaseModel):
 
 class MaintenanceDetailOut(MaintenanceSummaryOut):
     notes: Optional[str] = None
+    custom_fields: Optional[Dict[str, Any]] = None
     particulars: List[ParticularOut] = []
     payments: List[PaymentVoucherOut] = []
+    documents: List[Dict[str, Any]] = []
 
 
 # =========================================================================
@@ -354,6 +363,7 @@ def create_maintenance_record(
         invoice_date=payload.invoice_date,
         next_service_date=payload.next_service_date,
         notes=payload.notes,
+        custom_fields_json=json.dumps(payload.custom_fields) if payload.custom_fields else None,
         total_cost=0.0,
         total_paid=0.0,
         total_outstanding=0.0,
@@ -478,6 +488,22 @@ def get_maintenance_detail(
     ]
 
     doc_count = db.query(UniversalAssetDocument).filter(UniversalAssetDocument.maintenance_id == maint.id).count()
+    maint_docs = db.query(UniversalAssetDocument).filter(UniversalAssetDocument.maintenance_id == maint.id).all()
+    docs_out = [
+        {
+            "id": d.id,
+            "title": d.title,
+            "document_category": d.document_category,
+            "document_number": d.document_number,
+            "effective_date": d.effective_date.isoformat() if d.effective_date else None,
+            "expiry_date": d.expiry_date.isoformat() if d.expiry_date else None,
+            "file_name": d.file_name,
+            "file_size": d.file_size,
+            "mime_type": d.mime_type,
+            "created_at": d.created_at.isoformat() if d.created_at else None,
+        }
+        for d in maint_docs
+    ]
 
     return MaintenanceDetailOut(
         id=maint.id,
@@ -501,12 +527,102 @@ def get_maintenance_detail(
         payment_status=maint.payment_status,
         next_service_date=maint.next_service_date,
         notes=maint.notes,
+        custom_fields=json.loads(maint.custom_fields_json) if getattr(maint, 'custom_fields_json', None) else None,
         particulars=particulars_out,
         payments=payments_out,
+        documents=docs_out,
         documents_count=doc_count,
         payments_count=len(payments_out),
         created_at=maint.created_at
     )
+
+
+@router.put("/{maintenance_id}", response_model=MaintenanceDetailOut)
+def update_maintenance_record(
+    maintenance_id: int,
+    payload: MaintenanceUpdateIn,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db)
+):
+    """
+    Update maintenance record non-destructively.
+    Guards financial integrity: if payments or vouchers exist, preserves audit trail.
+    """
+    _verify_maintenance_access(db, current_user, company_id, "edit")
+
+    maint = db.query(AssetMaintenanceRecord).filter(
+        AssetMaintenanceRecord.id == maintenance_id,
+        AssetMaintenanceRecord.company_id == company_id
+    ).first()
+    if not maint:
+        raise HTTPException(status_code=404, detail="Maintenance record not found.")
+
+    try:
+        # 1. Update Core Fields
+        if payload.maintenance_type is not None:
+            maint.maintenance_type = payload.maintenance_type
+        if payload.maintenance_date is not None:
+            maint.maintenance_date = payload.maintenance_date
+        if payload.completion_date is not None:
+            maint.completion_date = payload.completion_date
+        if payload.status is not None:
+            maint.status = payload.status
+        if payload.priority is not None:
+            maint.priority = payload.priority
+        if payload.service_center is not None:
+            maint.service_center = payload.service_center
+        if payload.technician_name is not None:
+            maint.technician_name = payload.technician_name
+        if payload.work_order_number is not None:
+            maint.work_order_number = payload.work_order_number
+        if payload.invoice_number is not None:
+            maint.invoice_number = payload.invoice_number
+        if payload.invoice_date is not None:
+            maint.invoice_date = payload.invoice_date
+        if payload.next_service_date is not None:
+            maint.next_service_date = payload.next_service_date
+        if payload.notes is not None:
+            maint.notes = payload.notes
+        if payload.custom_fields is not None:
+            maint.custom_fields_json = json.dumps(payload.custom_fields)
+
+        maint.updated_at = datetime.utcnow()
+
+        # 2. Update Particulars if provided
+        if payload.particulars is not None:
+            # Replace particulars
+            db.query(AssetMaintenanceParticular).filter(
+                AssetMaintenanceParticular.maintenance_id == maint.id
+            ).delete(synchronize_session=False)
+
+            for p_in in payload.particulars:
+                amount = p_in.amount if p_in.amount > 0 else (p_in.quantity * p_in.unit_price)
+                new_p = AssetMaintenanceParticular(
+                    maintenance_id=maint.id,
+                    particular_type=p_in.particular_type,
+                    item_description=p_in.item_description,
+                    spare_part_id=p_in.spare_part_id,
+                    quantity=p_in.quantity,
+                    unit=p_in.unit,
+                    unit_price=p_in.unit_price,
+                    amount=amount,
+                    notes=p_in.notes
+                )
+                db.add(new_p)
+
+        # 3. Recalculate Financials
+        _recalculate_maintenance_financials(maint, db)
+
+        db.commit()
+        db.refresh(maint)
+        return get_maintenance_detail(maint.id, company_id, current_user, db)
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception as e:
+        db.rollback()
+        raise HTTPException(status_code=500, detail=f"Failed to update maintenance record: {str(e)}")
 
 
 # =========================================================================
@@ -570,6 +686,11 @@ def attach_maintenance_document(
     title: str = Form(...),
     document_category: str = Form("Invoice"),
     file: UploadFile = File(...),
+    requirement_id: Optional[int] = Form(None),
+    document_number: Optional[str] = Form(None),
+    effective_date: Optional[str] = Form(None),
+    expiry_date: Optional[str] = Form(None),
+    comments: Optional[str] = Form(None),
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
     db: Session = Depends(database.get_db)
@@ -597,17 +718,36 @@ def attach_maintenance_document(
 
     sha256 = hashlib.sha256(file_bytes).hexdigest()
 
+    parsed_eff = None
+    if effective_date:
+        try:
+            parsed_eff = datetime.fromisoformat(effective_date.replace("Z", "+00:00"))
+        except Exception:
+            pass
+
+    parsed_exp = None
+    if expiry_date:
+        try:
+            parsed_exp = datetime.fromisoformat(expiry_date.replace("Z", "+00:00"))
+        except Exception:
+            pass
+
     # 1. Metadata row
     doc = UniversalAssetDocument(
         company_id=company_id,
         asset_id=maint.asset_id,
         maintenance_id=maint.id,
+        requirement_id=requirement_id,
         document_category=document_category,
         title=title.strip(),
         file_name=file.filename or "attachment.pdf",
         file_size=file_size,
         mime_type=file.content_type or "application/octet-stream",
         sha256_hash=sha256,
+        document_number=document_number.strip() if document_number else None,
+        effective_date=parsed_eff,
+        expiry_date=parsed_exp,
+        comments=comments.strip() if comments else None,
         is_active=True
     )
     db.add(doc)
@@ -660,3 +800,195 @@ def download_document(
         media_type=doc.mime_type,
         headers={"Content-Disposition": f'inline; filename="{doc.file_name}"'}
     )
+
+
+@router.get("/asset-config/{asset_id}")
+def get_asset_maintenance_configuration(
+    asset_id: int,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db)
+):
+    """
+    Retrieve category-level dynamic maintenance configuration (fields & doc rules) for a given asset.
+    """
+    _verify_maintenance_access(db, current_user, company_id, "view")
+
+    asset = db.query(UniversalAsset).filter(
+        UniversalAsset.id == asset_id,
+        UniversalAsset.company_id == company_id
+    ).first()
+    if not asset:
+        raise HTTPException(status_code=404, detail="Asset not found.")
+
+    type_id = asset.asset_type_id
+    asset_type = db.query(AssetType).filter(AssetType.id == type_id).first()
+
+    # Check if asset has a specific category version snapshot (historical version context)
+    if asset.category_version_id:
+        v_snap = db.query(AssetTypeVersion).filter(AssetTypeVersion.id == asset.category_version_id).first()
+        if v_snap and v_snap.schema_snapshot_json:
+            try:
+                snap_data = json.loads(v_snap.schema_snapshot_json)
+                snap_type = snap_data.get("asset_type", {})
+                is_enabled = snap_type.get("is_maintenance_enabled", True)
+                if not is_enabled:
+                    return {
+                        "is_maintenance_enabled": False,
+                        "category_name": snap_type.get("name", asset_type.name if asset_type else "Asset"),
+                        "fields": [],
+                        "document_requirements": []
+                    }
+                
+                m_fields = snap_data.get("maintenance_fields")
+                if m_fields is None:
+                    m_fields = [f for f in snap_data.get("fields", []) if f.get("target") == "maintenance"]
+                m_docs = snap_data.get("maintenance_document_requirements")
+                if m_docs is None:
+                    m_docs = [d for d in snap_data.get("document_requirements", []) if d.get("target") == "maintenance"]
+                
+                return {
+                    "is_maintenance_enabled": True,
+                    "category_id": type_id,
+                    "category_name": snap_type.get("name", asset_type.name if asset_type else "Asset"),
+                    "asset_code": asset.asset_code,
+                    "asset_name": asset.name,
+                    "version_number": v_snap.version_number,
+                    "fields": m_fields,
+                    "document_requirements": m_docs
+                }
+            except Exception:
+                pass
+
+    if not asset_type:
+        return {
+            "is_maintenance_enabled": True,
+            "fields": [],
+            "document_requirements": []
+        }
+
+    is_enabled = getattr(asset_type, "is_maintenance_enabled", True)
+    if not is_enabled:
+        return {
+            "is_maintenance_enabled": False,
+            "category_name": asset_type.name,
+            "fields": [],
+            "document_requirements": []
+        }
+
+    fields = db.query(AssetFieldDefinition).filter(
+        AssetFieldDefinition.asset_type_id == type_id,
+        AssetFieldDefinition.is_active == True,
+        AssetFieldDefinition.target == "maintenance"
+    ).order_by(AssetFieldDefinition.sort_order.asc()).all()
+
+    doc_reqs = db.query(AssetDocumentRequirement).filter(
+        AssetDocumentRequirement.asset_type_id == type_id,
+        AssetDocumentRequirement.is_active == True,
+        AssetDocumentRequirement.target == "maintenance"
+    ).order_by(AssetDocumentRequirement.sort_order.asc()).all()
+
+    return {
+        "is_maintenance_enabled": True,
+        "category_id": asset_type.id,
+        "category_name": asset_type.name,
+        "asset_code": asset.asset_code,
+        "asset_name": asset.name,
+        "fields": [
+            {
+                "id": f.id,
+                "field_name": f.field_name,
+                "field_code": f.field_code,
+                "field_type": f.field_type,
+                "unit": f.unit,
+                "is_required": f.is_required,
+                "default_value": f.default_value,
+                "placeholder": f.placeholder,
+                "options_json": f.options_json,
+                "sort_order": f.sort_order
+            }
+            for f in fields
+        ],
+        "document_requirements": [
+            {
+                "id": d.id,
+                "document_name": d.document_name,
+                "document_code": d.document_code,
+                "description": d.description,
+                "is_required": d.is_required,
+                "allow_multiple": d.allow_multiple,
+                "track_expiry": d.track_expiry,
+                "lead_days_critical": d.lead_days_critical,
+                "lead_days_warning": d.lead_days_warning,
+                "lead_days_upcoming": d.lead_days_upcoming,
+                "sort_order": d.sort_order
+            }
+            for d in doc_reqs
+        ]
+    }
+
+@router.delete("/{maintenance_id}", status_code=status.HTTP_200_OK)
+def delete_maintenance_record(
+    maintenance_id: int,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db)
+):
+    """
+    Safe Maintenance Record Deletion / Cancellation Guard (Phase 8):
+    - If payment vouchers or financial transactions exist, hard delete is blocked.
+      The record is safely transitioned to 'Cancelled' to preserve the financial audit trail (Decision 20).
+    - If compliance documents exist, record is transitioned to 'Cancelled' to preserve statutory records.
+    - If no payments or financial transactions exist, safely deletes particulars and the record.
+    """
+    _verify_maintenance_access(db, current_user, company_id, "delete")
+
+    record = db.query(AssetMaintenanceRecord).filter(
+        AssetMaintenanceRecord.id == maintenance_id,
+        AssetMaintenanceRecord.company_id == company_id
+    ).first()
+    if not record:
+        raise HTTPException(status_code=404, detail="Maintenance record not found.")
+
+    try:
+        # Check linked payment vouchers / financial transactions
+        payments_count = db.query(AssetMaintenancePayment).filter(
+            AssetMaintenancePayment.maintenance_id == maintenance_id
+        ).count()
+
+        docs_count = db.query(UniversalAssetDocument).filter(
+            UniversalAssetDocument.maintenance_id == maintenance_id
+        ).count()
+
+        if payments_count > 0 or (record.total_paid and record.total_paid > 0) or docs_count > 0:
+            record.status = "Cancelled"
+            record.updated_at = datetime.utcnow()
+            db.commit()
+            reasons = []
+            if payments_count > 0 or (record.total_paid and record.total_paid > 0):
+                reasons.append(f"{payments_count} linked payment vouchers (Total Paid: ₹{record.total_paid:.2f})")
+            if docs_count > 0:
+                reasons.append(f"{docs_count} compliance documents")
+            return {
+                "status": "cancelled",
+                "message": f"Maintenance record {record.maintenance_code} has {', '.join(reasons)}. Status safely transitioned to 'Cancelled' to preserve audit trail (Decision 20 safeguard)."
+            }
+
+        # Zero payments and zero documents: Safe to delete
+        # 1. Delete associated particulars
+        db.query(AssetMaintenanceParticular).filter(
+            AssetMaintenanceParticular.maintenance_id == maintenance_id
+        ).delete(synchronize_session=False)
+
+        # 2. Delete maintenance record
+        db.delete(record)
+        db.commit()
+
+        return {
+            "status": "deleted",
+            "message": f"Maintenance record {record.maintenance_code} deleted successfully."
+        }
+    except Exception as e:
+        db.rollback()
+        raise HTTPException(status_code=500, detail=f"Failed to delete/cancel maintenance record: {str(e)}")
+

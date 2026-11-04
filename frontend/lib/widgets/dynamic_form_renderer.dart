@@ -61,7 +61,7 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
   @override
   void didUpdateWidget(covariant DynamicFormRenderer oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.initialValues != oldWidget.initialValues) {
+    if (widget.initialValues.isNotEmpty && (widget.initialValues != oldWidget.initialValues || _values.isEmpty)) {
       _values.addAll(widget.initialValues);
     }
   }
@@ -84,11 +84,14 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
       final String fieldType = (f['field_type'] ?? 'text').toString().toLowerCase();
       final dynamic rawVal = _values[fieldId];
 
-      if (rawVal == null) continue;
-
       final Map<String, dynamic> item = {'field_def_id': fieldId};
 
-      if (fieldType == 'number' ||
+      if (rawVal == null || (rawVal is String && rawVal.trim().isEmpty)) {
+        item['value_text'] = null;
+        item['value_number'] = null;
+        item['value_date'] = null;
+        item['value_boolean'] = null;
+      } else if (fieldType == 'number' ||
           fieldType == 'integer' ||
           fieldType == 'decimal' ||
           fieldType == 'currency' ||
@@ -224,6 +227,7 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
         return Padding(
           padding: const EdgeInsets.only(bottom: 12),
           child: TextFormField(
+            key: ValueKey('field_${fieldId}_$currentVal'),
             initialValue: currentVal != null ? currentVal.toString() : '',
             keyboardType: TextInputType.number,
             decoration: InputDecoration(
@@ -242,6 +246,7 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
         return Padding(
           padding: const EdgeInsets.only(bottom: 12),
           child: TextFormField(
+            key: ValueKey('field_${fieldId}_$currentVal'),
             initialValue: currentVal != null ? currentVal.toString() : '',
             keyboardType: const TextInputType.numberWithOptions(decimal: true),
             decoration: InputDecoration(
@@ -259,6 +264,7 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
         return Padding(
           padding: const EdgeInsets.only(bottom: 12),
           child: TextFormField(
+            key: ValueKey('field_${fieldId}_$currentVal'),
             initialValue: currentVal != null ? currentVal.toString() : '',
             keyboardType: const TextInputType.numberWithOptions(decimal: true),
             decoration: InputDecoration(
@@ -276,6 +282,7 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
         return Padding(
           padding: const EdgeInsets.only(bottom: 12),
           child: TextFormField(
+            key: ValueKey('field_${fieldId}_$currentVal'),
             initialValue: currentVal != null ? currentVal.toString() : '',
             keyboardType: const TextInputType.numberWithOptions(decimal: true),
             decoration: InputDecoration(
@@ -293,6 +300,7 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
         return Padding(
           padding: const EdgeInsets.only(bottom: 12),
           child: TextFormField(
+            key: ValueKey('field_${fieldId}_$currentVal'),
             initialValue: currentVal != null ? currentVal.toString() : '',
             decoration: InputDecoration(
               labelText: label,
@@ -527,6 +535,7 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
         return Padding(
           padding: const EdgeInsets.only(bottom: 12),
           child: TextFormField(
+            key: ValueKey('field_${fieldId}_$currentVal'),
             initialValue: currentVal != null ? currentVal.toString() : '',
             keyboardType: TextInputType.emailAddress,
             decoration: InputDecoration(
@@ -544,6 +553,7 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
         return Padding(
           padding: const EdgeInsets.only(bottom: 12),
           child: TextFormField(
+            key: ValueKey('field_${fieldId}_$currentVal'),
             initialValue: currentVal != null ? currentVal.toString() : '',
             keyboardType: TextInputType.phone,
             decoration: InputDecoration(
@@ -561,6 +571,7 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
         return Padding(
           padding: const EdgeInsets.only(bottom: 12),
           child: TextFormField(
+            key: ValueKey('field_${fieldId}_$currentVal'),
             initialValue: currentVal != null ? currentVal.toString() : '',
             keyboardType: TextInputType.url,
             decoration: InputDecoration(
@@ -578,6 +589,7 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
         return Padding(
           padding: const EdgeInsets.only(bottom: 12),
           child: TextFormField(
+            key: ValueKey('field_${fieldId}_$currentVal'),
             initialValue: currentVal != null ? currentVal.toString() : '',
             decoration: InputDecoration(
               labelText: label,
@@ -596,6 +608,7 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
         return Padding(
           padding: const EdgeInsets.only(bottom: 12),
           child: TextFormField(
+            key: ValueKey('field_${fieldId}_$currentVal'),
             initialValue: currentVal != null ? currentVal.toString() : '',
             maxLines: 3,
             decoration: InputDecoration(
@@ -614,6 +627,7 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
         return Padding(
           padding: const EdgeInsets.only(bottom: 12),
           child: TextFormField(
+            key: ValueKey('field_${fieldId}_$currentVal'),
             initialValue: currentVal != null ? currentVal.toString() : '',
             decoration: InputDecoration(
               labelText: label,

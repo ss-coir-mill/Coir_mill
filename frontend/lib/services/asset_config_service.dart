@@ -8,16 +8,19 @@ class AssetConfigService {
 
   Future<void> _initBaseUrl() async {
     final prefs = await SharedPreferences.getInstance();
-    final stored = prefs.getString('custom_base_url');
-    if (stored != null && stored.trim().isNotEmpty) {
-      _baseUrl = stored.trim();
+    String? stored = prefs.getString('custom_base_url');
+    if (stored == null || stored.isEmpty || stored.contains('veininfotech.com') || stored.contains('onrender.com')) {
+      stored = "http://127.0.0.1:8000";
+      await prefs.setString('custom_base_url', "http://127.0.0.1:8000");
     }
+    _baseUrl = stored.trim();
   }
 
   Future<Map<String, String>> _getHeaders() async {
     final prefs = await SharedPreferences.getInstance();
     final token = prefs.getString('jwt_token') ?? '';
-    final companyId = prefs.getInt('company_id') ?? prefs.getInt('selected_company_id');
+    final rawCompId = prefs.get('company_id') ?? prefs.get('selected_company_id');
+    final companyId = rawCompId is int ? rawCompId : int.tryParse(rawCompId?.toString() ?? '');
     return {
       'Content-Type': 'application/json',
       'Authorization': 'Bearer $token',
@@ -89,16 +92,76 @@ class AssetConfigService {
     }
   }
 
-  Future<bool> deleteAssetType(int typeId) async {
+  Future<Map<String, dynamic>> deleteAssetType(int typeId) async {
     try {
       await _initBaseUrl();
       final headers = await _getHeaders();
       final uri = Uri.parse('$_baseUrl/api/v1/asset-config/types/$typeId');
       final res = await http.delete(uri, headers: headers).timeout(const Duration(seconds: 15));
-      return res.statusCode == 200;
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        return {
+          'success': true,
+          'action': data['action'] ?? data['status'] ?? 'deleted',
+          'message': data['message'] ?? 'Category removed successfully.',
+          'data': data,
+        };
+      } else {
+        String errMsg = 'Failed to delete category (HTTP ${res.statusCode})';
+        try {
+          final errData = jsonDecode(res.body);
+          if (errData is Map && errData.containsKey('detail')) {
+            errMsg = errData['detail'].toString();
+          }
+        } catch (_) {}
+        return {
+          'success': false,
+          'error': errMsg,
+          'statusCode': res.statusCode,
+        };
+      }
     } catch (e) {
       debugPrint('[AssetConfigService] deleteAssetType error: $e');
-      return false;
+      return {
+        'success': false,
+        'error': 'Network or connection error: $e',
+      };
+    }
+  }
+
+  Future<Map<String, dynamic>> reactivateAssetType(int typeId) async {
+    try {
+      await _initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/api/v1/asset-config/types/$typeId/reactivate');
+      final res = await http.post(uri, headers: headers).timeout(const Duration(seconds: 15));
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        return {
+          'success': true,
+          'message': data['message'] ?? 'Category restored successfully.',
+          'data': data,
+        };
+      } else {
+        String errMsg = 'Failed to restore category (HTTP ${res.statusCode})';
+        try {
+          final errData = jsonDecode(res.body);
+          if (errData is Map && errData.containsKey('detail')) {
+            errMsg = errData['detail'].toString();
+          }
+        } catch (_) {}
+        return {
+          'success': false,
+          'error': errMsg,
+          'statusCode': res.statusCode,
+        };
+      }
+    } catch (e) {
+      debugPrint('[AssetConfigService] reactivateAssetType error: $e');
+      return {
+        'success': false,
+        'error': 'Network or connection error: $e',
+      };
     }
   }
 
@@ -460,5 +523,53 @@ class AssetConfigService {
     }
     return null;
   }
-}
 
+  Future<Map<String, dynamic>?> updateUnifiedAssetCategory(int typeId, Map<String, dynamic> payload) async {
+    try {
+      await _initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/api/v1/asset-config/categories/$typeId/unified-update');
+      final res = await http.put(uri, headers: headers, body: jsonEncode(payload)).timeout(const Duration(seconds: 30));
+      if (res.statusCode == 200 || res.statusCode == 201) {
+        return jsonDecode(res.body) as Map<String, dynamic>;
+      } else {
+        final err = jsonDecode(res.body);
+        final detail = err is Map ? err['detail'] ?? res.body : res.body;
+        throw Exception(detail.toString());
+      }
+    } catch (e) {
+      debugPrint('[AssetConfigService] updateUnifiedAssetCategory error: $e');
+      rethrow;
+    }
+  }
+
+  Future<Map<String, dynamic>?> getCategoryFullConfig(int typeId) async {
+    try {
+      await _initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/api/v1/asset-config/types/$typeId/full-config');
+      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
+      if (res.statusCode == 200) {
+        return jsonDecode(res.body) as Map<String, dynamic>;
+      }
+    } catch (e) {
+      debugPrint('[AssetConfigService] getCategoryFullConfig error: $e');
+    }
+    return null;
+  }
+
+  Future<Map<String, dynamic>?> getCategoryMaintenanceConfig(int typeId) async {
+    try {
+      await _initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/api/v1/asset-config/types/$typeId/maintenance-config');
+      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
+      if (res.statusCode == 200) {
+        return jsonDecode(res.body) as Map<String, dynamic>;
+      }
+    } catch (e) {
+      debugPrint('[AssetConfigService] getCategoryMaintenanceConfig error: $e');
+    }
+    return null;
+  }
+}

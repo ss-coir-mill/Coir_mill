@@ -236,48 +236,16 @@ class ConfigScreen extends StatelessWidget {
           if (canAccessAssetConfig) ...[
             _buildCategoryCard(
               context,
-              'Assets Configuration',
-              'Asset categories, dynamic form fields, lookup library, and templates',
+              'Asset Configuration',
+              'Unified organization categories, dynamic fields, document compliance, and maintenance rules',
               Icons.precision_manufacturing_outlined,
               [
                 _buildConfigItem(
-                  'Asset Categories',
+                  'Asset Configuration',
                   Icons.category,
                   () => Navigator.push(
                     context,
-                    MaterialPageRoute(builder: (_) => const AssetConfigurationScreen(initialTabIndex: 0)),
-                  ),
-                ),
-                _buildConfigItem(
-                  'Form Builder & Fields',
-                  Icons.tune,
-                  () => Navigator.push(
-                    context,
-                    MaterialPageRoute(builder: (_) => const AssetConfigurationScreen(initialTabIndex: 1)),
-                  ),
-                ),
-                _buildConfigItem(
-                  'Document Rules & Compliance',
-                  Icons.policy,
-                  () => Navigator.push(
-                    context,
-                    MaterialPageRoute(builder: (_) => const AssetConfigurationScreen(initialTabIndex: 2)),
-                  ),
-                ),
-                _buildConfigItem(
-                  'Field Lookup Library',
-                  Icons.library_books,
-                  () => Navigator.push(
-                    context,
-                    MaterialPageRoute(builder: (_) => const AssetConfigurationScreen(initialTabIndex: 3)),
-                  ),
-                ),
-                _buildConfigItem(
-                  'Templates Overview',
-                  Icons.inventory_2,
-                  () => Navigator.push(
-                    context,
-                    MaterialPageRoute(builder: (_) => const AssetConfigurationScreen(initialTabIndex: 4)),
+                    MaterialPageRoute(builder: (_) => const AssetConfigurationScreen()),
                   ),
                 ),
               ],
@@ -296,7 +264,7 @@ class ConfigScreen extends StatelessWidget {
               ),
               _buildConfigItem(
                 'Products',
-                Icons.inventory_2,
+                Icons.history,
                 () => Navigator.push(
                   context,
                   MaterialPageRoute(builder: (_) => const ProductScreen()),

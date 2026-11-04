@@ -7,6 +7,7 @@ import '../services/pdf_invoice_service.dart';
 import '../widgets/custom_scaffold.dart';
 import '../widgets/asset_dialogs.dart';
 
+@Deprecated('Use AssetDetailScreen instead as part of Universal Asset Management architecture')
 class AssetMachineDetailScreen extends StatefulWidget {
   final int machineId;
 

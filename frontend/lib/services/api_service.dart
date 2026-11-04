@@ -44,11 +44,11 @@ class ApiService {
 
     // Sanitize any deprecated or invalid domains (such as am.veininfotech.com)
 
-    if (stored == null || stored.isEmpty || stored.contains('veininfotech.com')) {
+    if (stored == null || stored.isEmpty || stored.contains('veininfotech.com') || stored.contains('onrender.com')) {
 
-      stored = defaultBaseUrl;
+      stored = "http://127.0.0.1:8000";
 
-      await prefs.setString('custom_base_url', defaultBaseUrl);
+      await prefs.setString('custom_base_url', "http://127.0.0.1:8000");
 
     }
 

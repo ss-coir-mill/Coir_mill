@@ -1,3 +1,7 @@
+import 'dart:io';
+import 'package:open_file/open_file.dart';
+import 'package:path_provider/path_provider.dart';
+import '../../widgets/maintenance_form_dialog.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../services/asset_service.dart';
@@ -19,6 +23,7 @@ class _AssetDetailScreenState extends State<AssetDetailScreen> {
 
   bool _isLoading = true;
   Map<String, dynamic>? _asset;
+  List<Map<String, dynamic>> _documents = [];
 
   @override
   void initState() {
@@ -29,11 +34,21 @@ class _AssetDetailScreenState extends State<AssetDetailScreen> {
   Future<void> _loadAsset() async {
     setState(() => _isLoading = true);
     final data = await _assetService.getAssetDetail(widget.assetId);
+    _loadDocuments();
     if (!mounted) return;
     setState(() {
       _asset = data;
       _isLoading = false;
     });
+  }
+
+  Future<void> _loadDocuments() async {
+    try {
+      final docs = await _assetService.listAssetDocuments(widget.assetId);
+      if (mounted) setState(() => _documents = docs);
+    } catch (e) {
+      debugPrint('[AssetDetailScreen] Error loading documents: $e');
+    }
   }
 
   Color _getStatusColor(String? status) {
@@ -52,6 +67,92 @@ class _AssetDetailScreenState extends State<AssetDetailScreen> {
     }
   }
 
+  Future<void> _openMaintenanceDialog() async {
+    final res = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => MaintenanceFormDialog(
+        preselectedAssetId: widget.assetId,
+        onSaved: () {
+          _loadAsset();
+        },
+      ),
+    );
+    if (res == true) {
+      _loadAsset();
+    }
+  }
+
+  Future<void> _viewDocument(Map<String, dynamic> doc) async {
+    final docId = doc['id'] as int;
+    final fileName = doc['file_name'] ?? 'document.pdf';
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Downloading $fileName...'), duration: const Duration(seconds: 1)),
+    );
+    final bytes = await _assetService.downloadAssetDocument(widget.assetId, docId);
+    if (bytes == null || bytes.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Failed to download document or file is empty.')),
+        );
+      }
+      return;
+    }
+
+    try {
+      final tempDir = await getTemporaryDirectory();
+      final filePath = '${tempDir.path}/$fileName';
+      final file = File(filePath);
+      await file.writeAsBytes(bytes);
+      final result = await OpenFile.open(filePath);
+      if (result.type != ResultType.done && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('File saved to $filePath: ${result.message}')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error opening file: $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _confirmDeleteDocument(Map<String, dynamic> doc) async {
+    final docId = doc['id'] as int;
+    final title = doc['title'] ?? doc['file_name'] ?? 'Document';
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete Document?'),
+        content: Text('Are you sure you want to delete "$title"? This action cannot be undone.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirm == true) {
+      final success = await _assetService.deleteAssetDocument(widget.assetId, docId);
+      if (success && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Deleted "$title".')),
+        );
+        _loadDocuments();
+      } else if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Failed to delete document.')),
+        );
+      }
+    }
+  }
+
   void _confirmDelete() {
     showDialog(
       context: context,
@@ -67,11 +168,20 @@ class _AssetDetailScreenState extends State<AssetDetailScreen> {
             onPressed: () async {
               Navigator.pop(ctx);
               final res = await _assetService.deleteAsset(widget.assetId);
-              if (res != null && mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(content: Text(res['message'] ?? 'Asset decommissioned.')),
-                );
-                Navigator.pop(context, true);
+              if (mounted) {
+                if (res['success'] == true) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text(res['message'] ?? 'Asset decommissioned.')),
+                  );
+                  Navigator.pop(context, true);
+                } else {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(res['error'] ?? 'Failed to delete asset.'),
+                      backgroundColor: Colors.red,
+                    ),
+                  );
+                }
               }
             },
             child: const Text('Decommission'),
@@ -106,6 +216,11 @@ class _AssetDetailScreenState extends State<AssetDetailScreen> {
         title: Text(_asset!['asset_code'] ?? 'Asset Profile'),
         actions: [
           IconButton(
+            icon: const Icon(Icons.build_circle_outlined, color: Colors.orange),
+            tooltip: 'Log Maintenance',
+            onPressed: _openMaintenanceDialog,
+          ),
+          IconButton(
             icon: const Icon(Icons.edit_outlined),
             tooltip: 'Edit Asset',
             onPressed: () async {
@@ -138,11 +253,15 @@ class _AssetDetailScreenState extends State<AssetDetailScreen> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Chip(
-                        label: Text(_asset!['asset_type_name'] ?? 'General Asset',
-                            style: const TextStyle(fontWeight: FontWeight.bold)),
-                        backgroundColor: Colors.blue.shade50,
+                      Flexible(
+                        child: Chip(
+                          label: Text(_asset!['asset_type_name'] ?? 'General Asset',
+                              style: const TextStyle(fontWeight: FontWeight.bold),
+                              overflow: TextOverflow.ellipsis),
+                          backgroundColor: Colors.blue.shade50,
+                        ),
                       ),
+                      const SizedBox(width: 8),
                       Chip(
                         label: Text(status, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
                         backgroundColor: _getStatusColor(status),
@@ -190,6 +309,18 @@ class _AssetDetailScreenState extends State<AssetDetailScreen> {
                 ),
               ),
             ],
+          ),
+          const SizedBox(height: 16),
+
+          // Quick Action: Log Maintenance
+          FilledButton.icon(
+            onPressed: _openMaintenanceDialog,
+            icon: const Icon(Icons.build, size: 16),
+            label: const Text('Log Maintenance for this Asset'),
+            style: FilledButton.styleFrom(
+              backgroundColor: Colors.teal.shade700,
+              padding: const EdgeInsets.symmetric(vertical: 12),
+            ),
           ),
           const SizedBox(height: 16),
 
@@ -246,6 +377,10 @@ class _AssetDetailScreenState extends State<AssetDetailScreen> {
             const SizedBox(height: 16),
           ],
 
+          // ── Statutory & Compliance Documents (Phase 1) ────────────────────
+          _buildDocumentsCard(),
+          const SizedBox(height: 16),
+
           // ── Remarks / Notes ───────────────────────────────────────────────
           if (_asset!['notes'] != null && _asset!['notes'].toString().isNotEmpty) ...[
             Card(
@@ -264,6 +399,100 @@ class _AssetDetailScreenState extends State<AssetDetailScreen> {
             ),
           ],
         ],
+      ),
+    );
+  }
+
+  Widget _buildDocumentsCard() {
+    return Card(
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.assignment_turned_in, color: Colors.teal.shade700, size: 20),
+                const SizedBox(width: 8),
+                Text('Statutory & Compliance Documents (${_documents.length})',
+                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+              ],
+            ),
+            const Divider(height: 16),
+            if (_documents.isEmpty)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 8),
+                child: Text('No compliance documents attached yet.', style: TextStyle(color: Colors.grey, fontSize: 13)),
+              )
+            else
+              ..._documents.map((doc) {
+                final isExpired = doc['is_expired'] == true;
+                final expiry = doc['expiry_date'] != null ? _dateFormat.format(DateTime.parse(doc['expiry_date'])) : 'No Expiry';
+                final docNumber = doc['document_number'] != null ? 'Ref: ${doc['document_number']}' : '';
+                return Container(
+                  margin: const EdgeInsets.only(bottom: 8),
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Colors.grey.shade50,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: isExpired ? Colors.red.shade300 : Colors.teal.shade200),
+                  ),
+                  child: Row(
+                    children: [
+                      CircleAvatar(
+                        radius: 16,
+                        backgroundColor: isExpired ? Colors.red.shade50 : Colors.teal.shade50,
+                        child: Icon(Icons.picture_as_pdf, size: 18, color: isExpired ? Colors.red.shade700 : Colors.teal.shade700),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(doc['title'] ?? doc['file_name'] ?? 'Document',
+                                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                            const SizedBox(height: 2),
+                            Wrap(
+                              spacing: 6,
+                              children: [
+                                if (docNumber.isNotEmpty)
+                                  Text(docNumber, style: TextStyle(fontSize: 11, color: Colors.grey.shade700)),
+                                Text('Valid until: $expiry',
+                                    style: TextStyle(fontSize: 11, color: isExpired ? Colors.red.shade800 : Colors.grey.shade700, fontWeight: isExpired ? FontWeight.bold : FontWeight.normal)),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: isExpired ? Colors.red.shade100 : Colors.green.shade100,
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                        child: Text(
+                          isExpired ? 'EXPIRED' : 'ACTIVE',
+                          style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: isExpired ? Colors.red.shade900 : Colors.green.shade900),
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      IconButton(
+                        icon: const Icon(Icons.visibility, size: 20, color: Colors.teal),
+                        tooltip: 'View Document',
+                        onPressed: () => _viewDocument(doc),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.delete_outline, size: 20, color: Colors.redAccent),
+                        tooltip: 'Delete Document',
+                        onPressed: () => _confirmDeleteDocument(doc),
+                      ),
+                    ],
+                  ),
+                );
+              }),
+          ],
+        ),
       ),
     );
   }

@@ -14,6 +14,7 @@ Provides REST API endpoints for:
 """
 
 import json
+import logging
 from typing import List, Optional, Any, Dict
 from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -26,10 +27,13 @@ import auth
 import models
 from models_assets import (
     AssetType, AssetSection, AssetFieldDefinition, UniversalAsset, AssetLookupField,
-    AssetTypeVersion, AssetDocumentRequirement, AssetDocumentNotification, UniversalAssetDocument
+    AssetTypeVersion, AssetDocumentRequirement, AssetDocumentNotification, UniversalAssetDocument,
+    AssetFieldValue
 )
 from asset_lookup_library import ASSET_LOOKUP_FIELDS
 from rbac import RBACService
+
+logger = logging.getLogger(__name__)
 
 
 router = APIRouter(prefix="/api/v1/asset-config", tags=["universal asset configuration"])
@@ -38,6 +42,21 @@ router = APIRouter(prefix="/api/v1/asset-config", tags=["universal asset configu
 # =========================================================================
 # Pydantic Request / Response Schemas
 # =========================================================================
+
+DEFAULT_CORE_FIELDS = [
+    {"field_name": "Asset Code / Registration No", "field_code": "asset_code", "field_type": "text", "is_required": True, "description": "Unique asset identifier or vehicle registration number"},
+    {"field_name": "Asset Name / Title", "field_code": "name", "field_type": "text", "is_required": True, "description": "Primary display name or equipment title"},
+    {"field_name": "Model / Make", "field_code": "model", "field_type": "text", "is_required": False, "description": "Manufacturer, model number, or brand make"},
+    {"field_name": "Serial / Engine No", "field_code": "serial_number", "field_type": "text", "is_required": False, "description": "Manufacturer serial number, chassis or engine number"},
+    {"field_name": "Physical Location / Shed", "field_code": "location", "field_type": "text", "is_required": False, "description": "Plant location, department, shed or yard location"},
+    {"field_name": "Lifecycle Status", "field_code": "status", "field_type": "dropdown", "is_required": True, "description": "Current operating condition (Active, Maintenance, Breakdown, etc.)"},
+    {"field_name": "Purchase / Acquisition Date", "field_code": "purchase_date", "field_type": "date", "is_required": False, "description": "Date when the asset was acquired or capitalized"},
+    {"field_name": "Purchase Cost", "field_code": "purchase_cost", "field_type": "currency", "unit": "₹", "is_required": False, "description": "Original acquisition or invoice purchase cost"},
+    {"field_name": "Salvage / Residual Value", "field_code": "salvage_value", "field_type": "currency", "unit": "₹", "is_required": False, "description": "Estimated residual or scrap recovery value"},
+    {"field_name": "Assigned Custodian", "field_code": "assigned_to_id", "field_type": "employee_lookup", "is_required": False, "description": "Employee or technician assigned as custodian"},
+    {"field_name": "Notes / Remarks", "field_code": "notes", "field_type": "textarea", "is_required": False, "description": "General remarks, technical notes, or operational comments"},
+]
+
 
 class AssetTypeBase(BaseModel):
     name: str = Field(..., max_length=100)
@@ -48,6 +67,9 @@ class AssetTypeBase(BaseModel):
     scope: str = Field("organization", max_length=20)  # system, organization, company
     current_version: int = 1
     is_active: bool = True
+    is_maintenance_enabled: bool = True
+    show_core_specifications: bool = True
+    core_fields: Optional[List[Dict[str, Any]]] = None
 
 
 class AssetTypeCreate(AssetTypeBase):
@@ -60,6 +82,7 @@ class AssetTypeUpdate(BaseModel):
     icon: Optional[str] = None
     description: Optional[str] = None
     is_active: Optional[bool] = None
+    show_core_specifications: Optional[bool] = None
 
 
 class AssetTypeOut(AssetTypeBase):
@@ -326,6 +349,11 @@ class UnifiedCategoryCreate(BaseModel):
     scope: str = Field("organization", max_length=20)
     fields: List[UnifiedFieldInput] = []
     document_requirements: List[UnifiedDocReqInput] = []
+    is_maintenance_enabled: bool = True
+    show_core_specifications: bool = True
+    core_fields: Optional[List[Dict[str, Any]]] = None
+    maintenance_fields: List[UnifiedFieldInput] = []
+    maintenance_document_requirements: List[UnifiedDocReqInput] = []
 
 
 class UnifiedCategoryCreateOut(BaseModel):
@@ -339,6 +367,10 @@ class UnifiedCategoryCreateOut(BaseModel):
     current_version: int
     fields_count: int
     doc_requirements_count: int
+    is_maintenance_enabled: bool = True
+    show_core_specifications: bool = True
+    maintenance_fields_count: int = 0
+    maintenance_doc_requirements_count: int = 0
     version_id: Optional[int] = None
     created_at: Optional[datetime] = None
 
@@ -408,6 +440,8 @@ def _verify_can_delete_category(db: Session, user: models.User, company_id: int)
     """Enforce explicit Category Delete permission (deny-by-default)."""
     if RBACService.is_read_only_user(db, user, company_id):
         raise HTTPException(status_code=403, detail="Read-only access: deleting configuration is not permitted.")
+    if getattr(user, "is_global_admin", False) or user.role in ("SuperAdmin", "OrgAdmin"):
+        return
     effective = RBACService.get_user_effective_permissions(db, user.id, company_id)
     if not any(p in effective for p in (
         "*:*", "*",
@@ -452,6 +486,26 @@ def _create_version_snapshot(asset_type: AssetType, user_id: Optional[int], chan
         AssetDocumentRequirement.is_active == True
     ).order_by(AssetDocumentRequirement.sort_order.asc()).all()
 
+    core_field_defs = [f for f in fields if getattr(f, "target", "asset") == "core"]
+    if core_field_defs:
+        core_fields_data = [
+            {
+                "field_name": cf.field_name,
+                "field_code": cf.field_code,
+                "field_type": cf.field_type,
+                "unit": cf.unit,
+                "is_required": cf.is_required,
+                "description": cf.help_text or cf.placeholder or "",
+                "sort_order": cf.sort_order,
+                "target": "core"
+            }
+            for cf in core_field_defs
+        ]
+    elif getattr(asset_type, "show_core_specifications", True) != False:
+        core_fields_data = DEFAULT_CORE_FIELDS
+    else:
+        core_fields_data = []
+
     snapshot_data = {
         "asset_type": {
             "id": asset_type.id,
@@ -460,7 +514,11 @@ def _create_version_snapshot(asset_type: AssetType, user_id: Optional[int], chan
             "category": asset_type.category,
             "scope": asset_type.scope,
             "version_number": asset_type.current_version or 1,
+            "is_maintenance_enabled": getattr(asset_type, "is_maintenance_enabled", True),
+            "show_core_specifications": getattr(asset_type, "show_core_specifications", True),
+            "core_fields": core_fields_data,
         },
+        "core_fields": core_fields_data,
         "sections": [
             {
                 "id": s.id,
@@ -487,6 +545,7 @@ def _create_version_snapshot(asset_type: AssetType, user_id: Optional[int], chan
                 "sort_order": f.sort_order,
                 "scope": f.scope,
                 "company_id": f.company_id,
+                "target": getattr(f, "target", "asset") or "asset",
             }
             for f in fields
         ],
@@ -505,8 +564,42 @@ def _create_version_snapshot(asset_type: AssetType, user_id: Optional[int], chan
                 "sort_order": dr.sort_order,
                 "scope": dr.scope,
                 "company_id": dr.company_id,
+                "target": getattr(dr, "target", "asset") or "asset",
             }
             for dr in doc_reqs
+        ],
+        "maintenance_fields": [
+            {
+                "id": f.id,
+                "field_name": f.field_name,
+                "field_code": f.field_code,
+                "field_type": f.field_type,
+                "unit": f.unit,
+                "is_required": f.is_required,
+                "options_json": f.options_json,
+                "default_value": f.default_value,
+                "placeholder": getattr(f, "placeholder", None),
+                "sort_order": f.sort_order,
+                "target": "maintenance"
+            }
+            for f in fields if getattr(f, "target", "asset") == "maintenance"
+        ],
+        "maintenance_document_requirements": [
+            {
+                "id": dr.id,
+                "document_name": dr.document_name,
+                "document_code": dr.document_code,
+                "description": dr.description,
+                "is_required": dr.is_required,
+                "allow_multiple": dr.allow_multiple,
+                "track_expiry": dr.track_expiry,
+                "lead_days_critical": dr.lead_days_critical,
+                "lead_days_warning": dr.lead_days_warning,
+                "lead_days_upcoming": dr.lead_days_upcoming,
+                "sort_order": dr.sort_order,
+                "target": "maintenance"
+            }
+            for dr in doc_reqs if getattr(dr, "target", "asset") == "maintenance"
         ],
     }
 
@@ -634,6 +727,8 @@ def create_unified_asset_category(
             organization_id=org_id,
             company_id=None,
             current_version=1,
+            is_maintenance_enabled=payload.is_maintenance_enabled,
+            show_core_specifications=payload.show_core_specifications,
             is_active=True,
             created_at=datetime.utcnow(),
             updated_at=datetime.utcnow()
@@ -641,7 +736,48 @@ def create_unified_asset_category(
         db.add(new_type)
         db.flush()
 
-        # 2. Create Section
+        # 2a. Create Core Specifications Section & Fields (if specified)
+        if payload.core_fields is not None:
+            new_type.show_core_specifications = (len(payload.core_fields) > 0)
+            core_section = AssetSection(
+                asset_type_id=new_type.id,
+                name="Core Specifications",
+                section_code="core_specs",
+                scope="organization",
+                company_id=None,
+                sort_order=-1,
+                is_collapsible=False,
+                is_collapsed_by_default=False,
+                is_active=True,
+                created_at=datetime.utcnow(),
+                updated_at=datetime.utcnow()
+            )
+            db.add(core_section)
+            db.flush()
+
+            for idx, cf in enumerate(payload.core_fields):
+                cf_name = (cf.get("field_name") or cf.get("field_code") or "").strip()
+                cf_code = (cf.get("field_code") or re.sub(r'[^A-Za-z0-9]+', '_', cf_name)).strip('_').lower()
+                c_field = AssetFieldDefinition(
+                    asset_type_id=new_type.id,
+                    section_id=core_section.id,
+                    field_name=cf_name,
+                    field_code=cf_code,
+                    field_type=cf.get("field_type", "text"),
+                    scope="organization",
+                    unit=cf.get("unit"),
+                    is_required=cf.get("is_required", False),
+                    placeholder=cf.get("description"),
+                    help_text=cf.get("description"),
+                    sort_order=cf.get("sort_order", idx),
+                    target="core",
+                    is_active=True,
+                    created_at=datetime.utcnow(),
+                    updated_at=datetime.utcnow()
+                )
+                db.add(c_field)
+
+        # 2b. Create General Section
         default_section = AssetSection(
             asset_type_id=new_type.id,
             name="General Specifications",
@@ -684,6 +820,7 @@ def create_unified_asset_category(
                 placeholder=f.placeholder,
                 options_json=f.options_json,
                 sort_order=f.sort_order if f.sort_order is not None else idx,
+                target="asset",
                 is_active=True,
                 created_at=datetime.utcnow(),
                 updated_at=datetime.utcnow()
@@ -718,6 +855,7 @@ def create_unified_asset_category(
                 lead_days_warning=dr.lead_days_warning,
                 lead_days_upcoming=dr.lead_days_upcoming,
                 sort_order=dr.sort_order if dr.sort_order is not None else idx,
+                target="asset",
                 is_active=True,
                 created_at=datetime.utcnow(),
                 updated_at=datetime.utcnow()
@@ -727,11 +865,96 @@ def create_unified_asset_category(
 
         db.flush()
 
+        # 4b. Create Maintenance Section, Fields & Doc Requirements (if enabled)
+        maint_fields_created = 0
+        maint_docs_created = 0
+        if payload.is_maintenance_enabled:
+            maint_section = AssetSection(
+                asset_type_id=new_type.id,
+                name="Maintenance Specifications",
+                section_code="maintenance_specs",
+                scope="organization",
+                company_id=None,
+                sort_order=10,
+                is_collapsible=True,
+                is_collapsed_by_default=False,
+                is_active=True,
+                created_at=datetime.utcnow(),
+                updated_at=datetime.utcnow()
+            )
+            db.add(maint_section)
+            db.flush()
+
+            for idx, mf in enumerate(payload.maintenance_fields):
+                mf_name = mf.field_name.strip()
+                if not mf_name:
+                    continue
+                if mf.field_code and mf.field_code.strip():
+                    mf_code = mf.field_code.strip().lower()
+                else:
+                    mf_code = re.sub(r'[^A-Za-z0-9]+', '_', mf_name).strip('_').lower()
+
+                m_field = AssetFieldDefinition(
+                    asset_type_id=new_type.id,
+                    section_id=maint_section.id,
+                    lookup_field_id=mf.lookup_field_id,
+                    field_name=mf_name,
+                    field_code=mf_code,
+                    field_type=(mf.field_type or "text").strip().lower(),
+                    scope="organization",
+                    company_id=None,
+                    unit=mf.unit,
+                    is_required=mf.is_required,
+                    default_value=mf.default_value,
+                    placeholder=mf.placeholder,
+                    options_json=mf.options_json,
+                    sort_order=mf.sort_order if mf.sort_order is not None else idx,
+                    target="maintenance",
+                    is_active=True,
+                    created_at=datetime.utcnow(),
+                    updated_at=datetime.utcnow()
+                )
+                db.add(m_field)
+                maint_fields_created += 1
+
+            for idx, mdr in enumerate(payload.maintenance_document_requirements):
+                md_name = mdr.document_name.strip()
+                if not md_name:
+                    continue
+                if mdr.document_code and mdr.document_code.strip():
+                    md_code = mdr.document_code.strip().lower()
+                else:
+                    md_code = re.sub(r'[^A-Za-z0-9]+', '_', md_name).strip('_').lower()
+
+                m_doc = AssetDocumentRequirement(
+                    asset_type_id=new_type.id,
+                    document_name=md_name,
+                    document_code=md_code,
+                    description=mdr.description or f"Maintenance document requirement for {clean_name}",
+                    scope="organization",
+                    company_id=None,
+                    is_required=mdr.is_required,
+                    allow_multiple=mdr.allow_multiple,
+                    track_expiry=mdr.track_expiry,
+                    lead_days_critical=mdr.lead_days_critical,
+                    lead_days_warning=mdr.lead_days_warning,
+                    lead_days_upcoming=mdr.lead_days_upcoming,
+                    sort_order=mdr.sort_order if mdr.sort_order is not None else idx,
+                    target="maintenance",
+                    is_active=True,
+                    created_at=datetime.utcnow(),
+                    updated_at=datetime.utcnow()
+                )
+                db.add(m_doc)
+                maint_docs_created += 1
+
+            db.flush()
+
         # 5. Create Version 1 Snapshot
         version_snapshot = _create_version_snapshot(
             new_type,
             current_user.id,
-            f"Initial Category Creation (V1) with {fields_created} fields and {docs_created} document requirements",
+            f"Initial Category Creation (V1) with {fields_created} asset fields, {docs_created} asset docs, {maint_fields_created} maintenance fields, {maint_docs_created} maintenance docs",
             db
         )
         db.flush()
@@ -750,6 +973,10 @@ def create_unified_asset_category(
             current_version=new_type.current_version or 1,
             fields_count=fields_created,
             doc_requirements_count=docs_created,
+            is_maintenance_enabled=new_type.is_maintenance_enabled,
+            show_core_specifications=getattr(new_type, "show_core_specifications", True),
+            maintenance_fields_count=maint_fields_created,
+            maintenance_doc_requirements_count=maint_docs_created,
             version_id=version_snapshot.id if version_snapshot else None,
             created_at=new_type.created_at
         )
@@ -820,6 +1047,7 @@ def create_asset_type(
         description=payload.description,
         scope=target_scope,
         current_version=1,
+        show_core_specifications=getattr(payload, "show_core_specifications", True),
         is_active=payload.is_active
     )
     db.add(new_type)
@@ -875,13 +1103,17 @@ def delete_asset_type(
 ):
     """
     Deactivate or delete an asset category with dependency checking.
+    - If category has linked assets, versions with assets, field values, or documents:
+      Safely archive (is_active = False) to protect historical and statutory integrity.
+    - If category has zero dependencies:
+      Safely delete child configurations and the category row.
     Company users cannot delete Organization categories.
     """
     _verify_can_delete_category(db, current_user, company_id)
 
     target = db.query(AssetType).filter(AssetType.id == type_id).first()
     if not target:
-        raise HTTPException(status_code=404, detail="Asset type not found.")
+        raise HTTPException(status_code=404, detail="Asset category not found.")
 
     is_org_user = _is_organization_level_user(db, current_user)
     if target.scope == "organization" and not is_org_user:
@@ -892,21 +1124,103 @@ def delete_asset_type(
     if target.scope == "company" and target.company_id != company_id and not is_org_user:
         raise HTTPException(status_code=403, detail="Cannot delete category belonging to another company.")
 
-    linked_assets_count = db.query(UniversalAsset).filter(UniversalAsset.asset_type_id == type_id).count()
-    if linked_assets_count > 0:
+    # 1. Dependency checks
+    assets_count = db.query(UniversalAsset).filter(UniversalAsset.asset_type_id == type_id).count()
+    ver_assets_count = db.query(UniversalAsset).join(
+        AssetTypeVersion, UniversalAsset.category_version_id == AssetTypeVersion.id
+    ).filter(AssetTypeVersion.asset_type_id == type_id).count()
+    field_values_count = db.query(AssetFieldValue).join(
+        AssetFieldDefinition, AssetFieldValue.field_def_id == AssetFieldDefinition.id
+    ).filter(AssetFieldDefinition.asset_type_id == type_id).count()
+    docs_count = db.query(UniversalAssetDocument).join(
+        AssetDocumentRequirement, UniversalAssetDocument.requirement_id == AssetDocumentRequirement.id
+    ).filter(AssetDocumentRequirement.asset_type_id == type_id).count()
+
+    has_dependencies = (assets_count > 0 or ver_assets_count > 0 or field_values_count > 0 or docs_count > 0)
+
+    if has_dependencies:
+        # Safe archival: deactivate category so it no longer appears in active list,
+        # but preserve all historical assets, documents, field values, and versions.
         target.is_active = False
+        target.updated_at = datetime.utcnow()
+        try:
+            db.commit()
+            db.refresh(target)
+            return {
+                "status": "archived",
+                "action": "archived",
+                "message": f"Category '{target.name}' has been safely archived because it contains {assets_count} linked asset(s) and operational history. Historical data and version snapshots are fully preserved.",
+                "category_id": type_id,
+                "dependencies": {
+                    "linked_assets": assets_count,
+                    "version_assets": ver_assets_count,
+                    "field_values": field_values_count,
+                    "documents": docs_count,
+                }
+            }
+        except Exception as e:
+            db.rollback()
+            logger.exception(f"Error archiving category {type_id}: {e}")
+            raise HTTPException(status_code=500, detail=f"Database error while archiving category: {str(e)}")
+
+    # 2. Hard deletion when zero dependent records exist
+    try:
+        # Respect FK order: documents -> field defs -> sections -> versions -> type
+        db.query(AssetDocumentRequirement).filter(AssetDocumentRequirement.asset_type_id == type_id).delete(synchronize_session=False)
+        db.query(AssetFieldDefinition).filter(AssetFieldDefinition.asset_type_id == type_id).delete(synchronize_session=False)
+        db.query(AssetSection).filter(AssetSection.asset_type_id == type_id).delete(synchronize_session=False)
+        db.query(AssetTypeVersion).filter(AssetTypeVersion.asset_type_id == type_id).delete(synchronize_session=False)
+
+        cat_name = target.name
+        db.delete(target)
         db.commit()
-        return {"status": "deactivated", "message": f"Asset category has {linked_assets_count} linked assets. Marked inactive."}
+        return {
+            "status": "deleted",
+            "action": "deleted",
+            "message": f"Category '{cat_name}' and its configurations were permanently deleted.",
+            "category_id": type_id
+        }
+    except Exception as e:
+        db.rollback()
+        logger.exception(f"Error deleting category {type_id}: {e}")
+        raise HTTPException(status_code=500, detail=f"Database error while deleting category: {str(e)}")
 
-    # Delete child configuration rows first to respect FK constraints
-    db.query(AssetDocumentRequirement).filter(AssetDocumentRequirement.asset_type_id == type_id).delete(synchronize_session=False)
-    db.query(AssetFieldDefinition).filter(AssetFieldDefinition.asset_type_id == type_id).delete(synchronize_session=False)
-    db.query(AssetSection).filter(AssetSection.asset_type_id == type_id).delete(synchronize_session=False)
-    db.query(AssetTypeVersion).filter(AssetTypeVersion.asset_type_id == type_id).delete(synchronize_session=False)
 
-    db.delete(target)
-    db.commit()
-    return {"status": "deleted", "message": "Asset category and its configurations deleted successfully."}
+@router.post("/types/{type_id}/reactivate", status_code=status.HTTP_200_OK)
+def reactivate_asset_type(
+    type_id: int,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db)
+):
+    """Reactivate an archived asset category."""
+    _verify_can_edit_category(db, current_user, company_id)
+
+    target = db.query(AssetType).filter(AssetType.id == type_id).first()
+    if not target:
+        raise HTTPException(status_code=404, detail="Asset category not found.")
+
+    is_org_user = _is_organization_level_user(db, current_user)
+    if target.scope == "organization" and not is_org_user:
+        raise HTTPException(status_code=403, detail="Company users cannot reactivate Organization-level categories.")
+    if target.scope == "company" and target.company_id != company_id and not is_org_user:
+        raise HTTPException(status_code=403, detail="Cannot reactivate category belonging to another company.")
+
+    target.is_active = True
+    target.updated_at = datetime.utcnow()
+    try:
+        db.commit()
+        db.refresh(target)
+        return {
+            "status": "success",
+            "action": "reactivated",
+            "message": f"Category '{target.name}' has been reactivated successfully.",
+            "category_id": type_id
+        }
+    except Exception as e:
+        db.rollback()
+        logger.exception(f"Error reactivating category {type_id}: {e}")
+        raise HTTPException(status_code=500, detail=f"Database error reactivating category: {str(e)}")
 
 
 # =========================================================================
@@ -1312,11 +1626,63 @@ def get_lookup_library(
         AssetLookupField.is_active == True
     )
 
+    INDUSTRY_GROUP_MAP = {
+        "agriculture": "Agriculture & Coconut Plantation",
+        "agriculture & coconut plantation": "Agriculture & Coconut Plantation",
+        "coconut plantation": "Agriculture & Coconut Plantation",
+        "heavy machinery": "Factory & Manufacturing Machinery",
+        "factory & manufacturing machinery": "Factory & Manufacturing Machinery",
+        "machinery": "Factory & Manufacturing Machinery",
+        "factory": "Factory & Manufacturing Machinery",
+        "vehicle": "Logistics & Transport Vehicles",
+        "vehicle & transportation": "Logistics & Transport Vehicles",
+        "logistics & transport vehicles": "Logistics & Transport Vehicles",
+        "logistics": "Logistics & Transport Vehicles",
+        "transport": "Logistics & Transport Vehicles",
+        "electrical": "Electrical & Power Equipment",
+        "electrical & power equipment": "Electrical & Power Equipment",
+        "power": "Electrical & Power Equipment",
+        "it": "Electronics, IT & Surveillance",
+        "electronics": "Electronics, IT & Surveillance",
+        "electronics, it & surveillance": "Electronics, IT & Surveillance",
+        "it & surveillance": "Electronics, IT & Surveillance",
+        "surveillance": "Electronics, IT & Surveillance",
+        "material handling": "Material Handling & Storage Equipment",
+        "material handling & storage equipment": "Material Handling & Storage Equipment",
+        "storage": "Material Handling & Storage Equipment",
+        "pipelines": "Pipelines, Pumps & Utility Networks",
+        "pipelines, pumps & utility networks": "Pipelines, Pumps & Utility Networks",
+        "pumps": "Pipelines, Pumps & Utility Networks",
+        "utilities": "Pipelines, Pumps & Utility Networks",
+        "real estate": "Real Estate, Land & Facilities",
+        "real estate, land & facilities": "Real Estate, Land & Facilities",
+        "land": "Real Estate, Land & Facilities",
+        "facilities": "Real Estate, Land & Facilities",
+        "safety": "Safety, Fire & Security Equipment",
+        "safety, fire & security equipment": "Safety, Fire & Security Equipment",
+        "fire & security": "Safety, Fire & Security Equipment",
+        "water": "Water, Waste & Environmental Equipment",
+        "water, waste & environmental equipment": "Water, Waste & Environmental Equipment",
+        "environmental": "Water, Waste & Environmental Equipment",
+        "furniture": "Furniture, Tools & Yard Equipment",
+        "furniture, tools & yard equipment": "Furniture, Tools & Yard Equipment",
+        "tools": "Furniture, Tools & Yard Equipment",
+        "yard equipment": "Furniture, Tools & Yard Equipment",
+        "laboratory": "Laboratory & Quality Control Equipment",
+        "laboratory & quality control equipment": "Laboratory & Quality Control Equipment",
+        "quality control": "Laboratory & Quality Control Equipment",
+        "general": "Common Asset Fields",
+        "common": "Common Asset Fields",
+        "common asset fields": "Common Asset Fields"
+    }
     if category and category.strip():
-        c = category.strip()
+        c_val = category.strip()
+        matched = INDUSTRY_GROUP_MAP.get(c_val.lower(), c_val)
         query = query.filter(
             or_(
-                AssetLookupField.category == c,
+                AssetLookupField.category == matched,
+                AssetLookupField.category.ilike(f"%{matched}%"),
+                AssetLookupField.category.ilike(f"%{c_val}%"),
                 AssetLookupField.category == "Common Asset Fields"
             )
         )
@@ -1762,7 +2128,7 @@ def get_form_schema(
                         sort_order=f.get("sort_order", 0),
                         is_active=True
                     )
-                    for f in snap_data.get("fields", []) if f.get("section_id") is None
+                    for f in snap_data.get("fields", []) if f.get("section_id") is None and f.get("target", "asset") == "asset"
                 ]
                 doc_reqs = [
                     AssetDocumentRequirementOut(
@@ -1782,10 +2148,14 @@ def get_form_schema(
                         sort_order=dr.get("sort_order", 0),
                         is_active=True
                     )
-                    for dr in snap_data.get("document_requirements", [])
+                    for dr in snap_data.get("document_requirements", []) if dr.get("target", "asset") == "asset"
                 ]
+                at_out = AssetTypeOut.from_orm(asset_type)
+                if "show_core_specifications" in snap_data.get("asset_type", {}):
+                    at_out.show_core_specifications = snap_data["asset_type"]["show_core_specifications"]
+                at_out.core_fields = snap_data.get("asset_type", {}).get("core_fields") or snap_data.get("core_fields")
                 return DynamicFormSchemaOut(
-                    asset_type=AssetTypeOut.from_orm(asset_type),
+                    asset_type=at_out,
                     sections=sec_schemas,
                     unsectioned_fields=unsectioned,
                     document_requirements=doc_reqs,
@@ -1810,7 +2180,8 @@ def get_form_schema(
             AssetFieldDefinition.scope.in_(["system", "organization"]),
             and_(AssetFieldDefinition.scope == "company", AssetFieldDefinition.company_id == company_id)
         ),
-        AssetFieldDefinition.is_active == True
+        AssetFieldDefinition.is_active == True,
+        AssetFieldDefinition.target == "asset"
     ).order_by(AssetFieldDefinition.sort_order.asc()).all()
 
     doc_requirements = db.query(AssetDocumentRequirement).filter(
@@ -1819,7 +2190,11 @@ def get_form_schema(
             AssetDocumentRequirement.scope.in_(["system", "organization"]),
             and_(AssetDocumentRequirement.scope == "company", AssetDocumentRequirement.company_id == company_id)
         ),
-        AssetDocumentRequirement.is_active == True
+        AssetDocumentRequirement.is_active == True,
+        or_(
+            AssetDocumentRequirement.target == "asset",
+            AssetDocumentRequirement.target.is_(None)
+        )
     ).order_by(AssetDocumentRequirement.sort_order.asc()).all()
 
     fields_by_section: Dict[int, List[AssetFieldDefOut]] = {}
@@ -1841,8 +2216,34 @@ def get_form_schema(
             )
         )
 
+    live_core_defs = db.query(AssetFieldDefinition).filter(
+        AssetFieldDefinition.asset_type_id == type_id,
+        AssetFieldDefinition.is_active == True,
+        AssetFieldDefinition.target == "core"
+    ).order_by(AssetFieldDefinition.sort_order.asc()).all()
+
+    at_out = AssetTypeOut.from_orm(asset_type)
+    if live_core_defs:
+        at_out.core_fields = [
+            {
+                "field_name": cf.field_name,
+                "field_code": cf.field_code,
+                "field_type": cf.field_type,
+                "unit": cf.unit,
+                "is_required": cf.is_required,
+                "description": cf.help_text or cf.placeholder or "",
+                "sort_order": cf.sort_order,
+                "target": "core"
+            }
+            for cf in live_core_defs
+        ]
+    elif getattr(asset_type, "show_core_specifications", True) != False:
+        at_out.core_fields = DEFAULT_CORE_FIELDS
+    else:
+        at_out.core_fields = []
+
     return DynamicFormSchemaOut(
-        asset_type=AssetTypeOut.from_orm(asset_type),
+        asset_type=at_out,
         sections=section_schemas,
         unsectioned_fields=unsectioned,
         document_requirements=[AssetDocumentRequirementOut.from_orm(dr) for dr in doc_requirements],
@@ -2533,3 +2934,519 @@ def seed_templates(
         "message": f"Successfully seeded {len(seeded_types)} asset templates for company ID {company_id}."
     }
 
+
+
+# =========================================================================
+# Unified Category Update, Full Config & Maintenance Config Endpoints
+# =========================================================================
+
+@router.get("/types/{type_id}/full-config")
+def get_category_full_config(
+    type_id: int,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db)
+):
+    """
+    Retrieve complete category configuration including asset fields, asset documents,
+    maintenance fields, maintenance document requirements, and version snapshots.
+    """
+    _verify_can_view_config(db, current_user, company_id)
+
+    asset_type = db.query(AssetType).filter(AssetType.id == type_id).first()
+    if not asset_type:
+        raise HTTPException(status_code=404, detail="Asset Category not found.")
+
+    # All fields
+    fields = db.query(AssetFieldDefinition).filter(
+        AssetFieldDefinition.asset_type_id == type_id,
+        AssetFieldDefinition.is_active == True
+    ).order_by(AssetFieldDefinition.sort_order.asc()).all()
+
+    asset_fields = [
+        {
+            "id": f.id,
+            "field_name": f.field_name,
+            "field_code": f.field_code,
+            "field_type": f.field_type,
+            "unit": f.unit,
+            "is_required": f.is_required,
+            "default_value": f.default_value,
+            "placeholder": f.placeholder,
+            "options_json": f.options_json,
+            "sort_order": f.sort_order,
+            "lookup_field_id": f.lookup_field_id,
+            "target": getattr(f, "target", "asset")
+        }
+        for f in fields if getattr(f, "target", "asset") == "asset"
+    ]
+
+    maintenance_fields = [
+        {
+            "id": f.id,
+            "field_name": f.field_name,
+            "field_code": f.field_code,
+            "field_type": f.field_type,
+            "unit": f.unit,
+            "is_required": f.is_required,
+            "default_value": f.default_value,
+            "placeholder": f.placeholder,
+            "options_json": f.options_json,
+            "sort_order": f.sort_order,
+            "lookup_field_id": f.lookup_field_id,
+            "target": "maintenance"
+        }
+        for f in fields if getattr(f, "target", "asset") == "maintenance"
+    ]
+
+    # All document requirements
+    doc_reqs = db.query(AssetDocumentRequirement).filter(
+        AssetDocumentRequirement.asset_type_id == type_id,
+        AssetDocumentRequirement.is_active == True
+    ).order_by(AssetDocumentRequirement.sort_order.asc()).all()
+
+    asset_docs = [
+        {
+            "id": d.id,
+            "document_name": d.document_name,
+            "document_code": d.document_code,
+            "description": d.description,
+            "is_required": d.is_required,
+            "allow_multiple": d.allow_multiple,
+            "track_expiry": d.track_expiry,
+            "lead_days_critical": d.lead_days_critical,
+            "lead_days_warning": d.lead_days_warning,
+            "lead_days_upcoming": d.lead_days_upcoming,
+            "sort_order": d.sort_order,
+            "target": getattr(d, "target", "asset")
+        }
+        for d in doc_reqs if getattr(d, "target", "asset") == "asset"
+    ]
+
+    maintenance_docs = [
+        {
+            "id": d.id,
+            "document_name": d.document_name,
+            "document_code": d.document_code,
+            "description": d.description,
+            "is_required": d.is_required,
+            "allow_multiple": d.allow_multiple,
+            "track_expiry": d.track_expiry,
+            "lead_days_critical": d.lead_days_critical,
+            "lead_days_warning": d.lead_days_warning,
+            "lead_days_upcoming": d.lead_days_upcoming,
+            "sort_order": d.sort_order,
+            "target": "maintenance"
+        }
+        for d in doc_reqs if getattr(d, "target", "asset") == "maintenance"
+    ]
+
+    # Version history
+    versions = db.query(AssetTypeVersion).filter(
+        AssetTypeVersion.asset_type_id == type_id
+    ).order_by(AssetTypeVersion.version_number.desc()).all()
+
+    versions_list = [
+        {
+            "id": v.id,
+            "version_number": v.version_number,
+            "change_summary": v.change_summary,
+            "published_at": v.published_at.isoformat() if v.published_at else None,
+            "schema_snapshot_json": v.schema_snapshot_json
+        }
+        for v in versions
+    ]
+
+    core_field_defs = [f for f in fields if getattr(f, "target", "asset") == "core"]
+    if core_field_defs:
+        core_fields = [
+            {
+                "field_name": f.field_name,
+                "field_code": f.field_code,
+                "field_type": f.field_type,
+                "unit": f.unit,
+                "is_required": f.is_required,
+                "description": f.help_text or f.placeholder or "",
+                "sort_order": f.sort_order,
+                "target": "core"
+            }
+            for f in core_field_defs
+        ]
+    else:
+        snap_core = None
+        if versions:
+            try:
+                snap = json.loads(versions[0].schema_snapshot_json)
+                snap_core = snap.get("asset_type", {}).get("core_fields") or snap.get("core_fields")
+            except Exception:
+                pass
+        if snap_core is not None:
+            core_fields = snap_core
+        elif getattr(asset_type, "show_core_specifications", True) != False:
+            core_fields = DEFAULT_CORE_FIELDS
+        else:
+            core_fields = []
+
+    return {
+        "category": {
+            "id": asset_type.id,
+            "name": asset_type.name,
+            "code": asset_type.code,
+            "category": asset_type.category,
+            "icon": asset_type.icon,
+            "description": asset_type.description,
+            "scope": asset_type.scope,
+            "current_version": asset_type.current_version or 1,
+            "is_maintenance_enabled": getattr(asset_type, "is_maintenance_enabled", True),
+            "show_core_specifications": getattr(asset_type, "show_core_specifications", True),
+            "core_fields": core_fields
+        },
+        "core_fields": core_fields,
+        "asset_fields": asset_fields,
+        "asset_document_requirements": asset_docs,
+        "maintenance_fields": maintenance_fields,
+        "maintenance_document_requirements": maintenance_docs,
+        "versions": versions_list
+    }
+
+
+@router.get("/types/{type_id}/maintenance-config")
+def get_category_maintenance_config(
+    type_id: int,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db)
+):
+    """
+    Return dynamic maintenance fields and document requirements configured for an asset type.
+    """
+    _verify_can_view_config(db, current_user, company_id)
+
+    asset_type = db.query(AssetType).filter(AssetType.id == type_id).first()
+    if not asset_type:
+        raise HTTPException(status_code=404, detail="Asset category not found.")
+
+    is_enabled = getattr(asset_type, "is_maintenance_enabled", True)
+    if not is_enabled:
+        return {
+            "is_maintenance_enabled": False,
+            "fields": [],
+            "document_requirements": []
+        }
+
+    fields = db.query(AssetFieldDefinition).filter(
+        AssetFieldDefinition.asset_type_id == type_id,
+        AssetFieldDefinition.is_active == True,
+        AssetFieldDefinition.target == "maintenance"
+    ).order_by(AssetFieldDefinition.sort_order.asc()).all()
+
+    doc_reqs = db.query(AssetDocumentRequirement).filter(
+        AssetDocumentRequirement.asset_type_id == type_id,
+        AssetDocumentRequirement.is_active == True,
+        AssetDocumentRequirement.target == "maintenance"
+    ).order_by(AssetDocumentRequirement.sort_order.asc()).all()
+
+    return {
+        "is_maintenance_enabled": True,
+        "category_id": asset_type.id,
+        "category_name": asset_type.name,
+        "fields": [
+            {
+                "id": f.id,
+                "field_name": f.field_name,
+                "field_code": f.field_code,
+                "field_type": f.field_type,
+                "unit": f.unit,
+                "is_required": f.is_required,
+                "default_value": f.default_value,
+                "placeholder": f.placeholder,
+                "options_json": f.options_json,
+                "sort_order": f.sort_order
+            }
+            for f in fields
+        ],
+        "document_requirements": [
+            {
+                "id": d.id,
+                "document_name": d.document_name,
+                "document_code": d.document_code,
+                "description": d.description,
+                "is_required": d.is_required,
+                "allow_multiple": d.allow_multiple,
+                "track_expiry": d.track_expiry,
+                "lead_days_critical": d.lead_days_critical,
+                "lead_days_warning": d.lead_days_warning,
+                "lead_days_upcoming": d.lead_days_upcoming,
+                "sort_order": d.sort_order
+            }
+            for d in doc_reqs
+        ]
+    }
+
+
+@router.put("/categories/{type_id}/unified-update", response_model=UnifiedCategoryCreateOut)
+def update_unified_asset_category(
+    type_id: int,
+    payload: UnifiedCategoryCreate,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db)
+):
+    """
+    Unified Category Edit & Version Publication Workflow.
+    Atomically updates category details, asset fields, asset docs, maintenance fields & docs,
+    increments current_version, and records an immutable category version snapshot.
+    """
+    _verify_can_create_category(db, current_user, company_id)
+
+    asset_type = db.query(AssetType).filter(AssetType.id == type_id).first()
+    if not asset_type:
+        raise HTTPException(status_code=404, detail="Asset Category not found.")
+
+    import re
+    clean_name = payload.name.strip()
+    if not clean_name:
+        raise HTTPException(status_code=400, detail="Category name cannot be empty.")
+
+    # 1. Update Category metadata
+    asset_type.name = clean_name
+    if payload.category:
+        asset_type.category = payload.category
+    if payload.icon:
+        asset_type.icon = payload.icon
+    asset_type.description = payload.description
+    asset_type.is_maintenance_enabled = payload.is_maintenance_enabled
+    if payload.core_fields is not None:
+        asset_type.show_core_specifications = (len(payload.core_fields) > 0)
+    else:
+        asset_type.show_core_specifications = payload.show_core_specifications
+    asset_type.current_version = (asset_type.current_version or 1) + 1
+    asset_type.updated_at = datetime.utcnow()
+
+    # 2. Get or create default sections
+    core_section = db.query(AssetSection).filter(
+        AssetSection.asset_type_id == type_id,
+        AssetSection.section_code == "core_specs"
+    ).first()
+    if not core_section:
+        core_section = AssetSection(
+            asset_type_id=type_id,
+            name="Core Specifications",
+            section_code="core_specs",
+            scope="organization",
+            sort_order=-1,
+            is_active=True
+        )
+        db.add(core_section)
+        db.flush()
+
+    general_section = db.query(AssetSection).filter(
+        AssetSection.asset_type_id == type_id,
+        AssetSection.section_code == "general_specs"
+    ).first()
+    if not general_section:
+        general_section = AssetSection(
+            asset_type_id=type_id,
+            name="General Specifications",
+            section_code="general_specs",
+            scope="organization",
+            sort_order=0,
+            is_active=True
+        )
+        db.add(general_section)
+        db.flush()
+
+    maint_section = None
+    if payload.is_maintenance_enabled:
+        maint_section = db.query(AssetSection).filter(
+            AssetSection.asset_type_id == type_id,
+            AssetSection.section_code == "maintenance_specs"
+        ).first()
+        if not maint_section:
+            maint_section = AssetSection(
+                asset_type_id=type_id,
+                name="Maintenance Specifications",
+                section_code="maintenance_specs",
+                scope="organization",
+                sort_order=10,
+                is_active=True
+            )
+            db.add(maint_section)
+            db.flush()
+
+    # 3. Soft-delete or remove existing field definitions
+    db.query(AssetFieldDefinition).filter(AssetFieldDefinition.asset_type_id == type_id).delete(synchronize_session=False)
+
+    # 4a. Insert updated core fields (if provided)
+    if payload.core_fields is not None:
+        for idx, cf in enumerate(payload.core_fields):
+            cf_name = (cf.get("field_name") or cf.get("field_code") or "").strip()
+            cf_code = (cf.get("field_code") or re.sub(r'[^A-Za-z0-9]+', '_', cf_name)).strip('_').lower()
+            c_field = AssetFieldDefinition(
+                asset_type_id=type_id,
+                section_id=core_section.id,
+                field_name=cf_name,
+                field_code=cf_code,
+                field_type=cf.get("field_type", "text"),
+                scope="organization",
+                unit=cf.get("unit"),
+                is_required=cf.get("is_required", False),
+                placeholder=cf.get("description"),
+                help_text=cf.get("description"),
+                sort_order=cf.get("sort_order", idx),
+                target="core",
+                is_active=True,
+                created_at=datetime.utcnow(),
+                updated_at=datetime.utcnow()
+            )
+            db.add(c_field)
+
+    # 4b. Insert updated asset fields
+    fields_created = 0
+    for idx, f in enumerate(payload.fields):
+        f_name = f.field_name.strip()
+        if not f_name:
+            continue
+        f_code = f.field_code.strip().lower() if f.field_code and f.field_code.strip() else re.sub(r'[^A-Za-z0-9]+', '_', f_name).strip('_').lower()
+        f_def = AssetFieldDefinition(
+            asset_type_id=type_id,
+            section_id=general_section.id,
+            lookup_field_id=f.lookup_field_id,
+            field_name=f_name,
+            field_code=f_code,
+            field_type=(f.field_type or "text").strip().lower(),
+            scope="organization",
+            unit=f.unit,
+            is_required=f.is_required,
+            default_value=f.default_value,
+            placeholder=f.placeholder,
+            options_json=f.options_json,
+            sort_order=f.sort_order if f.sort_order is not None else idx,
+            target="asset",
+            is_active=True,
+            created_at=datetime.utcnow(),
+            updated_at=datetime.utcnow()
+        )
+        db.add(f_def)
+        fields_created += 1
+
+    # 5. Insert updated maintenance fields (if enabled)
+    maint_fields_created = 0
+    if payload.is_maintenance_enabled and maint_section:
+        for idx, mf in enumerate(payload.maintenance_fields):
+            mf_name = mf.field_name.strip()
+            if not mf_name:
+                continue
+            mf_code = mf.field_code.strip().lower() if mf.field_code and mf.field_code.strip() else re.sub(r'[^A-Za-z0-9]+', '_', mf_name).strip('_').lower()
+            m_field = AssetFieldDefinition(
+                asset_type_id=type_id,
+                section_id=maint_section.id,
+                lookup_field_id=mf.lookup_field_id,
+                field_name=mf_name,
+                field_code=mf_code,
+                field_type=(mf.field_type or "text").strip().lower(),
+                scope="organization",
+                unit=mf.unit,
+                is_required=mf.is_required,
+                default_value=mf.default_value,
+                placeholder=mf.placeholder,
+                options_json=mf.options_json,
+                sort_order=mf.sort_order if mf.sort_order is not None else idx,
+                target="maintenance",
+                is_active=True,
+                created_at=datetime.utcnow(),
+                updated_at=datetime.utcnow()
+            )
+            db.add(m_field)
+            maint_fields_created += 1
+
+    # 6. Delete old document requirements and recreate updated ones
+    db.query(AssetDocumentRequirement).filter(AssetDocumentRequirement.asset_type_id == type_id).delete(synchronize_session=False)
+
+    docs_created = 0
+    for idx, dr in enumerate(payload.document_requirements):
+        d_name = dr.document_name.strip()
+        if not d_name:
+            continue
+        d_code = dr.document_code.strip().lower() if dr.document_code and dr.document_code.strip() else re.sub(r'[^A-Za-z0-9]+', '_', d_name).strip('_').lower()
+        doc_req = AssetDocumentRequirement(
+            asset_type_id=type_id,
+            document_name=d_name,
+            document_code=d_code,
+            description=dr.description or f"Statutory requirement for {clean_name}",
+            scope="organization",
+            is_required=dr.is_required,
+            allow_multiple=dr.allow_multiple,
+            track_expiry=dr.track_expiry,
+            lead_days_critical=dr.lead_days_critical,
+            lead_days_warning=dr.lead_days_warning,
+            lead_days_upcoming=dr.lead_days_upcoming,
+            sort_order=dr.sort_order if dr.sort_order is not None else idx,
+            target="asset",
+            is_active=True,
+            created_at=datetime.utcnow(),
+            updated_at=datetime.utcnow()
+        )
+        db.add(doc_req)
+        docs_created += 1
+
+    maint_docs_created = 0
+    if payload.is_maintenance_enabled:
+        for idx, mdr in enumerate(payload.maintenance_document_requirements):
+            md_name = mdr.document_name.strip()
+            if not md_name:
+                continue
+            md_code = mdr.document_code.strip().lower() if mdr.document_code and mdr.document_code.strip() else re.sub(r'[^A-Za-z0-9]+', '_', md_name).strip('_').lower()
+            m_doc = AssetDocumentRequirement(
+                asset_type_id=type_id,
+                document_name=md_name,
+                document_code=md_code,
+                description=mdr.description or f"Maintenance document requirement for {clean_name}",
+                scope="organization",
+                is_required=mdr.is_required,
+                allow_multiple=mdr.allow_multiple,
+                track_expiry=mdr.track_expiry,
+                lead_days_critical=mdr.lead_days_critical,
+                lead_days_warning=mdr.lead_days_warning,
+                lead_days_upcoming=mdr.lead_days_upcoming,
+                sort_order=mdr.sort_order if mdr.sort_order is not None else idx,
+                target="maintenance",
+                is_active=True,
+                created_at=datetime.utcnow(),
+                updated_at=datetime.utcnow()
+            )
+            db.add(m_doc)
+            maint_docs_created += 1
+
+    db.flush()
+
+    # 7. Create immutable Version snapshot
+    version_snapshot = _create_version_snapshot(
+        asset_type,
+        current_user.id,
+        f"Published Version V{asset_type.current_version} with {fields_created} asset fields, {docs_created} asset docs, {maint_fields_created} maintenance fields, {maint_docs_created} maintenance docs",
+        db
+    )
+    db.flush()
+
+    db.commit()
+    db.refresh(asset_type)
+
+    return UnifiedCategoryCreateOut(
+        id=asset_type.id,
+        name=asset_type.name,
+        code=asset_type.code,
+        category=asset_type.category,
+        icon=asset_type.icon,
+        description=asset_type.description,
+        scope=asset_type.scope,
+        current_version=asset_type.current_version,
+        fields_count=fields_created,
+        doc_requirements_count=docs_created,
+        is_maintenance_enabled=asset_type.is_maintenance_enabled,
+        show_core_specifications=getattr(asset_type, "show_core_specifications", True),
+        maintenance_fields_count=maint_fields_created,
+        maintenance_doc_requirements_count=maint_docs_created,
+        version_id=version_snapshot.id if version_snapshot else None,
+        created_at=asset_type.created_at
+    )
