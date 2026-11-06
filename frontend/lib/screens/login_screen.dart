@@ -182,7 +182,7 @@ class _LoginScreenState extends State<LoginScreen> {
                       label: const Text("Android Emulator"),
                       onPressed: () {
                         setDialogState(() {
-                          urlController.text = "http://10.0.2.2:8000";
+                          urlController.text = "http://127.0.0.1:8000";
                           testStatus = null;
                         });
                       },

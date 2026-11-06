@@ -37,23 +37,22 @@ class ApiService {
 
 
   Future<void> initBaseUrl() async {
-
     final prefs = await SharedPreferences.getInstance();
-
     String? stored = prefs.getString('custom_base_url');
 
-    // Sanitize any deprecated or invalid domains (such as am.veininfotech.com)
+    const String defaultHost = "https://coir-mill.onrender.com";
 
-    if (stored == null || stored.isEmpty || stored.contains('veininfotech.com') || stored.contains('onrender.com')) {
-
-      stored = "http://127.0.0.1:8000";
-
-      await prefs.setString('custom_base_url', "http://127.0.0.1:8000");
-
+    // Sanitize any deprecated or invalid domains or old local addresses
+    if (stored == null || 
+        stored.isEmpty || 
+        stored.contains('veininfotech.com') || 
+        stored.contains('10.0.2.2') ||
+        stored.contains('127.0.0.1:8000') ||
+        stored.contains('localhost:8000')) {
+      stored = defaultHost;
+      await prefs.setString('custom_base_url', defaultHost);
     }
-
     _baseUrl = stored;
-
   }
 
 
@@ -816,7 +815,7 @@ class ApiService {
 
       final uri = Uri.parse('$_baseUrl/organisations/$orgId/companies');
 
-      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 4));
+      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
 
       if (res.statusCode == 200) {
 
@@ -1560,7 +1559,7 @@ class ApiService {
 
       final uri = Uri.parse('$_baseUrl/companies/$companyId/users');
 
-      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 4));
+      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
 
       if (res.statusCode == 200) {
 
@@ -1862,7 +1861,7 @@ class ApiService {
 
       final uri = Uri.parse('$_baseUrl/permissions');
 
-      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 4));
+      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
 
       if (res.statusCode == 200) {
 

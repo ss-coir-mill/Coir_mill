@@ -270,7 +270,7 @@ class CloudDatabaseExecutor {
   Future<String> _getBaseUrl() async {
     final prefs = await SharedPreferences.getInstance();
     final url = prefs.getString('custom_base_url');
-    if (url != null && url.isNotEmpty && !url.contains('veininfotech.com')) {
+    if (url != null && url.isNotEmpty && !url.contains('veininfotech.com') && !url.contains('10.0.2.2') && !url.contains('127.0.0.1:8000') && !url.contains('localhost:8000')) {
       return url.trim().replaceAll(RegExp(r'/+$'), '');
     }
     return 'https://coir-mill.onrender.com';

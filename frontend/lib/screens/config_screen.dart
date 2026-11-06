@@ -1910,7 +1910,7 @@ class _CloudSyncTabState extends State<CloudSyncTab> {
                 ),
                 ActionChip(
                   label: const Text("Android Emulator"),
-                  onPressed: () => urlCtrl.text = "http://10.0.2.2:8000",
+                  onPressed: () => urlCtrl.text = "http://127.0.0.1:8000",
                 ),
                 ActionChip(
                   label: const Text("Localhost"),

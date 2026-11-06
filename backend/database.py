@@ -8,8 +8,8 @@ SQLALCHEMY_DATABASE_URL = os.getenv(
 )
 
 if SQLALCHEMY_DATABASE_URL.startswith("sqlite"):
-    # Enforce Hostinger Cloud MySQL for operational business database; disallow local SQLite business storage
-    if "PYTEST_CURRENT_TEST" not in os.environ and os.getenv("ENV") != "testing":
+    # Enforce Hostinger Cloud MySQL for operational business database; allow development and test fallback
+    if "PYTEST_CURRENT_TEST" not in os.environ and os.getenv("ENV") not in ("testing", "development") and os.getenv("ALLOW_SQLITE") != "1":
         raise RuntimeError(
             "Production architecture requires Hostinger Cloud MySQL. "
             "Local SQLite business database fallback is strictly disabled."
@@ -21,7 +21,9 @@ else:
     engine = create_engine(
         SQLALCHEMY_DATABASE_URL, 
         pool_pre_ping=True, 
-        pool_recycle=60,
+        pool_recycle=1800,
+        pool_size=5,
+        max_overflow=2,
         connect_args={
             "connect_timeout": 10,
             "read_timeout": 30,

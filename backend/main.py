@@ -131,7 +131,7 @@ if not os.path.exists("uploads"):
     os.makedirs("uploads")
 app.mount("/uploads", StaticFiles(directory="uploads"), name="uploads")
 
-@app.get("/")
+@app.get("/api")
 def read_root():
     return {"message": "Welcome to the Account Manager API"}
 
@@ -273,3 +273,38 @@ async def background_notification_health_loop():
 @app.on_event("startup")
 async def start_notification_health_scheduler():
     asyncio.create_task(background_notification_health_loop())
+
+
+# --- Mount Frontend Web Build for Seamless Browser Viewing ---
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from fastapi.responses import FileResponse, JSONResponse
+
+frontend_web_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "frontend", "build", "web"))
+
+@app.exception_handler(StarletteHTTPException)
+async def spa_exception_handler(request, exc):
+    accept = request.headers.get("accept", "")
+    if exc.status_code == 404 and "text/html" in accept:
+        api_prefixes = (
+            "/auth", "/config", "/hr", "/inventory", "/sales", "/vendor",
+            "/product_type", "/ledger", "/sync", "/document", "/organisation",
+            "/organization", "/companies", "/permissions", "/user-roles", "/users",
+            "/role", "/roles", "/audit", "/notification", "/asset", "/docs", "/openapi", "/api", "/uploads"
+        )
+        path = request.url.path
+        if not any(path.startswith(prefix) for prefix in api_prefixes):
+            index_file = os.path.join(frontend_web_dir, "index.html")
+            if os.path.exists(index_file):
+                return FileResponse(index_file)
+    return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+
+if os.path.exists(frontend_web_dir):
+    @app.get("/")
+    async def serve_spa_root():
+        index_file = os.path.join(frontend_web_dir, "index.html")
+        if os.path.exists(index_file):
+            return FileResponse(index_file)
+        return JSONResponse(status_code=404, content={"detail": "Frontend web build not found"})
+
+    app.mount("/", StaticFiles(directory=frontend_web_dir, html=False), name="frontend_web")
+

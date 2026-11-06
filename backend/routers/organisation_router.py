@@ -1167,6 +1167,50 @@ def set_organisation_status(
 
 
 
+@router.get("/companies", response_model=List[schemas.CompanyOut])
+def list_all_companies(
+    current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db)
+):
+    """List all active companies accessible to the authenticated user."""
+    if getattr(current_user, "is_global_admin", False) or current_user.role == "SuperAdmin":
+        return reg_db.query(models.Company).filter(models.Company.is_active == True).all()
+
+    user_org_ids = set()
+    if getattr(current_user, "organization_id", None):
+        user_org_ids.add(current_user.organization_id)
+    if current_user.company_id:
+        user_comp = reg_db.query(models.Company).filter(models.Company.id == current_user.company_id).first()
+        if user_comp and user_comp.organisation_id:
+            user_org_ids.add(user_comp.organisation_id)
+
+    user_comp_ids = set()
+    if current_user.company_id:
+        user_comp_ids.add(current_user.company_id)
+
+    active_urs = reg_db.query(models.UserRole).filter(
+        models.UserRole.user_id == current_user.id,
+        (models.UserRole.is_active == True) | (models.UserRole.is_active.is_(None)) | (models.UserRole.status == "Active")
+    ).all()
+    for ur in active_urs:
+        if ur.organization_id:
+            user_org_ids.add(ur.organization_id)
+        if ur.company_id:
+            user_comp_ids.add(ur.company_id)
+
+    if current_user.role in ("Admin", "Owner", "OrgAdmin"):
+        return reg_db.query(models.Company).filter(
+            or_(models.Company.organisation_id.in_(user_org_ids), models.Company.organization_id.in_(user_org_ids), models.Company.id.in_(user_comp_ids)),
+            models.Company.is_active == True
+        ).all()
+
+    return reg_db.query(models.Company).filter(
+        models.Company.id.in_(user_comp_ids),
+        models.Company.is_active == True
+    ).all()
+
+
+
 @router.get("/organisations/{org_id}/companies", response_model=List[schemas.CompanyOut])
 
 @router.get("/organizations/{org_id}/companies", response_model=List[schemas.CompanyOut])
