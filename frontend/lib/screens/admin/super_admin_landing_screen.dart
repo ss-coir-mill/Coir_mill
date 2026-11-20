@@ -257,6 +257,17 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
       appBar: AppBar(
         elevation: 0,
         backgroundColor: const Color(0xFF1E293B),
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back, color: Colors.white),
+          tooltip: 'Back to Dashboard',
+          onPressed: () {
+            if (Navigator.canPop(context)) {
+              Navigator.pop(context);
+            } else {
+              _continueInGlobalMode();
+            }
+          },
+        ),
         title: Row(
           children: [
             Container(
@@ -1984,11 +1995,25 @@ class _SuperAdminOrganizationsPageState extends State<SuperAdminOrganizationsPag
       appBar: AppBar(
         elevation: 0,
         backgroundColor: const Color(0xFF1E293B),
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back, color: Colors.white),
+          tooltip: 'Back to Command Center',
+          onPressed: () => Navigator.pop(context),
+        ),
         title: const Text(
           'Organizations',
           style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold, color: Colors.white),
         ),
         actions: [
+          TextButton.icon(
+            style: TextButton.styleFrom(
+              foregroundColor: Colors.white70,
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+            ),
+            icon: const Icon(Icons.arrow_back, size: 16),
+            label: const Text('Back', style: TextStyle(fontSize: 13)),
+            onPressed: () => Navigator.pop(context),
+          ),
           IconButton(
             tooltip: 'Create Organization',
             icon: const Icon(Icons.add_business, color: Colors.tealAccent),
@@ -2417,6 +2442,11 @@ class _SuperAdminOrgCompaniesPageState extends State<SuperAdminOrgCompaniesPage>
       appBar: AppBar(
         elevation: 0,
         backgroundColor: const Color(0xFF1E293B),
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back, color: Colors.white),
+          tooltip: 'Back to Organizations',
+          onPressed: () => Navigator.pop(context),
+        ),
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
@@ -2433,6 +2463,15 @@ class _SuperAdminOrgCompaniesPageState extends State<SuperAdminOrgCompaniesPage>
           ],
         ),
         actions: [
+          TextButton.icon(
+            style: TextButton.styleFrom(
+              foregroundColor: Colors.white70,
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+            ),
+            icon: const Icon(Icons.arrow_back, size: 16),
+            label: const Text('Back', style: TextStyle(fontSize: 13)),
+            onPressed: () => Navigator.pop(context),
+          ),
           IconButton(
             tooltip: 'Add Company',
             icon: const Icon(Icons.add_business, color: Colors.tealAccent),
@@ -2898,11 +2937,25 @@ class _SuperAdminCompaniesPageState extends State<SuperAdminCompaniesPage> {
       appBar: AppBar(
         elevation: 0,
         backgroundColor: const Color(0xFF1E293B),
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back, color: Colors.white),
+          tooltip: 'Back to Command Center',
+          onPressed: () => Navigator.pop(context),
+        ),
         title: const Text(
           'Companies',
           style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold, color: Colors.white),
         ),
         actions: [
+          TextButton.icon(
+            style: TextButton.styleFrom(
+              foregroundColor: Colors.white70,
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+            ),
+            icon: const Icon(Icons.arrow_back, size: 16),
+            label: const Text('Back', style: TextStyle(fontSize: 13)),
+            onPressed: () => Navigator.pop(context),
+          ),
           IconButton(
             tooltip: 'Add Company',
             icon: const Icon(Icons.add_business, color: Colors.tealAccent),
