@@ -1,0 +1,16 @@
+version: '3.8'
+
+services:
+  api:
+    build: 
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: ssms_fastapi
+    ports:
+      - "8000:8000"
+    environment:
+      # Override the local connection string to point to the Hostinger DB
+      - DATABASE_URL=mysql+pymysql://u528000132_ssms_user:Saravaa100%@am.veininfotech.com:3306/u528000132_ssms_db
+    volumes:
+      # Mount the backend directory to allow live reloading (optional, good for dev)
+      - ./backend:/app

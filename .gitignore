@@ -1,0 +1,29 @@
+*.apk
+*.db
+*.sqlite3
+__pycache__/
+*.py[cod]
+*$py.class
+node_modules/
+.env
+*.env
+.env.*
+
+# Backups & dumps
+*.sql
+
+# Virtual environments
+venv/
+backend/venv/
+env/
+.venv/
+
+# Scratch & temporary files
+out.txt
+frontend/lib_backup/
+backend/scratch/
+backend/backups/
+scratch/
+.vscode/
+
+

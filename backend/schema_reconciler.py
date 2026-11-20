@@ -1,0 +1,135 @@
+"""
+Automated Database Schema Reconciler
+Introspects all SQLAlchemy models and automatically ensures that all tables
+and columns exist in the active database engine (MySQL, SQLite, PostgreSQL).
+Prevents 'Unknown column' errors during cloud deployment and migrations.
+"""
+
+import sys
+import os
+import datetime
+from sqlalchemy import inspect, text
+from sqlalchemy.engine import Engine
+
+def reconcile_schema(engine: Engine):
+    """
+    Idempotent schema reconciliation:
+    1. Creates any missing tables defined in models.Base.
+    2. Dynamically alters tables to add any missing columns.
+    3. Normalizes default data for organizations, companies, and users.
+    """
+    import models
+
+    print("=" * 65)
+    print("[SchemaReconciler] Starting Automated Database Schema Reconciliation")
+    print("=" * 65)
+
+    try:
+        # Step 1: Create any tables that don't exist
+        models.Base.metadata.create_all(bind=engine)
+    except Exception as e:
+        print(f"[SchemaReconciler] Note during create_all: {e}")
+
+    try:
+        inspector = inspect(engine)
+        existing_tables = set(inspector.get_table_names())
+
+        with engine.connect() as conn:
+            # Step 2: Compare each model table with database columns
+            for table_name, table_obj in models.Base.metadata.tables.items():
+                if table_name not in existing_tables:
+                    continue
+
+                try:
+                    existing_columns = {col["name"] for col in inspector.get_columns(table_name)}
+                except Exception as inspect_err:
+                    print(f"[SchemaReconciler] Warning: Could not inspect columns for '{table_name}': {inspect_err}")
+                    continue
+
+                for col in table_obj.columns:
+                    if col.name not in existing_columns:
+                        try:
+                            col_type = col.type.compile(engine.dialect)
+                            print(f"[SchemaReconciler] Adding missing column: {table_name}.{col.name} ({col_type})")
+                            
+                            # SQLite vs MySQL syntax
+                            if engine.dialect.name == "sqlite":
+                                conn.execute(text(f'ALTER TABLE "{table_name}" ADD COLUMN "{col.name}" {col_type}'))
+                            else:
+                                conn.execute(text(f'ALTER TABLE `{table_name}` ADD COLUMN `{col.name}` {col_type} NULL'))
+                            conn.commit()
+                            print(f"[SchemaReconciler]   Successfully added {table_name}.{col.name}")
+                        except Exception as add_col_err:
+                            print(f"[SchemaReconciler]   Note adding {table_name}.{col.name}: {add_col_err}")
+
+            # Step 3: Ensure at least one default organization exists
+            default_org_id = None
+            if "organizations" in existing_tables:
+                try:
+                    org_row = conn.execute(text("SELECT organization_id FROM organizations ORDER BY organization_id ASC LIMIT 1")).fetchone()
+                    if org_row:
+                        default_org_id = org_row[0]
+                    else:
+                        conn.execute(text("""
+                            INSERT INTO organizations (org_name, code, founder_name, phone, email, description, is_active)
+                            VALUES ('SS Coir Group', 'SSCG', 'Saravanan Ganesan', '7550370400', 'saravanan.ng@gmail.com', 'SS Coir Group of Companies', 1)
+                        """))
+                        conn.commit()
+                        new_org = conn.execute(text("SELECT organization_id FROM organizations ORDER BY organization_id DESC LIMIT 1")).fetchone()
+                        default_org_id = new_org[0] if new_org else 1
+                        print(f"[SchemaReconciler] Seeded default organization (ID: {default_org_id}).")
+                except Exception as o_err:
+                    print(f"[SchemaReconciler] Note updating organizations: {o_err}")
+
+            # Step 4: Specific data integrity repairs for 'companies'
+            if "companies" in existing_tables:
+                try:
+                    conn.execute(text("UPDATE companies SET status = 'Active' WHERE status IS NULL OR status = ''"))
+                    conn.execute(text("UPDATE companies SET is_active = 1 WHERE is_active IS NULL"))
+                    if default_org_id:
+                        conn.execute(text(f"UPDATE companies SET organization_id = {default_org_id} WHERE organization_id IS NULL"))
+                    conn.commit()
+                except Exception as c_err:
+                    print(f"[SchemaReconciler] Note updating companies data defaults: {c_err}")
+
+            # Step 5: Specific data integrity repairs for 'users'
+            if "users" in existing_tables:
+                try:
+                    conn.execute(text("UPDATE users SET status = 'Active' WHERE status IS NULL OR status = ''"))
+                    conn.execute(text("UPDATE users SET is_active = 1 WHERE is_active IS NULL"))
+                    conn.execute(text("UPDATE users SET is_global_admin = 0 WHERE is_global_admin IS NULL"))
+                    
+                    # Link users to company organization
+                    conn.execute(text("""
+                        UPDATE users u
+                        INNER JOIN companies c ON u.company_id = c.id
+                        SET u.organization_id = c.organization_id
+                        WHERE u.organization_id IS NULL AND c.organization_id IS NOT NULL
+                    """))
+
+                    # Ensure system admin has full SuperAdmin privileges
+                    conn.execute(text("""
+                        UPDATE users 
+                        SET is_global_admin = 1, role = 'SuperAdmin', status = 'Active', is_active = 1
+                        WHERE username = 'admin'
+                    """))
+                    # Set saravanan as Organization Admin
+                    conn.execute(text("""
+                        UPDATE users 
+                        SET is_global_admin = 0, role = 'OrgAdmin', status = 'Active', is_active = 1
+                        WHERE username = 'saravanan'
+                    """))
+                    conn.commit()
+                except Exception as u_err:
+                    print(f"[SchemaReconciler] Note updating users data defaults: {u_err}")
+
+        print("[SchemaReconciler] Schema reconciliation completed successfully.")
+        print("=" * 65)
+        return True
+    except Exception as e:
+        print(f"[SchemaReconciler] Schema reconciliation error: {e}")
+        return False
+
+if __name__ == "__main__":
+    from database import engine
+    reconcile_schema(engine)

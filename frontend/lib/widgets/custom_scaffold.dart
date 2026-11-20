@@ -1,0 +1,1378 @@
+import 'dart:io';
+import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:provider/provider.dart';
+import '../services/api_service.dart';
+import '../services/sync_service.dart';
+import '../providers/company_provider.dart';
+import '../screens/dashboard_screen.dart';
+import '../screens/config_screen.dart';
+import '../screens/hr_screen.dart';
+import '../screens/inventory_screen.dart';
+import '../screens/billing_screen.dart';
+import '../screens/login_screen.dart';
+import '../screens/company_select_screen.dart';
+import '../screens/admin/organization_management_screen.dart';
+import '../screens/admin/company_management_screen.dart';
+import '../screens/admin/role_management_screen.dart';
+import '../screens/admin/super_admin_landing_screen.dart';
+import '../screens/assets/universal_asset_home_screen.dart';
+
+class CustomScaffold extends StatefulWidget {
+  final Widget body;
+  final String title;
+  final List<Widget>? actions;
+  final PreferredSizeWidget? bottom;
+  final VoidCallback? onRefresh;
+  final String? requiredModule;
+  final String? requiredAction;
+
+  const CustomScaffold({
+    super.key,
+    required this.body,
+    required this.title,
+    this.actions,
+    this.bottom,
+    this.onRefresh,
+    this.requiredModule,
+    this.requiredAction,
+  });
+
+  @override
+  State<CustomScaffold> createState() => _CustomScaffoldState();
+}
+
+class _CustomScaffoldState extends State<CustomScaffold> {
+  VoidCallback? _dataChangeListener;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final api = Provider.of<ApiService>(context, listen: false);
+      Provider.of<CompanyProvider>(
+        context,
+        listen: false,
+      ).fetchCompanyInfo(api);
+      api.loadAppConfigurationsCache();
+    });
+
+    // Auto-refresh screen when new cloud data is downloaded
+    _dataChangeListener = () {
+      if (mounted) {
+        if (widget.onRefresh != null) {
+          widget.onRefresh!();
+        }
+        setState(() {});
+      }
+    };
+    SyncService.dataChangeNotifier.addListener(_dataChangeListener!);
+  }
+
+  @override
+  void dispose() {
+    if (_dataChangeListener != null) {
+      SyncService.dataChangeNotifier.removeListener(_dataChangeListener!);
+    }
+    super.dispose();
+  }
+
+  void _logout(BuildContext context) async {
+    final apiService = Provider.of<ApiService>(context, listen: false);
+    final companyProvider = Provider.of<CompanyProvider>(context, listen: false);
+    await apiService.logout();
+    companyProvider.clear();
+    if (context.mounted) {
+      Navigator.pushAndRemoveUntil(
+        context,
+        MaterialPageRoute(builder: (context) => const LoginScreen()),
+        (route) => false,
+      );
+    }
+  }
+
+  bool _hasAccessToCurrentScreen(CompanyProvider company) {
+    if (widget.title == 'Dashboard') return true;
+    if (company.isSuperAdmin) return true;
+
+    if (widget.requiredModule != null) {
+      final act = widget.requiredAction ?? 'read';
+      return company.hasPermission(widget.requiredModule!, act) ||
+          company.hasModuleAccess(widget.requiredModule!);
+    }
+
+    switch (widget.title) {
+      case 'Inventory Status':
+        return company.hasPermission('inventory', 'read') ||
+            company.hasModuleAccess('inventory');
+      case 'Billing & Operations':
+        return company.hasPermission('sales', 'read') ||
+            company.hasPermission('purchases', 'read') ||
+            company.hasModuleAccess('sales') ||
+            company.hasModuleAccess('purchases');
+      case 'HR & Payroll':
+      case 'HR & Employees':
+        return company.hasPermission('hr', 'read') ||
+            company.hasModuleAccess('hr');
+      case 'Asset Management':
+      case 'Universal Assets':
+        return company.hasPermission('assets', 'read') ||
+            company.hasPermission('universal_assets', 'read') ||
+            company.hasModuleAccess('assets') ||
+            company.hasModuleAccess('universal_assets');
+      case 'Daily Ledger':
+        return company.hasPermission('ledger', 'read') ||
+            company.hasModuleAccess('ledger');
+      case 'Settings & Configuration':
+      case 'Settings & Config':
+        return company.canAccessSettings;
+      case 'Organisation Management':
+        return company.hasPermission('organisation', 'manage') ||
+            company.hasPermission('organisation', 'read');
+      case 'Company Management':
+        return company.hasPermission('company', 'manage') ||
+            company.hasPermission('company', 'read');
+      case 'Roles':
+      case 'Role & Permission':
+      case 'Role Permissions Matrix':
+        return company.hasPermission('roles', 'read') ||
+            company.hasPermission('users', 'manage');
+      case 'User Management':
+      case 'User Role Assignment':
+        return company.hasPermission('users', 'manage') ||
+            company.hasPermission('users', 'read');
+      case 'Audit Logs':
+        return company.hasPermission('company', 'manage') ||
+            company.hasPermission('organisation', 'manage');
+      default:
+        return true;
+    }
+  }
+
+  Widget _buildAccessDeniedView(BuildContext context, CompanyProvider company) {
+    final theme = Theme.of(context);
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 32.0, vertical: 24.0),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Container(
+              padding: const EdgeInsets.all(20),
+              decoration: BoxDecoration(
+                color: Colors.red.shade50,
+                shape: BoxShape.circle,
+              ),
+              child: Icon(
+                Icons.shield_outlined,
+                size: 64,
+                color: Colors.red.shade700,
+              ),
+            ),
+            const SizedBox(height: 24),
+            Text(
+              "Access Restricted",
+              style: theme.textTheme.headlineSmall?.copyWith(
+                fontWeight: FontWeight.bold,
+                color: Colors.grey.shade900,
+              ),
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 12),
+            Text(
+              "Your active role '${company.currentRole ?? "User"}' does not have sufficient permissions to access ${widget.title} in ${company.companyName}.",
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: Colors.grey.shade600,
+                height: 1.5,
+              ),
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 32),
+            ElevatedButton.icon(
+              onPressed: () {
+                Navigator.pushAndRemoveUntil(
+                  context,
+                  MaterialPageRoute(builder: (_) => const DashboardScreen()),
+                  (route) => false,
+                );
+              },
+              icon: const Icon(Icons.dashboard),
+              label: const Text("Return to Dashboard"),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: theme.colorScheme.primary,
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 24,
+                  vertical: 12,
+                ),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final company = Provider.of<CompanyProvider>(context);
+    final logoPath = company.getLogoUrl();
+
+    return Scaffold(
+      appBar: AppBar(
+        leading: (widget.title == 'Dashboard' || !Navigator.canPop(context))
+            ? null
+            : const BackButton(),
+        centerTitle: true,
+        title: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (logoPath != null && logoPath.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(right: 12.0),
+                child: CircleAvatar(
+                  radius: 24,
+                  backgroundImage: logoPath.startsWith('http')
+                      ? NetworkImage(logoPath) as ImageProvider
+                      : FileImage(File(logoPath)),
+                  backgroundColor: Colors.transparent,
+                ),
+              ),
+            Flexible(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Text(
+                    (company.currentCompanyId != null && company.companyName != 'Account Manager')
+                        ? company.companyName
+                        : ((company.currentOrgName != null && company.currentOrgName!.trim().isNotEmpty)
+                            ? company.currentOrgName!
+                            : 'Account Manager'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 16,
+                    ),
+                  ),
+                  Text(
+                    widget.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.normal,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          ValueListenableBuilder<SyncStatus>(
+            valueListenable: SyncService.syncStatus,
+            builder: (context, status, _) {
+              if (status == SyncStatus.syncing) {
+                return const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 14.0),
+                  child: Center(
+                    child: SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                      ),
+                    ),
+                  ),
+                );
+              }
+
+              IconData icon;
+              Color color;
+              String tooltip;
+
+              switch (status) {
+                case SyncStatus.error:
+                  icon = Icons.sync_problem;
+                  color = Colors.amberAccent;
+                  tooltip = "Cloud sync issue. Tap to retry sync.";
+                  break;
+                case SyncStatus.offline:
+                  icon = Icons.cloud_off;
+                  color = Colors.orangeAccent;
+                  tooltip = "Offline. Tap to connect.";
+                  break;
+                case SyncStatus.success:
+                case SyncStatus.idle:
+                default:
+                  icon = Icons.cloud_done;
+                  color = Colors.teal;
+                  tooltip = "Cloud database connected. Tap to test connection.";
+                  break;
+              }
+
+              return IconButton(
+                icon: Icon(icon, color: color),
+                tooltip: tooltip,
+                onPressed: () async {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text("Connecting to Hostinger cloud database..."),
+                      duration: Duration(seconds: 1),
+                    ),
+                  );
+                  final res = await SyncService().syncAllDetailed();
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(res.message),
+                        backgroundColor: res.success ? Colors.teal : Colors.red,
+                        duration: const Duration(seconds: 4),
+                      ),
+                    );
+                  }
+                },
+              );
+            },
+          ),
+          ...?widget.actions,
+          // ── Super Admin Command Center button ─────────────────────────────
+          if (company.isSuperAdmin) ...[
+            IconButton(
+              icon: const Icon(Icons.hub_outlined, color: Colors.tealAccent),
+              tooltip: 'Super Admin Command Center',
+              onPressed: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const SuperAdminLandingScreen()),
+                );
+              },
+            ),
+            IconButton(
+              icon: const Icon(Icons.home, color: Colors.white),
+              tooltip: 'Global Home (Super Admin Landing)',
+              onPressed: () async {
+                final apiService = Provider.of<ApiService>(context, listen: false);
+                await company.clearActiveContext(apiService);
+                if (context.mounted) {
+                  Navigator.pushAndRemoveUntil(
+                    context,
+                    MaterialPageRoute(builder: (_) => const SuperAdminLandingScreen()),
+                    (route) => false,
+                  );
+                }
+              },
+            ),
+          ],
+          // ── Switch Company button in app bar (multi-company or system-level SuperAdmin) ─
+          if (company.canSwitchCompany || company.isSuperAdmin)
+            IconButton(
+              icon: const Icon(Icons.swap_horiz, color: Colors.white),
+              tooltip: 'Switch Company',
+              onPressed: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (context) => const CompanySelectScreen(isFirstLogin: false),
+                  ),
+                );
+              },
+            ),
+          // ── Logged-in user info button (top right of app bar) ───────────────
+          const _UserInfoButton(),
+        ],
+        bottom: widget.bottom,
+      ),
+      drawer: Drawer(
+        child: ListView(
+          padding: EdgeInsets.zero,
+          children: [
+            DrawerHeader(
+              decoration: BoxDecoration(color: Theme.of(context).primaryColor),
+              child: Center(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    if (logoPath != null && logoPath.isNotEmpty)
+                      CircleAvatar(
+                        radius: 36,
+                        backgroundImage: logoPath.startsWith('http')
+                            ? NetworkImage(logoPath) as ImageProvider
+                            : FileImage(File(logoPath)),
+                        backgroundColor: Colors.transparent,
+                      ),
+                    const SizedBox(height: 8),
+                    Text(
+                      company.companyName,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                      ),
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 4),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.2),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Text(
+                        company.isSuperAdmin ? 'SuperAdmin' : (company.currentRole ?? "User"),
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            if (company.isSuperAdmin) ...[
+              _buildDrawerItem(
+                icon: Icons.hub,
+                label: "Super Admin Landing Page",
+                color: Colors.amber.shade800,
+                onTap: () {
+                  Navigator.pop(context);
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (context) => const SuperAdminLandingScreen(),
+                    ),
+                  );
+                },
+              ),
+              _buildDrawerItem(
+                icon: Icons.corporate_fare,
+                label: "Manage Organizations",
+                color: Colors.indigo.shade700,
+                onTap: () {
+                  Navigator.pop(context);
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (context) => const OrganizationManagementScreen(),
+                    ),
+                  );
+                },
+              ),
+              _buildDrawerItem(
+                icon: Icons.add_business,
+                label: "Create Organization",
+                color: Colors.teal.shade700,
+                onTap: () {
+                  Navigator.pop(context);
+                  OrganizationManagementScreen.showCreateEditDialog(context);
+                },
+              ),
+              _buildDrawerItem(
+                icon: Icons.home,
+                label: "Global Home",
+                color: Colors.purple.shade700,
+                onTap: () async {
+                  Navigator.pop(context);
+                  final apiService = Provider.of<ApiService>(context, listen: false);
+                  await company.clearActiveContext(apiService);
+                  if (context.mounted) {
+                    Navigator.pushAndRemoveUntil(
+                      context,
+                      MaterialPageRoute(builder: (_) => const SuperAdminLandingScreen()),
+                      (route) => false,
+                    );
+                  }
+                },
+              ),
+            ],
+            if (company.canSwitchCompany || company.isSuperAdmin)
+              _buildDrawerItem(
+                icon: Icons.swap_horiz,
+                label: "Switch Company",
+                color: Colors.teal,
+                onTap: () {
+                  Navigator.pop(context);
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (context) => const CompanySelectScreen(isFirstLogin: false),
+                    ),
+                  );
+                },
+              ),
+            if (company.canAddCompany)
+              _buildDrawerItem(
+                icon: Icons.add_business,
+                label: "Add New Company",
+                color: Colors.teal.shade700,
+                onTap: () {
+                  Navigator.pop(context);
+                  CompanySelectScreen.showAddCompanyDialog(context);
+                },
+              ),
+            if (company.isSuperAdmin || company.hasPermission('organisation', 'manage'))
+              _buildDrawerItem(
+                icon: Icons.add_circle_outline,
+                label: "Add Organisation",
+                color: Colors.indigo.shade700,
+                onTap: () {
+                  _navigate(context, const OrganizationManagementScreen(openAddDialog: true));
+                },
+              ),
+            if (company.isSuperAdmin || company.hasPermission('organisation', 'read') || company.hasPermission('organisation', 'manage'))
+              _buildDrawerItem(
+                icon: Icons.corporate_fare,
+                label: "Organisation Management",
+                color: Colors.indigo,
+                onTap: () => _navigate(context, const OrganizationManagementScreen()),
+              ),
+            if (company.isSuperAdmin || company.hasPermission('company', 'manage') || company.hasPermission('company', 'read'))
+              _buildDrawerItem(
+                icon: Icons.domain,
+                label: "Company Management",
+                color: Colors.teal.shade800,
+                onTap: () => _navigate(context, const CompanyManagementScreen()),
+              ),
+            if (company.isSuperAdmin || company.hasPermission('roles', 'read') || company.hasPermission('users', 'manage'))
+              _buildDrawerItem(
+                icon: Icons.security,
+                label: "Roles",
+                color: Colors.blueGrey,
+                onTap: () => _navigate(context, const RoleManagementScreen()),
+              ),
+            if (company.isSuperAdmin ||
+                company.hasPermission('assets', 'read') ||
+                company.hasPermission('universal_assets', 'read') ||
+                company.hasModuleAccess('assets') ||
+                company.hasModuleAccess('universal_assets'))
+              _buildDrawerItem(
+                icon: Icons.precision_manufacturing,
+                label: "Asset Management",
+                color: Colors.teal.shade700,
+                onTap: () => _navigate(context, const UniversalAssetHomeScreen()),
+              ),
+            if (company.canAccessSettings)
+              _buildDrawerItem(
+                icon: Icons.settings,
+                label: "Settings & Config",
+                onTap: () => _navigate(context, const ConfigScreen()),
+              ),
+            const Divider(),
+            _buildDrawerItem(
+              icon: Icons.logout,
+              label: "Logout",
+              onTap: () => _logout(context),
+              color: Colors.red,
+            ),
+          ],
+        ),
+      ),
+      body: Stack(
+        fit: StackFit.expand,
+        children: [
+          Container(
+            color: Theme.of(context).scaffoldBackgroundColor,
+          ),
+          Image.asset(
+            "assets/images/background.png",
+            fit: BoxFit.cover,
+            width: double.infinity,
+            height: double.infinity,
+            color: Colors.white.withValues(alpha: 0.65),
+            colorBlendMode: BlendMode.lighten,
+            errorBuilder: (context, error, stackTrace) => const SizedBox.shrink(),
+          ),
+          _hasAccessToCurrentScreen(company)
+              ? widget.body
+              : _buildAccessDeniedView(context, company),
+        ],
+      ),
+      bottomNavigationBar: BottomAppBar(
+        height: 62,
+        padding: EdgeInsets.zero,
+        color: Theme.of(context).primaryColor,
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+          children: [
+            InkWell(
+              onTap: () {
+                if (widget.title == 'Dashboard') return;
+                Navigator.pushAndRemoveUntil(
+                  context,
+                  MaterialPageRoute(
+                    builder: (context) => const DashboardScreen(),
+                  ),
+                  (route) => false,
+                );
+              },
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 24,
+                  vertical: 8,
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: const [
+                    Icon(Icons.home, color: Colors.white, size: 22),
+                    Text(
+                      'Home',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 11,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            InkWell(
+              onTap: () async {
+                final api = Provider.of<ApiService>(context, listen: false);
+                await Provider.of<CompanyProvider>(
+                  context,
+                  listen: false,
+                ).fetchCompanyInfo(api);
+                if (widget.onRefresh != null) {
+                  widget.onRefresh!();
+                }
+
+                if (!context.mounted) return;
+
+                Widget? targetScreen;
+                switch (widget.title) {
+                  case 'HR & Payroll':
+                  case 'HR & Employees':
+                    targetScreen = const HrEmployeesScreen();
+                    break;
+                  case 'Dashboard':
+                    targetScreen = const DashboardScreen();
+                    break;
+                  case 'Inventory Status':
+                    targetScreen = const InventoryScreen();
+                    break;
+                  case 'Asset Management':
+                  case 'Universal Assets':
+                    targetScreen = const UniversalAssetHomeScreen();
+                    break;
+                  case 'Billing & Operations':
+                    targetScreen = const BillingScreen();
+                    break;
+
+                  case 'Settings & Config':
+                    targetScreen = const ConfigScreen();
+                    break;
+                }
+
+                if (targetScreen != null) {
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    if (mounted) {
+                      Navigator.pushReplacement(
+                        context,
+                        PageRouteBuilder(
+                          pageBuilder: (context, anim1, anim2) => targetScreen!,
+                          transitionDuration: Duration.zero,
+                        ),
+                      );
+                    }
+                  });
+                }
+
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('App refreshed!'),
+                      duration: Duration(seconds: 1),
+                    ),
+                  );
+                }
+              },
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 24,
+                  vertical: 8,
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: const [
+                    Icon(Icons.refresh, color: Colors.white, size: 22),
+                    Text(
+                      'Refresh',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 11,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDrawerItem({
+    required IconData icon,
+    required String label,
+    required VoidCallback onTap,
+    Color? color,
+  }) {
+    return ListTile(
+      leading: Icon(icon, color: color),
+      title: Text(label, style: color != null ? TextStyle(color: color) : null),
+      onTap: onTap,
+    );
+  }
+
+  void _navigate(BuildContext context, Widget screen) {
+    Navigator.pop(context); // Close the drawer
+    Navigator.pushReplacement(
+      context,
+      MaterialPageRoute(builder: (context) => screen),
+    );
+  }
+}
+
+
+// ─────────────────────────────────────────────────────────────────────────────
+// User Info Button — shows logged-in user / org / company / role in AppBar
+// ─────────────────────────────────────────────────────────────────────────────
+class _UserInfoButton extends StatefulWidget {
+  const _UserInfoButton();
+
+  @override
+  State<_UserInfoButton> createState() => _UserInfoButtonState();
+}
+
+class _UserInfoButtonState extends State<_UserInfoButton> {
+  String _username = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _loadUsername();
+  }
+
+  Future<void> _loadUsername() async {
+    final api = Provider.of<ApiService>(context, listen: false);
+    final name = await api.getSavedUsername();
+    if (mounted) setState(() => _username = name);
+  }
+
+  Future<void> _showPhotoOptionsDialog(
+    BuildContext bottomSheetContext,
+    void Function(bool loading) setLoading,
+    CompanyProvider company,
+    ApiService api,
+  ) async {
+    showModalBottomSheet(
+      context: bottomSheetContext,
+      backgroundColor: Theme.of(context).cardColor,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (optCtx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 36,
+                height: 4,
+                margin: const EdgeInsets.only(bottom: 16),
+                decoration: BoxDecoration(
+                  color: Colors.grey.shade300,
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+              const Text(
+                'Profile Photo',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+              ),
+              const SizedBox(height: 12),
+              ListTile(
+                leading: CircleAvatar(
+                  backgroundColor: Colors.blue.shade100,
+                  child: const Icon(Icons.camera_alt, color: Colors.blue, size: 20),
+                ),
+                title: const Text('Take Photo with Camera'),
+                onTap: () async {
+                  Navigator.pop(optCtx);
+                  await _pickAndUploadProfilePic(
+                    ImageSource.camera,
+                    setLoading,
+                    company,
+                    api,
+                  );
+                },
+              ),
+              ListTile(
+                leading: CircleAvatar(
+                  backgroundColor: Colors.purple.shade100,
+                  child: const Icon(Icons.photo_library, color: Colors.purple, size: 20),
+                ),
+                title: const Text('Choose from Gallery'),
+                onTap: () async {
+                  Navigator.pop(optCtx);
+                  await _pickAndUploadProfilePic(
+                    ImageSource.gallery,
+                    setLoading,
+                    company,
+                    api,
+                  );
+                },
+              ),
+              if (company.userProfilePic != null && company.userProfilePic!.isNotEmpty)
+                ListTile(
+                  leading: CircleAvatar(
+                    backgroundColor: Colors.red.shade100,
+                    child: const Icon(Icons.delete_outline, color: Colors.red, size: 20),
+                  ),
+                  title: const Text('Remove Profile Photo', style: TextStyle(color: Colors.red)),
+                  onTap: () async {
+                    Navigator.pop(optCtx);
+                    setLoading(true);
+                    final ok = await api.deleteProfilePicture();
+                    if (ok) {
+                      company.updateProfilePic(null);
+                      if (context.mounted) {
+                        setState(() {});
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text('Profile picture removed'),
+                            backgroundColor: Colors.blueGrey,
+                          ),
+                        );
+                      }
+                    }
+                    setLoading(false);
+                  },
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _pickAndUploadProfilePic(
+    ImageSource source,
+    void Function(bool loading) setLoading,
+    CompanyProvider company,
+    ApiService api,
+  ) async {
+    try {
+      final picker = ImagePicker();
+      final picked = await picker.pickImage(
+        source: source,
+        imageQuality: 85,
+        maxWidth: 1024,
+        maxHeight: 1024,
+      );
+      if (picked == null) return;
+
+      setLoading(true);
+      final uploadedUrl = await api.uploadProfilePicture(picked.path);
+      if (uploadedUrl != null) {
+        company.updateProfilePic(uploadedUrl);
+        if (context.mounted) {
+          setState(() {});
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Profile picture updated successfully!'),
+              backgroundColor: Colors.teal,
+            ),
+          );
+        }
+      } else {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Failed to upload profile picture. Please try again.'),
+              backgroundColor: Colors.red,
+            ),
+          );
+        }
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Error choosing image: $e'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  Future<void> _showUserInfoPanel(BuildContext context) async {
+    final api = Provider.of<ApiService>(context, listen: false);
+    final freshName = await api.getSavedUsername();
+    if (mounted && freshName.isNotEmpty && freshName != _username) {
+      setState(() => _username = freshName);
+    }
+    if (!context.mounted) return;
+
+    final company = Provider.of<CompanyProvider>(context, listen: false);
+    final username = (_username.isNotEmpty ? _username : freshName).isNotEmpty
+        ? (_username.isNotEmpty ? _username : freshName)
+        : 'User';
+    final role = company.isSuperAdmin ? 'SuperAdmin' : (company.currentRole ?? 'User');
+    final isSuperAdmin = company.isSuperAdmin;
+    final isOrgAdminUser = company.isOrgAdmin;
+
+    // Dynamic Org and Company context resolution from authoritative CompanyProvider
+    final displayOrg = company.displayOrgName;
+    final displayCompany = company.displayCompanyName;
+
+    Color roleBadgeColor;
+    if (isSuperAdmin) {
+      roleBadgeColor = Colors.purple;
+    } else if (isOrgAdminUser) {
+      roleBadgeColor = Colors.indigo;
+    } else {
+      roleBadgeColor = Colors.teal;
+    }
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) {
+        bool isUploadingAvatar = false;
+
+        return StatefulBuilder(
+          builder: (sheetCtx, setSheetState) {
+            final picUrl = company.userProfilePic;
+            final resolvedPicUrl = api.resolveMediaUrl(picUrl);
+
+            return Container(
+              decoration: BoxDecoration(
+                color: Theme.of(context).scaffoldBackgroundColor,
+                borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.15),
+                    blurRadius: 20,
+                    offset: const Offset(0, -4),
+                  ),
+                ],
+              ),
+              child: SafeArea(
+                top: false,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(24, 20, 24, 28),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 40,
+                        height: 4,
+                        decoration: BoxDecoration(
+                          color: Colors.grey.shade300,
+                          borderRadius: BorderRadius.circular(2),
+                        ),
+                      ),
+                      const SizedBox(height: 20),
+                      Row(
+                        children: [
+                          Stack(
+                            clipBehavior: Clip.none,
+                            children: [
+                              GestureDetector(
+                                onTap: isUploadingAvatar
+                                    ? null
+                                    : () => _showPhotoOptionsDialog(sheetCtx, (l) => setSheetState(() => isUploadingAvatar = l), company, api),
+                                child: CircleAvatar(
+                                  radius: 34,
+                                  backgroundColor: Theme.of(context).primaryColor,
+                                  backgroundImage: (picUrl != null && picUrl.isNotEmpty)
+                                      ? NetworkImage(resolvedPicUrl)
+                                      : null,
+                                  child: isUploadingAvatar
+                                      ? const SizedBox(
+                                          width: 24,
+                                          height: 24,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2.5,
+                                            valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                                          ),
+                                        )
+                                      : ((picUrl == null || picUrl.isEmpty)
+                                          ? Text(
+                                              username.isNotEmpty ? username[0].toUpperCase() : 'U',
+                                              style: const TextStyle(
+                                                fontSize: 26,
+                                                fontWeight: FontWeight.bold,
+                                                color: Colors.white,
+                                              ),
+                                            )
+                                          : null),
+                                ),
+                              ),
+                              Positioned(
+                                bottom: -2,
+                                right: -2,
+                                child: GestureDetector(
+                                  onTap: isUploadingAvatar
+                                      ? null
+                                      : () => _showPhotoOptionsDialog(sheetCtx, (l) => setSheetState(() => isUploadingAvatar = l), company, api),
+                                  child: Container(
+                                    padding: const EdgeInsets.all(5),
+                                    decoration: BoxDecoration(
+                                      color: Theme.of(context).primaryColor,
+                                      shape: BoxShape.circle,
+                                      border: Border.all(
+                                        color: Theme.of(context).scaffoldBackgroundColor,
+                                        width: 2,
+                                      ),
+                                      boxShadow: [
+                                        BoxShadow(
+                                          color: Colors.black.withValues(alpha: 0.25),
+                                          blurRadius: 4,
+                                          offset: const Offset(0, 2),
+                                        ),
+                                      ],
+                                    ),
+                                    child: const Icon(
+                                      Icons.camera_alt,
+                                      size: 13,
+                                      color: Colors.white,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(width: 16),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  username,
+                                  style: const TextStyle(
+                                    fontSize: 18,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                const SizedBox(height: 4),
+                                Row(
+                                  children: [
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                                      decoration: BoxDecoration(
+                                        color: roleBadgeColor.withValues(alpha: 0.12),
+                                        borderRadius: BorderRadius.circular(20),
+                                        border: Border.all(color: roleBadgeColor.withValues(alpha: 0.4)),
+                                      ),
+                                      child: Text(
+                                        role,
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w600,
+                                          color: roleBadgeColor,
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    InkWell(
+                                      borderRadius: BorderRadius.circular(12),
+                                      onTap: isUploadingAvatar
+                                          ? null
+                                          : () => _showPhotoOptionsDialog(sheetCtx, (l) => setSheetState(() => isUploadingAvatar = l), company, api),
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Icon(
+                                              Icons.edit_outlined,
+                                              size: 13,
+                                              color: Theme.of(context).primaryColor,
+                                            ),
+                                            const SizedBox(width: 3),
+                                            Text(
+                                              (picUrl != null && picUrl.isNotEmpty) ? 'Edit Photo' : 'Add Photo',
+                                              style: TextStyle(
+                                                fontSize: 11,
+                                                fontWeight: FontWeight.w600,
+                                                color: Theme.of(context).primaryColor,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                  const SizedBox(height: 20),
+                  const Divider(height: 1),
+                  const SizedBox(height: 16),
+                  _InfoRow(icon: Icons.person_outline,  label: 'Username',     value: username,       iconColor: Colors.blueGrey),
+                  const SizedBox(height: 12),
+                  if (company.isSuperAdmin || company.hasPermission('organisation', 'read') || company.hasPermission('organisation', 'manage')) ...[
+                    _InfoRow(icon: Icons.corporate_fare,  label: 'Organization', value: displayOrg,     iconColor: Colors.indigo),
+                    const SizedBox(height: 12),
+                  ],
+                  _InfoRow(icon: Icons.domain,          label: 'Company',      value: displayCompany, iconColor: Colors.teal),
+                  const SizedBox(height: 12),
+                  _InfoRow(icon: Icons.shield_outlined, label: 'Role',         value: role,           iconColor: roleBadgeColor, valueColor: roleBadgeColor),
+                  const SizedBox(height: 20),
+                  const Divider(height: 1),
+                  const SizedBox(height: 8),
+                  // ── Switch Company (for multi-company users or SuperAdmin) ───
+                  if (company.canSwitchCompany || company.isSuperAdmin)
+                    SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton.icon(
+                        onPressed: () {
+                          Navigator.pop(ctx);
+                          Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => const CompanySelectScreen(isFirstLogin: false),
+                            ),
+                          );
+                        },
+                        icon: const Icon(Icons.swap_horiz),
+                        label: const Text('Switch Company'),
+                      ),
+                    ),
+                  // ── Return to Global Home (for SuperAdmin) ───────────────
+                  if (company.isSuperAdmin)
+                    SizedBox(
+                      width: double.infinity,
+                      child: ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.purple.shade700,
+                          foregroundColor: Colors.white,
+                        ),
+                        onPressed: () async {
+                          Navigator.pop(ctx);
+                          final apiService = Provider.of<ApiService>(context, listen: false);
+                          await company.clearActiveContext(apiService);
+                          if (context.mounted) {
+                            Navigator.pushAndRemoveUntil(
+                              context,
+                              MaterialPageRoute(builder: (_) => const SuperAdminLandingScreen()),
+                              (route) => false,
+                            );
+                          }
+                        },
+                        icon: const Icon(Icons.home),
+                        label: const Text('Return to Global Home'),
+                      ),
+                    ),
+                  if (company.isSuperAdmin) const SizedBox(height: 8),
+                  if (company.canSwitchCompany || company.isSuperAdmin) const SizedBox(height: 8),
+                  // ── Logout ────────────────────────────────────────────────
+                  SizedBox(
+                    width: double.infinity,
+                    child: ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.red.shade600,
+                        foregroundColor: Colors.white,
+                      ),
+                      onPressed: () {
+                        Navigator.pop(ctx);
+                        final scaffold = context.findAncestorStateOfType<_CustomScaffoldState>();
+                        scaffold?._logout(context);
+                      },
+                      icon: const Icon(Icons.logout),
+                      label: const Text('Logout'),
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  SizedBox(
+                    width: double.infinity,
+                    child: TextButton(
+                      onPressed: () => Navigator.pop(ctx),
+                      child: const Text('Close'),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  },
+);
+}
+
+  @override
+  Widget build(BuildContext context) {
+    final company = Provider.of<CompanyProvider>(context);
+    final api = Provider.of<ApiService>(context, listen: false);
+    final isSuperAdmin = company.isSuperAdmin;
+    final isOrgAdminUser = company.isOrgAdmin;
+
+    Color roleColor;
+    if (isSuperAdmin) {
+      roleColor = Colors.purple;
+    } else if (isOrgAdminUser) {
+      roleColor = Colors.indigo;
+    } else {
+      roleColor = Colors.teal;
+    }
+
+    final displayOrg = company.displayOrgName;
+    final displayCompany = company.displayCompanyName;
+
+    final screenWidth = MediaQuery.of(context).size.width;
+
+    return Padding(
+      padding: const EdgeInsets.only(right: 8.0),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(20),
+        onTap: () => _showUserInfoPanel(context),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          decoration: BoxDecoration(
+            color: Colors.white.withValues(alpha: 0.15),
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: Colors.white.withValues(alpha: 0.2)),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Builder(
+                builder: (ctx) {
+                  final pic = company.userProfilePic;
+                  if (pic != null && pic.trim().isNotEmpty) {
+                    final resolved = api.resolveMediaUrl(pic);
+                    return CircleAvatar(
+                      radius: 11,
+                      backgroundColor: roleColor.withValues(alpha: 0.2),
+                      backgroundImage: NetworkImage(resolved),
+                      onBackgroundImageError: (_, __) {},
+                    );
+                  }
+                  return Icon(Icons.account_circle, color: roleColor, size: 22);
+                },
+              ),
+              if (screenWidth >= 650) ...[
+                const SizedBox(width: 6),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 160),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        displayOrg,
+                        style: const TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.white,
+                          height: 1.1,
+                        ),
+                        overflow: TextOverflow.ellipsis,
+                        maxLines: 1,
+                      ),
+                      Text(
+                        displayCompany,
+                        style: TextStyle(
+                          fontSize: 9,
+                          color: Colors.white.withValues(alpha: 0.85),
+                          height: 1.1,
+                        ),
+                        overflow: TextOverflow.ellipsis,
+                        maxLines: 1,
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _InfoRow extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final String value;
+  final Color iconColor;
+  final Color? valueColor;
+
+  const _InfoRow({
+    required this.icon,
+    required this.label,
+    required this.value,
+    required this.iconColor,
+    this.valueColor,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Container(
+          width: 36,
+          height: 36,
+          decoration: BoxDecoration(
+            color: iconColor.withValues(alpha: 0.1),
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Icon(icon, size: 18, color: iconColor),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 11,
+                  color: Colors.grey.shade500,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+              const SizedBox(height: 1),
+              Text(
+                value.isNotEmpty ? value : 'N/A',
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  color: valueColor ?? Theme.of(context).textTheme.bodyLarge?.color,
+                ),
+                overflow: TextOverflow.ellipsis,
+                maxLines: 2,
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}

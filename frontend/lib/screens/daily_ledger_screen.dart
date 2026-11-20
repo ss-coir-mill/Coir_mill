@@ -1,0 +1,2219 @@
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import 'package:intl/intl.dart';
+import '../services/transaction_service.dart';
+import '../services/api_service.dart';
+import '../services/asset_maintenance_service.dart';
+import '../providers/company_provider.dart';
+import 'access_denied_screen.dart';
+import 'transaction_module_selection_screen.dart';
+import '../services/transaction_source_registry.dart';
+
+class DailyLedgerScreen extends StatefulWidget {
+  const DailyLedgerScreen({super.key});
+
+  @override
+  State<DailyLedgerScreen> createState() => _DailyLedgerScreenState();
+}
+
+class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
+  final TransactionService _txnService = TransactionService();
+  final AssetMaintenanceService _assetMaintService = AssetMaintenanceService();
+  List<Map<String, dynamic>> _transactions = [];
+  Map<String, dynamic> _reportData = {};
+  List<Map<String, dynamic>> _paymentAccounts = [];
+  List<Map<String, dynamic>> _accountsWithBalances = [];
+  Map<String, String> _employeeNames = {};
+  bool _isLoading = true;
+
+  // Filters
+  DateTime? _fromDate;
+  DateTime? _toDate;
+  String? _selectedAccount;
+  String? _selectedTxnType;
+  String? _selectedModule;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadData();
+  }
+
+  Future<void> _loadData() async {
+    setState(() => _isLoading = true);
+    try {
+      final api = Provider.of<ApiService>(context, listen: false);
+      _paymentAccounts = await api.getAppConfigurations(category: 'Payment Account');
+      _accountsWithBalances = await _txnService.getAccountsWithBalances();
+      
+      final emps = await api.getEmployees();
+      final newEmpNames = <String, String>{};
+      for (var emp in emps) {
+        newEmpNames[emp['id'].toString()] = emp['name'].toString();
+      }
+      
+      final fromStr = _fromDate != null ? DateFormat('yyyy-MM-dd').format(_fromDate!) : null;
+      final toStr = _toDate != null ? DateFormat('yyyy-MM-dd').format(_toDate!) : null;
+      
+      final txns = await _txnService.getTransactions(
+        fromDate: fromStr,
+        toDate: toStr,
+        paymentAccount: _selectedAccount,
+        txnType: _selectedTxnType,
+        module: _selectedModule,
+      );
+      
+      final rData = await _txnService.getFinancialReportData(
+        fromDate: fromStr,
+        toDate: toStr,
+      );
+      
+      if (mounted) {
+        setState(() {
+          _transactions = txns;
+          _reportData = rData;
+          _employeeNames = newEmpNames;
+          _isLoading = false;
+        });
+      }
+    } catch (e) {
+      debugPrint('Error loading ledger: $e');
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  void _showAddTransactionDialog() {
+    Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        builder: (context) => const TransactionModuleSelectionScreen(),
+      ),
+    ).then((value) {
+      if (value == true) {
+        _loadData();
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final companyProvider = Provider.of<CompanyProvider>(context);
+    if (!companyProvider.isSuperAdmin && !companyProvider.hasModuleAccess('ledger')) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Daily Ledger & Reports')),
+        body: const AccessDeniedScreen(module: 'Daily Ledger'),
+      );
+    }
+
+    double totalDebit = 0;
+    double totalCredit = 0;
+    
+    for (var txn in _transactions) {
+      final amount = (txn['amount'] as num?)?.toDouble() ?? 0.0;
+      if (txn['txn_type'] == 'Debit') totalDebit += amount;
+      if (txn['txn_type'] == 'Credit') totalCredit += amount;
+    }
+    double balance = totalCredit - totalDebit;
+
+    double pettyCashBal = 0.0;
+    try {
+      final pc = _accountsWithBalances.firstWhere(
+        (e) => (e['name'] ?? '').toString().trim().toLowerCase() == 'petty cash',
+        orElse: () => _paymentAccounts.firstWhere(
+          (e) => (e['name'] ?? '').toString().trim().toLowerCase() == 'petty cash',
+          orElse: () => <String, dynamic>{},
+        ),
+      );
+      if (pc.isNotEmpty) pettyCashBal = (pc['current_balance'] as num?)?.toDouble() ?? 0.0;
+    } catch (_) {}
+
+    return DefaultTabController(
+      length: 2,
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text('Daily Ledger & Reports'),
+          actions: [
+            _buildTopRightPaymentAccountSelector(),
+            IconButton(
+              icon: const Icon(Icons.refresh),
+              tooltip: 'Refresh Ledger & Balances',
+              onPressed: _loadData,
+            ),
+          ],
+          bottom: const TabBar(
+            tabs: [
+              Tab(icon: Icon(Icons.account_balance_wallet), text: 'Ledger Transactions'),
+              Tab(icon: Icon(Icons.analytics), text: 'Financial Reports'),
+            ],
+          ),
+        ),
+        body: Column(
+          children: [
+            // TabBarView
+            Expanded(
+              child: TabBarView(
+                children: [
+                  // Tab 1: Ledger
+                  Column(
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 8.0),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Row(
+                              children: [
+                                ElevatedButton.icon(
+                                  icon: const Icon(Icons.search),
+                                  label: const Text('Search'),
+                                  onPressed: _showSearchDialog,
+                                ),
+                                if (_selectedAccount != null && _selectedAccount!.isNotEmpty)
+                                  Padding(
+                                    padding: const EdgeInsets.only(left: 8.0),
+                                    child: Chip(
+                                      avatar: const Icon(Icons.account_balance_wallet, size: 14, color: Colors.teal),
+                                      label: Text(_selectedAccount!, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                                      deleteIcon: const Icon(Icons.close, size: 14),
+                                      onDeleted: () {
+                                        setState(() => _selectedAccount = null);
+                                        _loadData();
+                                      },
+                                      backgroundColor: Colors.teal.shade50,
+                                      visualDensity: VisualDensity.compact,
+                                    ),
+                                  ),
+                                if (_fromDate != null || _toDate != null || _selectedTxnType != null || _selectedModule != null)
+                                  Padding(
+                                    padding: const EdgeInsets.only(left: 8.0),
+                                    child: TextButton.icon(
+                                      icon: const Icon(Icons.clear, color: Colors.red),
+                                      label: const Text('Clear', style: TextStyle(color: Colors.red)),
+                                      onPressed: () {
+                                        setState(() {
+                                          _fromDate = null; _toDate = null; _selectedAccount = null; _selectedTxnType = null; _selectedModule = null;
+                                        });
+                                        _loadData();
+                                      },
+                                    ),
+                                  ),
+                              ],
+                            ),
+                            if (companyProvider.hasPermission('ledger', 'create') ||
+                                companyProvider.hasPermission('ledger', 'manage'))
+                              ElevatedButton.icon(
+                                icon: const Icon(Icons.add),
+                                label: const Text('Add Transaction'),
+                                onPressed: _showAddTransactionDialog,
+                              ),
+                          ],
+                        ),
+                      ),
+                      // Executive Overview Banner
+                      _buildOverviewBanner(totalDebit, totalCredit, balance),
+                      // Table Body
+                      Expanded(
+                        child: _isLoading 
+                          ? const Center(child: CircularProgressIndicator())
+                          : ListView.builder(
+                              itemCount: _transactions.length,
+                              itemBuilder: (context, index) {
+                                final txn = _transactions.reversed.toList()[index]; 
+                                return _buildTransactionRow(txn, index);
+                              },
+                            ),
+                      ),
+                      // Footer Totals
+                      Container(
+                        padding: const EdgeInsets.all(16),
+                        color: Colors.white,
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceAround,
+                          children: [
+                            _buildTotalBox('Total Debit', totalDebit, Colors.red),
+                            _buildTotalBox('Total Credit', totalCredit, Colors.green),
+                          ],
+                        ),
+                      )
+                    ],
+                  ),
+                  
+                  // Tab 2: Financial Reports
+                  _buildFinancialReportsTab(),
+                ],
+              ),
+            ),
+          ],
+        ),
+
+      ),
+    );
+  }
+
+
+
+
+  Widget _buildTopRightPaymentAccountSelector() {
+    final hasSelection = _selectedAccount != null && _selectedAccount!.isNotEmpty;
+
+    // Find active account or compute total
+    double currentBal = 0.0;
+    if (hasSelection) {
+      final acc = _accountsWithBalances.firstWhere(
+        (e) => (e['name'] ?? '').toString().trim().toLowerCase() == _selectedAccount!.trim().toLowerCase(),
+        orElse: () => <String, dynamic>{},
+      );
+      if (acc.isNotEmpty) {
+        currentBal = (acc['current_balance'] as num?)?.toDouble() ?? 0.0;
+      }
+    } else {
+      currentBal = _accountsWithBalances.fold<double>(
+        0.0,
+        (sum, a) => sum + ((a['current_balance'] as num?)?.toDouble() ?? 0.0),
+      );
+    }
+
+    final isPositive = currentBal >= 0;
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8.0, horizontal: 4.0),
+      child: PopupMenuButton<String?>(
+        tooltip: 'Select Payment Account & View Balance',
+        initialValue: _selectedAccount,
+        offset: const Offset(0, 42),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        onSelected: (val) {
+          setState(() {
+            _selectedAccount = val;
+          });
+          _loadData();
+        },
+        itemBuilder: (context) {
+          final totalAll = _accountsWithBalances.fold<double>(
+            0.0,
+            (sum, a) => sum + ((a['current_balance'] as num?)?.toDouble() ?? 0.0),
+          );
+
+          return [
+            PopupMenuItem<String?>(
+              value: null,
+              child: Row(
+                children: [
+                  const Icon(Icons.all_inbox, size: 18, color: Colors.blueGrey),
+                  const SizedBox(width: 8),
+                  const Expanded(
+                    child: Text(
+                      'All Payment Accounts',
+                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: totalAll >= 0 ? Colors.green.shade50 : Colors.red.shade50,
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      '₹${totalAll.toStringAsFixed(2)}',
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 12,
+                        color: totalAll >= 0 ? Colors.green.shade800 : Colors.red.shade800,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const PopupMenuDivider(),
+            ..._accountsWithBalances.map((acc) {
+              final name = acc['name']?.toString() ?? '';
+              final bal = (acc['current_balance'] as num?)?.toDouble() ?? 0.0;
+              final isBank = (acc['type']?.toString().toLowerCase().contains('bank') ?? false) ||
+                  name.toLowerCase().contains('bank');
+              final isSelected = hasSelection &&
+                  _selectedAccount!.trim().toLowerCase() == name.trim().toLowerCase();
+
+              return PopupMenuItem<String?>(
+                value: name,
+                child: Row(
+                  children: [
+                    Icon(
+                      isBank ? Icons.account_balance : Icons.payments,
+                      size: 18,
+                      color: isBank ? Colors.indigo : Colors.teal,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        name,
+                        style: TextStyle(
+                          fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
+                          color: isSelected ? Colors.teal.shade900 : Colors.black87,
+                          fontSize: 13,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: bal >= 0 ? Colors.green.shade50 : Colors.red.shade50,
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        '₹${bal.toStringAsFixed(2)}',
+                        style: TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 12,
+                          color: bal >= 0 ? Colors.green.shade800 : Colors.red.shade800,
+                        ),
+                      ),
+                    ),
+                    if (isSelected) ...[
+                      const SizedBox(width: 6),
+                      Icon(Icons.check, size: 16, color: Colors.teal.shade700),
+                    ],
+                  ],
+                ),
+              );
+            }),
+          ];
+        },
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(
+              color: hasSelection ? Colors.teal.shade600 : Colors.teal.shade200,
+              width: hasSelection ? 1.4 : 1.0,
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withOpacity(0.06),
+                blurRadius: 3,
+                offset: const Offset(0, 1),
+              ),
+            ],
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                hasSelection
+                    ? ((_selectedAccount?.toLowerCase().contains('bank') ?? false)
+                        ? Icons.account_balance
+                        : Icons.payments)
+                    : Icons.account_balance_wallet,
+                size: 16,
+                color: hasSelection ? Colors.teal.shade800 : Colors.teal.shade700,
+              ),
+              const SizedBox(width: 6),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 130),
+                child: Text(
+                  hasSelection ? _selectedAccount! : 'All Accounts',
+                  style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 12,
+                    color: hasSelection ? Colors.teal.shade900 : Colors.black87,
+                  ),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: isPositive ? Colors.green.shade50 : Colors.red.shade50,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: isPositive ? Colors.green.shade300 : Colors.red.shade300,
+                    width: 0.8,
+                  ),
+                ),
+                child: Text(
+                  '₹${currentBal.toStringAsFixed(2)}',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.bold,
+                    color: isPositive ? Colors.green.shade900 : Colors.red.shade900,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 2),
+              const Icon(Icons.arrow_drop_down, size: 18, color: Colors.black54),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _showEditTransactionDialog(Map<String, dynamic> txn) {
+    final sourceDef = TransactionSourceRegistry.resolveFromTransaction(txn);
+    // If this transaction originates from a business module, navigate to that module's approved workflow
+    if (sourceDef.moduleKey != 'GENERAL') {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('This transaction is managed by ${sourceDef.displayName}. Opening originating record...'),
+          duration: const Duration(seconds: 2),
+        ),
+      );
+      TransactionSourceRegistry.navigateToSourceRecord(context, txn, onRefresh: _loadData);
+      return;
+    }
+
+    showDialog(
+      context: context,
+      builder: (context) => TransactionDialog(
+        paymentAccounts: _paymentAccounts.map((e) => e['name'].toString()).toList(),
+        accountsList: _accountsWithBalances,
+        editTxn: txn,
+      ),
+    ).then((value) {
+      if (value == true) {
+        _loadData();
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Transaction and Source Record updated successfully')));
+        }
+      }
+    });
+  }
+
+  void _promptReversal(Map<String, dynamic> txn) {
+    final reasonCtrl = TextEditingController();
+    showDialog(
+      context: context,
+      builder: (dCtx) {
+        return AlertDialog(
+          title: const Text('Reverse Financial Transaction'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Are you sure you want to reverse Transaction #${txn['id']} of ₹${((txn['amount'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2)}?',
+                style: const TextStyle(fontWeight: FontWeight.w500),
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                'This will create an offsetting balancing transaction in the Daily Ledger and update the Payment Account balance while permanently preserving financial audit history.',
+                style: TextStyle(fontSize: 12, color: Colors.black54),
+              ),
+              const SizedBox(height: 14),
+              TextField(
+                controller: reasonCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Reason for Reversal *',
+                  hintText: 'e.g. Inadvertent duplicate entry, calculation adjustment',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dCtx),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: Colors.red, foregroundColor: Colors.white),
+              onPressed: () async {
+                final reason = reasonCtrl.text.trim();
+                if (reason.isEmpty) {
+                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please enter a reason for the reversal')));
+                  return;
+                }
+                Navigator.pop(dCtx);
+                try {
+                  await _txnService.reverseTransaction(
+                    transactionId: txn['id'] as int,
+                    reason: reason,
+                  );
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Transaction reversed successfully and balancing record posted.')),
+                    );
+                    _loadData();
+                  }
+                } catch (e) {
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Reversal error: $e')));
+                  }
+                }
+              },
+              child: const Text('Confirm Reversal'),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildOverviewBanner(double totalDebit, double totalCredit, double balance) {
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: Colors.grey.shade50,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: Colors.grey.shade300),
+      ),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceAround,
+        children: [
+          _buildMetricItem('Total Income (Credits)', '₹${totalCredit.toStringAsFixed(2)}', Colors.green.shade700, Icons.arrow_downward),
+          _buildMetricDivider(),
+          _buildMetricItem('Total Expense (Debits)', '₹${totalDebit.toStringAsFixed(2)}', Colors.red.shade700, Icons.arrow_outward),
+          _buildMetricDivider(),
+          _buildMetricItem(
+            'Net Movement',
+            '${balance >= 0 ? "+" : ""}₹${balance.toStringAsFixed(2)}',
+            balance >= 0 ? Colors.teal.shade800 : Colors.deepOrange.shade800,
+            Icons.swap_vert,
+          ),
+        ],
+      ),
+    );
+  }
+
+
+  Widget _buildMetricDivider() {
+    return Container(height: 36, width: 1, color: Colors.grey.shade300);
+  }
+
+  Widget _buildMetricItem(String label, String value, Color color, IconData icon) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 14, color: color),
+            const SizedBox(width: 4),
+            Text(label, style: TextStyle(fontSize: 11, color: Colors.grey.shade700, fontWeight: FontWeight.w500)),
+          ],
+        ),
+        const SizedBox(height: 4),
+        Text(value, style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: color)),
+      ],
+    );
+  }
+
+  void _showSearchDialog() {
+    final registeredModules = TransactionSourceRegistry.getSources().map((s) => s.displayName).toList();
+    final availableAccountNames = (_accountsWithBalances.isNotEmpty
+            ? _accountsWithBalances.map((e) => e['name'].toString())
+            : _paymentAccounts.map((e) => e['name'].toString()))
+        .toSet()
+        .toList();
+
+    showDialog(
+      context: context,
+      builder: (context) {
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            return AlertDialog(
+              title: const Text('Search Transactions'),
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _buildDatePicker('From', _fromDate, (d) => setDialogState(() => _fromDate = d)),
+                    const SizedBox(height: 12),
+                    _buildDatePicker('To', _toDate, (d) => setDialogState(() => _toDate = d)),
+                    const SizedBox(height: 12),
+                    _buildDropdown('Account', _selectedAccount, availableAccountNames, (v) => setDialogState(() => _selectedAccount = v)),
+                    const SizedBox(height: 12),
+                    _buildDropdown('Type', _selectedTxnType, ['Debit', 'Credit'], (v) => setDialogState(() => _selectedTxnType = v)),
+                    const SizedBox(height: 12),
+                    _buildDropdown('Module', _selectedModule, registeredModules, (v) => setDialogState(() => _selectedModule = v)),
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () {
+                    setState(() {
+                      _fromDate = null; _toDate = null; _selectedAccount = null; _selectedTxnType = null; _selectedModule = null;
+                    });
+                    Navigator.pop(context);
+                    _loadData();
+                  },
+                  child: const Text('Clear', style: TextStyle(color: Colors.red)),
+                ),
+                ElevatedButton(
+                  onPressed: () {
+                    Navigator.pop(context);
+                    _loadData();
+                  },
+                  child: const Text('Search'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _buildTransactionRow(Map<String, dynamic> txn, int index) {
+    final date = txn['txn_date'] ?? '';
+    String purpose = txn['description'] ?? '${txn['module']} - ${txn['category']}';
+    
+    // Attempt to extract cleaner counterparty from description
+    String counterparty = txn['module'] != null ? '${txn['module']} Account' : 'Other Entity';
+    if (purpose.contains('Supplier:')) {
+      counterparty = purpose.split('Supplier:').last.trim();
+    } else if (purpose.contains('Client ID:')) {
+      counterparty = 'Client ${purpose.split('Client ID:').last.trim()}';
+    } else if (purpose.contains('Vehicle Maintenance -')) {
+      counterparty = 'Vehicle ${purpose.split('Vehicle Maintenance -').last.trim()}';
+    } else if (purpose.contains('Asset Maintenance -')) {
+      counterparty = 'Asset ${purpose.split('Asset Maintenance -').last.trim()}';
+    } else if (purpose.contains('Factory Machine Maintenance -')) {
+      counterparty = 'Factory Machine ${purpose.split('Factory Machine Maintenance -').last.trim()}';
+    } else if (purpose.contains('Asset Expense -')) {
+      counterparty = 'Asset ${purpose.split('Asset Expense -').last.trim()}';
+    } else {
+      final empMatch = RegExp(r'Emp ID:\s*(\d+)').firstMatch(purpose);
+      if (empMatch != null) {
+        final empId = empMatch.group(1);
+        if (_employeeNames.containsKey(empId)) {
+          counterparty = _employeeNames[empId]!;
+          purpose = purpose.replaceAll('Emp ID: $empId', counterparty);
+        }
+      }
+    }
+    
+    final amount = (txn['amount'] as num?)?.toDouble() ?? 0.0;
+    final isDebit = txn['txn_type'] == 'Debit';
+    final account = txn['payment_account'] ?? 'Cash';
+    final balanceAfter = (txn['balance_after'] as num?)?.toDouble();
+
+    final sourceDef = TransactionSourceRegistry.resolveFromTransaction(txn);
+    final isReversed = (txn['description']?.toString().contains('[REVERSED]') ?? false) || txn['source_section'] == 'REVERSAL';
+    final status = isReversed ? 'REVERSED' : 'POSTED';
+    final companyProvider = Provider.of<CompanyProvider>(context, listen: false);
+
+    return Card(
+      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+      elevation: 2,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(10),
+        side: isReversed ? BorderSide(color: Colors.red.shade300, width: 1.5) : BorderSide.none,
+      ),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(10),
+        onTap: () => _showTransactionDetailsModal(txn),
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // Header Row: Module Tag, Date, Purpose, Status Badge, and Actions
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  // Module Chip
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: sourceDef.color.shade50,
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(color: sourceDef.color.shade200),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(sourceDef.icon, size: 14, color: sourceDef.color.shade800),
+                        const SizedBox(width: 4),
+                        Text(
+                          sourceDef.displayName,
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                            color: sourceDef.color.shade900,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  // Date and Purpose
+                  Expanded(
+                    child: Text(
+                      'Date: $date | $purpose',
+                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  // Status Badge
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: isReversed ? Colors.red.shade100 : Colors.green.shade50,
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: Text(
+                      status,
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.bold,
+                        color: isReversed ? Colors.red.shade900 : Colors.green.shade800,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  // Debit/Credit Indicator
+                  Text(
+                    isDebit ? "DEBIT" : "CREDIT",
+                    style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 12,
+                      color: isDebit ? Colors.red : Colors.green,
+                    ),
+                  ),
+                  // Open Source Icon Button
+                  IconButton(
+                    icon: Icon(Icons.open_in_new, size: 18, color: sourceDef.color.shade700),
+                    tooltip: 'View in ${sourceDef.displayName}',
+                    padding: const EdgeInsets.only(left: 6),
+                    constraints: const BoxConstraints(),
+                    onPressed: () => TransactionSourceRegistry.navigateToSourceRecord(context, txn, onRefresh: _loadData),
+                  ),
+                  // Edit Action if authorized
+                  if (companyProvider.hasPermission('ledger', 'update') ||
+                      companyProvider.hasPermission('ledger', 'manage')) ...[
+                    const SizedBox(width: 6),
+                    IconButton(
+                      icon: const Icon(Icons.edit, size: 18, color: Colors.grey),
+                      tooltip: sourceDef.moduleKey != 'GENERAL'
+                          ? 'Edit in ${sourceDef.displayName}'
+                          : 'Edit General Transaction',
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(),
+                      onPressed: () => _showEditTransactionDialog(txn),
+                    ),
+                  ],
+                ],
+              ),
+              const Divider(height: 16),
+              // Sub Row: Account flow and Amount
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      isDebit 
+                        ? 'From $account to $counterparty'
+                        : 'From $counterparty to $account',
+                      style: const TextStyle(color: Colors.black87, fontWeight: FontWeight.w500, fontSize: 13),
+                    ),
+                  ),
+                  if (balanceAfter != null) ...[
+                    Text(
+                      'Bal: ₹${balanceAfter.toStringAsFixed(2)}',
+                      style: TextStyle(fontSize: 11, color: Colors.grey.shade600, fontStyle: FontStyle.italic),
+                    ),
+                    const Text(' | ', style: TextStyle(color: Colors.grey)),
+                  ],
+                  Text(
+                    isDebit ? '- ₹${amount.toStringAsFixed(2)}' : '+ ₹${amount.toStringAsFixed(2)}', 
+                    style: TextStyle(
+                      color: isDebit ? Colors.red.shade700 : Colors.green.shade700,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 14,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+
+  void _showTransactionDetailsModal(Map<String, dynamic> txn) {
+    final sourceDef = TransactionSourceRegistry.resolveFromTransaction(txn);
+    final bool isAssetMaint = sourceDef.moduleKey == 'ASSET_MAINTENANCE';
+    final int? maintId = txn['related_record_id'] as int? ?? (isAssetMaint ? txn['source_record_id'] as int? : null);
+    final isDebit = txn['txn_type'] == 'Debit';
+    final amount = (txn['amount'] as num?)?.toDouble() ?? 0.0;
+    final account = txn['payment_account']?.toString() ?? 'Cash';
+    final balanceAfter = (txn['balance_after'] as num?)?.toDouble();
+    final isReversed = (txn['description']?.toString().contains('[REVERSED]') ?? false) || txn['source_section'] == 'REVERSAL';
+    final companyProvider = Provider.of<CompanyProvider>(context, listen: false);
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      builder: (ctx) {
+        return DraggableScrollableSheet(
+          initialChildSize: isAssetMaint ? 0.78 : 0.62,
+          minChildSize: 0.4,
+          maxChildSize: 0.95,
+          expand: false,
+          builder: (context, scrollCtrl) {
+            return SingleChildScrollView(
+              controller: scrollCtrl,
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 40,
+                      height: 4,
+                      decoration: BoxDecoration(color: Colors.grey.shade300, borderRadius: BorderRadius.circular(2)),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  // Header with Status & Type
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(sourceDef.icon, color: sourceDef.color.shade800, size: 22),
+                          const SizedBox(width: 8),
+                          Text(
+                            '${sourceDef.displayName} Transaction',
+                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 17),
+                          ),
+                        ],
+                      ),
+                      Row(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: isReversed ? Colors.red.shade100 : Colors.green.shade50,
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text(
+                              isReversed ? 'REVERSED' : 'POSTED',
+                              style: TextStyle(
+                                fontWeight: FontWeight.bold,
+                                color: isReversed ? Colors.red.shade900 : Colors.green.shade800,
+                                fontSize: 11,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: isDebit ? Colors.red.shade50 : Colors.green.shade50,
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(color: isDebit ? Colors.red.shade200 : Colors.green.shade200),
+                            ),
+                            child: Text(
+                              isDebit ? 'DEBIT (-₹${amount.toStringAsFixed(2)})' : 'CREDIT (+₹${amount.toStringAsFixed(2)})',
+                              style: TextStyle(
+                                fontWeight: FontWeight.bold,
+                                color: isDebit ? Colors.red.shade700 : Colors.green.shade700,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  const Divider(),
+                  // Transaction Details List
+                  _buildDetailRow('Transaction ID', '#${txn['id'] ?? '-'}'),
+                  _buildDetailRow('Date', txn['txn_date']?.toString() ?? '-'),
+                  _buildDetailRow('Payment Account', account),
+                  if (balanceAfter != null)
+                    _buildDetailRow('Balance After', '₹${balanceAfter.toStringAsFixed(2)}'),
+                  if (txn['payment_mode'] != null && txn['payment_mode'].toString().isNotEmpty)
+                    _buildDetailRow('Payment Mode', txn['payment_mode'].toString())
+                  else if (txn['reference'] != null && txn['reference'].toString().isNotEmpty)
+                    _buildDetailRow('Payment Mode / Ref', txn['reference'].toString()),
+                  _buildDetailRow('Module & Category', '${sourceDef.displayName} • ${txn['category'] ?? ''}'),
+                  if (txn['source_record_id'] != null)
+                    _buildDetailRow('Source Record ID', '#${txn['source_record_id']}'),
+                  if (txn['source_section'] != null && txn['source_section'].toString().isNotEmpty)
+                    _buildDetailRow('Source Section', txn['source_section'].toString()),
+                  if (txn['detail'] != null && txn['detail'].toString().isNotEmpty)
+                    _buildDetailRow('Detail', txn['detail'].toString()),
+                  if (txn['description'] != null && txn['description'].toString().isNotEmpty)
+                    _buildDetailRow('Description', txn['description'].toString()),
+
+                  const SizedBox(height: 16),
+
+                  // Originating Module Context & Source Navigation Card
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: sourceDef.color.shade50,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: sourceDef.color.shade200),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Icon(sourceDef.icon, color: sourceDef.color.shade800, size: 20),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'Originating Source: ${sourceDef.displayName}',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 14,
+                                  color: sourceDef.color.shade900,
+                                ),
+                              ),
+                            ),
+                            FilledButton.tonalIcon(
+                              style: FilledButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                visualDensity: VisualDensity.compact,
+                              ),
+                              icon: const Icon(Icons.open_in_new, size: 14),
+                              label: const Text('Open Source Record', style: TextStyle(fontSize: 11)),
+                              onPressed: () {
+                                Navigator.pop(ctx);
+                                TransactionSourceRegistry.navigateToSourceRecord(
+                                  context,
+                                  txn,
+                                  onRefresh: _loadData,
+                                );
+                              },
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          sourceDef.description,
+                          style: TextStyle(color: Colors.grey.shade700, fontSize: 12),
+                        ),
+                        // Asset Maintenance specific live summary
+                        if (isAssetMaint && maintId != null) ...[
+                          const Divider(height: 16),
+                          FutureBuilder<Map<String, dynamic>?>(
+                            future: _assetMaintService.getMaintenanceDetail(maintId),
+                            builder: (context, snapshot) {
+                              if (snapshot.connectionState == ConnectionState.waiting) {
+                                return const Center(child: Padding(padding: EdgeInsets.all(8), child: CircularProgressIndicator()));
+                              }
+                              final detail = snapshot.data;
+                              if (detail == null) {
+                                return const Text('Linked maintenance record not found on server.', style: TextStyle(color: Colors.black54, fontSize: 12));
+                              }
+                              final totalCost = (detail['total_cost'] as num?)?.toDouble() ?? 0.0;
+                              final totalPaid = (detail['total_paid'] as num?)?.toDouble() ?? 0.0;
+                              final totalOutstanding = (detail['total_outstanding'] as num?)?.toDouble() ?? 0.0;
+                              final particulars = (detail['particulars'] as List<dynamic>?) ?? [];
+
+                              return Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Asset: ${detail['asset_name'] ?? 'Asset'} (${detail['asset_code'] ?? ''})',
+                                    style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                                  ),
+                                  Text(
+                                    'Type: ${detail['maintenance_type'] ?? 'Periodic'} • Priority: ${detail['priority'] ?? 'Medium'} • Status: ${detail['status'] ?? 'Scheduled'}',
+                                    style: TextStyle(color: Colors.grey.shade700, fontSize: 12),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  Row(
+                                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                    children: [
+                                      Text('Total Cost: ₹${totalCost.toStringAsFixed(2)}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
+                                      Text('Paid: ₹${totalPaid.toStringAsFixed(2)}', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Colors.green.shade700)),
+                                      Text('Outstanding: ₹${totalOutstanding.toStringAsFixed(2)}', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: totalOutstanding > 0 ? Colors.red.shade700 : Colors.teal.shade700)),
+                                    ],
+                                  ),
+                                  if (particulars.isNotEmpty) ...[
+                                    const SizedBox(height: 8),
+                                    Text('Items & Particulars (${particulars.length}):', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
+                                    const SizedBox(height: 4),
+                                    ...particulars.map((p) {
+                                      final pDesc = p['item_description'] ?? '';
+                                      final pAmt = (p['amount'] as num?)?.toDouble() ?? 0.0;
+                                      return Padding(
+                                        padding: const EdgeInsets.symmetric(vertical: 2),
+                                        child: Row(
+                                          children: [
+                                            const Icon(Icons.fiber_manual_record, size: 8, color: Colors.teal),
+                                            const SizedBox(width: 6),
+                                            Expanded(
+                                              child: Text(
+                                                pDesc,
+                                                style: const TextStyle(fontSize: 12),
+                                                overflow: TextOverflow.ellipsis,
+                                              ),
+                                            ),
+                                            Text('₹${pAmt.toStringAsFixed(2)}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                                          ],
+                                        ),
+                                      );
+                                    }),
+                                  ],
+                                ],
+                              );
+                            },
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+
+                  const SizedBox(height: 16),
+
+                  // Bidirectional Accounts & Reversal Actions Row
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      // Direction D: Daily Ledger -> Accounts
+                      OutlinedButton.icon(
+                        icon: const Icon(Icons.filter_alt, size: 16),
+                        label: Text('Filter by $account'),
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                        ),
+                        onPressed: () {
+                          Navigator.pop(ctx);
+                          setState(() => _selectedAccount = account);
+                          _loadData();
+                        },
+                      ),
+                      // Reversal workflow for ledger administrators
+                      if (!isReversed &&
+                          (companyProvider.hasPermission('ledger', 'manage') ||
+                           companyProvider.hasPermission('ledger', 'update') ||
+                           companyProvider.isSuperAdmin))
+                        TextButton.icon(
+                          icon: const Icon(Icons.undo, size: 16, color: Colors.red),
+                          label: const Text('Reverse Transaction', style: TextStyle(color: Colors.red)),
+                          onPressed: () {
+                            Navigator.pop(ctx);
+                            _promptReversal(txn);
+                          },
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _buildDetailRow(String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 110,
+            child: Text(label, style: const TextStyle(color: Colors.black54, fontSize: 13, fontWeight: FontWeight.w500)),
+          ),
+          Expanded(
+            child: Text(value, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13, color: Colors.black87)),
+          ),
+        ],
+      ),
+    );
+  }
+
+
+  Widget _buildDatePicker(String label, DateTime? selectedDate, Function(DateTime) onSelect) {
+    return InkWell(
+      onTap: () async {
+        final d = await showDatePicker(
+          context: context,
+          initialDate: selectedDate ?? DateTime.now(),
+          firstDate: DateTime(2000),
+          lastDate: DateTime(2100),
+        );
+        if (d != null) onSelect(d);
+      },
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        margin: const EdgeInsets.only(right: 8),
+        decoration: BoxDecoration(
+          border: Border.all(color: Colors.grey.shade300),
+          borderRadius: BorderRadius.circular(4),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(selectedDate == null ? label : selectedDate.toIso8601String().split('T')[0]),
+            const SizedBox(width: 8),
+            const Icon(Icons.calendar_today, size: 16, color: Colors.grey),
+          ],
+        ),
+      ),
+    );
+  }
+
+
+  Widget _buildDropdown(String label, String? value, List<String> items, Function(String?) onChanged) {
+    return Container(
+      margin: const EdgeInsets.only(right: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      decoration: BoxDecoration(
+        border: Border.all(color: Colors.grey.shade300),
+        borderRadius: BorderRadius.circular(4),
+      ),
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<String>(
+          hint: Text(label),
+          value: value,
+          items: items.map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(),
+          onChanged: onChanged,
+        ),
+      ),
+    );
+  }
+
+
+  Widget _buildTotalBox(String label, double amount, Color color) {
+    return Column(
+      children: [
+        Text(label, style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.grey)),
+        const SizedBox(height: 4),
+        Text('₹${amount.toStringAsFixed(2)}', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: color)),
+      ],
+    );
+  }
+
+  Widget _buildFinancialReportsTab() {
+    if (_isLoading) return const Center(child: CircularProgressIndicator());
+    
+    final totalIncome = _reportData['total_income'] ?? 0.0;
+    final totalExpense = _reportData['total_expense'] ?? 0.0;
+    final netBalance = _reportData['net_balance'] ?? 0.0;
+    
+    final incomeByModule = (_reportData['income_by_module'] as Map<String, double>?) ?? {};
+    final expenseByModule = (_reportData['expense_by_module'] as Map<String, double>?) ?? {};
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // KPI Summary
+          Row(
+            children: [
+              Expanded(child: _buildReportCard('Total Income', totalIncome, Colors.green)),
+              const SizedBox(width: 16),
+              Expanded(child: _buildReportCard('Total Expense', totalExpense, Colors.red)),
+            ],
+          ),
+          const SizedBox(height: 24),
+          
+          // Details Row
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: _buildModuleBreakdownCard('Income by Module', incomeByModule, Colors.green.shade50),
+              ),
+              const SizedBox(width: 16),
+              Expanded(
+                child: _buildModuleBreakdownCard('Expense by Module', expenseByModule, Colors.red.shade50),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+
+  Widget _buildReportCard(String title, double amount, Color color) {
+    return Card(
+      elevation: 2,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          children: [
+            Text(title, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: Colors.grey)),
+            const SizedBox(height: 12),
+            Text('₹${amount.toStringAsFixed(2)}', style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: color)),
+          ],
+        ),
+      ),
+    );
+  }
+
+
+  Widget _buildModuleBreakdownCard(String title, Map<String, double> data, Color bgColor) {
+    if (data.isEmpty) {
+      return Card(
+        color: bgColor,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(title, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+              const SizedBox(height: 16),
+              const Text('No data for selected period.', style: TextStyle(color: Colors.grey)),
+            ],
+          ),
+        ),
+      );
+    }
+    
+    return Card(
+      color: bgColor,
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(title, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 16),
+            ...data.entries.map((e) => Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(e.key, style: const TextStyle(fontSize: 16)),
+                  Text('₹${e.value.toStringAsFixed(2)}', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                ],
+              ),
+            )),
+          ],
+        ),
+      ),
+    );
+  }
+
+}
+
+// Minimal Transaction Dialog for direct Ledger entries
+class TransactionDialog extends StatefulWidget {
+  final List<String> paymentAccounts;
+  final List<Map<String, dynamic>>? accountsList;
+  final Map<String, dynamic>? editTxn;
+  const TransactionDialog({super.key, required this.paymentAccounts, this.accountsList, this.editTxn});
+
+  @override
+  State<TransactionDialog> createState() => _TransactionDialogState();
+}
+
+class _TransactionDialogState extends State<TransactionDialog> {
+  final _formKey = GlobalKey<FormState>();
+  bool _isSaving = false;
+  DateTime _date = DateTime.now();
+  String _type = 'Debit';
+  String _module = 'General';
+  String? _account;
+  int? _selectedAccountId;
+  double _selectedAccountBalance = 0.0;
+  String _selectedAccountType = 'Cash';
+  double _projectedBalance = 0.0;
+  String? _category;
+  String _selectedPaymentMode = 'Cash';
+  List<String> _paymentModes = [
+    'Cash',
+    'UPI',
+    'Bank Transfer',
+    'NEFT',
+    'RTGS',
+    'IMPS',
+    'Cheque',
+    'Debit Card',
+    'Credit Card',
+    'Other'
+  ];
+  
+  final _amountCtrl = TextEditingController();
+  final _paidAmountCtrl = TextEditingController();
+  final _foodHeadcountCtrl = TextEditingController(text: '1');
+  final _foodRateCtrl = TextEditingController();
+  final _descCtrl = TextEditingController();
+  
+  // Dynamic relation lists
+  List<dynamic> _employees = [];
+  List<dynamic> _vendors = [];
+  List<dynamic> _clients = [];
+  List<dynamic> _vehicles = [];
+  List<dynamic> _assets = [];
+  List<dynamic> _products = [];
+  List<Map<String, dynamic>> _accounts = [];
+  
+  // Selected relational IDs
+  int? _selectedEmployeeId;
+  int? _selectedVendorId;
+  int? _selectedClientId;
+  int? _selectedVehicleId;
+  int? _selectedAssetId;
+  int? _selectedProductId;
+  
+  final _qtyCtrl = TextEditingController();
+
+  final _apiService = ApiService();
+  final _txnService = TransactionService();
+
+  bool get _isWorkerFood => _category == 'Worker Food / Tea / Snacks';
+
+  void _updateFoodTotal() {
+    if (_isWorkerFood) {
+      final headcount = int.tryParse(_foodHeadcountCtrl.text.trim()) ?? 0;
+      final rate = double.tryParse(_foodRateCtrl.text.trim()) ?? 0.0;
+      final total = headcount > 0 && rate >= 0 ? (headcount * rate) : 0.0;
+      if (total > 0 || headcount > 0) {
+        _amountCtrl.text = total.toStringAsFixed(2);
+        _paidAmountCtrl.text = total.toStringAsFixed(2);
+      }
+    }
+  }
+
+  void _onAmountChanged() {
+    if (!_isWorkerFood && _paidAmountCtrl.text.isEmpty) {
+      _paidAmountCtrl.text = _amountCtrl.text;
+    }
+    _updateProjectedBalance();
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _amountCtrl.addListener(_onAmountChanged);
+    _paidAmountCtrl.addListener(_updateProjectedBalance);
+    _foodHeadcountCtrl.addListener(_updateFoodTotal);
+    _foodRateCtrl.addListener(_updateFoodTotal);
+    _loadRelations();
+    _initAccounts();
+    _loadPaymentModes();
+
+    if (widget.editTxn != null) {
+      final txn = widget.editTxn!;
+      if (txn['txn_date'] != null) {
+        try {
+          _date = DateTime.parse(txn['txn_date']);
+        } catch (_) {}
+      }
+      _type = txn['txn_type'] ?? 'Debit';
+      if (_type != 'Debit' && _type != 'Credit') _type = 'Debit';
+      _module = txn['module'] ?? 'General';
+      if (!_moduleCategories.containsKey(_module)) _module = 'General';
+      _category = txn['category'] ?? _moduleCategories[_module]?.first ?? 'Other';
+      _amountCtrl.text = txn['amount']?.toString() ?? '';
+      _paidAmountCtrl.text = txn['paid_amount']?.toString() ?? txn['amount']?.toString() ?? '';
+      _descCtrl.text = txn['description'] ?? '';
+
+      // Preserve payment mode from transaction or reference
+      final mode = txn['payment_mode']?.toString() ?? txn['payment_method']?.toString();
+      if (mode != null && mode.isNotEmpty) {
+        _selectedPaymentMode = mode;
+      } else if (txn['reference'] != null && txn['reference'].toString().isNotEmpty) {
+        final refStr = txn['reference'].toString();
+        for (final m in _paymentModes) {
+          if (refStr.toLowerCase().contains(m.toLowerCase())) {
+            _selectedPaymentMode = m;
+            break;
+          }
+        }
+      }
+      if (!_paymentModes.contains(_selectedPaymentMode)) {
+        _paymentModes.insert(0, _selectedPaymentMode);
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _amountCtrl.removeListener(_onAmountChanged);
+    _paidAmountCtrl.removeListener(_updateProjectedBalance);
+    _foodHeadcountCtrl.removeListener(_updateFoodTotal);
+    _foodRateCtrl.removeListener(_updateFoodTotal);
+    _amountCtrl.dispose();
+    _paidAmountCtrl.dispose();
+    _foodHeadcountCtrl.dispose();
+    _foodRateCtrl.dispose();
+    _descCtrl.dispose();
+    _qtyCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadPaymentModes() async {
+    try {
+      final modes = await _apiService.getActivePaymentModes();
+      if (modes.isNotEmpty && mounted) {
+        setState(() {
+          _paymentModes = modes;
+          if (!_paymentModes.contains(_selectedPaymentMode)) {
+            _paymentModes.insert(0, _selectedPaymentMode);
+          }
+        });
+      }
+    } catch (e) {
+      debugPrint('Error loading payment modes: $e');
+    }
+  }
+
+  Future<void> _initAccounts() async {
+    List<Map<String, dynamic>> list = [];
+    if (widget.accountsList != null && widget.accountsList!.isNotEmpty) {
+      list = List<Map<String, dynamic>>.from(widget.accountsList!);
+    } else {
+      list = await _txnService.getAccountsWithBalances();
+    }
+    if (!mounted) return;
+    setState(() {
+      _accounts = list;
+    });
+
+    if (widget.editTxn != null) {
+      final txn = widget.editTxn!;
+      final editAccId = txn['account_id'] as int?;
+      final editAccName = txn['payment_account']?.toString();
+      Map<String, dynamic>? matched;
+      if (editAccId != null) {
+        for (var a in _accounts) {
+          if (a['id'] == editAccId) {
+            matched = a;
+            break;
+          }
+        }
+      }
+      if (matched == null && editAccName != null) {
+        for (var a in _accounts) {
+          if (a['name']?.toString() == editAccName) {
+            matched = a;
+            break;
+          }
+        }
+      }
+      if (matched != null) {
+        _selectedAccountId = matched['id'] as int;
+        _account = matched['name']?.toString();
+        _selectedAccountBalance = (matched['current_balance'] as num?)?.toDouble() ?? 0.0;
+        _selectedAccountType = matched['type']?.toString() ?? 'Cash';
+      } else if (_accounts.isNotEmpty) {
+        _selectedAccountId = _accounts.first['id'] as int;
+        _account = _accounts.first['name']?.toString();
+        _selectedAccountBalance = (_accounts.first['current_balance'] as num?)?.toDouble() ?? 0.0;
+        _selectedAccountType = _accounts.first['type']?.toString() ?? 'Cash';
+      }
+    } else {
+      if (_accounts.isNotEmpty) {
+        _selectedAccountId = _accounts.first['id'] as int;
+        _account = _accounts.first['name']?.toString();
+        _selectedAccountBalance = (_accounts.first['current_balance'] as num?)?.toDouble() ?? 0.0;
+        _selectedAccountType = _accounts.first['type']?.toString() ?? 'Cash';
+      }
+    }
+    _updateProjectedBalance();
+  }
+
+  void _updateProjectedBalance() {
+    final enteredTotal = double.tryParse(_amountCtrl.text.trim()) ?? 0.0;
+    final enteredPaid = double.tryParse(_paidAmountCtrl.text.trim()) ?? enteredTotal;
+    double baseBal = _selectedAccountBalance;
+
+    // In edit mode: if this is the original account, back out the original transaction first
+    if (widget.editTxn != null) {
+      final oldAccId = widget.editTxn!['account_id'] as int?;
+      final oldAccName = widget.editTxn!['payment_account']?.toString();
+      final isOriginalAccount = (oldAccId != null && oldAccId == _selectedAccountId) ||
+                                (oldAccName != null && oldAccName == _account);
+      if (isOriginalAccount) {
+        final oldAmount = (widget.editTxn!['amount'] as num?)?.toDouble() ?? 0.0;
+        final oldType = widget.editTxn!['txn_type']?.toString() ?? 'Debit';
+        if (oldType == 'Debit') {
+          baseBal += oldAmount;
+        } else {
+          baseBal -= oldAmount;
+        }
+      }
+    }
+
+    if (_type == 'Debit') {
+      _projectedBalance = baseBal - enteredPaid;
+    } else {
+      _projectedBalance = baseBal + enteredPaid;
+    }
+
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _loadRelations() async {
+    try {
+      final emps = await _apiService.getEmployees();
+      final vends = await _apiService.getVendors();
+      final clnts = await _apiService.getClients();
+      final vehs = await _apiService.getVehicles();
+      final asts = await _apiService.getFactoryAssets();
+      final prods = await _apiService.getProducts();
+      if (mounted) {
+        setState(() {
+          _employees = emps;
+          _vendors = vends;
+          _clients = clnts;
+          _vehicles = vehs;
+          _assets = asts;
+          _products = prods;
+        });
+      }
+    } catch (e) {
+      debugPrint('Error loading relations: $e');
+    }
+  }
+
+  final Map<String, List<String>> _moduleCategories = {
+    'General': ['Office Expense', 'Travel', 'Worker Food / Tea / Snacks', 'Miscellaneous', 'Other'],
+    'Purchase': ['Raw Material', 'Product', 'Spare', 'Other'],
+    'Sales': ['Product Sales', 'Service Income', 'Other'],
+    'HR & Payroll': ['Salary', 'Advance', 'Other'],
+    'Vehicle': ['Maintenance', 'Fuel', 'Insurance', 'Tax', 'Other'],
+    'Factory Machine': ['Maintenance', 'Repair', 'Service', 'Worker Food / Tea / Snacks', 'Other'],
+    'Asset': ['Asset Maintenance', 'Maintenance', 'Repair', 'Periodic Service', 'Asset Purchase', 'Advance Payment', 'Final Settlement', 'Worker Food / Tea / Snacks', 'Refund', 'Other'],
+  };
+
+  void _save() async {
+    if (_isSaving) return;
+    if (!_formKey.currentState!.validate()) return;
+    if (_selectedAccountId == null && (_account == null || _account!.isEmpty)) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please select a payment account')));
+      return;
+    }
+    final amount = double.tryParse(_amountCtrl.text.trim()) ?? 0.0;
+    if (amount <= 0) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please enter a valid amount greater than 0')));
+      return;
+    }
+
+    final paidAmount = double.tryParse(_paidAmountCtrl.text.trim()) ?? amount;
+    if (paidAmount < 0) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Paid amount cannot be negative')));
+      return;
+    }
+    if (paidAmount > amount) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Paid amount cannot exceed total amount')));
+      return;
+    }
+    
+    final dateStr = DateFormat('yyyy-MM-dd').format(_date);
+    setState(() => _isSaving = true);
+    
+    try {
+      if (widget.editTxn != null) {
+        String ref = widget.editTxn!['reference']?.toString() ?? '';
+        if (ref.isEmpty || ref == 'Cash' || ref == 'UPI' || ref == 'Bank Transfer' || ref == 'Cheque') {
+          ref = _selectedPaymentMode;
+        }
+        await _txnService.saveTransaction(
+          id: widget.editTxn!['id'] as int?,
+          accountId: _selectedAccountId,
+          txnDate: dateStr,
+          txnType: _type,
+          module: _module,
+          category: _category ?? 'General',
+          amount: paidAmount,
+          paymentAccount: _account ?? '',
+          reference: ref.isNotEmpty ? ref : _selectedPaymentMode,
+          description: _descCtrl.text.trim(),
+        );
+        if (mounted) Navigator.pop(context, true);
+        return;
+      }
+
+      // Shared Worker Food Record with Factory Asset / Expense Management
+      if (_isWorkerFood) {
+        final headcount = int.tryParse(_foodHeadcountCtrl.text.trim()) ?? 1;
+        final rate = double.tryParse(_foodRateCtrl.text.trim()) ?? (headcount > 0 ? (amount / headcount) : amount);
+        final pending = (amount - paidAmount) > 0 ? (amount - paidAmount) : 0.0;
+
+        await _apiService.addAssetExpense({
+          'asset_id': _selectedAssetId,
+          'expense_date': dateStr,
+          'expense_type': 'Worker Food / Tea / Snacks',
+          'description': _descCtrl.text.trim().isNotEmpty
+              ? _descCtrl.text.trim()
+              : 'Worker Food / Refreshments ($headcount persons @ ₹$rate)',
+          'amount': amount,
+          'total_amount': amount,
+          'paid_amount': paidAmount,
+          'pending_amount': pending,
+          'payment_status': paidAmount >= amount && amount > 0
+              ? 'Paid'
+              : (paidAmount > 0 ? 'Partially Paid' : 'Unpaid'),
+          'payment_account': _account,
+          'payment_method': _selectedPaymentMode,
+          'quantity': headcount,
+          'unit_price': rate,
+        });
+        if (mounted) Navigator.pop(context, true);
+        return;
+      }
+      
+      final company = Provider.of<CompanyProvider>(context, listen: false);
+
+      if (_module == 'HR & Payroll' && _category == 'Advance') {
+        if (company.isReadOnly || (!company.isSuperAdmin && !company.hasPermission('hr.advances', 'disburse'))) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Access Denied: Missing hr.advances.disburse permission.')),
+          );
+          setState(() => _isSaving = false);
+          return;
+        }
+        if (_selectedEmployeeId != null) {
+          await _apiService.addEmployeeAdvance(_selectedEmployeeId!, paidAmount, "${dateStr}T00:00:00.000", paymentAccount: _account ?? 'Cash', paymentAccountType: _type);
+          if (mounted) Navigator.pop(context, true);
+          return;
+        }
+      }
+      
+      if (_module == 'Purchase') {
+        if (company.isReadOnly || (!company.isSuperAdmin &&
+            !company.hasPermission('purchases.payments', 'disburse') &&
+            !company.hasPermission('purchases.orders', 'create'))) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Access Denied: Missing purchases.payments.disburse or purchases.orders.create permission.')),
+          );
+          setState(() => _isSaving = false);
+          return;
+        }
+        if (_selectedVendorId != null && _selectedProductId != null) {
+          final qty = double.tryParse(_qtyCtrl.text) ?? 1.0;
+          await _apiService.addRawMaterial({
+            'vendor_id': _selectedVendorId,
+            'product_id': _selectedProductId,
+            'quantity_primary': qty,
+            'price_per_unit': amount / qty,
+            'amount': amount,
+            'paid_amount': paidAmount,
+            'payment_account': _account,
+            'date': dateStr,
+          });
+          if (mounted) Navigator.pop(context, true);
+          return;
+        }
+      }
+      
+      if (_module == 'Sales') {
+        if (company.isReadOnly || (!company.isSuperAdmin &&
+            !company.hasPermission('sales.receipts', 'collect') &&
+            !company.hasPermission('sales.invoices', 'create'))) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Access Denied: Missing sales.receipts.collect or sales.invoices.create permission.')),
+          );
+          setState(() => _isSaving = false);
+          return;
+        }
+        if (_selectedClientId != null && _selectedProductId != null) {
+          final qty = double.tryParse(_qtyCtrl.text) ?? 1.0;
+          await _apiService.addInvoice({
+            'client_id': _selectedClientId,
+            'total_amount': amount,
+            'paid_amount': paidAmount,
+            'payment_account': _account,
+            'date': dateStr,
+            'items': [
+              {
+                'product_id': _selectedProductId,
+                'quantity': qty,
+                'price_per_unit': amount / qty,
+                'amount': amount
+              }
+            ]
+          });
+          if (mounted) Navigator.pop(context, true);
+          return;
+        }
+      }
+      
+      // TWO-WAY SYNC: Vehicle and Asset Maintenance Creation
+      if (_module == 'Vehicle' && _selectedVehicleId != null) {
+        await _apiService.saveVehicleMaintenance(
+          {
+            'vehicle_id': _selectedVehicleId,
+            'maintenance_date': dateStr,
+            'maintenance_type': _category,
+            'total_amount': amount,
+            'paid_amount': paidAmount,
+            'payment_account': _account,
+            'payment_account_type': _type,
+          },
+          [{'type': 'Other', 'particular': _descCtrl.text.isEmpty ? 'Daily Ledger Entry' : _descCtrl.text, 'amount': amount}],
+          []
+        );
+        if (mounted) Navigator.pop(context, true);
+        return;
+      }
+      if ((_module == 'Factory Machine' || _module == 'Asset') && _selectedAssetId != null) {
+        if (company.isReadOnly || (!company.isSuperAdmin &&
+            !company.hasPermission('assets.maintenance', 'pay') &&
+            !company.hasPermission('assets.maintenance', 'create'))) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Access Denied: Missing assets.maintenance.pay or assets.maintenance.create permission.')),
+          );
+          setState(() => _isSaving = false);
+          return;
+        }
+        await _apiService.addFactoryAssetMaintenance(
+          {
+            'factory_asset_id': _selectedAssetId,
+            'maintenance_date': dateStr,
+            'maintenance_type': _category,
+            'total_amount': amount,
+            'paid_amount': paidAmount,
+            'other_description': _descCtrl.text.isEmpty ? 'Daily Ledger Entry' : _descCtrl.text,
+            'payment_account': _account,
+            'payment_account_type': _type,
+          },
+          [{'particular': _descCtrl.text.isEmpty ? 'Daily Ledger Entry' : _descCtrl.text, 'amount': amount}]
+        );
+        if (mounted) Navigator.pop(context, true);
+        return;
+      }
+
+      // Default generic save: requires ledger voucher creation authorization
+      if (company.isReadOnly || (!company.isSuperAdmin &&
+          !company.hasPermission('ledger.vouchers', 'create'))) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Access Denied: Missing ledger.vouchers.create permission.')),
+        );
+        setState(() => _isSaving = false);
+        return;
+      }
+
+      // Default generic save: deducts only actual paid amount!
+      await _txnService.saveTransaction(
+        accountId: _selectedAccountId,
+        txnDate: dateStr,
+        txnType: _type,
+        module: _module,
+        category: _category ?? 'General',
+        amount: paidAmount,
+        paymentAccount: _account ?? 'Cash',
+        reference: _selectedPaymentMode,
+        description: _descCtrl.text.trim(),
+      );
+      
+      if (mounted) Navigator.pop(context, true);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error saving: $e')));
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isSaving = false);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final company = Provider.of<CompanyProvider>(context);
+    final canAdvance = !company.isReadOnly && (
+        company.isSuperAdmin ||
+        company.hasPermission('hr.advances', 'disburse')
+    );
+
+    final rawCats = List<String>.from(_moduleCategories[_module] ?? ['Other']);
+    if (_module == 'HR & Payroll' && !canAdvance && widget.editTxn == null) {
+      rawCats.remove('Advance');
+    }
+    final categories = rawCats.isNotEmpty ? rawCats : ['Other'];
+    if (!categories.contains(_category)) _category = categories.first;
+
+    return AlertDialog(
+      title: Text(widget.editTxn != null ? 'Edit Transaction' : 'Add Transaction'),
+      content: Form(
+        key: _formKey,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                title: Text('Date: ${DateFormat('dd/MM/yyyy').format(_date)}'),
+                trailing: const Icon(Icons.calendar_today),
+                onTap: () async {
+                  final d = await showDatePicker(context: context, initialDate: _date, firstDate: DateTime(2000), lastDate: DateTime(2100));
+                  if (d != null) setState(() => _date = d);
+                },
+              ),
+              const SizedBox(height: 12),
+              DropdownButtonFormField<String>(
+                value: _type,
+                decoration: const InputDecoration(labelText: 'Transaction Type', border: OutlineInputBorder()),
+                items: ['Debit', 'Credit'].map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(),
+                onChanged: widget.editTxn != null ? null : (v) {
+                  setState(() => _type = v!);
+                  _updateProjectedBalance();
+                },
+              ),
+              const SizedBox(height: 12),
+              DropdownButtonFormField<String>(
+                value: _module,
+                decoration: const InputDecoration(labelText: 'Module', border: OutlineInputBorder()),
+                items: _moduleCategories.keys.map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(),
+                onChanged: widget.editTxn != null ? null : (v) => setState(() {
+                  _module = v!;
+                  _category = _moduleCategories[_module]?.first;
+                }),
+              ),
+              const SizedBox(height: 12),
+              DropdownButtonFormField<String>(
+                value: _category,
+                decoration: const InputDecoration(labelText: 'Category', border: OutlineInputBorder()),
+                items: categories.map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(),
+                onChanged: widget.editTxn != null ? null : (v) => setState(() => _category = v),
+              ),
+              const SizedBox(height: 12),
+              
+              if (widget.editTxn == null && _module == 'HR & Payroll')
+                DropdownButtonFormField<int>(
+                  value: _selectedEmployeeId,
+                  decoration: const InputDecoration(labelText: 'Employee', border: OutlineInputBorder()),
+                  items: _employees.map((e) => DropdownMenuItem<int>(value: e['id'] as int, child: Text(e['name'].toString()))).toList(),
+                  onChanged: (v) => setState(() => _selectedEmployeeId = v),
+                ),
+                
+              if (widget.editTxn == null && _module == 'Purchase')
+                Column(
+                  children: [
+                    DropdownButtonFormField<int>(
+                      value: _selectedVendorId,
+                      decoration: const InputDecoration(labelText: 'Vendor', border: OutlineInputBorder()),
+                      items: _vendors.map((e) => DropdownMenuItem<int>(value: e['id'] as int, child: Text(e['name'].toString()))).toList(),
+                      onChanged: (v) => setState(() => _selectedVendorId = v),
+                    ),
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<int>(
+                      value: _selectedProductId,
+                      decoration: const InputDecoration(labelText: 'Product/Material', border: OutlineInputBorder()),
+                      items: _products.map((e) => DropdownMenuItem<int>(value: e['id'] as int, child: Text(e['name'].toString()))).toList(),
+                      onChanged: (v) => setState(() => _selectedProductId = v),
+                    ),
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      controller: _qtyCtrl,
+                      decoration: const InputDecoration(labelText: 'Quantity', border: OutlineInputBorder()),
+                      keyboardType: TextInputType.number,
+                    ),
+                    const SizedBox(height: 12),
+                  ],
+                ),
+                
+              if (widget.editTxn == null && _module == 'Sales')
+                Column(
+                  children: [
+                    DropdownButtonFormField<int>(
+                      value: _selectedClientId,
+                      decoration: const InputDecoration(labelText: 'Client', border: OutlineInputBorder()),
+                      items: _clients.map((e) => DropdownMenuItem<int>(value: e['id'] as int, child: Text(e['company_name']?.toString() ?? e['name']?.toString() ?? 'Unknown'))).toList(),
+                      onChanged: (v) => setState(() => _selectedClientId = v),
+                    ),
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<int>(
+                      value: _selectedProductId,
+                      decoration: const InputDecoration(labelText: 'Product', border: OutlineInputBorder()),
+                      items: _products.map((e) => DropdownMenuItem<int>(value: e['id'] as int, child: Text(e['name'].toString()))).toList(),
+                      onChanged: (v) => setState(() => _selectedProductId = v),
+                    ),
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      controller: _qtyCtrl,
+                      decoration: const InputDecoration(labelText: 'Quantity', border: OutlineInputBorder()),
+                      keyboardType: TextInputType.number,
+                    ),
+                    const SizedBox(height: 12),
+                  ],
+                ),
+              
+              if (widget.editTxn == null && _module == 'Vehicle')
+                DropdownButtonFormField<int>(
+                  value: _selectedVehicleId,
+                  decoration: const InputDecoration(labelText: 'Vehicle', border: OutlineInputBorder()),
+                  items: _vehicles.map((e) => DropdownMenuItem<int>(value: e['id'] as int, child: Text(e['name']?.toString() ?? e['reg_no']?.toString() ?? ''))).toList(),
+                  onChanged: (v) => setState(() => _selectedVehicleId = v),
+                ),
+              
+              if (widget.editTxn == null && (_module == 'Factory Machine' || _module == 'Asset'))
+                DropdownButtonFormField<int>(
+                  value: _selectedAssetId,
+                  decoration: const InputDecoration(labelText: 'Factory Machine / Asset', border: OutlineInputBorder()),
+                  items: _assets.map((e) {
+                    final label = e['factory_asset_name']?.toString() ?? e['name']?.toString() ?? e['asset_name']?.toString() ?? 'Machine #${e['id']}';
+                    return DropdownMenuItem<int>(value: e['id'] as int, child: Text(label));
+                  }).toList(),
+                  onChanged: (v) => setState(() => _selectedAssetId = v),
+                ),
+
+              const SizedBox(height: 12),
+              // Account Dropdown displaying Account Name, Type, and Available Balance
+              DropdownButtonFormField<int>(
+                value: _selectedAccountId,
+                decoration: const InputDecoration(
+                  labelText: 'Payment Account',
+                  border: OutlineInputBorder(),
+                  prefixIcon: Icon(Icons.account_balance_wallet_outlined),
+                ),
+                isExpanded: true,
+                items: _accounts.map((acc) {
+                  final accId = acc['id'] as int;
+                  final name = acc['name']?.toString() ?? 'Account #$accId';
+                  final type = acc['type']?.toString() ?? 'Cash';
+                  final bal = (acc['current_balance'] as num?)?.toDouble() ?? 0.0;
+                  return DropdownMenuItem<int>(
+                    value: accId,
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Expanded(
+                          child: Text(
+                            '$name ($type)',
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontWeight: FontWeight.w500),
+                          ),
+                        ),
+                        Text(
+                          '₹${bal.toStringAsFixed(2)}',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold,
+                            color: bal >= 0 ? Colors.green.shade700 : Colors.red.shade700,
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                }).toList(),
+                onChanged: (id) {
+                  if (id != null) {
+                    Map<String, dynamic>? selected;
+                    for (var a in _accounts) {
+                      if (a['id'] == id) {
+                        selected = a;
+                        break;
+                      }
+                    }
+                    if (selected != null) {
+                      setState(() {
+                        _selectedAccountId = id;
+                        _account = selected!['name']?.toString();
+                        _selectedAccountBalance = (selected['current_balance'] as num?)?.toDouble() ?? 0.0;
+                        _selectedAccountType = selected['type']?.toString() ?? 'Cash';
+                        _updateProjectedBalance();
+                      });
+                    }
+                  }
+                },
+                validator: (v) => v == null ? 'Please select a payment account' : null,
+              ),
+              const SizedBox(height: 12),
+              DropdownButtonFormField<String>(
+                value: _selectedPaymentMode,
+                decoration: const InputDecoration(
+                  labelText: 'Payment Mode',
+                  border: OutlineInputBorder(),
+                  prefixIcon: Icon(Icons.payments_outlined),
+                ),
+                items: _paymentModes
+                    .map((mode) => DropdownMenuItem(value: mode, child: Text(mode)))
+                    .toList(),
+                onChanged: (v) {
+                  if (v != null) {
+                    setState(() => _selectedPaymentMode = v);
+                  }
+                },
+              ),
+              const SizedBox(height: 12),
+              // Worker Food Headcount & Rate inputs when category is Worker Food
+              if (_isWorkerFood) ...[
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  margin: const EdgeInsets.only(bottom: 12),
+                  decoration: BoxDecoration(
+                    color: Colors.amber.shade50,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: Colors.amber.shade300),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(Icons.restaurant_menu, size: 16, color: Colors.amber.shade900),
+                          const SizedBox(width: 6),
+                          Text(
+                            'Worker Food Calculation',
+                            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.amber.shade900),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextFormField(
+                              controller: _foodHeadcountCtrl,
+                              keyboardType: TextInputType.number,
+                              decoration: const InputDecoration(
+                                labelText: 'Headcount *',
+                                border: OutlineInputBorder(),
+                                isDense: true,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: TextFormField(
+                              controller: _foodRateCtrl,
+                              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                              decoration: const InputDecoration(
+                                labelText: 'Rate / Person (₹) *',
+                                prefixText: '₹ ',
+                                border: OutlineInputBorder(),
+                                isDense: true,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+              TextFormField(
+                controller: _amountCtrl,
+                readOnly: _isWorkerFood,
+                decoration: InputDecoration(
+                  labelText: _isWorkerFood ? 'Total Amount (₹) [Auto calculated]' : 'Amount (₹) *',
+                  border: const OutlineInputBorder(),
+                  prefixIcon: const Icon(Icons.currency_rupee),
+                  fillColor: _isWorkerFood ? Colors.grey.shade100 : null,
+                  filled: _isWorkerFood,
+                ),
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                validator: (v) {
+                  if (v == null || v.trim().isEmpty) return 'Amount is required';
+                  final val = double.tryParse(v.trim());
+                  if (val == null || val <= 0) return 'Enter a valid amount > 0';
+                  return null;
+                },
+              ),
+              const SizedBox(height: 8),
+              TextFormField(
+                controller: _paidAmountCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Paid Amount (₹) *',
+                  border: OutlineInputBorder(),
+                  prefixIcon: Icon(Icons.payments_outlined),
+                ),
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                validator: (v) {
+                  final p = double.tryParse(v?.trim() ?? '');
+                  if (p == null || p < 0) return 'Paid amount must be >= 0';
+                  final total = double.tryParse(_amountCtrl.text.trim()) ?? 0.0;
+                  if (p > total) return 'Cannot exceed Total Amount';
+                  return null;
+                },
+              ),
+              const SizedBox(height: 8),
+
+              // Projected Balance Card displaying Current Balance, Transaction Amount, and Projected Balance
+              Container(
+                margin: const EdgeInsets.symmetric(vertical: 4),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Colors.grey.shade50,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: Colors.grey.shade300),
+                ),
+                child: Column(
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text('Current Balance:', style: TextStyle(fontSize: 13, color: Colors.black54)),
+                        Text(
+                          '₹${_selectedAccountBalance.toStringAsFixed(2)}',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: _selectedAccountBalance >= 0 ? Colors.black87 : Colors.red.shade700,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          '$_type Amount:',
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: _type == 'Debit' ? Colors.red.shade700 : Colors.green.shade700,
+                          ),
+                        ),
+                        Text(
+                          '${_type == 'Debit' ? '-' : '+'} ₹${(double.tryParse(_amountCtrl.text.trim()) ?? 0.0).toStringAsFixed(2)}',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: _type == 'Debit' ? Colors.red.shade700 : Colors.green.shade700,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const Divider(height: 12),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text('Projected Balance:', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+                        Text(
+                          '₹${_projectedBalance.toStringAsFixed(2)}',
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.bold,
+                            color: _projectedBalance >= 0 ? Colors.blue.shade800 : Colors.red.shade800,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _descCtrl,
+                decoration: const InputDecoration(labelText: 'Description / Particulars', border: OutlineInputBorder()),
+                maxLines: 2,
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _isSaving ? null : () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        ElevatedButton(
+          onPressed: _isSaving ? null : _save,
+          child: _isSaving
+              ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+              : const Text('Save'),
+        ),
+      ],
+    );
+  }
+}

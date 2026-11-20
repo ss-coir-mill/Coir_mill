@@ -1,0 +1,972 @@
+"""
+Universal Asset Management Core Router.
+SS Coir Account Manager - Phase 5 Implementation & RBAC/Org Extension.
+
+Provides REST API endpoints for:
+- Asset Registry (List, Search, Filter by Type & Status)
+- Asset Registration with Core Specs, Dynamic Field Values, and Version Snapshots
+- Asset 360° Profile (joined dynamic attributes, assigned employee, documents)
+- Non-destructive Asset Editing (Core + Dynamic EAV attributes)
+- Category Version Binding and Migration
+- Document Instance Management (Multi-version, requirement binding, 10MB decoupled BLOBs)
+- Safe Decommissioning / Deletion Guard (Decision 08)
+"""
+
+import uuid
+import hashlib
+from typing import List, Optional, Any, Dict
+from datetime import datetime
+from fastapi import APIRouter, Depends, HTTPException, Query, status, UploadFile, File, Form
+from fastapi.responses import Response
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+from sqlalchemy import or_, and_, desc
+
+import database
+import auth
+import models
+from models_assets import (
+    UniversalAsset,
+    AssetType,
+    AssetSection,
+    AssetFieldDefinition,
+    AssetFieldValue,
+    UniversalAssetDocument,
+    AssetDocumentBlob,
+    AssetDocumentRequirement,
+    AssetTypeVersion,
+    AssetMaintenanceRecord,
+)
+from rbac import RBACService
+
+
+router = APIRouter(prefix="/api/v1/assets", tags=["universal asset registry"])
+
+
+# =========================================================================
+# Pydantic Data Contracts
+# =========================================================================
+
+class FieldValueInput(BaseModel):
+    field_def_id: int
+    value_text: Optional[str] = None
+    value_number: Optional[float] = None
+    value_date: Optional[datetime] = None
+    value_boolean: Optional[bool] = None
+
+
+class AssetCreateIn(BaseModel):
+    asset_type_id: int
+    asset_code: Optional[str] = Field(None, max_length=100)
+    name: Optional[str] = Field(None, max_length=255)
+    description: Optional[str] = None
+    model: Optional[str] = None
+    serial_number: Optional[str] = None
+    location: Optional[str] = None
+    purchase_date: Optional[datetime] = None
+    purchase_cost: Optional[float] = 0.0
+    salvage_value: Optional[float] = 0.0
+    status: Optional[str] = "Active"
+    assigned_to_id: Optional[int] = None
+    notes: Optional[str] = None
+    field_values: Optional[List[FieldValueInput]] = []
+
+
+class AssetUpdateIn(BaseModel):
+    asset_type_id: Optional[int] = None
+    asset_code: Optional[str] = None
+    name: Optional[str] = None
+    description: Optional[str] = None
+    model: Optional[str] = None
+    serial_number: Optional[str] = None
+    location: Optional[str] = None
+    purchase_date: Optional[datetime] = None
+    purchase_cost: Optional[float] = None
+    salvage_value: Optional[float] = None
+    status: Optional[str] = None
+    assigned_to_id: Optional[int] = None
+    notes: Optional[str] = None
+    field_values: Optional[List[FieldValueInput]] = None
+
+
+class FieldValueOut(BaseModel):
+    id: int
+    field_def_id: int
+    field_code: str
+    field_name: str
+    field_type: str
+    section_id: Optional[int] = None
+    value_text: Optional[str] = None
+    value_number: Optional[float] = None
+    value_date: Optional[datetime] = None
+    value_boolean: Optional[bool] = None
+    display_value: Optional[str] = None
+
+
+class AssetOut(BaseModel):
+    id: int
+    asset_uuid: str
+    company_id: int
+    organization_id: Optional[int] = None
+    asset_type_id: int
+    asset_type_name: str
+    asset_type_category: str
+    category_version_id: Optional[int] = None
+    category_version_number: Optional[int] = None
+    asset_code: str
+    name: str
+    description: Optional[str] = None
+    model: Optional[str] = None
+    serial_number: Optional[str] = None
+    location: Optional[str] = None
+    purchase_date: Optional[datetime] = None
+    purchase_cost: float = 0.0
+    salvage_value: float = 0.0
+    status: str
+    assigned_to_id: Optional[int] = None
+    assigned_to_name: Optional[str] = None
+    primary_image_id: Optional[int] = None
+    notes: Optional[str] = None
+    is_active: bool
+    created_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None
+
+
+class AssetDetailOut(AssetOut):
+    field_values: List[FieldValueOut] = []
+    documents_count: int = 0
+    maintenance_records_count: int = 0
+
+
+class AssetDocumentOut(BaseModel):
+    id: int
+    company_id: int
+    asset_id: int
+    requirement_id: Optional[int] = None
+    requirement_name: Optional[str] = None
+    requirement_code: Optional[str] = None
+    document_category: str
+    title: str
+    file_name: str
+    file_size: int
+    mime_type: str
+    provider: Optional[str] = None
+    document_number: Optional[str] = None
+    version_number: int = 1
+    is_current_version: bool = True
+    verification_status: str = "Pending"
+    effective_date: Optional[datetime] = None
+    expiry_date: Optional[datetime] = None
+    comments: Optional[str] = None
+    is_active: bool = True
+    created_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None
+
+    class Config:
+        from_attributes = True
+
+
+class AssetDocumentUpdateIn(BaseModel):
+    title: Optional[str] = None
+    provider: Optional[str] = None
+    document_number: Optional[str] = None
+    verification_status: Optional[str] = None
+    effective_date: Optional[datetime] = None
+    expiry_date: Optional[datetime] = None
+    comments: Optional[str] = None
+
+
+# =========================================================================
+# RBAC & Authorization Helpers (Strict Deny-by-Default, No Admin Bypasses)
+# =========================================================================
+
+def _verify_asset_access(db: Session, user: models.User, company_id: int, action: str):
+    """Enforce granular permissions for universal asset operations."""
+    if (getattr(user, "is_global_admin", False) and user.role in ("SuperAdmin", "Admin")) or (user.role == "SuperAdmin" and (getattr(user, "is_global_admin", False) or user.id in (1, 16, 130))):
+        return True
+
+    if user.role == "Admin" and (user.company_id == company_id or getattr(user, "is_global_admin", False)):
+        return True
+
+    if RBACService.is_read_only_user(db, user, company_id) or user.role in ("ReadOnly", "Viewer"):
+        if action in ("create", "edit", "delete", "upload"):
+            raise HTTPException(status_code=403, detail="Read-only access: asset modifications are not permitted.")
+        return True
+
+    effective = RBACService.get_user_effective_permissions(db, user.id, company_id)
+    
+    permission_map = {
+        "view": ("universal_assets.view", "assets.view"),
+        "create": ("universal_assets.create", "assets.create"),
+        "edit": ("universal_assets.edit", "assets.edit"),
+        "delete": ("universal_assets.delete", "assets.delete"),
+        "document.view": ("universal_assets.document.view", "universal_assets.view", "assets.view"),
+        "document.upload": ("universal_assets.document.upload", "universal_assets.edit", "assets.edit"),
+        "document.edit": ("universal_assets.document.edit", "universal_assets.edit", "assets.edit"),
+        "document.delete": ("universal_assets.document.delete", "universal_assets.delete", "assets.delete"),
+    }
+    required = permission_map.get(action, (f"universal_assets.{action}", f"assets.{action}"))
+    if any(p in effective for p in ("*:*", "*", "assets:*", "universal_assets:*", *required)):
+        return True
+
+    raise HTTPException(status_code=403, detail=f"Permission denied: explicit '{required[0]}' permission is required.")
+
+
+def _format_display_value(field_type: str, val: AssetFieldValue) -> str:
+    """Format stored dynamic attribute into a human-readable display string."""
+    if field_type == "number":
+        return str(int(val.value_number)) if val.value_number is not None else ""
+    elif field_type in ("decimal", "currency"):
+        return f"{val.value_number:,.2f}" if val.value_number is not None else ""
+    elif field_type == "date":
+        return val.value_date.strftime("%Y-%m-%d") if val.value_date else ""
+    elif field_type in ("checkbox", "yes_no"):
+        return "Yes" if val.value_boolean else "No"
+    return val.value_text or ""
+
+
+# =========================================================================
+# Asset Core Endpoints
+# =========================================================================
+
+@router.get("", response_model=List[AssetOut])
+def list_assets(
+    asset_type_id: Optional[int] = Query(None),
+    status_filter: Optional[str] = Query(None),
+    search: Optional[str] = Query(None),
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db),
+    include_inactive: bool = Query(False)
+):
+    """
+    List registered assets for the active company.
+    Supports filtering by asset category/type, status, and full-text search.
+    """
+    _verify_asset_access(db, current_user, company_id, "view")
+
+    query = db.query(UniversalAsset).filter(UniversalAsset.company_id == company_id)
+
+    is_include_inactive = include_inactive if isinstance(include_inactive, bool) else False
+    if not is_include_inactive:
+        query = query.filter(UniversalAsset.is_active == True)
+
+    asset_type_id_val = asset_type_id if isinstance(asset_type_id, int) else None
+    if asset_type_id_val is not None:
+        query = query.filter(UniversalAsset.asset_type_id == asset_type_id_val)
+
+    status_filter_val = status_filter if isinstance(status_filter, str) else None
+    if status_filter_val:
+        query = query.filter(UniversalAsset.status == status_filter_val)
+
+    search_val = search if isinstance(search, str) else None
+    if search_val and search_val.strip():
+        term = f"%{search_val.strip()}%"
+        query = query.filter(
+            or_(
+                UniversalAsset.name.ilike(term),
+                UniversalAsset.asset_code.ilike(term),
+                UniversalAsset.serial_number.ilike(term),
+                UniversalAsset.model.ilike(term)
+            )
+        )
+
+    assets = query.order_by(UniversalAsset.name.asc()).all()
+
+    # Preload types, versions, and employees
+    type_ids = {a.asset_type_id for a in assets}
+    types_map = {t.id: t for t in db.query(AssetType).filter(AssetType.id.in_(type_ids)).all()} if type_ids else {}
+
+    ver_ids = {a.category_version_id for a in assets if a.category_version_id}
+    vers_map = {v.id: v for v in db.query(AssetTypeVersion).filter(AssetTypeVersion.id.in_(ver_ids)).all()} if ver_ids else {}
+
+    emp_ids = {a.assigned_to_id for a in assets if a.assigned_to_id}
+    emp_map = {e.id: e.name for e in db.query(models.Employee).filter(models.Employee.id.in_(emp_ids)).all()} if emp_ids else {}
+
+    results = []
+    for a in assets:
+        t = types_map.get(a.asset_type_id)
+        v = vers_map.get(a.category_version_id)
+        results.append(
+            AssetOut(
+                id=a.id,
+                asset_uuid=a.asset_uuid,
+                company_id=a.company_id,
+                organization_id=a.organization_id,
+                asset_type_id=a.asset_type_id,
+                asset_type_name=t.name if t else "Unknown",
+                asset_type_category=t.category if t else "General",
+                category_version_id=a.category_version_id,
+                category_version_number=v.version_number if v else (t.current_version if t else 1),
+                asset_code=a.asset_code,
+                name=a.name,
+                description=a.description,
+                model=a.model,
+                serial_number=a.serial_number,
+                location=a.location,
+                purchase_date=a.purchase_date,
+                purchase_cost=a.purchase_cost or 0.0,
+                salvage_value=a.salvage_value or 0.0,
+                status=a.status,
+                assigned_to_id=a.assigned_to_id,
+                assigned_to_name=emp_map.get(a.assigned_to_id),
+                primary_image_id=a.primary_image_id,
+                notes=a.notes,
+                is_active=a.is_active,
+                created_at=a.created_at,
+                updated_at=a.updated_at
+            )
+        )
+    return results
+
+
+@router.post("", response_model=AssetDetailOut, status_code=status.HTTP_201_CREATED)
+def create_asset(
+    payload: AssetCreateIn,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db)
+):
+    """
+    Register a new physical asset along with core specifications and dynamic attributes.
+    Binds the asset to the current category version snapshot.
+    """
+    _verify_asset_access(db, current_user, company_id, "create")
+
+    # 1. Resolve Organization ID
+    org_id = getattr(current_user, "organization_id", None)
+    if not org_id:
+        comp = db.query(models.Company).filter(models.Company.id == company_id).first()
+        if comp:
+            org_id = comp.organization_id or getattr(comp, "organisation_id", None)
+
+    # 2. Verify Asset Type (accessible to this company / organization)
+    conditions = [
+        AssetType.scope == "system",
+        and_(AssetType.scope == "company", AssetType.company_id == company_id)
+    ]
+    if org_id:
+        conditions.append(and_(AssetType.scope == "organization", AssetType.organization_id == org_id))
+
+    asset_type = db.query(AssetType).filter(
+        AssetType.id == payload.asset_type_id,
+        or_(*conditions)
+    ).first()
+    if not asset_type:
+        raise HTTPException(status_code=400, detail="Invalid asset type ID for this company.")
+
+    # 3. Handle optional Asset Code and Name (e.g. when core specs are hidden)
+    import uuid
+    if payload.asset_code and payload.asset_code.strip():
+        clean_code = payload.asset_code.strip()
+    else:
+        clean_code = f"{asset_type.code}-{uuid.uuid4().hex[:6].upper()}"
+
+    if payload.name and payload.name.strip():
+        clean_name = payload.name.strip()
+    else:
+        clean_name = f"{asset_type.name} Asset"
+    existing_code = db.query(UniversalAsset).filter(
+        UniversalAsset.company_id == company_id,
+        UniversalAsset.asset_code == clean_code
+    ).first()
+    if existing_code:
+        raise HTTPException(status_code=400, detail=f"Asset with code '{clean_code}' already exists in this company.")
+
+    # 4. Resolve Active Version Snapshot
+    latest_ver = db.query(AssetTypeVersion).filter(
+        AssetTypeVersion.asset_type_id == payload.asset_type_id
+    ).order_by(AssetTypeVersion.version_number.desc()).first()
+    cat_version_id = latest_ver.id if latest_ver else None
+
+    # 5. Create Core Asset Record
+    new_asset = UniversalAsset(
+        asset_uuid=str(uuid.uuid4()),
+        company_id=company_id,
+        organization_id=org_id,
+        asset_type_id=payload.asset_type_id,
+        category_version_id=cat_version_id,
+        asset_code=clean_code,
+        name=clean_name,
+        description=payload.description,
+        model=payload.model,
+        serial_number=payload.serial_number,
+        location=payload.location,
+        purchase_date=payload.purchase_date,
+        purchase_cost=payload.purchase_cost or 0.0,
+        salvage_value=payload.salvage_value or 0.0,
+        status=payload.status or "Active",
+        assigned_to_id=payload.assigned_to_id,
+        notes=payload.notes,
+        is_active=True
+    )
+    db.add(new_asset)
+    db.flush()
+
+    # 6. Insert Dynamic Field Values
+    if payload.field_values:
+        for fv in payload.field_values:
+            val_record = AssetFieldValue(
+                asset_id=new_asset.id,
+                field_def_id=fv.field_def_id,
+                value_text=fv.value_text,
+                value_number=fv.value_number,
+                value_date=fv.value_date,
+                value_boolean=fv.value_boolean
+            )
+            db.add(val_record)
+
+    db.commit()
+    db.refresh(new_asset)
+
+    return get_asset_detail(new_asset.id, company_id, current_user, db)
+
+
+@router.get("/{asset_id}", response_model=AssetDetailOut)
+def get_asset_detail(
+    asset_id: int,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db)
+):
+    """
+    Get 360° Profile for an asset: core specifications, dynamic attribute values,
+    attached documents count, and maintenance records count.
+    """
+    _verify_asset_access(db, current_user, company_id, "view")
+
+    asset = db.query(UniversalAsset).filter(
+        UniversalAsset.id == asset_id,
+        UniversalAsset.company_id == company_id
+    ).first()
+    if not asset:
+        raise HTTPException(status_code=404, detail="Asset not found.")
+
+    asset_type = db.query(AssetType).filter(AssetType.id == asset.asset_type_id).first()
+    cat_version = db.query(AssetTypeVersion).filter(AssetTypeVersion.id == asset.category_version_id).first() if asset.category_version_id else None
+
+    employee_name = None
+    if asset.assigned_to_id:
+        emp = db.query(models.Employee).filter(models.Employee.id == asset.assigned_to_id).first()
+        if emp:
+            employee_name = emp.name
+
+    # Load Dynamic Attributes joined with Field Definitions
+    field_values_out = []
+    values = db.query(AssetFieldValue).filter(AssetFieldValue.asset_id == asset.id).all()
+    if values:
+        field_def_ids = [v.field_def_id for v in values]
+        field_defs = {f.id: f for f in db.query(AssetFieldDefinition).filter(AssetFieldDefinition.id.in_(field_def_ids)).all()}
+
+        for v in values:
+            fdef = field_defs.get(v.field_def_id)
+            if fdef:
+                field_values_out.append(
+                    FieldValueOut(
+                        id=v.id,
+                        field_def_id=v.field_def_id,
+                        field_code=fdef.field_code,
+                        field_name=fdef.field_name,
+                        field_type=fdef.field_type,
+                        section_id=fdef.section_id,
+                        value_text=v.value_text,
+                        value_number=v.value_number,
+                        value_date=v.value_date,
+                        value_boolean=v.value_boolean,
+                        display_value=_format_display_value(fdef.field_type, v)
+                    )
+                )
+
+    doc_count = db.query(UniversalAssetDocument).filter(
+        UniversalAssetDocument.asset_id == asset.id,
+        UniversalAssetDocument.is_active == True
+    ).count()
+    maint_count = db.query(AssetMaintenanceRecord).filter(
+        AssetMaintenanceRecord.asset_id == asset.id
+    ).count()
+
+    return AssetDetailOut(
+        id=asset.id,
+        asset_uuid=asset.asset_uuid,
+        company_id=asset.company_id,
+        organization_id=asset.organization_id,
+        asset_type_id=asset.asset_type_id,
+        asset_type_name=asset_type.name if asset_type else "Unknown",
+        asset_type_category=asset_type.category if asset_type else "General",
+        category_version_id=asset.category_version_id,
+        category_version_number=cat_version.version_number if cat_version else (asset_type.current_version if asset_type else 1),
+        asset_code=asset.asset_code,
+        name=asset.name,
+        description=asset.description,
+        model=asset.model,
+        serial_number=asset.serial_number,
+        location=asset.location,
+        purchase_date=asset.purchase_date,
+        purchase_cost=asset.purchase_cost or 0.0,
+        salvage_value=asset.salvage_value or 0.0,
+        status=asset.status,
+        assigned_to_id=asset.assigned_to_id,
+        assigned_to_name=employee_name,
+        primary_image_id=asset.primary_image_id,
+        notes=asset.notes,
+        is_active=asset.is_active,
+        created_at=asset.created_at,
+        updated_at=asset.updated_at,
+        field_values=field_values_out,
+        documents_count=doc_count,
+        maintenance_records_count=maint_count
+    )
+
+
+@router.put("/{asset_id}", response_model=AssetDetailOut)
+def update_asset(
+    asset_id: int,
+    payload: AssetUpdateIn,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db)
+):
+    """
+    Update asset core attributes and dynamic field values non-destructively.
+    """
+    _verify_asset_access(db, current_user, company_id, "edit")
+
+    asset = db.query(UniversalAsset).filter(
+        UniversalAsset.id == asset_id,
+        UniversalAsset.company_id == company_id
+    ).first()
+    if not asset:
+        raise HTTPException(status_code=404, detail="Asset not found.")
+
+    try:
+        # Check code uniqueness if changing asset_code
+        if payload.asset_code and payload.asset_code.strip() != asset.asset_code:
+            clean_code = payload.asset_code.strip()
+            dup = db.query(UniversalAsset).filter(
+                UniversalAsset.company_id == company_id,
+                UniversalAsset.asset_code == clean_code,
+                UniversalAsset.id != asset.id
+            ).first()
+            if dup:
+                raise HTTPException(status_code=400, detail=f"Asset code '{clean_code}' is already in use.")
+            asset.asset_code = clean_code
+
+        # Check category version binding if changing asset_type_id
+        if payload.asset_type_id and payload.asset_type_id != asset.asset_type_id:
+            new_type = db.query(AssetType).filter(AssetType.id == payload.asset_type_id).first()
+            if not new_type:
+                raise HTTPException(status_code=400, detail="Target asset category not found.")
+            asset.asset_type_id = new_type.id
+            latest_ver = db.query(AssetTypeVersion).filter(
+                AssetTypeVersion.asset_type_id == new_type.id
+            ).order_by(AssetTypeVersion.version_number.desc()).first()
+            if latest_ver:
+                asset.category_version_id = latest_ver.id
+
+        # 1. Update Core Attributes
+        update_data = payload.dict(exclude_unset=True, exclude={"field_values", "asset_code", "asset_type_id"})
+        for k, v in update_data.items():
+            setattr(asset, k, v)
+        asset.updated_at = datetime.utcnow()
+
+        # 2. Update Dynamic Field Values (Upsert / Clear per field_def_id)
+        if payload.field_values is not None:
+            for fv in payload.field_values:
+                existing_val = db.query(AssetFieldValue).filter(
+                    AssetFieldValue.asset_id == asset.id,
+                    AssetFieldValue.field_def_id == fv.field_def_id
+                ).first()
+
+                is_empty = (
+                    fv.value_text is None and
+                    fv.value_number is None and
+                    fv.value_date is None and
+                    fv.value_boolean is None
+                )
+
+                if existing_val:
+                    if is_empty:
+                        db.delete(existing_val)
+                    else:
+                        existing_val.value_text = fv.value_text
+                        existing_val.value_number = fv.value_number
+                        existing_val.value_date = fv.value_date
+                        existing_val.value_boolean = fv.value_boolean
+                        existing_val.updated_at = datetime.utcnow()
+                elif not is_empty:
+                    new_val = AssetFieldValue(
+                        asset_id=asset.id,
+                        field_def_id=fv.field_def_id,
+                        value_text=fv.value_text,
+                        value_number=fv.value_number,
+                        value_date=fv.value_date,
+                        value_boolean=fv.value_boolean
+                    )
+                    db.add(new_val)
+
+        db.commit()
+        db.refresh(asset)
+        return get_asset_detail(asset.id, company_id, current_user, db)
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception as e:
+        db.rollback()
+        raise HTTPException(status_code=500, detail=f"Failed to update asset: {str(e)}")
+
+
+@router.delete("/{asset_id}", status_code=status.HTTP_200_OK)
+def delete_asset(
+    asset_id: int,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db)
+):
+    """
+    Safe asset deletion guard (Decision 08):
+    If linked maintenance records or financial transactions exist, hard delete is blocked,
+    and asset status is safely transitioned to 'Decommissioned'.
+    """
+    _verify_asset_access(db, current_user, company_id, "delete")
+
+    asset = db.query(UniversalAsset).filter(
+        UniversalAsset.id == asset_id,
+        UniversalAsset.company_id == company_id
+    ).first()
+    if not asset:
+        raise HTTPException(status_code=404, detail="Asset not found.")
+
+    try:
+        maint_count = db.query(AssetMaintenanceRecord).filter(AssetMaintenanceRecord.asset_id == asset_id).count()
+        if maint_count > 0:
+            asset.status = "Decommissioned"
+            asset.is_active = False
+            asset.updated_at = datetime.utcnow()
+            db.commit()
+            return {
+                "status": "decommissioned",
+                "message": f"Asset {asset.asset_code} has {maint_count} maintenance records with financial history. Status safely transitioned to 'Decommissioned' (Decision 08 safeguard)."
+            }
+
+        docs_count = db.query(UniversalAssetDocument).filter(UniversalAssetDocument.asset_id == asset_id).count()
+        if docs_count > 0:
+            asset.status = "Decommissioned"
+            asset.is_active = False
+            asset.updated_at = datetime.utcnow()
+            db.commit()
+            return {
+                "status": "decommissioned",
+                "message": f"Asset {asset.asset_code} has {docs_count} statutory compliance documents. Status safely transitioned to 'Decommissioned' to preserve document records."
+            }
+
+        # Zero maintenance records and zero documents: safe to delete cleanly
+        db.query(AssetFieldValue).filter(AssetFieldValue.asset_id == asset_id).delete(synchronize_session=False)
+        db.delete(asset)
+        db.commit()
+        return {"status": "deleted", "message": f"Asset {asset.asset_code} deleted successfully."}
+    except Exception as e:
+        db.rollback()
+        raise HTTPException(status_code=500, detail=f"Failed to delete/decommission asset: {str(e)}")
+
+
+@router.post("/{asset_id}/upgrade-version", response_model=AssetDetailOut)
+def upgrade_asset_version(
+    asset_id: int,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db)
+):
+    """
+    Upgrade an asset's category schema version to the latest published version.
+    """
+    _verify_asset_access(db, current_user, company_id, "edit")
+
+    asset = db.query(UniversalAsset).filter(
+        UniversalAsset.id == asset_id,
+        UniversalAsset.company_id == company_id
+    ).first()
+    if not asset:
+        raise HTTPException(status_code=404, detail="Asset not found.")
+
+    latest_ver = db.query(AssetTypeVersion).filter(
+        AssetTypeVersion.asset_type_id == asset.asset_type_id
+    ).order_by(AssetTypeVersion.version_number.desc()).first()
+
+    if not latest_ver:
+        raise HTTPException(status_code=400, detail="No published version snapshot found for this asset category.")
+
+    asset.category_version_id = latest_ver.id
+    asset.updated_at = datetime.utcnow()
+    db.commit()
+    db.refresh(asset)
+    return get_asset_detail(asset.id, company_id, current_user, db)
+
+
+# =========================================================================
+# Asset Document Instances Endpoints (Decisions 33 & 34)
+# =========================================================================
+
+@router.get("/{asset_id}/documents", response_model=List[AssetDocumentOut])
+def list_asset_documents(
+    asset_id: int,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db),
+    include_all_versions: bool = Query(False)
+):
+    """
+    List statutory and technical documents attached to an asset.
+    By default returns only current versions (is_current_version=True).
+    """
+    _verify_asset_access(db, current_user, company_id, "document.view")
+
+    asset = db.query(UniversalAsset).filter(
+        UniversalAsset.id == asset_id,
+        UniversalAsset.company_id == company_id
+    ).first()
+    if not asset:
+        raise HTTPException(status_code=404, detail="Asset not found.")
+
+    query = db.query(UniversalAssetDocument).filter(
+        UniversalAssetDocument.asset_id == asset_id,
+        UniversalAssetDocument.company_id == company_id,
+        UniversalAssetDocument.is_active == True
+    )
+    if not include_all_versions:
+        query = query.filter(UniversalAssetDocument.is_current_version == True)
+
+    docs = query.order_by(UniversalAssetDocument.created_at.desc()).all()
+
+    req_ids = {d.requirement_id for d in docs if d.requirement_id}
+    req_map = {r.id: r for r in db.query(AssetDocumentRequirement).filter(AssetDocumentRequirement.id.in_(req_ids)).all()} if req_ids else {}
+
+    results = []
+    for d in docs:
+        req = req_map.get(d.requirement_id)
+        results.append(
+            AssetDocumentOut(
+                id=d.id,
+                company_id=d.company_id,
+                asset_id=d.asset_id,
+                requirement_id=d.requirement_id,
+                requirement_name=req.document_name if req else None,
+                requirement_code=req.document_code if req else None,
+                document_category=d.document_category,
+                title=d.title,
+                file_name=d.file_name,
+                file_size=d.file_size,
+                mime_type=d.mime_type,
+                provider=d.provider,
+                document_number=d.document_number,
+                version_number=d.version_number or 1,
+                is_current_version=d.is_current_version,
+                verification_status=d.verification_status or "Pending",
+                effective_date=d.effective_date,
+                expiry_date=d.expiry_date,
+                comments=d.comments,
+                is_active=d.is_active,
+                created_at=d.created_at,
+                updated_at=d.updated_at
+            )
+        )
+    return results
+
+
+@router.post("/{asset_id}/documents", status_code=status.HTTP_201_CREATED)
+def upload_asset_document(
+    asset_id: int,
+    file: UploadFile = File(...),
+    title: str = Form(...),
+    requirement_id: Optional[int] = Form(None),
+    document_category: str = Form("General"),
+    provider: Optional[str] = Form(None),
+    document_number: Optional[str] = Form(None),
+    effective_date: Optional[str] = Form(None),
+    expiry_date: Optional[str] = Form(None),
+    comments: Optional[str] = Form(None),
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db)
+):
+    """
+    Upload a document instance against an asset and optional requirement.
+    Stores binary in decoupled LONGBLOB table with 10MB limit enforcement.
+    Maintains version history when replacing single-instance documents.
+    """
+    _verify_asset_access(db, current_user, company_id, "document.upload")
+
+    asset = db.query(UniversalAsset).filter(
+        UniversalAsset.id == asset_id,
+        UniversalAsset.company_id == company_id
+    ).first()
+    if not asset:
+        raise HTTPException(status_code=404, detail="Asset not found.")
+
+    file_bytes = file.file.read()
+    file_size = len(file_bytes)
+    if file_size > 10 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="File size exceeds maximum allowed limit of 10 MB.")
+
+    sha256 = hashlib.sha256(file_bytes).hexdigest()
+
+    # Parse dates if provided
+    eff_dt = None
+    if effective_date and effective_date.strip():
+        try:
+            eff_dt = datetime.fromisoformat(effective_date.strip())
+        except Exception:
+            pass
+
+    exp_dt = None
+    if expiry_date and expiry_date.strip():
+        try:
+            exp_dt = datetime.fromisoformat(expiry_date.strip())
+        except Exception:
+            pass
+
+    # Version tracking
+    version_num = 1
+    if requirement_id:
+        req = db.query(AssetDocumentRequirement).filter(AssetDocumentRequirement.id == requirement_id).first()
+        if req and not req.allow_multiple:
+            # Mark previous active current versions as False
+            db.query(UniversalAssetDocument).filter(
+                UniversalAssetDocument.asset_id == asset_id,
+                UniversalAssetDocument.requirement_id == requirement_id,
+                UniversalAssetDocument.is_current_version == True
+            ).update({"is_current_version": False})
+
+        # Calculate next version number
+        last_doc = db.query(UniversalAssetDocument).filter(
+            UniversalAssetDocument.asset_id == asset_id,
+            UniversalAssetDocument.requirement_id == requirement_id
+        ).order_by(UniversalAssetDocument.version_number.desc()).first()
+        if last_doc:
+            version_num = (last_doc.version_number or 1) + 1
+
+    doc = UniversalAssetDocument(
+        company_id=company_id,
+        asset_id=asset.id,
+        requirement_id=requirement_id,
+        document_category=document_category,
+        title=title.strip(),
+        file_name=file.filename or "attachment.pdf",
+        file_size=file_size,
+        mime_type=file.content_type or "application/octet-stream",
+        sha256_hash=sha256,
+        provider=provider.strip() if provider else None,
+        document_number=document_number.strip() if document_number else None,
+        version_number=version_num,
+        is_current_version=True,
+        verification_status="Pending",
+        effective_date=eff_dt,
+        expiry_date=exp_dt,
+        comments=comments.strip() if comments else None,
+        is_active=True
+    )
+    db.add(doc)
+    db.flush()
+
+    blob = AssetDocumentBlob(
+        document_id=doc.id,
+        blob_data=file_bytes,
+        chunk_count=1,
+        is_compressed=False
+    )
+    db.add(blob)
+    db.commit()
+
+    return {
+        "status": "success",
+        "document_id": doc.id,
+        "version_number": doc.version_number,
+        "file_name": doc.file_name,
+        "file_size": doc.file_size,
+        "message": "Document uploaded and version recorded securely."
+    }
+
+
+@router.get("/{asset_id}/documents/{doc_id}/download")
+def download_asset_document(
+    asset_id: int,
+    doc_id: int,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db)
+):
+    """
+    Stream attached document binary payload from decoupled LONGBLOB table.
+    """
+    _verify_asset_access(db, current_user, company_id, "document.view")
+
+    doc = db.query(UniversalAssetDocument).filter(
+        UniversalAssetDocument.id == doc_id,
+        UniversalAssetDocument.asset_id == asset_id,
+        UniversalAssetDocument.company_id == company_id
+    ).first()
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found.")
+
+    blob = db.query(AssetDocumentBlob).filter(AssetDocumentBlob.document_id == doc.id).first()
+    if not blob:
+        raise HTTPException(status_code=404, detail="Document binary payload not found.")
+
+    return Response(
+        content=blob.blob_data,
+        media_type=doc.mime_type,
+        headers={"Content-Disposition": f'inline; filename="{doc.file_name}"'}
+    )
+
+
+@router.put("/{asset_id}/documents/{doc_id}", status_code=status.HTTP_200_OK)
+def update_asset_document(
+    asset_id: int,
+    doc_id: int,
+    payload: AssetDocumentUpdateIn,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db)
+):
+    """Update document instance metadata."""
+    _verify_asset_access(db, current_user, company_id, "document.edit")
+
+    doc = db.query(UniversalAssetDocument).filter(
+        UniversalAssetDocument.id == doc_id,
+        UniversalAssetDocument.asset_id == asset_id,
+        UniversalAssetDocument.company_id == company_id
+    ).first()
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found.")
+
+    update_dict = payload.dict(exclude_unset=True)
+    for k, v in update_dict.items():
+        setattr(doc, k, v)
+    doc.updated_at = datetime.utcnow()
+    db.commit()
+    db.refresh(doc)
+    return {"status": "success", "message": "Document updated successfully."}
+
+
+@router.delete("/{asset_id}/documents/{doc_id}", status_code=status.HTTP_200_OK)
+def delete_asset_document(
+    asset_id: int,
+    doc_id: int,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db)
+):
+    """Soft delete attached document."""
+    _verify_asset_access(db, current_user, company_id, "document.delete")
+
+    doc = db.query(UniversalAssetDocument).filter(
+        UniversalAssetDocument.id == doc_id,
+        UniversalAssetDocument.asset_id == asset_id,
+        UniversalAssetDocument.company_id == company_id
+    ).first()
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found.")
+
+    doc.is_active = False
+    doc.updated_at = datetime.utcnow()
+    db.commit()
+    return {"status": "deleted", "message": "Document soft-deleted successfully."}

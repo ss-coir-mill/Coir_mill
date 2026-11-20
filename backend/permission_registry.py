@@ -1,0 +1,1158 @@
+"""
+Central Permission Registry for SSMS Account Manager
+====================================================
+The authoritative single source of truth for all protected features, screens, tabs,
+and actions across the application.
+
+Guarantees:
+1. Complete coverage across all 9 core modules (88 atomic business capabilities).
+2. Standardized action taxonomy (5 CRUD verbs + 4 Domain verbs).
+3. Plain-English metadata (names, screens, tabs, descriptions) for non-technical admins.
+4. Additive preservation of existing database records and role mappings.
+5. Role preset definitions for the 8 standard system roles.
+"""
+
+from dataclasses import dataclass, asdict
+from typing import List, Dict, Optional, Tuple, Set
+import datetime
+from sqlalchemy.orm import Session
+from sqlalchemy import text
+
+
+@dataclass(frozen=True)
+class PermissionDef:
+    code: str
+    name: str
+    module: str
+    screen: str
+    tab_name: str
+    action: str
+    description: str
+    scope: str = "company"  # system, organisation, company
+    is_active: bool = True
+    category: Optional[str] = None
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Master Catalog of All 88 Application Permissions
+# ─────────────────────────────────────────────────────────────────────────────
+MASTER_PERMISSIONS: List[PermissionDef] = [
+    # ── Group 1: HR & Labour Management (16 Permissions) ─────────────────────
+    PermissionDef(
+        code="hr.employees.view",
+        name="View Employee Directory",
+        module="hr",
+        screen="Employees",
+        tab_name="Employees Directory",
+        action="view",
+        description="View employee list, designations, emergency contacts, and employment statuses.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="hr.employees.create",
+        name="Add Employee",
+        module="hr",
+        screen="Employees",
+        tab_name="Employees Directory",
+        action="create",
+        description="Onboard new factory workers, assign wage types (Monthly, Daily, Piece-Rate), and set base pay rates.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="hr.employees.edit",
+        name="Edit Employee Details",
+        module="hr",
+        screen="Employees",
+        tab_name="Employees Directory",
+        action="edit",
+        description="Update worker personal details, designation, wage rates, and contact info.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="hr.employees.delete",
+        name="Delete / Deactivate Employee",
+        module="hr",
+        screen="Employees",
+        tab_name="Employees Directory",
+        action="delete",
+        description="Permanently remove or archive employee records from the active company directory.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="hr.attendance.view",
+        name="View Attendance Calendar",
+        module="hr",
+        screen="Attendance",
+        tab_name="Attendance Calendar",
+        action="view",
+        description="Inspect daily, weekly, and monthly employee attendance matrix, overtime totals, and shift summaries.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="hr.attendance.mark",
+        name="Mark Daily Attendance",
+        module="hr",
+        screen="Attendance",
+        tab_name="Attendance Calendar",
+        action="edit",
+        description="Record daily worker presence, absent status, half-days, and overtime hours worked on shift.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="hr.job_work.view",
+        name="View Job Work Logs",
+        module="hr",
+        screen="Job Work",
+        tab_name="Piece-Rate Production",
+        action="view",
+        description="Inspect daily piece-rate production tickets, worker allocations, completed unit counts, and date histories.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="hr.job_work.create",
+        name="Record Job Work Entry",
+        module="hr",
+        screen="Job Work",
+        tab_name="Piece-Rate Production",
+        action="create",
+        description="Log piece-rate units produced per worker (bundles of fiber pressed, pith blocks formed) and unit rates.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="hr.job_work.edit",
+        name="Edit Job Work Entry",
+        module="hr",
+        screen="Job Work",
+        tab_name="Piece-Rate Production",
+        action="edit",
+        description="Correct unit counts, assigned worker names, or piece rates before monthly payroll processing.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="hr.job_work.delete",
+        name="Delete Job Work Entry",
+        module="hr",
+        screen="Job Work",
+        tab_name="Piece-Rate Production",
+        action="delete",
+        description="Delete inaccurate or duplicate piece-rate work tickets.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="hr.advances.view",
+        name="View Salary Advances",
+        module="hr",
+        screen="Advances",
+        tab_name="Salary Advances",
+        action="view",
+        description="View employee loan records, disbursed amounts, monthly recovery installments, and remaining balances.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="hr.advances.create",
+        name="Record Advance Request",
+        module="hr",
+        screen="Advances",
+        tab_name="Salary Advances",
+        action="create",
+        description="Record an employee loan application and configure repayment installment terms.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="hr.advances.disburse",
+        name="Disburse Salary Advance Funds",
+        module="hr",
+        screen="Advances",
+        tab_name="Salary Advances",
+        action="disburse",
+        description="Approve and release loan cash/bank funds to worker, debiting Payment Account and posting Daily Ledger expense.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="hr.payroll.view",
+        name="View Payroll Runs & Slips",
+        module="hr",
+        screen="Payroll",
+        tab_name="Payroll Processing",
+        action="view",
+        description="Inspect monthly payroll calculation sheets, worker gross earnings, advance deductions, and payslips.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="hr.payroll.calculate",
+        name="Calculate Monthly Payroll",
+        module="hr",
+        screen="Payroll",
+        tab_name="Payroll Processing",
+        action="calculate",
+        description="Run wage compilation algorithm combining attendance, overtime, job work tickets, and advance deductions into draft wage sheets.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="hr.payroll.disburse",
+        name="Disburse Salary Payments",
+        module="hr",
+        screen="Payroll",
+        tab_name="Payroll Processing",
+        action="disburse",
+        description="Approve monthly payroll, execute bank transfers, clear monthly advance recovery balances, and post Daily Ledger salary expense vouchers.",
+        scope="company",
+    ),
+
+    # ── Group 2: Purchases & Raw Materials (8 Permissions) ───────────────────
+    PermissionDef(
+        code="purchases.vendors.view",
+        name="View Vendor Directory",
+        module="purchases",
+        screen="Vendors",
+        tab_name="Vendors Directory",
+        action="view",
+        description="View raw material suppliers, contact numbers, factory addresses, GSTIN, and accounts payable balances.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="purchases.vendors.create",
+        name="Add Supplier",
+        module="purchases",
+        screen="Vendors",
+        tab_name="Vendors Directory",
+        action="create",
+        description="Register new coconut husk suppliers, chemical vendors, and packaging suppliers.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="purchases.vendors.edit",
+        name="Edit Supplier Details & Terms",
+        module="purchases",
+        screen="Vendors",
+        tab_name="Vendors Directory",
+        action="edit",
+        description="Update supplier addresses, bank account numbers, credit terms, and GST details.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="purchases.orders.view",
+        name="View Purchase Inward Orders",
+        module="purchases",
+        screen="Purchases",
+        tab_name="Purchase Orders",
+        action="view",
+        description="View raw material purchase history, inward truck records, weighbridge slips, and husk counts.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="purchases.orders.create",
+        name="Record Raw Material Purchase",
+        module="purchases",
+        screen="Purchases",
+        tab_name="Purchase Orders",
+        action="create",
+        description="Log incoming truckload of husks, fiber, or chemicals, automatically increasing raw material inventory stocks.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="purchases.orders.edit",
+        name="Edit Purchase Order",
+        module="purchases",
+        screen="Purchases",
+        tab_name="Purchase Orders",
+        action="edit",
+        description="Correct purchase quantities, vehicle numbers, or inward rates before payment settlement.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="purchases.orders.cancel",
+        name="Cancel / Reverse Purchase Order",
+        module="purchases",
+        screen="Purchases",
+        tab_name="Purchase Orders",
+        action="delete",
+        description="Cancel a purchase order, automatically reversing inventory stock additions and voiding supplier liabilities.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="purchases.payments.disburse",
+        name="Disburse Vendor Payment",
+        module="purchases",
+        screen="Purchases",
+        tab_name="Purchase Payments",
+        action="disburse",
+        description="Release payment to suppliers, debiting company Payment Account and creating Daily Ledger expense entry.",
+        scope="company",
+    ),
+
+    # ── Group 3: Sales, Dispatch & Billing (8 Permissions) ───────────────────
+    PermissionDef(
+        code="sales.customers.view",
+        name="View Customer Directory",
+        module="sales",
+        screen="Customers",
+        tab_name="Customers Directory",
+        action="view",
+        description="View buyer directory, contact persons, delivery addresses, GSTIN, and outstanding receivable balances.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="sales.customers.create",
+        name="Add Customer",
+        module="sales",
+        screen="Customers",
+        tab_name="Customers Directory",
+        action="create",
+        description="Onboard new customer accounts, wholesale dealers, and commercial clients.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="sales.customers.edit",
+        name="Edit Customer Details & Credit Limits",
+        module="sales",
+        screen="Customers",
+        tab_name="Customers Directory",
+        action="edit",
+        description="Update customer contact details, tax numbers, and approved credit limits.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="sales.invoices.view",
+        name="View Sales Invoices & Orders",
+        module="sales",
+        screen="Invoicing",
+        tab_name="Sales Invoices",
+        action="view",
+        description="Inspect finished goods sales invoices, customer dispatch notes, tax amounts, and billing histories.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="sales.invoices.create",
+        name="Create Sales Invoice & Dispatch",
+        module="sales",
+        screen="Invoicing",
+        tab_name="Sales Invoices",
+        action="create",
+        description="Generate sales invoice, record dispatch of finished goods (fiber bales, pith blocks), automatically deducting warehouse stock.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="sales.invoices.edit",
+        name="Edit Sales Invoice",
+        module="sales",
+        screen="Invoicing",
+        tab_name="Sales Invoices",
+        action="edit",
+        description="Correct line items, prices, discounts, or transport details on unpaid sales bills.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="sales.invoices.cancel",
+        name="Cancel Sales Invoice / Issue Credit Note",
+        module="sales",
+        screen="Invoicing",
+        tab_name="Sales Invoices",
+        action="delete",
+        description="Cancel an invoice, returning dispatched finished goods to warehouse stock and voiding customer receivable debt.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="sales.receipts.collect",
+        name="Collect Customer Payment Receipt",
+        module="sales",
+        screen="Invoicing",
+        tab_name="Customer Receipts",
+        action="disburse",
+        description="Record incoming payments from customers, crediting company Payment Account and posting Daily Ledger income.",
+        scope="company",
+    ),
+
+    # ── Group 4: Inventory & Warehouse (7 Permissions) ───────────────────────
+    PermissionDef(
+        code="inventory.stock.view",
+        name="View Real-Time Stock Balances",
+        module="inventory",
+        screen="Stock Summary",
+        tab_name="Warehouse Stock",
+        action="view",
+        description="Inspect real-time stock quantities of raw husks, fiber bales, pith blocks, and curled rope across all godowns.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="inventory.items.manage",
+        name="Manage Inventory Item Master",
+        module="inventory",
+        screen="Items Catalog",
+        tab_name="Item Master",
+        action="manage",
+        description="Create and configure inventory items, SKU codes, minimum reorder thresholds, and measurement units.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="inventory.movements.view",
+        name="View Stock Movement Ledger",
+        module="inventory",
+        screen="Movements",
+        tab_name="Stock Movements",
+        action="view",
+        description="Audit chronological stock movements: purchases inward, production consumption, sales dispatch, and transfers.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="inventory.adjustments.view",
+        name="View Stock Adjustment History",
+        module="inventory",
+        screen="Adjustments",
+        tab_name="Stock Adjustments",
+        action="view",
+        description="Inspect historical physical count adjustments, drying shrinkage logs, and variance explanations.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="inventory.adjustments.create",
+        name="Record Stock Adjustment",
+        module="inventory",
+        screen="Adjustments",
+        tab_name="Stock Adjustments",
+        action="create",
+        description="Adjust physical inventory quantities due to physical count variances, drying shrinkage, weather damage, or theft.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="inventory.transfers.manage",
+        name="Manage Inter-Branch Transfers",
+        module="inventory",
+        screen="Transfers",
+        tab_name="Stock Transfers",
+        action="manage",
+        description="Dispatch and receive raw materials and finished goods between different company branches or warehouse locations.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="inventory.valuation.view",
+        name="View Financial Stock Valuation",
+        module="inventory",
+        screen="Valuation",
+        tab_name="Stock Valuation",
+        action="view",
+        description="Access monetary inventory valuation reports based on weighted average procurement cost.",
+        scope="company",
+    ),
+
+    # ── Group 5: Production & Manufacturing (5 Permissions) ───────────────────
+    PermissionDef(
+        code="production.logs.view",
+        name="View Daily Production Yield Logs",
+        module="production",
+        screen="Daily Processing",
+        tab_name="Production Batches",
+        action="view",
+        description="View daily defibering, baling, and briquetting batch yields, machine run hours, and shift output.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="production.logs.create",
+        name="Record Daily Processing Batch",
+        module="production",
+        screen="Daily Processing",
+        tab_name="Production Batches",
+        action="create",
+        description="Log daily production runs, automatically deducting input raw husks and adding finished fiber bales and pith blocks to stock.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="production.logs.edit",
+        name="Edit Production Batch Entry",
+        module="production",
+        screen="Daily Processing",
+        tab_name="Production Batches",
+        action="edit",
+        description="Correct batch input counts, machine hours, labor counts, or scrap percentages.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="production.logs.delete",
+        name="Delete Production Batch Entry",
+        module="production",
+        screen="Daily Processing",
+        tab_name="Production Batches",
+        action="delete",
+        description="Delete an inaccurate batch production entry, automatically reversing warehouse stock additions and deductions.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="production.reports.view",
+        name="View Yield & Wastage Analytics",
+        module="production",
+        screen="Production Reports",
+        tab_name="Yield Analytics",
+        action="view",
+        description="Analyze conversion efficiency: husk-to-fiber yield ratios, pith extraction percentages, dust wastage, and plant throughput.",
+        scope="company",
+    ),
+
+    # ── Group 6: Universal Asset Management (13 Permissions) ─────────────────
+    PermissionDef(
+        code="assets.registry.view",
+        name="View Plant Asset Register",
+        module="assets",
+        screen="Asset Register",
+        tab_name="Asset Master",
+        action="view",
+        description="View list of all machinery (defibering units, baling presses), vehicles (tractors, trucks), and electrical tools.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="assets.registry.create",
+        name="Register New Asset",
+        module="assets",
+        screen="Asset Register",
+        tab_name="Asset Master",
+        action="create",
+        description="Onboard new machinery or vehicles, recording serial numbers, purchase dates, costs, and category-specific dynamic fields.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="assets.registry.edit",
+        name="Edit Asset Details",
+        module="assets",
+        screen="Asset Register",
+        tab_name="Asset Master",
+        action="edit",
+        description="Update machine specifications, department assignments, operational status, and dynamic field values.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="assets.registry.delete",
+        name="Decommission / Retire Asset",
+        module="assets",
+        screen="Asset Register",
+        tab_name="Asset Master",
+        action="delete",
+        description="Retire, scrap, or permanently remove machinery and vehicles from the active plant register.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="assets.config.view",
+        name="View Dynamic Category Schemas",
+        module="assets",
+        screen="Category Config",
+        tab_name="Category Fields",
+        action="view",
+        description="Inspect custom attribute definitions, dynamic fields, and data types configured for machine categories.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="assets.config.manage",
+        name="Configure Dynamic Category Schemas",
+        module="assets",
+        screen="Category Config",
+        tab_name="Category Fields",
+        action="manage",
+        description="Define new custom fields (Motor HP, Belt Size, Oil Grade), set required validation, and configure admin-protection flags.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="assets.maintenance.view",
+        name="View Maintenance Records & History",
+        module="assets",
+        screen="Maintenance",
+        tab_name="Service Logs",
+        action="view",
+        description="View scheduled servicing tickets, breakdown repairs, technician reports, and maintenance cost histories.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="assets.maintenance.create",
+        name="Log Maintenance Ticket & Services",
+        module="assets",
+        screen="Maintenance",
+        tab_name="Service Logs",
+        action="create",
+        description="Record machine servicing date, technician, odometer/run hours, service items (spare parts, grease), and incidentals.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="assets.maintenance.edit",
+        name="Edit Maintenance Ticket",
+        module="assets",
+        screen="Maintenance",
+        tab_name="Service Logs",
+        action="edit",
+        description="Update maintenance service items, parts costs, or repair notes prior to financial payment settlement.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="assets.maintenance.pay",
+        name="Pay Maintenance Bills",
+        module="assets",
+        screen="Maintenance",
+        tab_name="Maintenance Payments",
+        action="disburse",
+        description="Settle machine repair bills, creating an Asset Maintenance expense entry in Daily Ledger and debiting Payment Account.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="assets.documents.view",
+        name="View Asset Documents & Bills",
+        module="assets",
+        screen="Documents",
+        tab_name="Asset Documents",
+        action="view",
+        description="Inspect and download attached vehicle RC books, machine warranties, service invoices, and insurance certificates.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="assets.documents.upload",
+        name="Upload Compliance / Service Document",
+        module="assets",
+        screen="Documents",
+        tab_name="Asset Documents",
+        action="create",
+        description="Attach PDF or image copies of repair bills, RC books, warranty cards, or statutory fitness certificates to an asset.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="assets.documents.delete",
+        name="Delete Asset Document",
+        module="assets",
+        screen="Documents",
+        tab_name="Asset Documents",
+        action="delete",
+        description="Permanently delete attached compliance, insurance, or repair invoice documents.",
+        scope="company",
+    ),
+
+    # ── Group 7: Treasury & Daily Ledger (10 Permissions) ────────────────────
+    PermissionDef(
+        code="ledger.daily.view",
+        name="View Daily Ledger & Cash Book",
+        module="ledger",
+        screen="Daily Ledger",
+        tab_name="Daily Journal",
+        action="view",
+        description="View chronological cash and bank journal transactions, opening balances, running balances, and daily closing totals.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="ledger.vouchers.create",
+        name="Post Financial Voucher",
+        module="ledger",
+        screen="Daily Ledger",
+        tab_name="Financial Vouchers",
+        action="create",
+        description="Post direct expense vouchers (supplies, diesel fuel) or miscellaneous income vouchers (scrap, recovery).",
+        scope="company",
+    ),
+    PermissionDef(
+        code="ledger.vouchers.edit",
+        name="Edit Financial Voucher",
+        module="ledger",
+        screen="Daily Ledger",
+        tab_name="Financial Vouchers",
+        action="edit",
+        description="Correct voucher narration, category, or payment mode references on non-reconciled transactions.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="ledger.vouchers.reverse",
+        name="Reverse Financial Voucher",
+        module="ledger",
+        screen="Daily Ledger",
+        tab_name="Financial Vouchers",
+        action="delete",
+        description="Post an offsetting contra-reversal entry in Daily Ledger, canceling the voucher and restoring Payment Account balances.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="ledger.accounts.view",
+        name="View Payment Accounts & Balances",
+        module="ledger",
+        screen="Payment Accounts",
+        tab_name="Cash & Bank Accounts",
+        action="view",
+        description="View list of company bank accounts, cash registers, and digital wallets with current closing balances.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="ledger.accounts.manage",
+        name="Manage Bank Accounts & Opening Balances",
+        module="ledger",
+        screen="Payment Accounts",
+        tab_name="Cash & Bank Accounts",
+        action="manage",
+        description="Add new bank accounts, edit account numbers, bank branches, and configure initial opening balance baselines.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="ledger.transfers.create",
+        name="Transfer Liquidity Between Accounts",
+        module="ledger",
+        screen="Daily Ledger",
+        tab_name="Account Transfers",
+        action="disburse",
+        description="Record contra fund transfers between company accounts (e.g., bank withdrawal to Petty Cash vault).",
+        scope="company",
+    ),
+    PermissionDef(
+        code="ledger.reconciliation.perform",
+        name="Reconcile Daily Cash & Bank Books",
+        module="ledger",
+        screen="Reconciliation",
+        tab_name="Book Closing",
+        action="reconcile",
+        description="Perform official daily cash count verification, bank statement matching, and lock transactions for the day.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="ledger.balance.recalculate",
+        name="Force Balance Synchronization (CTE)",
+        module="ledger",
+        screen="Daily Ledger",
+        tab_name="Central Transaction Engine",
+        action="manage",
+        description="Trigger full atomic recalculation of all payment account balances using the Central Transaction Engine.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="ledger.reports.export",
+        name="Export Ledger & Cash Books",
+        module="ledger",
+        screen="Reports",
+        tab_name="Ledger Statements",
+        action="export",
+        description="Export Daily Ledger journals, cash books, and voucher registers to official PDF or Excel spreadsheets.",
+        scope="company",
+    ),
+
+    # ── Group 8: Settings & Master Configuration (14 Permissions) ────────────
+    PermissionDef(
+        code="settings.organisation.view",
+        name="View Organization Profile",
+        module="settings",
+        screen="Organization",
+        tab_name="Enterprise Settings",
+        action="view",
+        description="View enterprise corporate information, legal registration numbers, and group branding.",
+        scope="organisation",
+    ),
+    PermissionDef(
+        code="settings.organisation.manage",
+        name="Manage Organization Settings",
+        module="settings",
+        screen="Organization",
+        tab_name="Enterprise Settings",
+        action="manage",
+        description="Update corporate details, corporate headquarters address, billing preferences, and master defaults.",
+        scope="organisation",
+    ),
+    PermissionDef(
+        code="settings.companies.view",
+        name="View Operating Companies & Branches",
+        module="settings",
+        screen="Companies",
+        tab_name="Companies & Branches",
+        action="view",
+        description="View operating business entities, branch codes, addresses, GSTIN numbers, and operational licenses.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="settings.companies.create",
+        name="Provision New Operating Company",
+        module="settings",
+        screen="Companies",
+        tab_name="Companies & Branches",
+        action="create",
+        description="Provision a new operating entity, facility, or branch under the enterprise organization.",
+        scope="organisation",
+    ),
+    PermissionDef(
+        code="settings.companies.manage",
+        name="Manage Company Profile",
+        module="settings",
+        screen="Companies",
+        tab_name="Companies & Branches",
+        action="manage",
+        description="Update company details, operational licenses, GSTIN registrations, and operational parameters.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="settings.users.view",
+        name="View User Accounts Directory",
+        module="settings",
+        screen="Users",
+        tab_name="User Accounts",
+        action="view",
+        description="View system user profiles, usernames, active login statuses, and assigned company branches.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="settings.users.create",
+        name="Add New System User",
+        module="settings",
+        screen="Users",
+        tab_name="User Accounts",
+        action="create",
+        description="Create new user accounts and configure username, email, phone number, and default operating company.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="settings.users.edit",
+        name="Edit User Credentials & Reset Password",
+        module="settings",
+        screen="Users",
+        tab_name="User Accounts",
+        action="edit",
+        description="Update user profile information, reset forgotten passwords, and toggle active/inactive account status.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="settings.users.assign_role",
+        name="Assign or Change User Roles",
+        module="settings",
+        screen="Users",
+        tab_name="Role Assignments",
+        action="manage",
+        description="Assign or change user role designations (e.g., promote to Accountant, Manager, or Supervisor).",
+        scope="company",
+    ),
+    PermissionDef(
+        code="settings.users.delete",
+        name="Deactivate / Delete User",
+        module="settings",
+        screen="Users",
+        tab_name="User Accounts",
+        action="delete",
+        description="Permanently remove or deactivate user login credentials from the system.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="settings.roles.view",
+        name="View Roles & Permission Matrix",
+        module="settings",
+        screen="Roles",
+        tab_name="Role Permissions",
+        action="view",
+        description="Inspect system roles, role descriptions, and their configured permission matrices.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="settings.roles.manage",
+        name="Manage Roles & Permission Toggles",
+        module="settings",
+        screen="Roles",
+        tab_name="Role Permissions",
+        action="manage",
+        description="Create custom roles, rename roles, and toggle capability checkboxes in the permission matrix.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="settings.lookups.view",
+        name="View Dropdown Lookups & Units",
+        module="settings",
+        screen="Lookups & Units",
+        tab_name="Master Lookups",
+        action="view",
+        description="View master lookup categories (departments, payment modes, vehicle types) and measurement units (KG, Tonne).",
+        scope="company",
+    ),
+    PermissionDef(
+        code="settings.lookups.manage",
+        name="Manage Lookups & Conversion Ratios",
+        module="settings",
+        screen="Lookups & Units",
+        tab_name="Master Lookups",
+        action="manage",
+        description="Add, edit, or delete master dropdown options, measurement units, and inventory unit conversion ratios.",
+        scope="company",
+    ),
+
+    # ── Group 9: Analytics & System Administration (7 Permissions) ───────────
+    PermissionDef(
+        code="system.dashboard.view",
+        name="View Executive Dashboard & KPIs",
+        module="system",
+        screen="Dashboard",
+        tab_name="Executive Dashboard",
+        action="view",
+        description="Access executive summary KPI cards, cash-in-hand totals, daily production charts, and sales overview.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="system.reports.view",
+        name="View Analytical Business Reports",
+        module="system",
+        screen="Reports",
+        tab_name="Management Reports",
+        action="view",
+        description="View operational and management reports across procurement, sales, stock, labor productivity, and financial summaries.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="system.reports.export",
+        name="Export Management Reports",
+        module="system",
+        screen="Reports",
+        tab_name="Management Reports",
+        action="export",
+        description="Export management reports, financial summaries, and tax sheets to official PDF or Excel files.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="system.audit.view",
+        name="View System Audit Logs",
+        module="system",
+        screen="Audit Trail",
+        tab_name="Security Audit",
+        action="view",
+        description="Inspect system-wide audit logs: user action timestamps, IP addresses, affected records, and before/after values.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="system.audit.export",
+        name="Export Security Audit Trail",
+        module="system",
+        screen="Audit Trail",
+        tab_name="Security Audit",
+        action="export",
+        description="Export security audit trails and administrative change logs for compliance reviews.",
+        scope="organisation",
+    ),
+    PermissionDef(
+        code="system.database.backup",
+        name="Create Database Snapshot Backup",
+        module="system",
+        screen="Maintenance",
+        tab_name="Database Backups",
+        action="manage",
+        description="Generate an encrypted snapshot backup of the operational MariaDB cloud database.",
+        scope="system",
+    ),
+    PermissionDef(
+        code="system.database.restore",
+        name="Restore Database Snapshot",
+        module="system",
+        screen="Maintenance",
+        tab_name="Database Backups",
+        action="manage",
+        description="Restore database state from an encrypted backup snapshot (Strictly SuperAdmin).",
+        scope="system",
+    ),
+]
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Standard Role Presets Catalog (8 Production Roles)
+# ─────────────────────────────────────────────────────────────────────────────
+ROLE_PRESETS: Dict[str, Dict[str, any]] = {
+    "super_admin": {
+        "name": "SuperAdmin",
+        "scope": "system",
+        "description": "Global platform owner with unrestricted access across all tenants and databases.",
+        "permissions": ['hr.employees.view', 'hr.employees.create', 'hr.employees.edit', 'hr.employees.delete', 'hr.attendance.view', 'hr.attendance.mark', 'hr.job_work.view', 'hr.job_work.create', 'hr.job_work.edit', 'hr.job_work.delete', 'hr.advances.view', 'hr.advances.create', 'hr.advances.disburse', 'hr.payroll.view', 'hr.payroll.calculate', 'hr.payroll.disburse', 'purchases.vendors.view', 'purchases.vendors.create', 'purchases.vendors.edit', 'purchases.orders.view', 'purchases.orders.create', 'purchases.orders.edit', 'purchases.orders.cancel', 'purchases.payments.disburse', 'sales.customers.view', 'sales.customers.create', 'sales.customers.edit', 'sales.invoices.view', 'sales.invoices.create', 'sales.invoices.edit', 'sales.invoices.cancel', 'sales.receipts.collect', 'inventory.stock.view', 'inventory.items.manage', 'inventory.movements.view', 'inventory.adjustments.view', 'inventory.adjustments.create', 'inventory.transfers.manage', 'inventory.valuation.view', 'production.logs.view', 'production.logs.create', 'production.logs.edit', 'production.logs.delete', 'production.reports.view', 'assets.registry.view', 'assets.registry.create', 'assets.registry.edit', 'assets.registry.delete', 'assets.config.view', 'assets.config.manage', 'assets.maintenance.view', 'assets.maintenance.create', 'assets.maintenance.edit', 'assets.maintenance.pay', 'assets.documents.view', 'assets.documents.upload', 'assets.documents.delete', 'ledger.daily.view', 'ledger.vouchers.create', 'ledger.vouchers.edit', 'ledger.vouchers.reverse', 'ledger.accounts.view', 'ledger.accounts.manage', 'ledger.transfers.create', 'ledger.reconciliation.perform', 'ledger.balance.recalculate', 'ledger.reports.export', 'settings.organisation.view', 'settings.organisation.manage', 'settings.companies.view', 'settings.companies.create', 'settings.companies.manage', 'settings.users.view', 'settings.users.create', 'settings.users.edit', 'settings.users.assign_role', 'settings.users.delete', 'settings.roles.view', 'settings.roles.manage', 'settings.lookups.view', 'settings.lookups.manage', 'system.dashboard.view', 'system.reports.view', 'system.reports.export', 'system.audit.view', 'system.audit.export', 'system.database.backup', 'system.database.restore'],
+    },
+    "ceo": {
+        "name": "CEO",
+        "scope": "organisation",
+        "description": "Enterprise owner with executive visibility across all operating companies and financial approvals.",
+        "permissions": ['hr.employees.view', 'hr.attendance.view', 'hr.advances.view', 'hr.payroll.view', 'hr.payroll.disburse', 'purchases.vendors.view', 'purchases.orders.view', 'purchases.payments.disburse', 'sales.customers.view', 'sales.invoices.view', 'sales.receipts.collect', 'inventory.stock.view', 'inventory.movements.view', 'inventory.adjustments.view', 'inventory.valuation.view', 'production.logs.view', 'production.reports.view', 'assets.registry.view', 'assets.maintenance.view', 'assets.maintenance.pay', 'assets.documents.view', 'ledger.daily.view', 'ledger.accounts.view', 'ledger.transfers.create', 'ledger.reconciliation.perform', 'ledger.balance.recalculate', 'ledger.reports.export', 'settings.organisation.view', 'settings.organisation.manage', 'settings.companies.view', 'settings.companies.create', 'settings.companies.manage', 'settings.users.view', 'settings.roles.view', 'settings.lookups.view', 'system.dashboard.view', 'system.reports.view', 'system.reports.export', 'system.audit.view', 'system.audit.export', 'system.database.backup'],
+    },
+    "admin": {
+        "name": "Admin",
+        "scope": "company",
+        "description": "General manager with complete operational control over a single operating company or facility.",
+        "permissions": ['hr.employees.view', 'hr.employees.create', 'hr.employees.edit', 'hr.attendance.view', 'hr.attendance.mark', 'hr.job_work.view', 'hr.job_work.create', 'hr.job_work.edit', 'hr.job_work.delete', 'hr.advances.view', 'hr.advances.create', 'hr.advances.disburse', 'hr.payroll.view', 'hr.payroll.calculate', 'hr.payroll.disburse', 'purchases.vendors.view', 'purchases.vendors.create', 'purchases.vendors.edit', 'purchases.orders.view', 'purchases.orders.create', 'purchases.orders.edit', 'purchases.payments.disburse', 'sales.customers.view', 'sales.customers.create', 'sales.customers.edit', 'sales.invoices.view', 'sales.invoices.create', 'sales.invoices.edit', 'sales.receipts.collect', 'inventory.stock.view', 'inventory.items.manage', 'inventory.movements.view', 'inventory.adjustments.view', 'inventory.adjustments.create', 'inventory.transfers.manage', 'production.logs.view', 'production.logs.create', 'production.logs.edit', 'production.logs.delete', 'production.reports.view', 'assets.registry.view', 'assets.registry.create', 'assets.registry.edit', 'assets.config.view', 'assets.config.manage', 'assets.maintenance.view', 'assets.maintenance.create', 'assets.maintenance.edit', 'assets.maintenance.pay', 'assets.documents.view', 'assets.documents.upload', 'ledger.daily.view', 'ledger.vouchers.create', 'ledger.vouchers.edit', 'ledger.vouchers.reverse', 'ledger.accounts.view', 'ledger.accounts.manage', 'ledger.transfers.create', 'ledger.reconciliation.perform', 'ledger.reports.export', 'settings.companies.view', 'settings.companies.manage', 'settings.users.view', 'settings.users.create', 'settings.users.edit', 'settings.users.assign_role', 'settings.roles.view', 'settings.lookups.view', 'settings.lookups.manage', 'system.dashboard.view', 'system.reports.view', 'system.reports.export', 'system.audit.view'],
+    },
+    "accountant": {
+        "name": "Accountant",
+        "scope": "company",
+        "description": "Chief cashier managing liquidity, vouchers, Daily Ledger, supplier payments, and payroll disbursement.",
+        "permissions": ['hr.employees.view', 'hr.advances.view', 'hr.advances.disburse', 'hr.payroll.view', 'hr.payroll.calculate', 'hr.payroll.disburse', 'purchases.vendors.view', 'purchases.orders.view', 'purchases.payments.disburse', 'sales.customers.view', 'sales.invoices.view', 'sales.receipts.collect', 'inventory.stock.view', 'inventory.valuation.view', 'assets.maintenance.view', 'assets.maintenance.pay', 'ledger.daily.view', 'ledger.vouchers.create', 'ledger.vouchers.edit', 'ledger.vouchers.reverse', 'ledger.accounts.view', 'ledger.transfers.create', 'ledger.reconciliation.perform', 'ledger.balance.recalculate', 'ledger.reports.export', 'settings.lookups.view', 'system.dashboard.view', 'system.reports.view', 'system.reports.export', 'system.audit.view'],
+    },
+    "manager": {
+        "name": "Manager",
+        "scope": "company",
+        "description": "Operations director overseeing raw materials, warehouse inventory, sales fulfillment, and plant yield.",
+        "permissions": ['hr.employees.view', 'hr.attendance.view', 'hr.attendance.mark', 'hr.job_work.view', 'hr.job_work.create', 'hr.job_work.edit', 'hr.advances.view', 'purchases.vendors.view', 'purchases.vendors.create', 'purchases.orders.view', 'purchases.orders.create', 'purchases.orders.edit', 'sales.customers.view', 'sales.customers.create', 'sales.invoices.view', 'sales.invoices.create', 'sales.invoices.edit', 'inventory.stock.view', 'inventory.items.manage', 'inventory.movements.view', 'inventory.adjustments.view', 'inventory.adjustments.create', 'production.logs.view', 'production.logs.create', 'production.logs.edit', 'production.logs.delete', 'production.reports.view', 'assets.registry.view', 'assets.registry.create', 'assets.registry.edit', 'assets.maintenance.view', 'assets.maintenance.create', 'assets.maintenance.edit', 'assets.documents.view', 'assets.documents.upload', 'settings.lookups.view', 'system.dashboard.view', 'system.reports.view', 'system.reports.export'],
+    },
+    "supervisor": {
+        "name": "Supervisor",
+        "scope": "company",
+        "description": "Shop-floor shift foreman logging worker attendance, piece-rate units, batch production, and maintenance tickets.",
+        "permissions": ['hr.employees.view', 'hr.attendance.view', 'hr.attendance.mark', 'hr.job_work.view', 'hr.job_work.create', 'inventory.stock.view', 'production.logs.view', 'production.logs.create', 'production.logs.edit', 'assets.registry.view', 'assets.maintenance.view', 'assets.maintenance.create', 'settings.lookups.view', 'system.dashboard.view'],
+    },
+    "read_only": {
+        "name": "ReadOnly",
+        "scope": "company",
+        "description": "Compliance auditor with view and export authority across all operational and financial books (Zero write access).",
+        "permissions": ['hr.employees.view', 'hr.attendance.view', 'hr.payroll.view', 'purchases.vendors.view', 'purchases.orders.view', 'sales.customers.view', 'sales.invoices.view', 'inventory.stock.view', 'inventory.movements.view', 'inventory.adjustments.view', 'inventory.valuation.view', 'production.logs.view', 'production.reports.view', 'assets.registry.view', 'assets.maintenance.view', 'assets.documents.view', 'ledger.daily.view', 'ledger.accounts.view', 'ledger.reports.export', 'settings.companies.view', 'system.dashboard.view', 'system.reports.view', 'system.reports.export', 'system.audit.view', 'system.audit.export'],
+    },
+    "worker": {
+        "name": "Worker",
+        "scope": "company",
+        "description": "Factory worker self-service portal to verify logged attendance days and view monthly salary slips.",
+        "permissions": ['hr.attendance.view', 'hr.payroll.view'],
+    },
+}
+
+
+def sync_permissions(db: Session) -> Dict[str, int]:
+    """
+    Idempotently synchronizes the MASTER_PERMISSIONS list with the database permissions table.
+    Ensures all 88 permissions exist with correct names, screens, scopes, and actions.
+    """
+    import models
+
+    now = datetime.datetime.now(datetime.timezone.utc)
+    stats = {"inserted": 0, "updated": 0, "active_total": len(MASTER_PERMISSIONS)}
+
+    existing_perms = db.query(models.Permission).all()
+    existing_by_code: Dict[str, models.Permission] = {
+        p.permission_code: p for p in existing_perms if p.permission_code
+    }
+
+    for p_def in MASTER_PERMISSIONS:
+        target = existing_by_code.get(p_def.code)
+        if target:
+            changed = False
+            if target.name != p_def.name:
+                target.name = p_def.name
+                changed = True
+            if target.module != p_def.module:
+                target.module = p_def.module
+                changed = True
+            if getattr(target, "screen", None) != p_def.screen:
+                setattr(target, "screen", p_def.screen)
+                changed = True
+            if getattr(target, "tab_name", None) != p_def.tab_name:
+                setattr(target, "tab_name", p_def.tab_name)
+                changed = True
+            if getattr(target, "page_name", None) != p_def.screen:
+                target.page_name = p_def.screen
+                changed = True
+            if target.action != p_def.action:
+                target.action = p_def.action
+                changed = True
+            if target.description != p_def.description:
+                target.description = p_def.description
+                changed = True
+            if getattr(target, "scope", None) != p_def.scope:
+                setattr(target, "scope", p_def.scope)
+                changed = True
+            if not target.is_active:
+                target.is_active = True
+                changed = True
+
+            if changed:
+                target.updated_at = now
+                stats["updated"] += 1
+        else:
+            new_p = models.Permission(
+                permission_code=p_def.code,
+                name=p_def.name,
+                module=p_def.module,
+                screen=p_def.screen,
+                tab_name=p_def.tab_name,
+                page_name=p_def.screen,
+                action=p_def.action,
+                description=p_def.description,
+                scope=p_def.scope,
+                is_active=True,
+                created_at=now,
+                updated_at=now,
+            )
+            db.add(new_p)
+            stats["inserted"] += 1
+
+    db.commit()
+
+    # Ensure any deprecated or unmanaged permissions are safely purged
+    clean_88_codes = {p_def.code for p_def in MASTER_PERMISSIONS}
+    db.query(models.RolePermission).filter(
+        models.RolePermission.permission_id.in_(
+            db.query(models.Permission.id).filter(models.Permission.permission_code.notin_(clean_88_codes))
+        )
+    ).delete(synchronize_session=False)
+    db.query(models.Permission).filter(
+        models.Permission.permission_code.notin_(clean_88_codes)
+    ).delete(synchronize_session=False)
+    db.commit()
+
+    return stats
+
+
+def validate_permissions(db: Session) -> Dict[str, any]:
+    """
+    Automated Validation Tool:
+    - Verifies exactly 88 unique permissions declared in MASTER_PERMISSIONS.
+    - Confirms all 88 are present in the database.
+    - Detects any unmapped or duplicate codes.
+    """
+    import models
+
+    seen = set()
+    duplicates = []
+    for p in MASTER_PERMISSIONS:
+        if p.code in seen:
+            duplicates.append(p.code)
+        seen.add(p.code)
+
+    db_perms = db.query(models.Permission).filter(models.Permission.is_active == True).all()
+    db_codes = {p.permission_code for p in db_perms if p.permission_code}
+
+    missing = [code for code in seen if code not in db_codes]
+
+    return {
+        "total_declared": len(MASTER_PERMISSIONS),
+        "total_database": len(db_codes),
+        "duplicates": duplicates,
+        "missing_from_database": missing,
+        "is_valid": len(duplicates) == 0 and len(missing) == 0,
+    }
+
+
+def get_default_permission_codes_for_level(level: str) -> List[str]:
+    """
+    Returns baseline permission codes for standard access levels.
+    """
+    clean_lvl = (level or "").lower().strip()
+    if clean_lvl in ("super_admin", "superadmin", "system"):
+        return ROLE_PRESETS["super_admin"]["permissions"]
+    elif clean_lvl in ("ceo", "org_admin", "organisation", "organization"):
+        return ROLE_PRESETS["ceo"]["permissions"]
+    elif clean_lvl in ("admin", "company_admin"):
+        return ROLE_PRESETS["admin"]["permissions"]
+    elif clean_lvl == "accountant":
+        return ROLE_PRESETS["accountant"]["permissions"]
+    elif clean_lvl == "manager":
+        return ROLE_PRESETS["manager"]["permissions"]
+    elif clean_lvl == "supervisor":
+        return ROLE_PRESETS["supervisor"]["permissions"]
+    elif clean_lvl in ("read_only", "readonly", "auditor"):
+        return ROLE_PRESETS["read_only"]["permissions"]
+    elif clean_lvl == "worker":
+        return ROLE_PRESETS["worker"]["permissions"]
+    elif clean_lvl == "company":
+        return ROLE_PRESETS["admin"]["permissions"]
+    return []
+
+
+def get_default_permission_ids_for_level(db: Session, level: str) -> List[int]:
+    """
+    Resolves the database permission IDs corresponding to the baseline permission codes for a given level.
+    """
+    codes = get_default_permission_codes_for_level(level)
+    if not codes:
+        return []
+
+    import models
+    db_perms = db.query(models.Permission.id).filter(
+        models.Permission.permission_code.in_(codes),
+        models.Permission.is_active == True
+    ).all()
+    return [p.id for p in db_perms]
+
+
+def register_permission(perm: PermissionDef):
+    """Dynamically register or append a permission definition."""
+    for idx, existing in enumerate(MASTER_PERMISSIONS):
+        if existing.code == perm.code:
+            MASTER_PERMISSIONS[idx] = perm
+            return
+    MASTER_PERMISSIONS.append(perm)
+

@@ -1,0 +1,1231 @@
+from sqlalchemy import Column, Integer, String, Float, ForeignKey, DateTime, Boolean, Text, UniqueConstraint
+from sqlalchemy.orm import relationship, synonym, validates
+from sqlalchemy.ext.hybrid import hybrid_property
+from database import Base
+import datetime
+
+
+class Organization(Base):
+    __tablename__ = "organizations"
+    organization_id = Column(Integer, primary_key=True, index=True)
+    org_name = Column(String(255), unique=True, index=True)
+    code = Column(String(50), unique=True, index=True, nullable=True)
+    founder_name = Column(String(255), nullable=True)
+    logo_filename = Column(String(255), nullable=True)
+    description = Column(Text, nullable=True)
+    phone = Column(String(50), nullable=True)
+    email = Column(String(255), nullable=True)
+    address = Column(Text, nullable=True)
+    is_active = Column(Boolean, default=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
+
+    companies = relationship("Company", back_populates="organization")
+
+    id = synonym("organization_id")
+    name = synonym("org_name")
+
+    @hybrid_property
+    def profile_pic(self):
+        return self.logo_filename
+
+    @profile_pic.setter
+    def profile_pic(self, value):
+        self.logo_filename = value
+
+    @profile_pic.expression
+    def profile_pic(cls):
+        return cls.logo_filename
+
+    @property
+    def status(self):
+        return "Active" if self.is_active else "Inactive"
+
+    @status.setter
+    def status(self, val):
+        self.is_active = (val == "Active" or val == 1 or val is True)
+
+
+# Backward compatibility alias
+Organisation = Organization
+
+
+class Company(Base):
+    __tablename__ = "companies"
+    id = Column(Integer, primary_key=True, index=True)
+    organization_id = Column(Integer, ForeignKey("organizations.organization_id"), nullable=True)
+    name = Column(String(255), unique=True, index=True)
+    code = Column(String(50), unique=True, index=True, nullable=True)
+    address = Column(String(255), nullable=True)
+    phone = Column(String(255), nullable=True)
+    gst = Column(String(255), nullable=True)
+    email = Column(String(255), nullable=True)
+    owner = Column(String(255), nullable=True)
+    managing_director_name = Column(String(255), nullable=True)
+    description = Column(Text, nullable=True)
+    logo_filename = Column(String(255), nullable=True)
+    db_name = Column(String(128), unique=True, nullable=True)
+    db_host = Column(String(255), nullable=True)
+    db_port = Column(Integer, default=3306)
+    db_user = Column(String(128), nullable=True)
+    db_password_encrypted = Column(Text, nullable=True)
+    status = Column(String(50), default="Active")  # Active, Inactive, Suspended
+    is_active = Column(Boolean, default=True)
+    schema_version = Column(String(50), default="1.0.0")
+    provisioning_error = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
+
+    organization = relationship("Organization", back_populates="companies")
+    users = relationship("User", back_populates="company")
+
+    @property
+    def organisation(self):
+        return self.organization
+
+    @hybrid_property
+    def organisation_id(self):
+        return self.organization_id
+
+    @organisation_id.setter
+    def organisation_id(self, value):
+        self.organization_id = value
+
+    @organisation_id.expression
+    def organisation_id(cls):
+        return cls.organization_id
+
+    @hybrid_property
+    def company_name(self):
+        return self.name
+
+    @company_name.setter
+    def company_name(self, value):
+        self.name = value
+
+    @company_name.expression
+    def company_name(cls):
+        return cls.name
+
+    @validates("status")
+    def _sync_comp_status(self, key, value):
+        self.is_active = (value == "Active" or value == 1 or value is True)
+        return value
+
+
+class Role(Base):
+    __tablename__ = "roles"
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(100), nullable=False)
+    code = Column(String(50), unique=True, index=True, nullable=False)
+    scope = Column(String(50), default="company", index=True)  # system, organisation, company
+    organization_id = Column(Integer, ForeignKey("organizations.organization_id", ondelete="CASCADE"), nullable=True)
+    description = Column(String(255), nullable=True)
+    status = Column(String(50), default="Active")  # Active, Inactive
+    is_active = Column(Boolean, default=True)
+    is_system_role = Column(Boolean, default=False)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
+
+    permissions = relationship("RolePermission", back_populates="role_rel", cascade="all, delete-orphan")
+
+    @hybrid_property
+    def role_name(self):
+        return self.name
+
+    @role_name.setter
+    def role_name(self, value):
+        self.name = value
+
+    @role_name.expression
+    def role_name(cls):
+        return cls.name
+
+    @hybrid_property
+    def organisation_id(self):
+        return self.organization_id
+
+    @organisation_id.setter
+    def organisation_id(self, value):
+        self.organization_id = value
+
+    @hybrid_property
+    def company_id(self):
+        return None
+
+    @company_id.setter
+    def company_id(self, value):
+        pass
+
+    @validates("status")
+    def _sync_role_status(self, key, value):
+        self.is_active = (value == "Active" or value == 1 or value is True)
+        return value
+
+
+class RoleCompany:
+    """Deprecated legacy class - table dropped."""
+    pass
+
+
+class Permission(Base):
+    __tablename__ = "permissions"
+    id = Column(Integer, primary_key=True, index=True)
+    permission_code = Column(String(100), unique=True, index=True, nullable=True)
+    name = Column(String(150), nullable=True)
+    module = Column(String(50), index=True)  # sales, purchases, hr, inventory, assets, ledger, config, users, company, organisation
+    screen = Column(String(100), nullable=True)
+    tab_name = Column(String(100), nullable=True)
+    page_name = Column(String(100), nullable=True)
+    action = Column(String(50), index=True)  # create, read, update, delete, approve, export, manage
+    description = Column(String(255), nullable=True)
+    scope = Column(String(50), default="company", nullable=True)
+    is_active = Column(Boolean, default=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
+
+    @property
+    def permission_id(self):
+        return self.id
+
+
+class RolePermission(Base):
+    __tablename__ = "role_permissions"
+    __table_args__ = (
+        UniqueConstraint("role_id", "permission_id", name="uq_role_perm_role_permission"),
+    )
+    id = Column(Integer, primary_key=True, index=True)
+    role_name = Column(String(50), index=True, nullable=True)
+    role_id = Column(Integer, ForeignKey("roles.id", ondelete="CASCADE"), nullable=True)
+    permission_id = Column(Integer, ForeignKey("permissions.id"))
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+
+    role_rel = relationship("Role", back_populates="permissions")
+    permission = relationship("Permission")
+
+
+class UserCompanyPermission:
+    """Deprecated legacy class - table dropped."""
+    pass
+
+
+class UserRole(Base):
+    __tablename__ = "user_roles"
+    __table_args__ = (
+        UniqueConstraint("company_id", "user_id", "role_id", name="uq_user_company_role"),
+    )
+    user_role_id = Column(Integer, primary_key=True, index=True)
+    organization_id = Column(Integer, ForeignKey("organizations.organization_id", ondelete="CASCADE"), nullable=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id", ondelete="RESTRICT"), nullable=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    role_id = Column(Integer, ForeignKey("roles.id", ondelete="CASCADE"), nullable=True)
+    start_date = Column(DateTime, nullable=False, default=datetime.datetime.utcnow)
+    end_date = Column(DateTime, nullable=True)
+    status = Column(String(50), default="Active")
+    is_active = Column(Boolean, default=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
+
+    @hybrid_property
+    def is_org_admin(self):
+        if self.role and getattr(self.role, "scope", None) in ("organisation", "organization"):
+            return True
+        return bool(self.organization_id is not None and self.company_id is None)
+
+    @is_org_admin.setter
+    def is_org_admin(self, value):
+        pass
+
+    @is_org_admin.expression
+    def is_org_admin(cls):
+        from sqlalchemy import select
+        return (
+            ((cls.organization_id.isnot(None)) & (cls.company_id.is_(None))) |
+            (cls.role_id.in_(
+                select(Role.id).where(Role.scope.in_(("organisation", "organization")))
+            ))
+        )
+
+    company = relationship("Company")
+    user = relationship("User", back_populates="user_roles")
+    role = relationship("Role")
+
+    @property
+    def id(self):
+        return self.user_role_id
+
+    @validates("status")
+    def _sync_user_role_status(self, key, value):
+        self.is_active = (value == "Active" or value == 1 or value is True)
+        return value
+
+
+class AuditLog(Base):
+    __tablename__ = "audit_logs"
+    id = Column(Integer, primary_key=True, index=True)
+    organisation_id = Column(Integer, nullable=True, index=True)
+    company_id = Column(Integer, nullable=True, index=True)
+    user_id = Column(Integer, nullable=True, index=True)
+    username = Column(String(100), nullable=True)
+    action = Column(String(100))
+    entity_type = Column(String(100), nullable=True)
+    entity_id = Column(String(100), nullable=True)
+    details = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, index=True)
+
+
+class User(Base):
+    __tablename__ = "users"
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
+    organization_id = Column(Integer, ForeignKey("organizations.organization_id", ondelete="SET NULL"), nullable=True, index=True)
+    offline_id = Column(String(255), nullable=True, index=True)
+    id = Column(Integer, primary_key=True, index=True)
+    username = Column(String(255), unique=True, index=True)
+    hashed_password = Column(String(255))
+    name = Column(String(255), nullable=True)
+    email = Column(String(255), nullable=True)
+    relevant_account_id = Column(Integer, nullable=True)
+    designation = Column(String(255), nullable=True)
+    phone = Column(String(255), nullable=True)
+    profile_pic = Column(String(500), nullable=True)
+    role = Column(String(255), nullable=True) # Admin, Manager, Accountant, Staff, User
+    is_global_admin = Column(Boolean, default=False)
+    status = Column(String(50), default="Active")
+    last_login_at = Column(DateTime, nullable=True)
+    is_active = Column(Boolean, default=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
+
+    company = relationship("Company", back_populates="users")
+    user_roles = relationship("UserRole", back_populates="user", cascade="all, delete-orphan")
+
+    @hybrid_property
+    def password_hash(self):
+        return self.hashed_password
+
+    @password_hash.setter
+    def password_hash(self, value):
+        self.hashed_password = value
+
+    @password_hash.expression
+    def password_hash(cls):
+        return cls.hashed_password
+
+    @validates("status")
+    def _sync_user_status(self, key, value):
+        self.is_active = (value == "Active" or value == 1 or value is True)
+        return value
+
+
+class Employee(Base):
+    __tablename__ = "employees"
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
+    offline_id = Column(String(255), nullable=True, index=True)
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(255), index=True)
+    designation = Column(String(255))
+    phone = Column(String(255))
+    wage_type = Column(String(255)) # Monthly, Daily, Per Unit, Hourly
+    wage_rate = Column(Float, default=0.0) # Base amount
+    permission_rate = Column(Float, default=0.0)
+    address = Column(String(255), nullable=True)
+    joining_date = Column(String(255), nullable=True)
+    blood_group = Column(String(50), nullable=True)
+    emergency_contact = Column(String(255), nullable=True)
+    aadhaar_number = Column(String(255), nullable=True)
+
+class UnitConfig(Base):
+    __tablename__ = "unit_configs"
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
+    offline_id = Column(String(255), nullable=True, index=True)
+    id = Column(Integer, primary_key=True, index=True)
+    entity_name = Column(String(255), unique=True) # e.g. "Coconut Husk", "Brown Fiber"
+    primary_unit = Column(String(255))
+    secondary_unit = Column(String(255), nullable=True)
+    conversion_factor = Column(Float) # 1 primary = X secondary
+
+class ProductType(Base):
+    __tablename__ = "product_types"
+    __table_args__ = (UniqueConstraint('company_id', 'name', name='uq_product_type_company_name'),)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
+    offline_id = Column(String(255), nullable=True, index=True)
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(255), index=True)
+
+class RatioConfig(Base):
+    __tablename__ = "ratio_configs"
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
+    offline_id = Column(String(255), nullable=True, index=True)
+    id = Column(Integer, primary_key=True, index=True)
+    product_id = Column(Integer, ForeignKey("products.id"))
+    raw_material_product_id = Column(Integer, ForeignKey("products.id"))
+    
+    fg_qty = Column(Float, default=1.0)
+    fg_unit_type = Column(String(255), default="Primary")
+    rm_qty = Column(Float, default=1.0)
+    rm_unit_type = Column(String(255), default="Primary")
+    
+    # We still keep this for easy calculation in CRUD
+    raw_material_qty_required = Column(Float, default=1.0) 
+
+    product = relationship("Product", foreign_keys=[product_id])
+    raw_material = relationship("Product", foreign_keys=[raw_material_product_id])
+
+class Vendor(Base):
+    __tablename__ = "vendors"
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
+    offline_id = Column(String(255), nullable=True, index=True)
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(255), index=True)
+    contact_person = Column(String(255), nullable=True)
+    phone = Column(String(255), nullable=True)
+    address = Column(String(255), nullable=True)
+    bank_accounts = Column(String(255), nullable=True) # JSON list
+    upi_ids = Column(String(255), nullable=True) # JSON list
+    gstin = Column(String(255), nullable=True)
+    state = Column(String(255), nullable=True)
+    vendor_group = Column(String(255), nullable=True)
+
+class RawMaterialPurchase(Base):
+    __tablename__ = "raw_material_purchases"
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
+    offline_id = Column(String(255), nullable=True, index=True)
+    id = Column(Integer, primary_key=True, index=True)
+    product_id = Column(Integer, ForeignKey("products.id"), nullable=True) # Linked to product master
+    quantity_primary = Column(Float) # numbers
+    quantity_secondary = Column(Float, nullable=True) # load
+    unit_type = Column(String(255), nullable=True) # Numbers, Load, KG, Bundle, etc.
+    price_per_unit = Column(Float, default=0.0)
+    handled_by_employee_id = Column(Integer, ForeignKey("employees.id"), nullable=True)
+    vendor_id = Column(Integer, ForeignKey("vendors.id"), nullable=True)
+    date = Column(DateTime, default=datetime.datetime.utcnow)
+    supplier = Column(String(255), nullable=True) # legacy/text
+    cost = Column(Float, default=0.0) # total amount
+    paid_amount = Column(Float, default=0.0)
+    discount = Column(Float, default=0.0)
+    payment_status = Column(String(50), default="Unpaid")
+    payment_date = Column(String(50), nullable=True)
+    payment_account = Column(String(255), nullable=True)
+
+    employee = relationship("Employee")
+    vendor = relationship("Vendor")
+    product = relationship("Product")
+
+class Product(Base):
+    __tablename__ = "products"
+    __table_args__ = (UniqueConstraint('company_id', 'name', name='uq_product_company_name'),)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
+    offline_id = Column(String(255), nullable=True, index=True)
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(255), index=True)
+    type_id = Column(Integer, ForeignKey("product_types.id"), nullable=True)
+    primary_unit = Column(String(255))
+    secondary_unit = Column(String(255), nullable=True)
+    conversion_factor = Column(Float, default=1.0) # 1 Secondary = X Primary
+    stock_primary = Column(Float, default=0.0)
+    hsn_code = Column(String(255), nullable=True)
+    gst_rate = Column(Float, default=0.0)
+    default_selling_price = Column(Float, default=0.0)
+    default_purchase_price = Column(Float, default=0.0)
+    auto_convert = Column(Boolean, default=False)
+
+    product_type = relationship("ProductType")
+
+class ProductEntry(Base):
+    __tablename__ = "product_entries"
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
+    offline_id = Column(String(255), nullable=True, index=True)
+    id = Column(Integer, primary_key=True, index=True)
+    product_id = Column(Integer, ForeignKey("products.id"))
+    quantity_entered = Column(Float)
+    unit_type = Column(String(255), default="Primary") # Primary or Secondary
+    quantity_primary_produced = Column(Float) # Calculated value for stock
+    date = Column(DateTime, default=datetime.datetime.utcnow)
+    handled_by_employee_id = Column(Integer, ForeignKey("employees.id"))
+
+    product = relationship("Product")
+    employee = relationship("Employee")
+
+class Client(Base):
+    __tablename__ = "clients"
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
+    offline_id = Column(String(255), nullable=True, index=True)
+    id = Column(Integer, primary_key=True, index=True)
+    company_name = Column(String(255), index=True)
+    contact_person = Column(String(255))
+    phone = Column(String(255))
+    address = Column(String(255))
+    bank_accounts = Column(String(255), nullable=True) # JSON list
+    upi_ids = Column(String(255), nullable=True) # JSON list
+    gstin = Column(String(255), nullable=True)
+    state = Column(String(255), nullable=True)
+    customer_group = Column(String(255), nullable=True)
+
+class Invoice(Base):
+    __tablename__ = "invoices"
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
+    offline_id = Column(String(255), nullable=True, index=True)
+    id = Column(Integer, primary_key=True, index=True)
+    client_id = Column(Integer, ForeignKey("clients.id"))
+    date = Column(DateTime, default=datetime.datetime.utcnow)
+    total_amount = Column(Float, default=0.0)
+    additional_notes = Column(String(255), nullable=True)
+    paid_amount = Column(Float, default=0.0)
+    discount = Column(Float, default=0.0)
+    payment_status = Column(String(50), default="Unpaid")
+    payment_date = Column(String(50), nullable=True)
+    payment_account = Column(String(255), nullable=True)
+
+    client = relationship("Client")
+    items = relationship("InvoiceItem", back_populates="invoice")
+
+class InvoiceItem(Base):
+    __tablename__ = "invoice_items"
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
+    offline_id = Column(String(255), nullable=True, index=True)
+    id = Column(Integer, primary_key=True, index=True)
+    invoice_id = Column(Integer, ForeignKey("invoices.id"))
+    product_id = Column(Integer, ForeignKey("products.id"))
+    quantity = Column(Float)
+    unit_type = Column(String(255), default="Primary")
+    price_per_unit = Column(Float)
+    amount = Column(Float)
+    secondary_unit = Column(String(255), nullable=True)
+    secondary_quantity = Column(Float, nullable=True)
+    secondary_price_per_unit = Column(Float, nullable=True)
+
+    invoice = relationship("Invoice", back_populates="items")
+    product = relationship("Product")
+
+class WageRecord(Base):
+    __tablename__ = "wage_records"
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
+    offline_id = Column(String(255), nullable=True, index=True)
+    id = Column(Integer, primary_key=True, index=True)
+    employee_id = Column(Integer, ForeignKey("employees.id"))
+    date = Column(DateTime, default=datetime.datetime.utcnow)
+    description = Column(String(255))
+    amount = Column(Float)
+    is_paid = Column(Boolean, default=False)
+    payroll_id = Column(Integer, default=0, nullable=True)
+
+    employee = relationship("Employee")
+
+class Attendance(Base):
+    __tablename__ = "attendances"
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
+    offline_id = Column(String(255), nullable=True, index=True)
+    id = Column(Integer, primary_key=True, index=True)
+    employee_id = Column(Integer, ForeignKey("employees.id"))
+    date = Column(DateTime, default=datetime.datetime.utcnow)
+    status = Column(String(255), default="Present") # Present, Absent, Half Day
+    hours_worked = Column(Float, default=0.0) # For hourly workers
+    notes = Column(String(255), nullable=True)
+    permission_hours = Column(Float, default=0.0)
+    permission_reason = Column(String(255), nullable=True)
+    is_closed = Column(Integer, default=0, nullable=True)
+
+    employee = relationship("Employee")
+
+class AppConfiguration(Base):
+    __tablename__ = "app_configurations"
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
+    organisation_id = Column(Integer, ForeignKey("organizations.organization_id"), nullable=True)
+    scope = Column(String(50), default="company", index=True) # global, organisation, company
+    offline_id = Column(String(255), nullable=True, index=True)
+    id = Column(Integer, primary_key=True, index=True)
+    category = Column(String(255), index=True) # e.g. "Wage Type", "Vehicle Type"
+    name = Column(String(255))
+    status = Column(String(255), default="Active") # Active, Inactive
+    sort_order = Column(Integer, default=0)
+    description = Column(String(255), nullable=True)
+    extra_data = Column(String(255), nullable=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow)
+
+class Payroll(Base):
+    __tablename__ = "payrolls"
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
+    offline_id = Column(String(255), nullable=True, index=True)
+    id = Column(Integer, primary_key=True, index=True)
+    employee_id = Column(Integer, ForeignKey("employees.id"))
+    from_date = Column(String(255))
+    to_date = Column(String(255))
+    create_date = Column(String(255))
+    wage_type = Column(String(255)) # Hourly, Daily, Monthly
+    wage_rate = Column(Float, default=0.0)
+    payable_hours = Column(Float, default=0.0)
+    payable_days = Column(Float, default=0.0)
+    base_wage = Column(Float, default=0.0)
+    attendance_salary = Column(Float, default=0.0)
+    jobwork_salary = Column(Float, default=0.0)
+    gross_salary = Column(Float, default=0.0)
+    allowances = Column(Float, default=0.0)
+    deductions = Column(Float, default=0.0)
+    advance_received = Column(Float, default=0.0)
+    advance_deduction = Column(Float, default=0.0)
+    net_salary = Column(Float, default=0.0)
+    paid_amount = Column(Float, default=0.0)
+    balance = Column(Float, default=0.0)
+    status = Column(String(255), default="Unpaid")
+    permission_hours = Column(Float, default=0.0)
+    hourly_based_salary = Column(Float, default=0.0)
+    permission_deduction = Column(Float, default=0.0)
+
+    employee = relationship("Employee")
+
+
+
+
+class Account(Base):
+    __tablename__ = "accounts"
+    __table_args__ = (UniqueConstraint('company_id', 'name', name='uq_account_company_name'),)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
+    offline_id = Column(String(255), nullable=True, index=True)
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(255), nullable=False, index=True)
+    type = Column(String(255), default='Cash')
+    opening_balance = Column(Float, default=0.0)
+    current_balance = Column(Float, default=0.0)
+    active = Column(Integer, default=1)
+    extra_data = Column(Text, nullable=True)
+    created_at = Column(String(255), nullable=True)
+    updated_at = Column(String(255), nullable=True)
+
+class Transaction(Base):
+    __tablename__ = "transactions"
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
+    offline_id = Column(String(255), nullable=True, index=True)
+    id = Column(Integer, primary_key=True, index=True)
+    txn_date = Column(String(255), nullable=True)
+    txn_type = Column(String(255), nullable=True)
+    module = Column(String(255), nullable=True)
+    category = Column(String(255), nullable=True)
+    subcategory = Column(String(255), nullable=True)
+    detail = Column(String(255), nullable=True)
+    amount = Column(Float, default=0.0)
+    payment_account = Column(String(255), nullable=True)
+    related_record_id = Column(Integer, nullable=True)
+    reference = Column(String(255), nullable=True)
+    description = Column(String(255), nullable=True)
+    attachment_path = Column(String(255), nullable=True)
+    source_module = Column(String(255), nullable=True)
+    source_section = Column(String(255), nullable=True)
+    source_record_id = Column(Integer, nullable=True)
+    source_transaction_type = Column(String(255), nullable=True)
+    created_at = Column(String(255), nullable=True)
+    updated_at = Column(String(255), nullable=True)
+
+class InventoryLedger(Base):
+    __tablename__ = "inventory_ledger"
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
+    offline_id = Column(String(255), nullable=True, index=True)
+    id = Column(Integer, primary_key=True, index=True)
+    date = Column(String(255), nullable=True)
+    item_id = Column(Integer, nullable=True)
+    item_type = Column(String(255), nullable=True)
+    transaction_type = Column(String(255), nullable=True)
+    quantity = Column(Float, default=0.0)
+    source_module = Column(String(255), nullable=True)
+    source_record_id = Column(Integer, nullable=True)
+    notes = Column(String(255), nullable=True)
+    created_at = Column(String(255), nullable=True)
+
+
+
+
+# --- Additional Master Models ---
+
+class JobType(Base):
+    __tablename__ = 'job_types'
+    company_id = Column(Integer, ForeignKey('companies.id'))
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(255))
+
+class JobWorkEntrie(Base):
+    __tablename__ = 'job_work_entries'
+    company_id = Column(Integer, ForeignKey('companies.id'))
+    id = Column(Integer, primary_key=True, index=True)
+    job_type = Column(String(255))
+    price_per_unit = Column(Float)
+    quantity = Column(Float)
+    total_amount = Column(Float)
+    date = Column(String(255))
+    employee_ids = Column(String(255))
+    employee_names = Column(String(255))
+    share_per_employee = Column(Float)
+
+class GstCustomer(Base):
+    __tablename__ = 'gst_customers'
+    company_id = Column(Integer, ForeignKey('companies.id'))
+    id = Column(Integer, primary_key=True, index=True)
+    name_board = Column(String(255))
+    gstin = Column(String(255))
+    state = Column(String(255))
+    address = Column(String(255))
+    contact_person = Column(String(255))
+    phone = Column(String(255))
+
+class GstInvoice(Base):
+    __tablename__ = 'gst_invoices'
+    company_id = Column(Integer, ForeignKey('companies.id'))
+    id = Column(Integer, primary_key=True, index=True)
+    sale_id = Column(Integer)
+    invoice_no = Column(String(255))
+    date = Column(String(255))
+    customer_id = Column(Integer)
+    customer_snapshot = Column(String(255))
+    weight = Column(Float)
+    weight_adj = Column(Float)
+    total_weight = Column(Float)
+    loading_charges = Column(Float)
+    freight_charges = Column(Float)
+    freight_paid_by = Column(String(255))
+    vehicle_no = Column(String(255))
+    lr_no = Column(String(255))
+    transporter = Column(String(255))
+    gst_rate = Column(Float)
+    is_inter_state = Column(Integer)
+    subtotal = Column(Float)
+    taxable_amount = Column(Float)
+    cgst_amount = Column(Float)
+    sgst_amount = Column(Float)
+    igst_amount = Column(Float)
+    round_off = Column(Float)
+    grand_total = Column(Float)
+    remarks = Column(String(255))
+    bank_details = Column(String(255))
+    payment_account = Column(String(255))
+    payment_account_type = Column(String(100))
+    payment_account_id = Column(Integer)
+    payment_method = Column(String(100))
+    paid_amount = Column(Float, default=0.0)
+    balance_amount = Column(Float, default=0.0)
+    status = Column(String(50), default='Draft')
+    due_date = Column(String(50))
+    place_of_supply = Column(String(255))
+    reverse_charge = Column(Integer, default=0)
+    irn = Column(String(255))
+    ack_no = Column(String(255))
+    ack_date = Column(String(50))
+    qr_code = Column(Text)
+    e_way_bill_no = Column(String(255))
+    ship_name = Column(String(255))
+    ship_address = Column(Text)
+    ship_gstin = Column(String(50))
+    ship_state = Column(String(100))
+    ship_state_code = Column(String(10))
+    ship_contact = Column(String(100))
+    ship_phone = Column(String(50))
+    transport_mode = Column(String(50))
+    delivery_date = Column(String(50))
+    payment_terms = Column(String(255))
+    payment_due_date = Column(String(50))
+    declaration = Column(Text)
+    created_at = Column(String(255))
+
+class GstInvoiceItem(Base):
+    __tablename__ = 'gst_invoice_items'
+    company_id = Column(Integer, ForeignKey('companies.id'))
+    id = Column(Integer, primary_key=True, index=True)
+    invoice_id = Column(Integer)
+    s_no = Column(Integer)
+    description = Column(String(255))
+    hsn = Column(String(255))
+    qty = Column(Float)
+    rate = Column(Float)
+    amount = Column(Float)
+    unit = Column(String(50))
+    discount = Column(Float, default=0.0)
+    taxable_amount = Column(Float, default=0.0)
+    cgst_rate = Column(Float, default=0.0)
+    cgst_amount = Column(Float, default=0.0)
+    sgst_rate = Column(Float, default=0.0)
+    sgst_amount = Column(Float, default=0.0)
+    igst_rate = Column(Float, default=0.0)
+    igst_amount = Column(Float, default=0.0)
+    item_total = Column(Float, default=0.0)
+    unit_type = Column(String(50))
+    secondary_quantity = Column(String(50))
+    secondary_unit = Column(String(50))
+
+class VehicleDocument(Base):
+    __tablename__ = 'vehicle_documents'
+    company_id = Column(Integer, ForeignKey('companies.id'))
+    id = Column(Integer, primary_key=True, index=True)
+    vehicle_id = Column(Integer, ForeignKey('vehicles.id'))
+    document_type = Column(String(255))
+    provider = Column(String(255))
+    document_number = Column(String(255))
+    effective_date = Column(String(255))
+    expiry_date = Column(String(255))
+    status = Column(String(255))
+    comments = Column(String(255))
+    file_path = Column(String(255))
+    file_name = Column(String(255))
+    created_at = Column(String(255))
+
+class VehicleMaintenanceRecord(Base):
+    __tablename__ = 'vehicle_maintenance_records'
+    company_id = Column(Integer, ForeignKey('companies.id'))
+    id = Column(Integer, primary_key=True, index=True)
+    vehicle_id = Column(Integer, ForeignKey('vehicles.id'))
+    maintenance_date = Column(String(255))
+    total_amount = Column(Float)
+    paid_amount = Column(Float)
+    unpaid_amount = Column(Float)
+    payment_account = Column(String(255))
+    payment_account_type = Column(String(255))
+    status = Column(String(255))
+    created_at = Column(String(255))
+
+class VehicleMaintenanceParticular(Base):
+    __tablename__ = 'vehicle_maintenance_particulars'
+    company_id = Column(Integer, ForeignKey('companies.id'))
+    id = Column(Integer, primary_key=True, index=True)
+    maintenance_id = Column(Integer, ForeignKey('vehicle_maintenance_records.id'))
+    type = Column(String(255))
+    particular = Column(String(255))
+    description = Column(String(255))
+    amount = Column(Float)
+
+class VehicleMaintenanceDocument(Base):
+    __tablename__ = 'vehicle_maintenance_documents'
+    company_id = Column(Integer, ForeignKey('companies.id'))
+    id = Column(Integer, primary_key=True, index=True)
+    maintenance_id = Column(Integer)
+    file_path = Column(String(255))
+    file_name = Column(String(255))
+    upload_date = Column(String(255))
+
+class Asset(Base):
+    __tablename__ = 'assets'
+    company_id = Column(Integer, ForeignKey('companies.id'))
+    id = Column(Integer, primary_key=True, index=True)
+    asset_type = Column(String(255))
+    asset_code = Column(String(255))
+    name = Column(String(255))
+    description = Column(String(255))
+    company = Column(String(255))
+    model = Column(String(255))
+    purchase_date = Column(String(255))
+    purchase_cost = Column(Float)
+    location = Column(String(255))
+    status = Column(String(255))
+    created_at = Column(String(255))
+    updated_at = Column(String(255))
+
+class Vehicle(Base):
+    __tablename__ = 'vehicles'
+    company_id = Column(Integer, ForeignKey('companies.id'))
+    id = Column(Integer, primary_key=True, index=True)
+    asset_id = Column(Integer)
+    vehicle_number = Column(String(255))
+    vehicle_name = Column(String(255))
+    vehicle_type = Column(String(255))
+    current_km = Column(Float)
+    driver = Column(String(255))
+    assigned_driver_id = Column(Integer, nullable=True)
+    fuel_type = Column(String(255), nullable=True)
+    insurance_expiry = Column(String(255))
+    fc_expiry = Column(String(255))
+    pollution_expiry = Column(String(255))
+    status = Column(String(255), default='Active')
+    notes = Column(String(255))
+
+class FactoryMaintenanceRecord(Base):
+    __tablename__ = 'factory_maintenance_records'
+    company_id = Column(Integer, ForeignKey('companies.id'))
+    id = Column(Integer, primary_key=True, index=True)
+    factory_asset_id = Column(Integer, ForeignKey('factory_assets.id'))
+    maintenance_date = Column(String(255))
+    payment_account = Column(String(255))
+    payment_account_type = Column(String(255))
+    other_description = Column(String(255))
+    other_amount = Column(Float)
+    total_amount = Column(Float)
+    status = Column(String(255))
+    created_at = Column(String(255))
+
+class FactoryMaintenanceParticular(Base):
+    __tablename__ = 'factory_maintenance_particulars'
+    company_id = Column(Integer, ForeignKey('companies.id'))
+    id = Column(Integer, primary_key=True, index=True)
+    record_id = Column(Integer, ForeignKey('factory_maintenance_records.id'))
+    type = Column(String(255))
+    particular = Column(String(255))
+    unit = Column(String(255))
+    count = Column(Float)
+    amount = Column(Float)
+
+class FactoryAsset(Base):
+    __tablename__ = 'factory_assets'
+    company_id = Column(Integer, ForeignKey('companies.id'))
+    id = Column(Integer, primary_key=True, index=True)
+    asset_id = Column(Integer)
+    asset_number = Column(String(255))
+    category = Column(String(255), nullable=True)
+    name = Column(String(255), nullable=True)
+    asset_type = Column(String(255))
+    particulars = Column(String(255))
+    serial_number = Column(String(255))
+    installation_date = Column(String(255))
+    current_hours = Column(Float)
+    status = Column(String(255), default='Active')
+    notes = Column(String(255))
+
+class AssetExpense(Base):
+    __tablename__ = 'asset_expenses'
+    company_id = Column(Integer, ForeignKey('companies.id'))
+    id = Column(Integer, primary_key=True, index=True)
+    asset_id = Column(Integer, ForeignKey('assets.id'))
+    expense_date = Column(String(255))
+    expense_type = Column(String(255))
+    expense_category = Column(String(255), nullable=True)
+    description = Column(String(255))
+    parts_cost = Column(Float)
+    labour_cost = Column(Float)
+    other_cost = Column(Float)
+    other_cost_desc = Column(String(255))
+    amount = Column(Float)
+    vendor = Column(String(255))
+    bill_number = Column(String(255))
+    payment_method = Column(String(255))
+    bill_photo_path = Column(String(255))
+    spare_part_category = Column(String(255))
+    spare_part_name = Column(String(255))
+    custom_spare_part_name = Column(String(255))
+    quantity = Column(Float)
+    unit_price = Column(Float)
+    notes = Column(String(255))
+    paid_amount = Column(Float, default=0.0)
+    pending_amount = Column(Float, default=0.0)
+    payment_status = Column(String(255), default='Paid')
+    payment_account = Column(String(255), nullable=True)
+    created_at = Column(String(255))
+    updated_at = Column(String(255))
+
+class AssetExpensePart(Base):
+    __tablename__ = 'asset_expense_parts'
+    company_id = Column(Integer, ForeignKey('companies.id'))
+    id = Column(Integer, primary_key=True, index=True)
+    expense_id = Column(Integer, ForeignKey('asset_expenses.id'))
+    category = Column(String(255))
+    spare_part = Column(String(255))
+    custom_part_name = Column(String(255))
+    unit = Column(String(50))
+    quantity = Column(Float)
+    unit_price = Column(Float)
+    total_cost = Column(Float)
+    created_at = Column(String(255))
+
+class AssetMaintenance(Base):
+    __tablename__ = 'asset_maintenance'
+    company_id = Column(Integer, ForeignKey('companies.id'))
+    id = Column(Integer, primary_key=True, index=True)
+    asset_id = Column(Integer, ForeignKey('assets.id'))
+    maintenance_date = Column(String(255))
+    maintenance_type = Column(String(255))
+    description = Column(String(255))
+    parts_cost = Column(Float)
+    labour_cost = Column(Float)
+    other_charges = Column(Float, default=0.0)
+    discount = Column(Float, default=0.0)
+    cost = Column(Float)
+    vendor = Column(String(255))
+    bill_number = Column(String(255))
+    spare_part_category = Column(String(255))
+    spare_part_name = Column(String(255))
+    custom_spare_part_name = Column(String(255))
+    quantity = Column(Float)
+    unit_price = Column(Float)
+    invoice_photo_path = Column(String(255))
+    next_due_date = Column(String(255))
+    next_due_km = Column(Float)
+    next_due_hours = Column(Float)
+    status = Column(String(255))
+    notes = Column(String(255))
+    paid_amount = Column(Float, default=0.0)
+    unpaid_amount = Column(Float, default=0.0)
+    payment_account = Column(String(255))
+    payment_account_type = Column(String(255))
+    created_at = Column(String(255))
+
+class AssetMaintenancePart(Base):
+    __tablename__ = 'asset_maintenance_parts'
+    company_id = Column(Integer, ForeignKey('companies.id'))
+    id = Column(Integer, primary_key=True, index=True)
+    maintenance_id = Column(Integer, ForeignKey('asset_maintenance.id'))
+    category = Column(String(255))
+    spare_part = Column(String(255))
+    custom_part_name = Column(String(255))
+    unit = Column(String(50))
+    quantity = Column(Float)
+    unit_price = Column(Float)
+    total_cost = Column(Float)
+    created_at = Column(String(255))
+
+class AssetDocument(Base):
+    __tablename__ = 'asset_documents'
+    company_id = Column(Integer, ForeignKey('companies.id'))
+    id = Column(Integer, primary_key=True, index=True)
+    asset_id = Column(Integer, ForeignKey('assets.id'))
+    document_type = Column(String(255))
+    file_path = Column(String(255))
+    file_name = Column(String(255))
+    description = Column(String(255))
+    upload_date = Column(String(255))
+    created_at = Column(String(255))
+    updated_at = Column(String(255))
+
+class ExpenseType(Base):
+    __tablename__ = 'expense_types'
+    company_id = Column(Integer, ForeignKey('companies.id'))
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(255))
+    description = Column(String(255))
+    active = Column(Integer)
+    display_order = Column(Integer)
+    created_at = Column(String(255))
+    updated_at = Column(String(255))
+
+class Expense(Base):
+    __tablename__ = 'expenses'
+    company_id = Column(Integer, ForeignKey('companies.id'))
+    id = Column(Integer, primary_key=True, index=True)
+    expense_number = Column(String(255))
+    asset_type = Column(String(255))
+    asset_id = Column(Integer)
+    expense_type_id = Column(Integer)
+    expense_date = Column(String(255))
+    expense_time = Column(String(255))
+    status = Column(String(255))
+    description = Column(String(255))
+    vendor_id = Column(Integer)
+    invoice_number = Column(String(255))
+    invoice_date = Column(String(255))
+    po_number = Column(String(255))
+    work_order_number = Column(String(255))
+    remarks = Column(String(255))
+    base_cost = Column(Float)
+    labour_cost = Column(Float)
+    service_charges = Column(Float)
+    transportation_cost = Column(Float)
+    other_charges = Column(Float)
+    other_details = Column(String(255))
+    subtotal = Column(Float)
+    discount = Column(Float)
+    taxable_amount = Column(Float)
+    tax_amount = Column(Float)
+    total_amount = Column(Float)
+    paid_amount = Column(Float)
+    pending_amount = Column(Float)
+    payment_status = Column(String(255))
+    created_at = Column(String(255))
+    updated_at = Column(String(255))
+
+class ExpenseCostField(Base):
+    __tablename__ = 'expense_cost_fields'
+    company_id = Column(Integer, ForeignKey('companies.id'))
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(255))
+    description = Column(String(255))
+    field_type = Column(String(255))
+    calculation_type = Column(String(255))
+    active = Column(Integer)
+    required = Column(Integer)
+    display_order = Column(Integer)
+
+class ExpenseCostItem(Base):
+    __tablename__ = 'expense_cost_items'
+    company_id = Column(Integer, ForeignKey('companies.id'))
+    id = Column(Integer, primary_key=True, index=True)
+    expense_id = Column(Integer)
+    cost_field_id = Column(Integer)
+    value = Column(String(255))
+    calculation_type = Column(String(255))
+
+class ExpenseAttachment(Base):
+    __tablename__ = 'expense_attachments'
+    company_id = Column(Integer, ForeignKey('companies.id'))
+    id = Column(Integer, primary_key=True, index=True)
+    expense_id = Column(Integer, ForeignKey('expenses.id'))
+    file_name = Column(String(255))
+    file_path = Column(String(255))
+    file_type = Column(String(255))
+    uploaded_at = Column(String(255))
+
+class SparePartCategorie(Base):
+    __tablename__ = 'spare_part_categories'
+    company_id = Column(Integer, ForeignKey('companies.id'))
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(255))
+    asset_type = Column(String(255))
+    vehicle_type = Column(String(255))
+    machine_type = Column(String(255))
+    status = Column(String(255))
+    created_at = Column(String(255))
+    updated_at = Column(String(255))
+
+class SparePart(Base):
+    __tablename__ = 'spare_parts'
+    company_id = Column(Integer, ForeignKey('companies.id'))
+    id = Column(Integer, primary_key=True, index=True)
+    category_id = Column(Integer)
+    name = Column(String(255))
+    asset_type = Column(String(255))
+    vehicle_type = Column(String(255))
+    machine_type = Column(String(255))
+    status = Column(String(255))
+    created_at = Column(String(255))
+    updated_at = Column(String(255))
+
+
+# =============================================================================
+# NOTIFICATION SYSTEM MODELS (Decisions 78–115)
+# Provider Management, Health Monitoring, Outage Logs, Delivery Attempts & Recovery
+# =============================================================================
+
+class NotificationProvider(Base):
+    __tablename__ = 'notification_providers'
+
+    id = Column(Integer, primary_key=True, index=True)
+    provider_name = Column(String(100), nullable=False)
+    channel = Column(String(20), nullable=False, index=True)  # Email, SMS, Push
+    provider_type = Column(String(50), nullable=False)  # SMTP, SENDGRID, AWS_SES, TWILIO, MSG91, FCM, WEBHOOK
+    endpoint_url = Column(String(500), nullable=True)
+    api_key_encrypted = Column(Text, nullable=True)
+    extra_config = Column(Text, nullable=True)  # JSON for port, sender_id, from_email, etc.
+    is_active = Column(Boolean, default=False, nullable=False, index=True)
+    status = Column(String(20), default='Draft', nullable=False)  # Draft, Active, Inactive, Archived
+    created_by_user_id = Column(Integer, nullable=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
+
+    health = relationship('NotificationProviderHealth', back_populates='provider', uselist=False, cascade='all, delete-orphan')
+
+
+class NotificationProviderHealth(Base):
+    __tablename__ = 'notification_provider_health'
+
+    id = Column(Integer, primary_key=True, index=True)
+    provider_id = Column(Integer, ForeignKey('notification_providers.id', ondelete='CASCADE'), unique=True, nullable=False)
+    status = Column(String(20), default='UNKNOWN', nullable=False)  # HEALTHY, DEGRADED, DOWN, UNKNOWN
+    last_health_check_at = Column(DateTime, nullable=True)
+    is_in_outage = Column(Boolean, default=False, nullable=False)
+    current_outage_start_at = Column(DateTime, nullable=True)
+    last_recovery_at = Column(DateTime, nullable=True)
+    current_outage_duration_seconds = Column(Integer, default=0)
+    total_outage_duration_seconds = Column(Integer, default=0)
+    last_check_status_code = Column(Integer, nullable=True)
+    last_check_response_time_ms = Column(Integer, nullable=True)
+    error_message = Column(Text, nullable=True)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
+
+    provider = relationship('NotificationProvider', back_populates='health')
+
+
+class NotificationProviderOutageLog(Base):
+    __tablename__ = 'notification_provider_outage_logs'
+
+    id = Column(Integer, primary_key=True, index=True)
+    provider_id = Column(Integer, ForeignKey('notification_providers.id', ondelete='SET NULL'), nullable=True)
+    provider_name = Column(String(100), nullable=False)
+    channel = Column(String(20), nullable=False)
+    outage_start_at = Column(DateTime, nullable=False)
+    recovery_at = Column(DateTime, nullable=True)
+    duration_seconds = Column(Integer, default=0)
+    error_reason = Column(Text, nullable=True)
+    alert_sent_to_superadmin = Column(Boolean, default=False)
+    recovery_alert_sent = Column(Boolean, default=False)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+
+
+class NotificationProviderAudit(Base):
+    __tablename__ = 'notification_provider_audits'
+
+    id = Column(Integer, primary_key=True, index=True)
+    provider_id = Column(Integer, nullable=True)
+    provider_name = Column(String(100), nullable=False)
+    channel = Column(String(20), nullable=False)
+    action = Column(String(50), nullable=False)  # CREATE, UPDATE, ACTIVATE, DEACTIVATE, REACTIVATE, DELETE_REQUEST, DELETE_APPROVAL, DELETE_EXECUTION
+    user_id = Column(Integer, nullable=False)
+    username = Column(String(100), nullable=False)
+    is_success = Column(Boolean, default=True)
+    details = Column(Text, nullable=True)  # Sanitized JSON, NEVER stores credentials
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+
+
+class Notification(Base):
+    __tablename__ = 'notifications'
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, nullable=True, index=True)
+    organization_id = Column(Integer, nullable=True, index=True)
+    category = Column(String(50), default='GENERAL', index=True)  # PAYROLL, INVOICE, EXPIRY_ALERT, MAINTENANCE, SYSTEM_ALERT
+    channel = Column(String(20), nullable=False, index=True)  # Email, SMS, Push
+    recipient = Column(String(255), nullable=False, index=True)
+    recipient_name = Column(String(255), nullable=True)
+    subject = Column(String(255), nullable=True)
+    body = Column(Text, nullable=False)
+    idempotency_key = Column(String(100), nullable=True, index=True)
+    active_provider_id = Column(Integer, ForeignKey('notification_providers.id', ondelete='SET NULL'), nullable=True)
+    status = Column(String(30), default='Pending', nullable=False, index=True)  # Pending, Sent, Delivered, Failed, Permanently Failed
+    failure_reason = Column(Text, nullable=True)
+    retry_count = Column(Integer, default=0)
+    max_auto_retries = Column(Integer, default=3)
+    manual_resend_count = Column(Integer, default=0)
+    max_manual_resends = Column(Integer, default=3)
+    next_retry_at = Column(DateTime, nullable=True)
+    last_attempt_at = Column(DateTime, nullable=True)
+    final_failed_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, index=True)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
+
+    attempts = relationship(
+        'NotificationDeliveryAttempt',
+        back_populates='notification',
+        cascade='all, delete-orphan',
+        order_by='NotificationDeliveryAttempt.id.asc()'
+    )
+
+
+class NotificationDeliveryAttempt(Base):
+    __tablename__ = 'notification_delivery_attempts'
+
+    id = Column(Integer, primary_key=True, index=True)
+    notification_id = Column(Integer, ForeignKey('notifications.id', ondelete='CASCADE'), nullable=False, index=True)
+    attempt_type = Column(String(20), nullable=False)  # AUTOMATIC, MANUAL
+    attempt_number = Column(Integer, nullable=False)  # 1, 2, 3...
+    provider_id = Column(Integer, ForeignKey('notification_providers.id', ondelete='SET NULL'), nullable=True)
+    provider_name = Column(String(100), nullable=True)
+    channel = Column(String(20), nullable=False)
+    status = Column(String(20), nullable=False)  # Sent, Delivered, Failed
+    error_message = Column(Text, nullable=True)
+    provider_response = Column(Text, nullable=True)
+    provider_message_id = Column(String(255), nullable=True)
+    attempted_by_user_id = Column(Integer, nullable=True)
+    attempted_at = Column(DateTime, default=datetime.datetime.utcnow)
+    response_at = Column(DateTime, nullable=True)
+
+    notification = relationship('Notification', back_populates='attempts')
+
+
+# =====================================================================
+# Universal Asset Management Models (Phase 2 Additive Rollout)
+# =====================================================================
+from models_assets import (
+    AssetType,
+    AssetSection,
+    AssetLookupField,
+    AssetFieldDefinition,
+    UniversalAsset,
+    AssetFieldValue,
+    UniversalAssetDocument,
+    AssetDocumentBlob,
+    AssetMaintenanceRecord,
+    AssetMaintenanceParticular,
+    AssetMaintenancePayment,
+    AssetLegacyMapping,
+)
+

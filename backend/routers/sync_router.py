@@ -1,0 +1,1052 @@
+from fastapi import APIRouter, Depends, HTTPException, Body
+from sqlalchemy.orm import Session
+from sqlalchemy import text, inspect
+from typing import Optional, List, Dict, Any
+import models, auth, database
+from tenant_db_manager import get_tenant_db, get_registry_db
+from rbac import require_permission, RBACService
+
+router = APIRouter(prefix="/sync", tags=["sync"])
+
+# List of tables supported for bidirectional client-server synchronization
+SYNC_TABLES = [
+    'companies',
+    'company_profile',
+    'app_configurations',
+    'product_types',
+    'unit_configs',
+    'clients',
+    'vendors',
+    'products',
+    'ratio_configs',
+    'employees',
+    'job_types',
+    'accounts',
+    'assets',
+    'vehicles',
+    'spare_part_categories',
+    'spare_parts',
+    'expense_types',
+    'expense_cost_fields',
+    'product_entries',
+    'raw_material_purchases',
+    'invoices',
+    'invoice_items',
+    'gst_customers',
+    'gst_invoices',
+    'gst_invoice_items',
+    'attendances',
+    'wage_records',
+    'payrolls',
+    'job_work_entries',
+    'transactions',
+    'inventory_ledger',
+    'expenses',
+    'expense_cost_items',
+    'expense_attachments',
+    'vehicle_documents',
+    'vehicle_maintenance_records',
+    'vehicle_maintenance_particulars',
+    'vehicle_maintenance_documents',
+    'factory_assets',
+    'factory_maintenance_records',
+    'factory_maintenance_particulars',
+    'asset_expenses',
+    'asset_expense_parts',
+    'asset_maintenance',
+    'asset_maintenance_parts',
+    'asset_documents',
+]
+
+@router.get("/tables")
+def get_supported_tables():
+    return {"tables": SYNC_TABLES}
+
+@router.get("/stats")
+def get_sync_stats(
+    company_id: int = Depends(auth.get_current_company_id),
+    db: Session = Depends(get_tenant_db)
+):
+    """Returns row counts for each syncable table for the current company."""
+    inspector = inspect(db.bind)
+    existing_tables = set(inspector.get_table_names())
+    stats = {}
+    for table_name in SYNC_TABLES:
+        target_tbl = "companies" if table_name == "company_profile" else table_name
+        if target_tbl not in existing_tables:
+            continue
+        valid_cols = {col["name"] for col in inspector.get_columns(target_tbl)}
+        if "company_id" in valid_cols:
+            count = db.execute(text(f"SELECT COUNT(*) FROM `{target_tbl}` WHERE company_id = :comp OR company_id IS NULL"), {"comp": company_id}).scalar()
+        else:
+            count = db.execute(text(f"SELECT COUNT(*) FROM `{target_tbl}`")).scalar()
+        stats[table_name] = count
+    return stats
+
+def _verify_sync_action_permission(
+    table_name: str,
+    action: str,
+    data: dict,
+    current_user: models.User,
+    company_id: int,
+    reg_db: Session
+):
+    """
+    Enforces atomic RBAC verification on all sync-level database mutations.
+    Blocks read-only users from any state change and verifies canonical business
+    permission keys for all sensitive operations (advances, payments, vouchers, payroll).
+    """
+    if not current_user:
+        raise HTTPException(status_code=401, detail="Authentication required")
+
+    # 1. Read-Only Profile Enforcement: Reject any mutation unconditionally
+    if RBACService.is_read_only_user(reg_db, current_user, company_id):
+        raise HTTPException(
+            status_code=403,
+            detail="Access Denied: Read-only accounts cannot modify data."
+        )
+
+    # 2. System SuperAdmin bypass: full platform administration
+    if RBACService.is_system_admin_user(reg_db, current_user):
+        return
+
+    tbl = table_name.lower().strip()
+    act = action.lower().strip()
+
+    req_perms = []
+
+    if tbl == "wage_records":
+        desc = str(data.get("description", "")).lower()
+        wtype = str(data.get("wage_type", "")).lower()
+        rtype = str(data.get("record_type", "")).lower()
+        is_advance = ("advance" in desc) or ("advance" in wtype) or ("advance" in rtype)
+        if is_advance:
+            req_perms = [("hr.advances", "disburse")]
+        else:
+            if act in ("insert", "update"):
+                req_perms = [("hr.payroll", "calculate"), ("hr.employees", "edit")]
+            else:
+                req_perms = [("hr.payroll", "delete"), ("hr.advances", "disburse")]
+
+    elif tbl == "payrolls":
+        if act in ("insert", "update"):
+            req_perms = [("hr.payroll", "calculate")]
+        else:
+            req_perms = [("hr.payroll", "delete")]
+
+    elif tbl == "employees":
+        if act == "insert":
+            req_perms = [("hr.employees", "create")]
+        elif act == "update":
+            req_perms = [("hr.employees", "edit")]
+        elif act == "delete":
+            req_perms = [("hr.employees", "delete")]
+
+    elif tbl == "attendances":
+        req_perms = [("hr.attendance", "mark")]
+
+    elif tbl == "job_work_entries":
+        if act == "insert":
+            req_perms = [("hr.job_work", "create")]
+        elif act == "update":
+            req_perms = [("hr.job_work", "edit")]
+        elif act == "delete":
+            req_perms = [("hr.job_work", "delete")]
+
+    elif tbl == "transactions":
+        src = str(data.get("source_module", "")).upper()
+        stype = str(data.get("source_transaction_type", "")).upper()
+        desc = str(data.get("description", "")).upper()
+
+        if src == "HR_PAYROLL" or "ADVANCE" in stype or "ADVANCE" in desc:
+            if "ADVANCE" in stype or "ADVANCE" in desc:
+                req_perms = [("hr.advances", "disburse")]
+            else:
+                req_perms = [("hr.payroll", "disburse")]
+        elif src == "PURCHASE":
+            req_perms = [("purchases.payments", "disburse")]
+        elif src == "SALES":
+            req_perms = [("sales.receipts", "collect")]
+        elif src == "ASSET_MAINTENANCE":
+            req_perms = [("assets.maintenance", "pay")]
+        elif src == "TRANSFER" or stype == "TRANSFER" or "TRANSFER" in desc:
+            req_perms = [("ledger.transfers", "create")]
+        else:
+            if act == "insert":
+                req_perms = [("ledger.vouchers", "create")]
+            elif act == "update":
+                req_perms = [("ledger.vouchers", "edit")]
+            elif act == "delete":
+                req_perms = [("ledger.vouchers", "reverse")]
+
+    elif tbl in ("raw_material_purchases", "purchases"):
+        if act == "insert":
+            req_perms = [("purchases.orders", "create")]
+        elif act == "update":
+            req_perms = [("purchases.orders", "edit")]
+        elif act == "delete":
+            req_perms = [("purchases.orders", "cancel")]
+
+    elif tbl == "vendors":
+        if act == "insert":
+            req_perms = [("purchases.vendors", "create")]
+        elif act == "update":
+            req_perms = [("purchases.vendors", "edit")]
+        elif act == "delete":
+            req_perms = [("purchases.vendors", "delete")]
+
+    elif tbl in ("invoices", "gst_invoices", "invoice_items", "gst_invoice_items"):
+        if act == "insert":
+            req_perms = [("sales.invoices", "create")]
+        elif act == "update":
+            req_perms = [("sales.invoices", "edit")]
+        elif act == "delete":
+            req_perms = [("sales.invoices", "cancel")]
+
+    elif tbl in ("clients", "gst_customers"):
+        if act == "insert":
+            req_perms = [("sales.customers", "create")]
+        elif act == "update":
+            req_perms = [("sales.customers", "edit")]
+        elif act == "delete":
+            req_perms = [("sales.customers", "delete")]
+
+    elif tbl in ("factory_maintenance_records", "vehicle_maintenance_records", "asset_maintenance", "asset_expenses"):
+        if data.get("payment_amount") or data.get("payment_account") or str(data.get("status", "")).lower() == "paid":
+            req_perms = [("assets.maintenance", "pay")]
+        else:
+            if act == "insert":
+                req_perms = [("assets.maintenance", "create")]
+            elif act == "update":
+                req_perms = [("assets.maintenance", "edit")]
+            elif act == "delete":
+                req_perms = [("assets.maintenance", "delete")]
+
+    elif tbl in ("assets", "factory_assets", "vehicles"):
+        if act == "insert":
+            req_perms = [("assets.registry", "create")]
+        elif act == "update":
+            req_perms = [("assets.registry", "edit")]
+        elif act == "delete":
+            req_perms = [("assets.registry", "delete")]
+
+    elif tbl in ("accounts", "payment_accounts"):
+        req_perms = [("ledger.accounts", "manage")]
+
+    elif tbl in ("inventory_ledger", "stock_adjustments"):
+        req_perms = [("inventory.adjustments", "create")]
+
+    elif tbl == "product_entries":
+        if act == "insert":
+            req_perms = [("production.logs", "create")]
+        elif act == "update":
+            req_perms = [("production.logs", "edit")]
+        elif act == "delete":
+            req_perms = [("production.logs", "delete")]
+
+    elif tbl in ("roles", "role_permissions", "user_roles"):
+        req_perms = [("settings.roles", "manage")]
+
+    elif tbl in ("companies", "company_profile"):
+        req_perms = [("settings.companies", "manage")]
+
+    elif tbl in ("product_types", "unit_configs", "ratio_configs", "job_types", "expense_types", "app_configurations"):
+        req_perms = [("settings.lookups", "manage")]
+
+    if req_perms:
+        has_any = False
+        for mod, a in req_perms:
+            if RBACService.has_permission(reg_db, current_user, company_id, mod, a):
+                has_any = True
+                break
+        if not has_any:
+            perm_str = " or ".join([f"'{m}.{a}'" for m, a in req_perms])
+            raise HTTPException(
+                status_code=403,
+                detail=f"Access Denied: Requires {perm_str} permission to {act} in '{table_name}'."
+            )
+
+
+@router.post("/push-table")
+def push_table_batch(
+    payload: dict = Body(...),
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db),
+    db: Session = Depends(get_tenant_db)
+):
+    table_name = payload.get("table_name")
+    if not table_name:
+        raise HTTPException(status_code=400, detail="Missing 'table_name' in payload")
+    records = payload.get("records", [])
+    return push_table_records(table_name=table_name, records=records, company_id=company_id, current_user=current_user, reg_db=reg_db, db=db)
+
+
+@router.post("/push/{table_name}")
+def push_table_records(
+    table_name: str,
+    records: list[dict] = Body(...),
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db),
+    db: Session = Depends(get_tenant_db)
+):
+    if table_name not in SYNC_TABLES:
+        raise HTTPException(status_code=400, detail=f"Table '{table_name}' is not supported for synchronization")
+
+    if records:
+        for r in records:
+            _verify_sync_action_permission(table_name, "insert", r, current_user, company_id, reg_db)
+    
+    target_table = "companies" if table_name == "company_profile" else table_name
+
+    if not records:
+        return {"status": "ok", "table": table_name, "processed": 0}
+    
+    # Introspect table columns to only insert columns that actually exist in target database
+    inspector = inspect(db.bind)
+    existing_tables = set(inspector.get_table_names())
+    if target_table not in existing_tables:
+        return {"status": "ok", "table": table_name, "processed": 0}
+
+    valid_cols = {col["name"] for col in inspector.get_columns(target_table)}
+    has_company_id = "company_id" in valid_cols
+    has_offline_id = "offline_id" in valid_cols
+
+    count = 0
+    try:
+        # Disable foreign key checks during batch ingestion
+        
+        id_mappings = {}
+        for rec in records:
+            data = {k: v for k, v in rec.items() if k in valid_cols}
+            
+            client_id = data.get("id")
+            offline_id = data.get("offline_id") or (f"{table_name}_{client_id}" if client_id else None)
+            
+            if has_offline_id and "offline_id" not in data and offline_id:
+                data["offline_id"] = str(offline_id)
+            if has_company_id:
+                data["company_id"] = company_id
+
+            # Attendance invariant: When status is Absent, permission hours and worked hours must be 0
+            if table_name == "attendances" and str(data.get("status", "")).strip().lower() == "absent":
+                data["permission_hours"] = 0.0
+                data["permission_reason"] = ""
+                data["hours_worked"] = 0.0
+                
+            # Check if record already exists by (company_id, offline_id) or id
+            existing = None
+            if has_offline_id and data.get("offline_id"):
+                query = f"SELECT id FROM `{table_name}` WHERE " + (f"company_id = :comp AND " if has_company_id else "") + "offline_id = :off LIMIT 1"
+                params = {"off": data["offline_id"]}
+                if has_company_id:
+                    params["comp"] = company_id
+                row = db.execute(text(query), params).fetchone()
+                if row:
+                    existing = row[0]
+            elif client_id:
+                query = f"SELECT id FROM `{table_name}` WHERE id = :cid LIMIT 1"
+                row = db.execute(text(query), {"cid": client_id}).fetchone()
+                if row:
+                    existing = row[0]
+
+            # Natural key deduplication to strictly prevent duplicate entries
+            if not existing:
+                if table_name == "attendances" and data.get("employee_id") and data.get("date"):
+                    att_date = str(data["date"])[:10]
+                    att_q = f"SELECT id FROM `attendances` WHERE " + (f"company_id = :comp AND " if has_company_id else "") + "employee_id = :empid AND DATE(date) = :attdate LIMIT 1"
+                    att_p = {"empid": data["employee_id"], "attdate": att_date}
+                    if has_company_id:
+                        att_p["comp"] = company_id
+                    att_row = db.execute(text(att_q), att_p).fetchone()
+                    if att_row:
+                        existing = att_row[0]
+                elif table_name == "employees" and data.get("name") and data.get("phone"):
+                    emp_q = f"SELECT id FROM `employees` WHERE " + (f"company_id = :comp AND " if has_company_id else "") + "name = :name AND phone = :phone LIMIT 1"
+                    emp_p = {"name": data["name"], "phone": data["phone"]}
+                    if has_company_id:
+                        emp_p["comp"] = company_id
+                    emp_row = db.execute(text(emp_q), emp_p).fetchone()
+                    if emp_row:
+                        existing = emp_row[0]
+                elif table_name == "gst_invoices" and data.get("invoice_no"):
+                    gst_q = f"SELECT id FROM `gst_invoices` WHERE " + (f"company_id = :comp AND " if has_company_id else "") + "invoice_no = :inv_no LIMIT 1"
+                    gst_p = {"inv_no": data["invoice_no"]}
+                    if has_company_id:
+                        gst_p["comp"] = company_id
+                    gst_row = db.execute(text(gst_q), gst_p).fetchone()
+                    if gst_row:
+                        existing = gst_row[0]
+                elif table_name == "vendors" and data.get("name"):
+                    v_q = f"SELECT id FROM `vendors` WHERE " + (f"company_id = :comp AND " if has_company_id else "") + "name = :name LIMIT 1"
+                    v_p = {"name": data["name"]}
+                    if has_company_id:
+                        v_p["comp"] = company_id
+                    v_row = db.execute(text(v_q), v_p).fetchone()
+                    if v_row:
+                        existing = v_row[0]
+                elif table_name == "transactions" and data.get("source_module") and data.get("source_record_id") and data.get("source_transaction_type"):
+                    tx_q = f"SELECT id FROM `transactions` WHERE " + (f"company_id = :comp AND " if has_company_id else "") + "source_module = :sm AND source_record_id = :srid AND source_transaction_type = :stt LIMIT 1"
+                    tx_p = {"sm": data["source_module"], "srid": data["source_record_id"], "stt": data["source_transaction_type"]}
+                    if has_company_id:
+                        tx_p["comp"] = company_id
+                    tx_row = db.execute(text(tx_q), tx_p).fetchone()
+                    if tx_row:
+                        existing = tx_row[0]
+                elif table_name == "raw_material_purchases" and data.get("vendor_id") and data.get("date") and data.get("cost"):
+                    rmp_q = f"SELECT id FROM `raw_material_purchases` WHERE " + (f"company_id = :comp AND " if has_company_id else "") + "vendor_id = :vid AND cost = :cost AND DATE(date) = :dt LIMIT 1"
+                    rmp_p = {"vid": data["vendor_id"], "cost": data["cost"], "dt": str(data["date"])[:10]}
+                    if has_company_id:
+                        rmp_p["comp"] = company_id
+                    rmp_row = db.execute(text(rmp_q), rmp_p).fetchone()
+                    if rmp_row:
+                        existing = rmp_row[0]
+                elif table_name == "vehicle_documents" and data.get("vehicle_id") and data.get("document_type") and data.get("document_number"):
+                    vd_q = f"SELECT id FROM `vehicle_documents` WHERE " + (f"company_id = :comp AND " if has_company_id else "") + "vehicle_id = :vid AND document_type = :dt AND document_number = :dn LIMIT 1"
+                    vd_p = {"vid": data["vehicle_id"], "dt": data["document_type"], "dn": data["document_number"]}
+                    if has_company_id:
+                        vd_p["comp"] = company_id
+                    vd_row = db.execute(text(vd_q), vd_p).fetchone()
+                    if vd_row:
+                        existing = vd_row[0]
+                elif table_name == "app_configurations" and data.get("category") and data.get("name"):
+                    cfg_q = f"SELECT id FROM `app_configurations` WHERE " + (f"company_id = :comp AND " if has_company_id else "") + "category = :cat AND name = :name LIMIT 1"
+                    cfg_p = {"cat": data["category"], "name": data["name"]}
+                    if has_company_id:
+                        cfg_p["comp"] = company_id
+                    cfg_row = db.execute(text(cfg_q), cfg_p).fetchone()
+                    if cfg_row:
+                        existing = cfg_row[0]
+                elif table_name in ("products", "job_types", "product_types") and data.get("name"):
+                    nat_q = f"SELECT id FROM `{table_name}` WHERE " + (f"company_id = :comp AND " if has_company_id else "") + "name = :name LIMIT 1"
+                    nat_p = {"name": data["name"]}
+                    if has_company_id:
+                        nat_p["comp"] = company_id
+                    nat_row = db.execute(text(nat_q), nat_p).fetchone()
+                    if nat_row:
+                        existing = nat_row[0]
+                elif table_name == "accounts" and data.get("name"):
+                    acc_q = f"SELECT id FROM `accounts` WHERE " + (f"company_id = :comp AND " if has_company_id else "") + "name = :name LIMIT 1"
+                    acc_p = {"name": data["name"]}
+                    if has_company_id:
+                        acc_p["comp"] = company_id
+                    acc_row = db.execute(text(acc_q), acc_p).fetchone()
+                    if acc_row:
+                        existing = acc_row[0]
+                elif table_name == "ratio_configs" and data.get("product_id") and data.get("raw_material_product_id"):
+                    rat_q = f"SELECT id FROM `ratio_configs` WHERE " + (f"company_id = :comp AND " if has_company_id else "") + "product_id = :pid AND raw_material_product_id = :rmid LIMIT 1"
+                    rat_p = {"pid": data["product_id"], "rmid": data["raw_material_product_id"]}
+                    if has_company_id:
+                        rat_p["comp"] = company_id
+                    rat_row = db.execute(text(rat_q), rat_p).fetchone()
+                    if rat_row:
+                        existing = rat_row[0]
+                elif table_name == "unit_configs" and data.get("unit_type") and data.get("unit_name"):
+                    uc_q = f"SELECT id FROM `unit_configs` WHERE " + (f"company_id = :comp AND " if has_company_id else "") + "unit_type = :utype AND unit_name = :uname LIMIT 1"
+                    uc_p = {"utype": data["unit_type"], "uname": data["unit_name"]}
+                    if has_company_id:
+                        uc_p["comp"] = company_id
+                    uc_row = db.execute(text(uc_q), uc_p).fetchone()
+                    if uc_row:
+                        existing = uc_row[0]
+
+            server_id = existing
+            if existing:
+                # Update existing record idempotently
+                update_data = {k: v for k, v in data.items() if k != "id"}
+                if table_name == "accounts" and not update_data.get("extra_data"):
+                    update_data.pop("extra_data", None)
+                if update_data:
+                    set_clauses = [f"`{k}` = :{k}" for k in update_data.keys()]
+                    update_data["target_id"] = existing
+                    sql = f"UPDATE `{table_name}` SET {', '.join(set_clauses)} WHERE id = :target_id"
+                    db.execute(text(sql), update_data)
+            else:
+                # Insert fresh record
+                insert_data = dict(data)
+                if "id" in insert_data:
+                    id_exists = db.execute(text(f"SELECT id FROM `{table_name}` WHERE id = :id LIMIT 1"), {"id": insert_data["id"]}).fetchone()
+                    if id_exists:
+                        del insert_data["id"]
+                        
+                cols = [f"`{k}`" for k in insert_data.keys()]
+                placeholders = [f":{k}" for k in insert_data.keys()]
+                sql = f"INSERT INTO `{table_name}` ({', '.join(cols)}) VALUES ({', '.join(placeholders)})"
+                result = db.execute(text(sql), insert_data)
+                
+                # Fetch inserted canonical ID
+                if has_offline_id and insert_data.get("offline_id"):
+                    fetch_q = f"SELECT id FROM `{table_name}` WHERE " + (f"company_id = :comp AND " if has_company_id else "") + "offline_id = :off LIMIT 1"
+                    fetch_p = {"off": insert_data["offline_id"]}
+                    if has_company_id:
+                        fetch_p["comp"] = company_id
+                    ins_row = db.execute(text(fetch_q), fetch_p).fetchone()
+                    if ins_row:
+                        server_id = ins_row[0]
+                elif "id" in insert_data:
+                    server_id = insert_data["id"]
+
+            key = str(data.get("offline_id") or client_id or count)
+            if server_id:
+                id_mappings[key] = server_id
+
+            count += 1
+
+        db.commit()
+    except Exception as e:
+        db.rollback()
+        raise HTTPException(status_code=500, detail=f"Database error pushing {table_name}: {str(e)}")
+    return {"status": "ok", "table": table_name, "processed": count, "id_mappings": id_mappings}
+
+@router.post("/delete/{table_name}")
+def delete_table_records(
+    table_name: str,
+    deletions: list[dict] = Body(...),
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db),
+    db: Session = Depends(get_tenant_db)
+):
+    if table_name not in SYNC_TABLES:
+        raise HTTPException(status_code=400, detail=f"Table '{table_name}' is not supported for synchronization")
+
+    _verify_sync_action_permission(table_name, "delete", {}, current_user, company_id, reg_db)
+
+    target_table = "companies" if table_name == "company_profile" else table_name
+    inspector = inspect(db.bind)
+    existing_tables = set(inspector.get_table_names())
+    if target_table not in existing_tables:
+        return {"status": "ok", "deleted": 0}
+
+    valid_cols = {col["name"] for col in inspector.get_columns(target_table)}
+    has_company_id = "company_id" in valid_cols
+    has_offline_id = "offline_id" in valid_cols
+    has_name = "name" in valid_cols
+
+    deleted_count = 0
+    try:
+
+        for idx, item in enumerate(deletions):
+            off_id = item.get("offline_id")
+            rec_id = item.get("record_id") or item.get("id")
+            entity_name = item.get("entity_name") or item.get("name")
+
+            clauses = []
+            params = {}
+            if has_company_id:
+                params["comp"] = company_id
+
+            if has_offline_id and off_id:
+                clauses.append(f"offline_id = :off_id_{idx}")
+                params[f"off_id_{idx}"] = str(off_id)
+            if rec_id:
+                clauses.append(f"id = :rec_id_{idx}")
+                params[f"rec_id_{idx}"] = int(rec_id)
+            if has_name and entity_name and target_table in ("products", "job_types", "product_types"):
+                clauses.append(f"name = :entity_name_{idx}")
+                params[f"entity_name_{idx}"] = str(entity_name)
+            if target_table == "ratio_configs" and item.get("product_id") and item.get("raw_material_product_id"):
+                clauses.append(f"(product_id = :pid_{idx} AND raw_material_product_id = :rmid_{idx})")
+                params[f"pid_{idx}"] = int(item["product_id"])
+                params[f"rmid_{idx}"] = int(item["raw_material_product_id"])
+
+            if clauses:
+                cond = " OR ".join(clauses)
+                if has_company_id:
+                    sql = f"DELETE FROM `{target_table}` WHERE (company_id = :comp OR company_id IS NULL) AND ({cond})"
+                else:
+                    sql = f"DELETE FROM `{target_table}` WHERE {cond}"
+                res = db.execute(text(sql), params)
+                deleted_count += (res.rowcount or 0)
+
+        db.commit()
+    except Exception as e:
+        db.rollback()
+        raise HTTPException(status_code=500, detail=f"Database error deleting from {table_name}: {str(e)}")
+    return {"status": "ok", "table": table_name, "deleted": deleted_count}
+
+@router.get("/pull/{table_name}")
+def pull_table_records(
+    table_name: str,
+    company_id: int = Depends(auth.get_current_company_id),
+    db: Session = Depends(get_tenant_db)
+):
+    if table_name not in SYNC_TABLES:
+        raise HTTPException(status_code=400, detail=f"Table '{table_name}' is not supported for synchronization")
+    
+    target_table = "companies" if table_name == "company_profile" else table_name
+    inspector = inspect(db.bind)
+    existing_tables = set(inspector.get_table_names())
+    if target_table not in existing_tables:
+        return []
+
+    valid_cols = {col["name"] for col in inspector.get_columns(target_table)}
+    has_company_id = "company_id" in valid_cols
+    
+    if has_company_id:
+        sql = f"SELECT * FROM `{target_table}` WHERE company_id = :comp OR company_id IS NULL"
+        rows = db.execute(text(sql), {"comp": company_id}).mappings().all()
+    else:
+        sql = f"SELECT * FROM `{target_table}`"
+        rows = db.execute(text(sql)).mappings().all()
+
+    # Convert to json-serializable dicts
+    result = []
+    for r in rows:
+        d = dict(r)
+        if table_name == "company_profile" and "name" in d and "company_name" not in d:
+            d["company_name"] = d["name"]
+        for k, v in d.items():
+            if hasattr(v, "isoformat"):
+                d[k] = v.isoformat()
+        result.append(d)
+    return result
+
+@router.post("/wipe-user-data")
+def wipe_user_data(
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(get_tenant_db)
+):
+    """Safely wipes all transactional and user-entered records while preserving app configurations, company profiles, and system metadata."""
+    if current_user.role not in ("SuperAdmin", "Admin") and not current_user.is_global_admin:
+        raise HTTPException(status_code=403, detail="Only administrative users are authorized to perform data wipe operations.")
+
+    USER_DATA_TABLES = [
+        'attendances',
+        'wage_records',
+        'payrolls',
+        'transactions',
+        'expenses',
+        'expense_cost_items',
+        'expense_attachments',
+        'invoices',
+        'invoice_items',
+        'gst_invoices',
+        'gst_invoice_items',
+        'product_entries',
+        'raw_material_purchases',
+        'inventory_ledger',
+        'job_work_entries',
+        'asset_maintenance',
+        'asset_maintenance_parts',
+        'asset_expenses',
+        'asset_expense_parts',
+        'asset_documents',
+        'factory_maintenance_records',
+        'factory_maintenance_particulars',
+        'vehicle_maintenance_records',
+        'vehicle_maintenance_particulars',
+        'vehicle_maintenance_documents',
+        'vehicle_documents',
+        'spare_parts',
+        'spare_part_categories',
+        'vehicles',
+        'factory_assets',
+        'assets',
+        'employees',
+        'clients',
+        'vendors',
+        'gst_customers',
+        'products',
+        'product_types',
+        'accounts',
+    ]
+
+    deleted_counts = {}
+    inspector = inspect(db.bind)
+    existing_tables = set(inspector.get_table_names())
+
+    try:
+
+        for table in USER_DATA_TABLES:
+            if table in existing_tables:
+                valid_cols = {col["name"] for col in inspector.get_columns(table)}
+                if "company_id" in valid_cols:
+                    res = db.execute(text(f"DELETE FROM `{table}` WHERE company_id = :comp"), {"comp": company_id})
+                else:
+                    res = db.execute(text(f"DELETE FROM `{table}`"))
+                deleted_counts[table] = res.rowcount
+        db.commit()
+    except Exception as e:
+        db.rollback()
+        raise HTTPException(status_code=500, detail=f"Failed to wipe user data: {str(e)}")
+    return {"status": "ok", "message": "All user entered data successfully wiped.", "deleted": deleted_counts}
+
+# -----------------------------------------------------------------------------
+# REST DATABASE PROXY ENDPOINTS (Decoupling Flutter from direct MySQL TCP)
+# -----------------------------------------------------------------------------
+
+def _convert_positional_to_named(where_sql: str, args: list) -> tuple[str, dict]:
+    params = {}
+    converted = where_sql
+    for idx, arg in enumerate(args):
+        pname = f"p{idx}"
+        converted = converted.replace("?", f":{pname}", 1)
+        params[pname] = arg
+    return converted, params
+
+
+@router.post("/query")
+def db_query(
+    payload: dict = Body(...),
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(get_tenant_db)
+):
+    table = payload.get("table", "").strip().replace("`", "")
+    if not table:
+        raise HTTPException(status_code=400, detail="Missing 'table'")
+    if table.lower() == "organisations":
+        table = "organizations"
+
+    columns = payload.get("columns")
+    where = payload.get("where")
+    where_args = payload.get("where_args", [])
+    order_by = payload.get("order_by")
+    limit = payload.get("limit")
+    offset = payload.get("offset")
+    distinct = payload.get("distinct", False)
+
+    col_str = "*"
+    if columns and isinstance(columns, list) and len(columns) > 0:
+        col_str = ", ".join(f"`{c.strip().replace('`', '')}`" for c in columns)
+
+    sql = f"SELECT {'DISTINCT ' if distinct else ''}{col_str} FROM `{table}`"
+    params = {}
+    if where:
+        converted_where, params = _convert_positional_to_named(where, where_args)
+        sql += f" WHERE {converted_where}"
+
+    if order_by:
+        sql += f" ORDER BY {order_by}"
+    if limit is not None:
+        sql += f" LIMIT {int(limit)}"
+    if offset is not None:
+        sql += f" OFFSET {int(offset)}"
+
+    try:
+        rows = db.execute(text(sql), params).mappings().all()
+        result = []
+        for r in rows:
+            d = dict(r)
+            for k, v in d.items():
+                if hasattr(v, "isoformat"):
+                    d[k] = v.isoformat()
+            result.append(d)
+        return result
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Query failed: {str(e)}")
+
+
+@router.post("/raw-query")
+def db_raw_query(
+    payload: dict = Body(...),
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(get_tenant_db)
+):
+    sql = payload.get("sql", "").strip()
+    args = payload.get("args", [])
+    if not sql:
+        raise HTTPException(status_code=400, detail="Missing 'sql'")
+
+    upper_sql = sql.upper().strip()
+    if not (upper_sql.startswith("SELECT") or upper_sql.startswith("SHOW") or upper_sql.startswith("DESCRIBE") or upper_sql.startswith("EXPLAIN")):
+        raise HTTPException(status_code=403, detail="raw-query is restricted to read-only statements")
+
+    # Convert ? placeholders to :p0, :p1
+    converted_sql, params = _convert_positional_to_named(sql, args)
+    try:
+        rows = db.execute(text(converted_sql), params).mappings().all()
+        result = []
+        for r in rows:
+            d = dict(r)
+            for k, v in d.items():
+                if hasattr(v, "isoformat"):
+                    d[k] = v.isoformat()
+            result.append(d)
+        return result
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Raw query failed: {str(e)}")
+
+
+def _recalculate_account_balance_sync(db: Session, company_id: int, account_name: str, account_id: Optional[int] = None):
+    """
+    Central Transaction Engine helper to reliably synchronize the current_balance of an Account
+    in MySQL whenever transactions are created, updated, or removed via sync proxy.
+    Formula: Closing Balance = Opening Balance + Posted Income (Credits) - Posted Expenses (Debits)
+    """
+    if not account_name and not account_id:
+        return
+    clean_name = str(account_name).strip() if account_name else ""
+    try:
+        acc = None
+        if account_id:
+            acc = db.query(models.Account).filter(
+                models.Account.id == account_id,
+                (models.Account.company_id == company_id) | (models.Account.company_id == None)
+            ).first()
+        if not acc and clean_name:
+            acc = db.query(models.Account).filter(
+                models.Account.company_id == company_id,
+                models.Account.name == clean_name
+            ).first()
+        if not acc and clean_name:
+            acc_type = "Bank" if "bank" in clean_name.lower() else "Cash"
+            acc = models.Account(
+                company_id=company_id,
+                name=clean_name,
+                type=acc_type,
+                opening_balance=0.0,
+                current_balance=0.0,
+                active=1,
+                created_at=datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S"),
+                updated_at=datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+            )
+            db.add(acc)
+            db.flush()
+
+        if acc:
+            txns = db.query(models.Transaction).filter(
+                models.Transaction.payment_account == acc.name,
+                (models.Transaction.company_id == company_id) | (models.Transaction.company_id == None)
+            ).all()
+            total_credit = sum(float(t.amount or 0.0) for t in txns if (t.txn_type or '').strip().lower() == 'credit')
+            total_debit = sum(float(t.amount or 0.0) for t in txns if (t.txn_type or '').strip().lower() == 'debit')
+            acc.current_balance = round(float(acc.opening_balance or 0.0) + total_credit - total_debit, 2)
+            acc.updated_at = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+            db.commit()
+    except Exception as e:
+        db.rollback()
+
+
+@router.post("/insert")
+def db_insert(
+    payload: dict = Body(...),
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db),
+    db: Session = Depends(get_tenant_db)
+):
+    table = payload.get("table", "").strip().replace("`", "")
+    values = payload.get("values", {})
+    if not table or not values:
+        raise HTTPException(status_code=400, detail="Missing 'table' or 'values'")
+    if table.lower() == "organisations":
+        table = "organizations"
+
+    insp = inspect(db.bind)
+    existing_tables = set(insp.get_table_names())
+    if table not in existing_tables:
+        raise HTTPException(status_code=404, detail=f"Table '{table}' does not exist")
+
+    valid_cols = {col["name"] for col in insp.get_columns(table)}
+    data = {k: v for k, v in values.items() if k in valid_cols}
+
+    _verify_sync_action_permission(table, "insert", data, current_user, company_id, reg_db)
+
+    # Central Transaction Engine Tenant Isolation:
+    # Always guarantee company_id is populated from authenticated session if missing or None
+    if "company_id" in valid_cols:
+        if (not data.get("company_id") or data.get("company_id") is None) and company_id:
+            data["company_id"] = company_id
+
+    target_cid = data.get("company_id") or company_id
+
+    # Central Transaction Engine Deduplication & Idempotency:
+    # Enforces exactly one ledger posting per confirmed transaction at the backend/database level
+    if table.lower() == "transactions":
+        # 1. Populate offline_id deterministically if missing
+        if "offline_id" in valid_cols and not data.get("offline_id"):
+            if data.get("source_module") and data.get("source_record_id"):
+                data["offline_id"] = f"{data['source_module']}_{data['source_record_id']}_{data.get('source_transaction_type') or 'TXN'}"
+            elif data.get("reference") and str(data.get("reference")).strip():
+                data["offline_id"] = f"REF_{str(data.get('reference')).strip()}"
+
+        existing_tx = None
+        # 2. Check by offline_id for strict idempotency
+        if data.get("offline_id"):
+            existing_tx = db.query(models.Transaction).filter(
+                (models.Transaction.company_id == target_cid) | (models.Transaction.company_id == None),
+                models.Transaction.offline_id == data["offline_id"]
+            ).first()
+
+        # 3. Check by source identity
+        if not existing_tx and data.get("source_module") and data.get("source_record_id"):
+            q = db.query(models.Transaction).filter(
+                (models.Transaction.company_id == target_cid) | (models.Transaction.company_id == None),
+                models.Transaction.source_module == data["source_module"],
+                models.Transaction.source_record_id == data["source_record_id"]
+            )
+            if data.get("source_transaction_type"):
+                q = q.filter(models.Transaction.source_transaction_type == data["source_transaction_type"])
+            existing_tx = q.first()
+
+        if existing_tx:
+            # Update existing record instead of inserting a duplicate
+            old_acc = existing_tx.payment_account
+            for col, val in data.items():
+                if col != "id" and hasattr(existing_tx, col):
+                    setattr(existing_tx, col, val)
+            existing_tx.company_id = target_cid
+            existing_tx.updated_at = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+            db.commit()
+
+            if old_acc and old_acc != existing_tx.payment_account:
+                _recalculate_account_balance_sync(db, target_cid, old_acc)
+            if existing_tx.payment_account:
+                _recalculate_account_balance_sync(db, target_cid, existing_tx.payment_account)
+
+            return {"id": existing_tx.id, "status": "updated", "is_idempotent": True}
+
+    cols = [f"`{k}`" for k in data.keys()]
+    placeholders = [f":{k}" for k in data.keys()]
+    sql = f"INSERT INTO `{table}` ({', '.join(cols)}) VALUES ({', '.join(placeholders)})"
+
+    try:
+        res = db.execute(text(sql), data)
+        db.commit()
+        last_id = res.lastrowid
+
+        # Automatic Payment Account Balance Recalculation for Transactions
+        if table.lower() == "transactions" and data.get("payment_account"):
+            _recalculate_account_balance_sync(db, target_cid, data.get("payment_account"))
+
+        return {"id": last_id, "status": "success"}
+    except Exception as e:
+        db.rollback()
+        # Handle race condition where another worker inserted with same offline_id
+        if table.lower() == "transactions" and data.get("offline_id"):
+            try:
+                conflicting_tx = db.query(models.Transaction).filter(
+                    (models.Transaction.company_id == target_cid) | (models.Transaction.company_id == None),
+                    models.Transaction.offline_id == data["offline_id"]
+                ).first()
+                if conflicting_tx:
+                    for col, val in data.items():
+                        if col != "id" and hasattr(conflicting_tx, col):
+                            setattr(conflicting_tx, col, val)
+                    conflicting_tx.company_id = target_cid
+                    conflicting_tx.updated_at = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+                    db.commit()
+                    if conflicting_tx.payment_account:
+                        _recalculate_account_balance_sync(db, target_cid, conflicting_tx.payment_account)
+                    return {"id": conflicting_tx.id, "status": "updated", "is_idempotent": True}
+            except Exception:
+                db.rollback()
+        raise HTTPException(status_code=500, detail=f"Insert failed: {str(e)}")
+
+
+@router.post("/update")
+def db_update(
+    payload: dict = Body(...),
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db),
+    db: Session = Depends(get_tenant_db)
+):
+    table = payload.get("table", "").strip().replace("`", "")
+    values = payload.get("values", {})
+    where = payload.get("where")
+    where_args = payload.get("where_args", [])
+    if not table or not values:
+        raise HTTPException(status_code=400, detail="Missing 'table' or 'values'")
+    if table.lower() == "organisations":
+        table = "organizations"
+
+    insp = inspect(db.bind)
+    existing_tables = set(insp.get_table_names())
+    if table not in existing_tables:
+        raise HTTPException(status_code=404, detail=f"Table '{table}' does not exist")
+
+    valid_cols = {col["name"] for col in insp.get_columns(table)}
+    data = {k: v for k, v in values.items() if k in valid_cols and k != "id"}
+
+    _verify_sync_action_permission(table, "update", data, current_user, company_id, reg_db)
+
+    # Track affected payment accounts for balance synchronization if updating transactions
+    old_accounts = []
+    if table.lower() == "transactions" and where:
+        try:
+            converted_w, w_p = _convert_positional_to_named(where, where_args)
+            existing_txns = db.execute(text(f"SELECT payment_account, company_id FROM transactions WHERE {converted_w}"), w_p).fetchall()
+            old_accounts = [(row[0], row[1]) for row in existing_txns if row[0]]
+        except Exception:
+            pass
+
+    set_clauses = [f"`{k}` = :val_{k}" for k in data.keys()]
+    params = {f"val_{k}": v for k, v in data.items()}
+
+    sql = f"UPDATE `{table}` SET {', '.join(set_clauses)}"
+    if where:
+        converted_where, where_params = _convert_positional_to_named(where, where_args)
+        params.update(where_params)
+        sql += f" WHERE {converted_where}"
+
+    try:
+        res = db.execute(text(sql), params)
+        db.commit()
+
+        # Recalculate balances for old accounts and new account
+        if table.lower() == "transactions":
+            for acc_name, c_id in old_accounts:
+                _recalculate_account_balance_sync(db, c_id or company_id, acc_name)
+            if data.get("payment_account"):
+                _recalculate_account_balance_sync(db, company_id, data.get("payment_account"))
+
+        return {"rows_affected": res.rowcount, "status": "success"}
+    except Exception as e:
+        db.rollback()
+        raise HTTPException(status_code=500, detail=f"Update failed: {str(e)}")
+
+
+@router.post("/delete")
+def db_delete(
+    payload: dict = Body(...),
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db),
+    db: Session = Depends(get_tenant_db)
+):
+    table = payload.get("table", "").strip().replace("`", "")
+    where = payload.get("where")
+    where_args = payload.get("where_args", [])
+    if not table:
+        raise HTTPException(status_code=400, detail="Missing 'table'")
+    if table.lower() == "organisations":
+        table = "organizations"
+
+    _verify_sync_action_permission(table, "delete", {}, current_user, company_id, reg_db)
+
+    # Track affected payment accounts for balance synchronization if deleting transactions
+    old_accounts = []
+    if table.lower() == "transactions" and where:
+        try:
+            converted_w, w_p = _convert_positional_to_named(where, where_args)
+            existing_txns = db.execute(text(f"SELECT payment_account, company_id FROM transactions WHERE {converted_w}"), w_p).fetchall()
+            old_accounts = [(row[0], row[1]) for row in existing_txns if row[0]]
+        except Exception:
+            pass
+
+    sql = f"DELETE FROM `{table}`"
+    params = {}
+    if where:
+        converted_where, params = _convert_positional_to_named(where, where_args)
+        sql += f" WHERE {converted_where}"
+
+    try:
+        res = db.execute(text(sql), params)
+        db.commit()
+
+        # Recalculate balances after transaction deletion
+        if table.lower() == "transactions":
+            for acc_name, c_id in old_accounts:
+                _recalculate_account_balance_sync(db, c_id or company_id, acc_name)
+
+        return {"rows_affected": res.rowcount, "status": "success"}
+    except Exception as e:
+        db.rollback()
+        raise HTTPException(status_code=500, detail=f"Delete failed: {str(e)}")
+

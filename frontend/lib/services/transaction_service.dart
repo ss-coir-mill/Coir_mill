@@ -1,0 +1,542 @@
+import 'package:flutter/foundation.dart';
+import 'package:intl/intl.dart';
+import 'database_helper.dart';
+import 'sync_service.dart';
+
+class TransactionService {
+  final DatabaseHelper _db = DatabaseHelper();
+  static final Set<String> _inFlightPostings = {};
+
+  // Get all active accounts with ground-truth current balances
+  // Closing Balance = Opening Balance + Total Posted Income (Credits) - Total Posted Expenses (Debits)
+  Future<List<Map<String, dynamic>>> getAccountsWithBalances() async {
+    final db = await _db.database;
+    final compId = db.companyId;
+
+    try {
+      final queryStr = '''
+        SELECT a.id,
+               a.company_id,
+               a.name,
+               a.type,
+               COALESCE(a.opening_balance, 0) AS opening_balance,
+               COALESCE(a.active, 1) AS active,
+               (
+                 COALESCE(a.opening_balance, 0) +
+                 COALESCE((
+                   SELECT SUM(CASE WHEN t.txn_type = 'Credit' THEN t.amount ELSE -t.amount END)
+                   FROM transactions t
+                   WHERE t.payment_account = a.name
+                     AND (t.company_id = a.company_id OR t.company_id IS NULL)
+                 ), 0)
+               ) AS current_balance
+        FROM accounts a
+        WHERE ${compId != null ? '(a.company_id = ? OR a.company_id IS NULL)' : '1=1'}
+          AND (a.active = 1 OR a.active IS NULL)
+        ORDER BY CASE WHEN a.name = 'Petty Cash' THEN 0 ELSE 1 END, a.name ASC
+      ''';
+
+      final raw = await db.rawQuery(queryStr, compId != null ? [compId] : []);
+      if (raw.isNotEmpty) {
+        return List<Map<String, dynamic>>.from(raw);
+      }
+    } catch (e) {
+      debugPrint('[TransactionService] Ground truth query note: $e');
+    }
+
+    final results = await db.query(
+      'accounts',
+      where: compId != null ? '(active = 1 OR active IS NULL) AND (company_id = ? OR company_id IS NULL)' : 'active = 1 OR active IS NULL',
+      whereArgs: compId != null ? [compId] : null,
+      orderBy: "CASE WHEN name = 'Petty Cash' THEN 0 ELSE 1 END, name ASC",
+    );
+    return List<Map<String, dynamic>>.from(results);
+  }
+
+  // Create or Update a Transaction with strict idempotency and duplicate prevention
+  Future<int> saveTransaction({
+    int? id,
+    int? accountId,
+    String? offlineId,
+    required String txnDate,
+    required String txnType, // 'Debit' or 'Credit'
+    required String module,
+    required String category,
+    String? subcategory,
+    String? detail,
+    required double amount,
+    required String paymentAccount,
+    int? relatedRecordId,
+    String? reference,
+    String? description,
+    String? attachmentPath,
+    String? sourceModule,
+    String? sourceSection,
+    int? sourceRecordId,
+    String? sourceTransactionType,
+  }) async {
+    final db = await _db.database;
+    final compId = db.companyId;
+
+    // Construct deterministic posting identifier for duplicate prevention
+    final String resolvedOfflineId = offlineId ?? (
+      (sourceModule != null && sourceRecordId != null)
+        ? '${sourceModule}_${sourceRecordId}_${sourceTransactionType ?? "TXN"}'
+        : (reference != null && reference.trim().isNotEmpty
+            ? 'REF_${reference.trim()}'
+            : 'TXN_${txnDate}_${amount}_${paymentAccount}_${DateTime.now().millisecondsSinceEpoch}')
+    );
+
+    // In-flight operation lock: prevents rapid double-tapping from dispatching concurrent duplicates
+    if (_inFlightPostings.contains(resolvedOfflineId)) {
+      await Future.delayed(const Duration(milliseconds: 300));
+      final existing = await getTransactionByOfflineId(resolvedOfflineId);
+      if (existing != null) return existing['id'] as int;
+    }
+    _inFlightPostings.add(resolvedOfflineId);
+
+    try {
+      // Look up or verify account_id and paymentAccount
+      int? resolvedAccountId = accountId;
+      String resolvedPaymentAccount = paymentAccount;
+
+      if (resolvedAccountId != null) {
+        final accQuery = await db.query(
+          'accounts',
+          where: compId != null ? 'id = ? AND (company_id = ? OR company_id IS NULL)' : 'id = ?',
+          whereArgs: compId != null ? [resolvedAccountId, compId] : [resolvedAccountId],
+          limit: 1,
+        );
+        if (accQuery.isNotEmpty) {
+          resolvedPaymentAccount = accQuery.first['name']?.toString() ?? paymentAccount;
+        }
+      } else if (paymentAccount.isNotEmpty) {
+        final accQuery = await db.query(
+          'accounts',
+          where: compId != null ? 'name = ? AND (company_id = ? OR company_id IS NULL)' : 'name = ?',
+          whereArgs: compId != null ? [paymentAccount, compId] : [paymentAccount],
+          orderBy: compId != null ? 'CASE WHEN company_id = $compId THEN 0 ELSE 1 END' : 'id ASC',
+          limit: 1,
+        );
+        if (accQuery.isNotEmpty) {
+          resolvedAccountId = accQuery.first['id'] as int;
+        } else {
+          resolvedAccountId = await db.insert('accounts', {
+            'company_id': compId,
+            'name': paymentAccount,
+            'type': paymentAccount.toLowerCase().contains('bank') ? 'Bank' : 'Cash',
+            'is_dirty': 1,
+            'created_at': DateTime.now().toIso8601String()
+          });
+        }
+      }
+
+      int? finalId = id;
+      String? oldPaymentAccount;
+
+      // 1. Check existing by offlineId
+      if (finalId == null) {
+        final existingByOff = await getTransactionByOfflineId(resolvedOfflineId);
+        if (existingByOff != null) {
+          finalId = existingByOff['id'] as int;
+          oldPaymentAccount = existingByOff['payment_account']?.toString();
+        }
+      }
+
+      // 2. Check existing by source definition
+      if (finalId == null && sourceModule != null && sourceRecordId != null) {
+        final existing = await getTransactionBySource(sourceModule, sourceRecordId, sourceTransactionType);
+        if (existing != null) {
+          finalId = existing['id'] as int;
+          oldPaymentAccount = existing['payment_account']?.toString();
+        }
+      } else if (finalId != null) {
+        final existing = await db.query('transactions', where: 'id = ?', whereArgs: [finalId], limit: 1);
+        if (existing.isNotEmpty) {
+          oldPaymentAccount = existing.first['payment_account']?.toString();
+        }
+      }
+
+      // If amount is 0 and record exists, delete to avoid invalid 0-deduction transactions
+      if (amount <= 0 && finalId != null) {
+        await deleteTransaction(finalId);
+        return finalId;
+      } else if (amount <= 0) {
+        return 0;
+      }
+
+      final data = {
+        'company_id': compId ?? db.companyId,
+        'offline_id': resolvedOfflineId,
+        'txn_date': txnDate,
+        'txn_type': txnType,
+        'module': module,
+        'category': category,
+        'subcategory': subcategory,
+        'detail': detail,
+        'amount': amount,
+        'payment_account': resolvedPaymentAccount,
+        'account_id': resolvedAccountId,
+        'related_record_id': relatedRecordId,
+        'reference': reference,
+        'description': description,
+        'attachment_path': attachmentPath,
+        'source_module': sourceModule,
+        'source_section': sourceSection,
+        'source_record_id': sourceRecordId,
+        'source_transaction_type': sourceTransactionType,
+        'is_dirty': 1,
+        'updated_at': DateTime.now().toIso8601String(),
+      };
+
+      int newId;
+      if (finalId == null) {
+        data['created_at'] = DateTime.now().toIso8601String();
+        newId = await db.insert('transactions', data);
+      } else {
+        await db.update('transactions', data, where: 'id = ?', whereArgs: [finalId]);
+        newId = finalId;
+      }
+
+      await recalculatePaymentAccountBalance(resolvedPaymentAccount, resolvedAccountId);
+      if (oldPaymentAccount != null && oldPaymentAccount != resolvedPaymentAccount) {
+        await recalculatePaymentAccountBalance(oldPaymentAccount);
+      }
+      SyncService.triggerAutoSync(debounceSeconds: 2);
+      return newId;
+    } finally {
+      _inFlightPostings.remove(resolvedOfflineId);
+    }
+  }
+
+  // Find a transaction by its stable offline/idempotency key
+  Future<Map<String, dynamic>?> getTransactionByOfflineId(String offlineId) async {
+    if (offlineId.isEmpty) return null;
+    final db = await _db.database;
+    final compId = db.companyId;
+    final results = await db.query(
+      'transactions',
+      where: compId != null
+          ? 'offline_id = ? AND (company_id = ? OR company_id IS NULL)'
+          : 'offline_id = ?',
+      whereArgs: compId != null ? [offlineId, compId] : [offlineId],
+      limit: 1,
+    );
+    if (results.isNotEmpty) return results.first;
+    return null;
+  }
+
+  // Find a transaction by module and related ID (to prevent duplicates)
+  Future<Map<String, dynamic>?> getTransactionBySource(String sourceModule, int sourceRecordId, [String? sourceTransactionType]) async {
+    final db = await _db.database;
+    final compId = db.companyId;
+    if (sourceTransactionType != null && sourceTransactionType.isNotEmpty) {
+      final results = await db.query(
+        'transactions',
+        where: compId != null
+            ? 'source_module = ? AND source_record_id = ? AND source_transaction_type = ? AND (company_id = ? OR company_id IS NULL)'
+            : 'source_module = ? AND source_record_id = ? AND source_transaction_type = ?',
+        whereArgs: compId != null
+            ? [sourceModule, sourceRecordId, sourceTransactionType, compId]
+            : [sourceModule, sourceRecordId, sourceTransactionType],
+        limit: 1,
+      );
+      if (results.isNotEmpty) return results.first;
+    }
+    final results = await db.query(
+      'transactions',
+      where: compId != null
+          ? 'source_module = ? AND source_record_id = ? AND (company_id = ? OR company_id IS NULL)'
+          : 'source_module = ? AND source_record_id = ?',
+      whereArgs: compId != null
+          ? [sourceModule, sourceRecordId, compId]
+          : [sourceModule, sourceRecordId],
+      limit: 1,
+    );
+    if (results.isNotEmpty) return results.first;
+    return null;
+  }
+
+  // Find a transaction by module and related ID (to prevent duplicates)
+  Future<Map<String, dynamic>?> getTransactionByRelatedRecord(String module, int relatedRecordId) async {
+    final db = await _db.database;
+    final compId = db.companyId;
+    final results = await db.query(
+      'transactions',
+      where: compId != null
+          ? 'module = ? AND related_record_id = ? AND (company_id = ? OR company_id IS NULL)'
+          : 'module = ? AND related_record_id = ?',
+      whereArgs: compId != null
+          ? [module, relatedRecordId, compId]
+          : [module, relatedRecordId],
+      limit: 1,
+    );
+    if (results.isNotEmpty) return results.first;
+    return null;
+  }
+
+  // Get all transactions
+  Future<List<Map<String, dynamic>>> getTransactions({
+    String? fromDate,
+    String? toDate,
+    String? paymentAccount,
+    String? module,
+    String? txnType,
+  }) async {
+    final db = await _db.database;
+    final compId = db.companyId;
+    String where = compId != null ? '(t.company_id = ? OR t.company_id IS NULL)' : '1=1';
+    List<dynamic> whereArgs = compId != null ? [compId] : [];
+
+    if (fromDate != null && fromDate.isNotEmpty) {
+      where += ' AND t.txn_date >= ?';
+      whereArgs.add(fromDate);
+    }
+    if (toDate != null && toDate.isNotEmpty) {
+      where += ' AND t.txn_date <= ?';
+      whereArgs.add(toDate);
+    }
+    if (paymentAccount != null && paymentAccount.isNotEmpty) {
+      where += ' AND t.payment_account = ?';
+      whereArgs.add(paymentAccount);
+    }
+    if (module != null && module.isNotEmpty) {
+      final m = module.trim().toLowerCase();
+      if (m == 'asset' || m == 'asset management' || m == 'assets' || m == 'universal asset' || m == 'asset maintenance') {
+        where += " AND (t.module IN ('Asset', 'Asset Management', 'ASSETS', 'Universal Asset', 'Asset Maintenance') OR t.source_module IN ('Asset', 'ASSET', 'ASSET_MAINTENANCE'))";
+      } else if (m == 'hr' || m == 'hr & payroll' || m == 'payroll' || m == 'hr_payroll') {
+        where += " AND (t.module IN ('HR', 'HR & Payroll', 'Payroll', 'HR_PAYROLL') OR t.source_module IN ('HR', 'HR_PAYROLL', 'PAYROLL'))";
+      } else if (m == 'sales' || m == 'sales & billing' || m == 'billing' || m == 'sales_billing') {
+        where += " AND (t.module IN ('Sales', 'Sales & Billing', 'Billing', 'SALES') OR t.source_module IN ('Sales', 'SALES', 'SALES_BILLING'))";
+      } else if (m == 'purchase') {
+        where += " AND (t.module IN ('Purchase', 'PURCHASE') OR t.source_module IN ('Purchase', 'PURCHASE'))";
+      } else if (m == 'vehicle' || m == 'vehicle management') {
+        where += " AND (t.module IN ('Vehicle', 'Vehicle Management', 'VEHICLE') OR t.source_module IN ('Vehicle', 'VEHICLE'))";
+      } else if (m == 'general' || m == 'general transaction') {
+        where += " AND (t.module IN ('General', 'General Transaction', 'GENERAL') OR t.source_module IN ('General', 'GENERAL'))";
+      } else if (m == 'factory machine' || m == 'machine' || m == 'factory') {
+        where += " AND (t.module IN ('Factory Machine', 'Machine', 'Factory'))";
+      } else {
+        where += ' AND (t.module = ? OR t.source_module = ?)';
+        whereArgs.addAll([module, module]);
+      }
+    }
+    if (txnType != null && txnType.isNotEmpty) {
+      where += ' AND t.txn_type = ?';
+      whereArgs.add(txnType);
+    }
+
+    final queryStr = '''
+      SELECT t.*, 
+             a.type AS payment_account_type,
+             (
+               COALESCE(a.opening_balance, 0) + 
+               (
+                 SELECT COALESCE(SUM(CASE WHEN t2.txn_type = 'Credit' THEN t2.amount ELSE -t2.amount END), 0)
+                 FROM transactions t2 
+                 WHERE t2.payment_account = t.payment_account 
+                   AND ${compId != null ? '(t2.company_id = ? OR t2.company_id IS NULL)' : '1=1'}
+                   AND (t2.txn_date < t.txn_date OR (t2.txn_date = t.txn_date AND t2.id <= t.id))
+               )
+             ) AS balance_after
+      FROM transactions t
+      LEFT JOIN accounts a ON (a.name = t.payment_account AND ${compId != null ? '(a.company_id = ? OR a.company_id IS NULL)' : '1=1'})
+      WHERE $where
+      ORDER BY t.txn_date DESC, t.id DESC
+    ''';
+
+    final prefixArgs = compId != null ? [compId, compId] : [];
+    return await db.rawQuery(queryStr, [...prefixArgs, ...whereArgs]);
+  }
+
+  // Delete transaction
+  Future<void> deleteTransaction(int id) async {
+    final db = await _db.database;
+    final txn = await db.query('transactions', where: 'id = ?', whereArgs: [id], limit: 1);
+    if (txn.isNotEmpty) {
+      final account = txn.first['payment_account'] as String?;
+      await _db.delete('transactions', id);
+      if (account != null) {
+        await recalculatePaymentAccountBalance(account);
+      }
+      SyncService.triggerAutoSync(debounceSeconds: 2);
+    }
+  }
+
+  /// Reverses an existing transaction by marking the original as reversed and creating
+  /// an offsetting balancing transaction, strictly preserving financial audit history.
+  Future<int?> reverseTransaction({
+    required int transactionId,
+    required String reason,
+    String? reversedBy,
+  }) async {
+    final db = await _db.database;
+    final txns = await db.query('transactions', where: 'id = ?', whereArgs: [transactionId], limit: 1);
+    if (txns.isEmpty) return null;
+    final original = txns.first;
+
+    final originalDesc = original['description']?.toString() ?? '';
+    if (originalDesc.contains('[REVERSED]')) {
+      throw Exception('Transaction #${original['id']} has already been reversed.');
+    }
+
+    final origType = original['txn_type']?.toString() ?? 'Debit';
+    final reversalType = origType == 'Debit' ? 'Credit' : 'Debit';
+    final amount = (original['amount'] as num?)?.toDouble() ?? 0.0;
+    final account = original['payment_account']?.toString() ?? 'Cash';
+    final dateStr = DateFormat('yyyy-MM-dd').format(DateTime.now());
+
+    // 1. Mark original transaction description as reversed
+    final auditSuffix = ' [REVERSED: $reason${reversedBy != null ? " by $reversedBy" : ""}]';
+    await db.update(
+      'transactions',
+      {
+        'description': '$originalDesc$auditSuffix',
+        'is_dirty': 1,
+        'updated_at': DateTime.now().toIso8601String(),
+      },
+      where: 'id = ?',
+      whereArgs: [transactionId],
+    );
+
+    // 2. Insert offsetting reversal record into transactions table
+    final reversalData = <String, dynamic>{
+      'company_id': db.companyId,
+      'txn_date': dateStr,
+      'txn_type': reversalType,
+      'module': original['module'] ?? 'General',
+      'category': 'Reversal / Correction',
+      'subcategory': original['category']?.toString(),
+      'detail': 'Reversal of Txn #${original['id']}: $reason',
+      'amount': amount,
+      'payment_account': account,
+      'account_id': original['account_id'],
+      'related_record_id': original['related_record_id'],
+      'reference': 'REV-${original['id']}',
+      'description': 'Offsetting reversal of Transaction #${original['id']} ($reason)',
+      'source_module': original['source_module'] ?? 'GENERAL',
+      'source_section': 'REVERSAL',
+      'source_record_id': original['id'],
+      'source_transaction_type': 'Reversal',
+      'is_dirty': 1,
+      'created_at': DateTime.now().toIso8601String(),
+      'updated_at': DateTime.now().toIso8601String(),
+    };
+
+    final revId = await db.insert('transactions', reversalData);
+    await recalculatePaymentAccountBalance(account);
+    SyncService.triggerAutoSync(debounceSeconds: 2);
+    return revId;
+  }
+
+  Future<void> recalculatePaymentAccountBalance(String accountName, [int? accountId]) async {
+    if (accountName.isEmpty && accountId == null) return;
+    
+    final db = await _db.database;
+    final compId = db.companyId;
+    
+    // Get account by ID if provided, otherwise by name
+    List<Map<String, dynamic>> accounts;
+    if (accountId != null) {
+      accounts = await db.query(
+        'accounts',
+        where: compId != null ? 'id = ? AND (company_id = ? OR company_id IS NULL)' : 'id = ?',
+        whereArgs: compId != null ? [accountId, compId] : [accountId],
+        limit: 1,
+      );
+    } else {
+      accounts = await db.query(
+        'accounts',
+        where: compId != null ? 'name = ? AND (company_id = ? OR company_id IS NULL)' : 'name = ?',
+        whereArgs: compId != null ? [accountName, compId] : [accountName],
+        orderBy: compId != null ? 'CASE WHEN company_id = $compId THEN 0 ELSE 1 END' : 'id ASC',
+        limit: 1,
+      );
+    }
+    if (accounts.isEmpty) return;
+    
+    final acc = accounts.first;
+    final targetName = acc['name']?.toString() ?? accountName;
+    final openingBalance = (acc['opening_balance'] as num?)?.toDouble() ?? 0.0;
+    
+    // Sum all transactions for this payment account within this company scope
+    final txns = await db.query(
+      'transactions',
+      where: compId != null ? 'payment_account = ? AND (company_id = ? OR company_id IS NULL)' : 'payment_account = ?',
+      whereArgs: compId != null ? [targetName, compId] : [targetName],
+    );
+    double totalCredit = 0.0;
+    double totalDebit = 0.0;
+    
+    for (var txn in txns) {
+      final amt = (txn['amount'] as num?)?.toDouble() ?? 0.0;
+      if (txn['txn_type'] == 'Credit') {
+        totalCredit += amt;
+      } else if (txn['txn_type'] == 'Debit') {
+        totalDebit += amt;
+      }
+    }
+    
+    final newBalance = openingBalance + totalCredit - totalDebit;
+    
+    await db.update(
+      'accounts',
+      {'current_balance': newBalance, 'updated_at': DateTime.now().toIso8601String(), 'is_dirty': 1},
+      where: 'id = ?',
+      whereArgs: [acc['id']]
+    );
+  }
+
+  // Get aggregated financial report data
+  Future<Map<String, dynamic>> getFinancialReportData({String? fromDate, String? toDate}) async {
+    final db = await _db.database;
+    final compId = db.companyId;
+    String where = compId != null ? '(company_id = ? OR company_id IS NULL)' : '1=1';
+    List<dynamic> whereArgs = compId != null ? [compId] : [];
+
+    if (fromDate != null && fromDate.isNotEmpty) {
+      where += ' AND txn_date >= ?';
+      whereArgs.add(fromDate);
+    }
+    if (toDate != null && toDate.isNotEmpty) {
+      where += ' AND txn_date <= ?';
+      whereArgs.add(toDate);
+    }
+
+    final txns = await db.query('transactions', where: where, whereArgs: whereArgs);
+
+    double totalIncome = 0;
+    double totalExpense = 0;
+    final Map<String, double> incomeByModule = {};
+    final Map<String, double> expenseByModule = {};
+
+    for (var txn in txns) {
+      final amount = (txn['amount'] as num?)?.toDouble() ?? 0.0;
+      final type = txn['txn_type'] as String?;
+      String module = txn['module'] as String? ?? 'Unknown';
+
+      // Normalize module aliases
+      if (module == 'Machine' || module == 'Factory') {
+        module = 'Factory Machine';
+      } else if (module == 'ASSETS' || module == 'Universal Asset' || module == 'Asset Maintenance') {
+        module = 'Asset';
+      }
+
+      if (type == 'Credit') {
+        totalIncome += amount;
+        incomeByModule[module] = (incomeByModule[module] ?? 0) + amount;
+      } else if (type == 'Debit') {
+        totalExpense += amount;
+        expenseByModule[module] = (expenseByModule[module] ?? 0) + amount;
+      }
+    }
+
+    return {
+      'total_income': totalIncome,
+      'total_expense': totalExpense,
+      'net_balance': totalIncome - totalExpense,
+      'income_by_module': incomeByModule,
+      'expense_by_module': expenseByModule,
+    };
+  }
+}

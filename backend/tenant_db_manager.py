@@ -1,0 +1,232 @@
+import os
+import threading
+from typing import Dict, Generator, Optional
+from sqlalchemy import create_engine, Engine
+from sqlalchemy.orm import sessionmaker, Session
+from fastapi import Header, Depends, HTTPException, status
+import models
+import database
+import auth
+
+class TenantDatabaseManager:
+    _engines: Dict[int, Engine] = {}
+    _session_makers: Dict[int, sessionmaker] = {}
+    _lock = threading.Lock()
+
+    @classmethod
+    def get_company_url(cls, company: models.Company) -> str:
+        """Resolves target database connection URL from company descriptor."""
+        reg_url = os.getenv("DATABASE_URL", database.SQLALCHEMY_DATABASE_URL)
+        
+        # SQLite / Test Bed Mode
+        if reg_url.startswith("sqlite"):
+            # For Legacy Company 1, reuse the primary SQLite database if existing
+            if company.id == 1 and not company.db_name:
+                return reg_url
+            
+            db_name = company.db_name or f"comp_{company.id}"
+            db_dir = os.path.join(os.path.dirname(__file__), "tenant_dbs")
+            os.makedirs(db_dir, exist_ok=True)
+            sqlite_path = os.path.join(db_dir, f"{db_name}.db")
+            return f"sqlite:///{sqlite_path}"
+
+        # MySQL Production Mode
+        host = company.db_host or os.getenv("DB_HOST", "193.203.184.96")
+        port = company.db_port or int(os.getenv("DB_PORT", 3306))
+        user = company.db_user or os.getenv("DB_USER", "u528000132_ssms_user")
+        password = company.db_password_encrypted or os.getenv("DB_PASSWORD", "Saravaa100%25")
+        
+        # Safe URL encoding for password if % is present
+        if "%" in password and not "%25" in password:
+            password = password.replace("%", "%25")
+
+        db_name = company.db_name or os.getenv("DB_NAME", "u528000132_ssms_db")
+        return f"mysql+pymysql://{user}:{password}@{host}:{port}/{db_name}"
+
+    @classmethod
+    def get_company_engine(cls, company: models.Company) -> Engine:
+        """Retrieves or creates a thread-safe connection pool for the company."""
+        with cls._lock:
+            if company.id not in cls._engines:
+                target_url = cls.get_company_url(company)
+                if target_url.startswith("sqlite"):
+                    engine = create_engine(
+                        target_url,
+                        connect_args={"check_same_thread": False}
+                    )
+                else:
+                    engine = create_engine(
+                        target_url,
+                        pool_pre_ping=True,
+                        pool_recycle=1800,
+                        pool_size=5,
+                        max_overflow=2
+                    )
+                cls._engines[company.id] = engine
+                cls._session_makers[company.id] = sessionmaker(
+                    autocommit=False, autoflush=False, bind=engine
+                )
+            return cls._engines[company.id]
+
+    @classmethod
+    def get_company_session(cls, company: models.Company) -> Session:
+        """Yields a new database session bound to the company's dedicated database."""
+        cls.get_company_engine(company)
+        return cls._session_makers[company.id]()
+
+    @classmethod
+    def close_company_engine(cls, company_id: int):
+        with cls._lock:
+            engine = cls._engines.pop(company_id, None)
+            cls._session_makers.pop(company_id, None)
+            if engine:
+                try:
+                    engine.dispose()
+                except Exception:
+                    pass
+
+    @classmethod
+    def reset_all_pools(cls):
+        with cls._lock:
+            for engine in cls._engines.values():
+                try:
+                    engine.dispose()
+                except Exception:
+                    pass
+            cls._engines.clear()
+            cls._session_makers.clear()
+
+
+# =========================================================================
+# FastAPI Dependency Injection for Per-Company Database Sessions
+# =========================================================================
+
+def get_registry_db() -> Generator[Session, None, None]:
+    """Dependency that yields a session connected to the Central Registry database."""
+    import main
+    if database.get_db in main.app.dependency_overrides:
+        override = main.app.dependency_overrides[database.get_db]
+        gen = override()
+        if hasattr(gen, '__next__'):
+            try:
+                yield next(gen)
+            finally:
+                try:
+                    next(gen)
+                except (StopIteration, Exception):
+                    pass
+        else:
+            yield gen
+        return
+
+    db = database.SessionLocal()
+    try:
+        yield db
+    finally:
+        try:
+            db.close()
+        except Exception:
+            pass
+
+def get_current_company(
+    x_company_id: Optional[int] = Header(None, description="ID of the active company"),
+    reg_db: Session = Depends(get_registry_db),
+    current_user: models.User = Depends(auth.get_current_user),
+) -> models.Company:
+    """Validates company existence, active provisioning status, and user membership."""
+    target_id = x_company_id or current_user.company_id or 1
+    company = reg_db.query(models.Company).filter(models.Company.id == target_id).first()
+    if not company:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Company with ID {target_id} does not exist."
+        )
+    if company.status in ("Inactive", "Suspended") or not getattr(company, "is_active", True):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Company '{company.name}' is not active (current status: {company.status})."
+        )
+
+    if not getattr(current_user, "is_active", True) or getattr(current_user, "status", "Active") != "Active":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"User '{current_user.username}' account is inactive."
+        )
+
+    # 1. Global / SuperAdmin verified privilege
+    if (getattr(current_user, "is_global_admin", False) and current_user.role in ("SuperAdmin", "Admin")) or (current_user.role == "SuperAdmin" and getattr(current_user, "id", None) in (1, 16)):
+        return company
+
+    import datetime
+    now = datetime.datetime.now(datetime.timezone.utc)
+
+    # 2. Check active UserRole for this company
+    ur = reg_db.query(models.UserRole).filter(
+        models.UserRole.user_id == current_user.id,
+        models.UserRole.company_id == target_id,
+        models.UserRole.is_active == True,
+        models.UserRole.start_date <= now,
+        (models.UserRole.end_date.is_(None) | (models.UserRole.end_date >= now))
+    ).first()
+    if ur:
+        return company
+
+    # 3. Check active Organisation-scoped role
+    target_org = company.organization_id or getattr(company, "organisation_id", None)
+    if target_org:
+        org_urs = reg_db.query(models.UserRole).filter(
+            models.UserRole.user_id == current_user.id,
+            models.UserRole.is_active == True,
+            models.UserRole.start_date <= now,
+            (models.UserRole.end_date.is_(None) | (models.UserRole.end_date >= now))
+        ).all()
+        for our in org_urs:
+            if our.role_id:
+                r_cand = reg_db.query(models.Role).filter(models.Role.id == our.role_id).first()
+                if r_cand and r_cand.scope in ("organisation", "organization"):
+                    cand_org = r_cand.organization_id or getattr(r_cand, "organisation_id", None) or our.organization_id
+                    if cand_org and cand_org == target_org:
+                        return company
+                elif r_cand and r_cand.scope == "system":
+                    return company
+
+    # 5. Check direct User Company
+    if current_user.company_id == target_id:
+        return company
+
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail=f"User '{current_user.username}' is not authorized to access company '{company.name}'."
+    )
+
+
+def get_tenant_db(
+    company: models.Company = Depends(get_current_company)
+) -> Generator[Session, None, None]:
+    """
+    FastAPI dependency yielding a safe, scoped database session
+    connected directly to the company's dedicated database.
+    Guarantees session cleanup after request.
+    """
+    import main
+    if database.get_db in main.app.dependency_overrides:
+        override = main.app.dependency_overrides[database.get_db]
+        gen = override()
+        if hasattr(gen, '__next__'):
+            try:
+                yield next(gen)
+            finally:
+                try:
+                    next(gen)
+                except (StopIteration, Exception):
+                    pass
+        else:
+            yield gen
+        return
+
+    session = TenantDatabaseManager.get_company_session(company)
+    try:
+        yield session
+    finally:
+        session.close()
+
