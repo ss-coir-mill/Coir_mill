@@ -1623,9 +1623,12 @@ class _ProductTypesTabState extends State<ProductTypesTab> {
             itemCount: _types.length,
             itemBuilder: (context, index) {
               final t = _types[index];
+              final isDefault = ['raw material', 'finished good', 'byproduct', 'waste']
+                  .contains((t['name'] ?? '').toString().trim().toLowerCase());
               return ListTile(
                 leading: const Icon(Icons.label),
-                title: Text(t['name']),
+                title: Text(t['name'] ?? ''),
+                subtitle: isDefault ? const Text('Default System Type', style: TextStyle(fontSize: 12, color: Colors.grey)) : null,
                 trailing: canManage
                     ? Row(
                         mainAxisSize: MainAxisSize.min,
@@ -1634,10 +1637,11 @@ class _ProductTypesTabState extends State<ProductTypesTab> {
                             icon: const Icon(Icons.edit, color: Colors.blue),
                             onPressed: () => _showAddEditDialog(t),
                           ),
-                          IconButton(
-                            icon: const Icon(Icons.delete, color: Colors.red),
-                            onPressed: () => _deleteType(t['id']),
-                          ),
+                          if (!isDefault)
+                            IconButton(
+                              icon: const Icon(Icons.delete, color: Colors.red),
+                              onPressed: () => _deleteType(t['id']),
+                            ),
                         ],
                       )
                     : null,

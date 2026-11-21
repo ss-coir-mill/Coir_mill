@@ -213,6 +213,8 @@ class DatabaseHelper {
 
   static List<String> getDefaultsForCategory(String category) {
     switch (category) {
+      case 'Product Type':
+        return ['Raw Material', 'Finished Good', 'Byproduct', 'Waste'];
       case 'Wage Type':
         return ['Monthly', 'Daily', 'Per Unit', 'Hourly'];
       case 'Payment Account':

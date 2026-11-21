@@ -9734,6 +9734,8 @@ class ApiService {
 
       final categories = [
 
+        'Product Type',
+
         'Wage Type',
 
         'Payment Account',
@@ -10540,27 +10542,59 @@ class ApiService {
   // --- Product Types ---
 
   Future<List<dynamic>> getProductTypes() async {
-
-    final types = await _db.queryAll('product_types');
-
-    final hasRawMaterial = types.any((t) {
-
-      final n = (t['name'] ?? '').toString().toLowerCase();
-
-      return n.contains('raw') || n.contains('material');
-
-    });
-
-    if (!hasRawMaterial) {
-
-      await _db.insert('product_types', {'name': 'Raw Material'});
-
-      return await _db.queryAll('product_types');
-
+    final compId = await _getCompanyId();
+    List<Map<String, dynamic>> types;
+    if (compId != null && compId > 0) {
+      types = await _db.query(
+        'product_types',
+        where: 'company_id = ? OR company_id IS NULL',
+        whereArgs: [compId],
+      );
+    } else {
+      types = await _db.queryAll('product_types');
     }
 
-    return types;
+    // Default required product types
+    final defaultTypes = ['Raw Material', 'Finished Good', 'Byproduct', 'Waste'];
+    bool insertedAny = false;
 
+    for (final defName in defaultTypes) {
+      final exists = types.any((t) =>
+        (t['name'] ?? '').toString().trim().toLowerCase() == defName.toLowerCase()
+      );
+      if (!exists) {
+        final insertData = <String, dynamic>{'name': defName};
+        if (compId != null && compId > 0) {
+          insertData['company_id'] = compId;
+        }
+        await _db.insert('product_types', insertData);
+        insertedAny = true;
+      }
+    }
+
+    if (insertedAny) {
+      if (compId != null && compId > 0) {
+        types = await _db.query(
+          'product_types',
+          where: 'company_id = ? OR company_id IS NULL',
+          whereArgs: [compId],
+        );
+      } else {
+        types = await _db.queryAll('product_types');
+      }
+    }
+
+    // Deduplicate by name if company and global entries both exist
+    final seen = <String>{};
+    final deduped = <Map<String, dynamic>>[];
+    for (final t in types) {
+      final name = (t['name'] ?? '').toString().trim();
+      if (name.isNotEmpty && !seen.contains(name.toLowerCase())) {
+        seen.add(name.toLowerCase());
+        deduped.add(t);
+      }
+    }
+    return deduped;
   }
 
 
@@ -10573,7 +10607,7 @@ class ApiService {
     try {
       await initBaseUrl();
       final headers = await _getHeaders();
-      final uri = Uri.parse('/product-types/');
+      final uri = Uri.parse('$_baseUrl/config/product_types/');
       final res = await http.post(
         uri,
         headers: headers,
@@ -10586,7 +10620,7 @@ class ApiService {
           data['id'] = decoded['id'];
         }
       } else {
-        String msg = 'Failed to save product type ()';
+        String msg = 'Failed to save product type';
         try {
           final errBody = jsonDecode(res.body);
           if (errBody is Map && errBody['detail'] != null) {
@@ -10602,7 +10636,7 @@ class ApiService {
           e.toString().contains('Permission denied')) {
         rethrow;
       }
-      debugPrint('Backend sync error for product type, falling back to local: ');
+      debugPrint('Backend sync error for product type, falling back to local: $e');
     }
 
     await _db.insert('product_types', data);
@@ -10631,7 +10665,7 @@ class ApiService {
 
       final name = (types.first['name'] ?? '').toString().toLowerCase();
 
-      if (name.contains('raw material') || name.contains('finished good')) {
+      if (name.contains('raw material') || name.contains('finished good') || name.contains('byproduct') || name.contains('waste')) {
 
         return false; // Protect essential system types from deletion
 

@@ -65,9 +65,18 @@ def get_product_types(
     db: Session = Depends(get_tenant_db)
 ):
     _check_product_type_perm(db, current_user, company_id, "read")
-    return db.query(models.ProductType).filter(
+    all_types = db.query(models.ProductType).filter(
         (models.ProductType.company_id == company_id) | (models.ProductType.company_id.is_(None))
     ).all()
+    # Deduplicate by name, preferring company-specific record
+    seen = {}
+    for pt in all_types:
+        name_key = pt.name.strip().lower()
+        if name_key not in seen:
+            seen[name_key] = pt
+        elif pt.company_id is not None and seen[name_key].company_id is None:
+            seen[name_key] = pt
+    return list(seen.values())
 
 @router.put("/{type_id}", response_model=schemas.ProductType)
 def update_product_type(
@@ -114,6 +123,9 @@ def delete_product_type(
     ).first()
     if not db_type:
         raise HTTPException(status_code=404, detail="Product type not found")
+    
+    if db_type.name.strip().lower() in ("raw material", "finished good", "byproduct", "waste"):
+        raise HTTPException(status_code=400, detail="Cannot delete default system product type")
     
     # Check if any products are using this type
     linked_product = db.query(models.Product).filter(
