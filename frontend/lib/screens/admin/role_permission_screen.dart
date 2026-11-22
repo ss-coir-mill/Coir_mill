@@ -18,23 +18,21 @@ class RolePermissionScreen extends StatefulWidget {
     switch (group.toLowerCase()) {
       case 'hr':
         return Icons.people_alt_outlined;
-      case 'purchases':
-        return Icons.shopping_cart_outlined;
-      case 'sales':
-        return Icons.point_of_sale_outlined;
       case 'inventory':
         return Icons.warehouse_outlined;
+      case 'billing':
+      case 'purchases':
+      case 'sales':
       case 'production':
-        return Icons.precision_manufacturing_outlined;
+        return Icons.point_of_sale_outlined;
       case 'assets':
         return Icons.business_center_outlined;
       case 'treasury':
       case 'ledger':
         return Icons.account_balance_wallet_outlined;
       case 'settings':
-        return Icons.tune_outlined;
       case 'system':
-        return Icons.admin_panel_settings_outlined;
+        return Icons.tune_outlined;
       default:
         return Icons.folder_outlined;
     }
@@ -43,24 +41,22 @@ class RolePermissionScreen extends StatefulWidget {
   static String _formatGroupTitle(String group) {
     switch (group.toLowerCase()) {
       case 'hr':
-        return 'HR & Labor';
-      case 'purchases':
-        return 'Purchases & Suppliers';
-      case 'sales':
-        return 'Sales & Billing';
+        return 'HR & Employee';
       case 'inventory':
-        return 'Inventory & Warehouse';
+        return 'Inventory Status';
+      case 'billing':
+      case 'purchases':
+      case 'sales':
       case 'production':
-        return 'Production & Manufacturing';
+        return 'Billing & Operations';
       case 'assets':
-        return 'Universal Asset Management';
+        return 'Asset Management';
       case 'treasury':
       case 'ledger':
-        return 'Treasury & Daily Ledger';
+        return 'Daily Ledger';
       case 'settings':
-        return 'Settings & Master Config';
       case 'system':
-        return 'Analytics & Administration';
+        return 'Settings & config';
       default:
         return group.toUpperCase();
     }
@@ -171,17 +167,15 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
   String? _effError;
 
   // Group Definitions (Canonical 9 Groups)
+  // Group Definitions (Canonical 6 Top-Level Modules)
   final List<Map<String, dynamic>> _groupMetadata = [
-    {'key': 'all', 'title': 'All Capabilities', 'icon': Icons.apps_outlined, 'color': Colors.blueGrey},
-    {'key': 'hr', 'title': 'HR & Labor', 'icon': Icons.people_alt_outlined, 'color': Colors.blue},
-    {'key': 'purchases', 'title': 'Purchases & Suppliers', 'icon': Icons.shopping_cart_outlined, 'color': Colors.indigo},
-    {'key': 'sales', 'title': 'Sales & Billing', 'icon': Icons.point_of_sale_outlined, 'color': Colors.teal},
-    {'key': 'inventory', 'title': 'Inventory & Warehouse', 'icon': Icons.warehouse_outlined, 'color': Colors.amber},
-    {'key': 'production', 'title': 'Production & Manufacturing', 'icon': Icons.precision_manufacturing_outlined, 'color': Colors.orange},
-    {'key': 'assets', 'title': 'Universal Assets', 'icon': Icons.business_center_outlined, 'color': Colors.purple},
-    {'key': 'ledger', 'title': 'Treasury & Ledger', 'icon': Icons.account_balance_wallet_outlined, 'color': Colors.green},
-    {'key': 'settings', 'title': 'Settings & Config', 'icon': Icons.tune_outlined, 'color': Colors.cyan},
-    {'key': 'system', 'title': 'Administration', 'icon': Icons.admin_panel_settings_outlined, 'color': Colors.deepPurple},
+    {'key': 'all', 'title': 'All Modules', 'icon': Icons.apps_outlined, 'color': Colors.blueGrey},
+    {'key': 'hr', 'title': 'HR & Employee', 'icon': Icons.people_alt_outlined, 'color': Colors.blue},
+    {'key': 'inventory', 'title': 'Inventory Status', 'icon': Icons.warehouse_outlined, 'color': Colors.amber},
+    {'key': 'billing', 'title': 'Billing & Operations', 'icon': Icons.point_of_sale_outlined, 'color': Colors.teal},
+    {'key': 'assets', 'title': 'Asset Management', 'icon': Icons.business_center_outlined, 'color': Colors.purple},
+    {'key': 'ledger', 'title': 'Daily Ledger', 'icon': Icons.account_balance_wallet_outlined, 'color': Colors.green},
+    {'key': 'settings', 'title': 'Settings & config', 'icon': Icons.tune_outlined, 'color': Colors.cyan},
   ];
 
   @override
@@ -1049,8 +1043,9 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                           ? _allPermissions.length
                           : _allPermissions.where((p) {
                               final pMod = (p['module'] ?? '').toString().toLowerCase();
+                              if (key == 'billing') return pMod == 'purchases' || pMod == 'sales' || pMod == 'production';
+                              if (key == 'settings') return pMod == 'settings' || pMod == 'system' || pMod == 'config';
                               if (key == 'ledger') return pMod == 'ledger' || pMod == 'treasury';
-                              if (key == 'settings') return pMod == 'settings' || pMod == 'config';
                               return pMod == key;
                             }).length;
 
@@ -1184,10 +1179,11 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
         return rootNode.key == 'mod_hr';
       case 'inventory':
         return rootNode.key == 'mod_inventory';
+      case 'billing':
       case 'purchases':
       case 'sales':
       case 'production':
-        return rootNode.key == 'mod_operations';
+        return rootNode.key == 'mod_billing' || rootNode.key == 'mod_operations';
       case 'assets':
         return rootNode.key == 'mod_assets';
       case 'ledger':
@@ -1646,6 +1642,7 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
 
     PermissionTreeNode leaf(
       String code, {
+      String? key,
       String? customTitle,
       String? customSubtitle,
       String? risk,
@@ -1657,7 +1654,7 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
       final subtitle = customSubtitle ?? p?['description'];
       final derivedRisk = risk ?? (p != null ? _deriveRiskLevel(p) : 'standard');
       return PermissionTreeNode(
-        key: code,
+        key: key ?? code,
         title: title,
         subtitle: subtitle,
         permissionCode: code,
@@ -1696,58 +1693,51 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
     }
 
     return [
-      // 1. HR & Employee – View & Access
+      // 1. HR & Employee – View & Access if yes -
       branch(
         'mod_hr',
-        '1. HR & Employee – View & Access',
+        'HR & Employee - View & Access if yes -',
         permissionCode: 'hr.employees.view',
         icon: Icons.people_alt_outlined,
         color: Colors.blue,
         children: [
           branch(
-            'hr_emp_group',
-            '1.1 Employees – View & Access',
+            'hr_employees_branch',
+            'Employees view if yes -',
+            permissionCode: 'hr.employees.view',
             children: [
+              leaf('hr.employees.view', key: 'hr_emp_view_list', customTitle: 'View Employees List'),
+              leaf('hr.employees.create', key: 'hr_emp_add', customTitle: 'Add Employee'),
+              leaf('hr.employees.delete', key: 'hr_emp_delete', customTitle: 'Delete Employee', risk: 'critical', sensitive: true),
               branch(
-                'hr_emp_view_branch',
-                'Employees – View',
-                permissionCode: 'hr.employees.view',
+                'hr_emp_details_branch',
+                'View Employee Details if yes -',
+                permissionCode: 'hr.employees.edit',
                 children: [
-                  leaf('hr.employees.view', customTitle: 'View Employees List'),
-                  leaf('hr.employees.create', customTitle: 'Add Employee'),
-                  leaf('hr.employees.delete', customTitle: 'Delete Employee', risk: 'critical', sensitive: true),
                   branch(
-                    'hr_emp_details_branch',
-                    'View Employee Details',
-                    permissionCode: 'hr.employees.edit',
+                    'hr_account_ledger_branch',
+                    'Account Ledger -',
+                    permissionCode: 'hr.advances.view',
                     children: [
-                      branch(
-                        'hr_acc_ledger_branch',
-                        'Account Ledger',
-                        permissionCode: 'hr.advances.view',
-                        children: [
-                          leaf('hr.advances.view', customTitle: 'View Employee Account Ledger'),
-                          leaf('hr.advances.disburse', customTitle: 'Pay Employee Advance', risk: 'critical', sensitive: true),
-                          leaf('hr.advances.create', customTitle: 'Record Advance Request', risk: 'operational'),
-                        ],
-                      ),
-                      branch(
-                        'hr_pay_hist_branch',
-                        'Payroll History',
-                        permissionCode: 'hr.payroll.view',
-                        children: [
-                          leaf('hr.payroll.view', customTitle: 'View & Access Payroll History'),
-                        ],
-                      ),
-                      branch(
-                        'hr_emp_info_branch',
-                        'Employee Info',
-                        permissionCode: 'hr.employees.view',
-                        children: [
-                          leaf('hr.employees.view', customTitle: 'View Employee Info'),
-                          leaf('hr.employees.edit', customTitle: 'Edit & Update Employee Info'),
-                        ],
-                      ),
+                      leaf('hr.advances.view', key: 'hr_acc_ledger_view', customTitle: 'View Employee Account Ledger'),
+                      leaf('hr.advances.disburse', key: 'hr_acc_ledger_pay_advance', customTitle: 'Pay Employee Advance', risk: 'critical', sensitive: true),
+                    ],
+                  ),
+                  branch(
+                    'hr_payroll_hist_branch',
+                    'Payroll History -',
+                    permissionCode: 'hr.payroll.view',
+                    children: [
+                      leaf('hr.payroll.view', key: 'hr_pay_hist_view', customTitle: 'View & Access'),
+                    ],
+                  ),
+                  branch(
+                    'hr_emp_info_branch',
+                    'Employee Info -',
+                    permissionCode: 'hr.employees.view',
+                    children: [
+                      leaf('hr.employees.view', key: 'hr_emp_info_view', customTitle: 'View Employee Info'),
+                      leaf('hr.employees.edit', key: 'hr_emp_info_edit', customTitle: 'Edit & Update Employee Info'),
                     ],
                   ),
                 ],
@@ -1755,232 +1745,176 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
             ],
           ),
           branch(
-            'hr_att_group',
-            '1.2 Attendance – View & Access',
+            'hr_attendance_branch',
+            'Attendance view if yes -',
+            permissionCode: 'hr.attendance.view',
             children: [
               branch(
                 'hr_att_view_branch',
-                'Attendance – View',
+                'View Employees Attendance if yes -',
                 permissionCode: 'hr.attendance.view',
                 children: [
-                  branch(
-                    'hr_att_view_sub',
-                    'View Employees Attendance',
-                    permissionCode: 'hr.attendance.view',
-                    children: [
-                      leaf('hr.attendance.view', customTitle: 'View All Employees Attendance (Hourly, Daily, Monthly)'),
-                    ],
-                  ),
-                  branch(
-                    'hr_att_update_sub',
-                    'Update Employee Attendance',
-                    permissionCode: 'hr.attendance.mark',
-                    children: [
-                      leaf('hr.attendance.mark', customTitle: 'Update All Wage Types (Hourly, Daily, Monthly)'),
-                    ],
-                  ),
+                  leaf('hr.attendance.view', key: 'hr_att_view_all', customTitle: 'View All Employees Attendance'),
+                  leaf('hr.attendance.view', key: 'hr_att_view_hourly', customTitle: 'View Hourly Employees'),
+                  leaf('hr.attendance.view', key: 'hr_att_view_daily', customTitle: 'View Daily Employees'),
+                  leaf('hr.attendance.view', key: 'hr_att_view_monthly', customTitle: 'View Monthly Employees'),
+                ],
+              ),
+              branch(
+                'hr_att_update_branch',
+                'Update Employee Attendance if yes -',
+                permissionCode: 'hr.attendance.mark',
+                children: [
+                  leaf('hr.attendance.mark', key: 'hr_att_upd_all', customTitle: 'Update All Wage Type'),
+                  leaf('hr.attendance.mark', key: 'hr_att_upd_hourly', customTitle: 'Update Hourly Wage Type'),
+                  leaf('hr.attendance.mark', key: 'hr_att_upd_daily', customTitle: 'Update Daily Wage Type'),
+                  leaf('hr.attendance.mark', key: 'hr_att_upd_monthly', customTitle: 'Update Monthly Wage Type'),
                 ],
               ),
             ],
           ),
           branch(
-            'hr_job_group',
-            '1.3 Job Work – View & Access',
+            'hr_job_work_branch',
+            'Job Work view if yes -',
+            permissionCode: 'hr.job_work.view',
             children: [
-              branch(
-                'hr_job_view_branch',
-                'Job Work – View',
-                permissionCode: 'hr.job_work.view',
-                children: [
-                  leaf('hr.job_work.view', customTitle: 'View Job Work'),
-                  leaf('hr.job_work.create', customTitle: 'Add Job Work Entry'),
-                  leaf('hr.job_work.edit', customTitle: 'Edit Job Work'),
-                  leaf('hr.job_work.delete', customTitle: 'Delete Job Work Entry', risk: 'critical', sensitive: true),
-                ],
-              ),
+              leaf('hr.job_work.view', key: 'hr_jw_view', customTitle: 'View Job Work'),
+              leaf('hr.job_work.create', key: 'hr_jw_add', customTitle: 'Add Job Work Entry'),
+              leaf('hr.job_work.edit', key: 'hr_jw_edit', customTitle: 'Edit Job Work'),
             ],
           ),
           branch(
-            'hr_payroll_group',
-            '1.4 Payroll – View & Access',
+            'hr_payroll_branch',
+            'Payroll view if yes -',
+            permissionCode: 'hr.payroll.view',
             children: [
-              branch(
-                'hr_payroll_view_branch',
-                'Payroll – View',
-                permissionCode: 'hr.payroll.view',
-                children: [
-                  leaf('hr.payroll.view', customTitle: 'View Payroll'),
-                  leaf('hr.payroll.calculate', customTitle: 'Create Payroll', risk: 'critical', sensitive: true),
-                  leaf('hr.payroll.disburse', customTitle: 'Disburse Salary Payments', risk: 'critical', sensitive: true),
-                ],
-              ),
+              leaf('hr.payroll.view', key: 'hr_payroll_view', customTitle: 'View Payroll'),
+              leaf('hr.payroll.calculate', key: 'hr_payroll_create', customTitle: 'Create Payroll', risk: 'critical', sensitive: true),
+              leaf('hr.payroll.calculate', key: 'hr_payroll_edit', customTitle: 'Edit Payroll', risk: 'critical', sensitive: true),
+              leaf('hr.payroll.disburse', key: 'hr_payroll_delete', customTitle: 'Delete Payroll', risk: 'critical', sensitive: true),
+              leaf('hr.payroll.calculate', key: 'hr_payroll_clear', customTitle: 'Clear Payroll Data', risk: 'critical', sensitive: true),
             ],
           ),
         ],
       ),
 
-      // 2. Inventory Status – View & Access
+      // 2. Inventory Status - View & Access if yes -
       branch(
         'mod_inventory',
-        '2. Inventory Status – View & Access',
+        'Inventory Status - View & Access if yes -',
         permissionCode: 'inventory.stock.view',
         icon: Icons.warehouse_outlined,
         color: Colors.amber.shade800,
         children: [
           branch(
-            'inv_stock_overview',
-            '2.1 Stock Overview – View',
+            'inv_stock_branch',
+            'Stock view if yes -',
             permissionCode: 'inventory.stock.view',
             children: [
-              leaf('inventory.stock.view', customTitle: 'View Real-Time Stock Balances'),
-              leaf('inventory.valuation.view', customTitle: 'View Financial Stock Valuation', risk: 'critical'),
-            ],
-          ),
-          branch(
-            'inv_items_master',
-            '2.2 Inventory Items – View & Manage',
-            permissionCode: 'inventory.items.manage',
-            children: [
-              leaf('inventory.items.manage', customTitle: 'Manage Inventory Item Master (Add, Edit, Units)', risk: 'operational'),
-            ],
-          ),
-          branch(
-            'inv_movements_group',
-            '2.3 Stock Movements & Adjustments – View & Access',
-            permissionCode: 'inventory.movements.view',
-            children: [
-              branch(
-                'inv_mov_sub',
-                'Stock Movements & Ledger – View',
-                permissionCode: 'inventory.movements.view',
-                children: [
-                  leaf('inventory.movements.view', customTitle: 'View Stock Movement Ledger'),
-                ],
-              ),
-              branch(
-                'inv_adj_sub',
-                'Stock Adjustments – View & Record',
-                permissionCode: 'inventory.adjustments.view',
-                children: [
-                  leaf('inventory.adjustments.view', customTitle: 'View Stock Adjustment History'),
-                  leaf('inventory.adjustments.create', customTitle: 'Record Stock Adjustment (Add / Create)', risk: 'operational'),
-                ],
-              ),
-              branch(
-                'inv_trans_sub',
-                'Inter-Branch Transfers – Manage',
-                permissionCode: 'inventory.transfers.manage',
-                children: [
-                  leaf('inventory.transfers.manage', customTitle: 'Manage Inter-Branch Transfers', risk: 'operational'),
-                ],
-              ),
+              leaf('inventory.stock.view', key: 'inv_stock_current', customTitle: 'View Current Stock List'),
+              leaf('inventory.stock.view', key: 'inv_stock_historical', customTitle: 'View Historical Stock As Of Date'),
+              leaf('inventory.adjustments.create', key: 'inv_stock_adjust', customTitle: 'Adjust Stock & Reconcile', risk: 'operational'),
             ],
           ),
         ],
       ),
 
-      // 3. Billing & Operations – View & Access
+      // 3. Billing & Operations - View & Access if yes -
       branch(
-        'mod_operations',
-        '3. Billing & Operations – View & Access',
+        'mod_billing',
+        'Billing & Operations - View & Access if yes -',
         permissionCode: 'purchases.orders.view',
         icon: Icons.point_of_sale_outlined,
         color: Colors.teal,
         children: [
           branch(
-            'ops_purchases_group',
-            '3.1 Purchases & Suppliers – View & Access',
+            'ops_purchases_branch',
+            'Purchases view if yes -',
             permissionCode: 'purchases.orders.view',
             children: [
               branch(
-                'ops_vendors_branch',
-                'Suppliers – View',
-                permissionCode: 'purchases.vendors.view',
-                children: [
-                  leaf('purchases.vendors.view', customTitle: 'View Vendor / Supplier Directory'),
-                  leaf('purchases.vendors.create', customTitle: 'Add Supplier'),
-                  leaf('purchases.vendors.edit', customTitle: 'Edit Supplier Details & Terms'),
-                ],
-              ),
-              branch(
-                'ops_orders_branch',
-                'Purchase Inward Orders – View',
+                'ops_purchases_list_branch',
+                'Purchases -',
                 permissionCode: 'purchases.orders.view',
                 children: [
-                  leaf('purchases.orders.view', customTitle: 'View Purchase Inward Orders List'),
-                  leaf('purchases.orders.create', customTitle: 'Record Raw Material Purchase (Create)', risk: 'operational'),
-                  leaf('purchases.orders.edit', customTitle: 'Edit Purchase Order', risk: 'operational'),
-                  leaf('purchases.orders.cancel', customTitle: 'Cancel / Reverse Purchase Order', risk: 'critical', sensitive: true),
+                  leaf('purchases.orders.view', key: 'pur_view_list', customTitle: 'View Purchases List'),
+                  leaf('purchases.orders.create', key: 'pur_add_entry', customTitle: 'Add Purchase Entry', risk: 'operational'),
+                  leaf('purchases.orders.edit', key: 'pur_edit_entry', customTitle: 'Edit Purchase Entry', risk: 'operational'),
+                  leaf('purchases.orders.cancel', key: 'pur_delete_entry', customTitle: 'Delete Purchase Entry', risk: 'critical', sensitive: true),
+                  leaf('purchases.orders.view', key: 'pur_view_details', customTitle: 'View Purchase Details'),
+                  leaf('purchases.payments.disburse', key: 'pur_pay_vendor', customTitle: 'Pay Vendor', risk: 'critical', sensitive: true),
                 ],
               ),
               branch(
-                'ops_pay_branch',
-                'Vendor Payments',
-                permissionCode: 'purchases.payments.disburse',
+                'ops_purchases_inv_branch',
+                'Purchases Invoices -',
+                permissionCode: 'purchases.orders.view',
                 children: [
-                  leaf('purchases.payments.disburse', customTitle: 'Disburse Vendor Payment (Pay)', risk: 'critical', sensitive: true),
+                  leaf('purchases.orders.view', key: 'pur_inv_list', customTitle: 'View Purchase Invoices List'),
+                  leaf('purchases.orders.view', key: 'pur_inv_details', customTitle: 'View Purchase Invoice Details'),
+                ],
+              ),
+              branch(
+                'ops_vendors_branch',
+                'Vendors -',
+                permissionCode: 'purchases.vendors.view',
+                children: [
+                  leaf('purchases.vendors.view', key: 'pur_vendor_list', customTitle: 'View Vendors List'),
+                  leaf('purchases.vendors.create', key: 'pur_vendor_add', customTitle: 'Add Vendor'),
+                  leaf('purchases.vendors.edit', key: 'pur_vendor_edit', customTitle: 'Edit & Update Vendor Info'),
+                  leaf('purchases.vendors.edit', key: 'pur_vendor_delete', customTitle: 'Delete Vendor', risk: 'critical', sensitive: true),
                 ],
               ),
             ],
           ),
           branch(
-            'ops_sales_group',
-            '3.2 Sales & Customer Invoicing – View & Access',
+            'ops_production_branch',
+            'Production view if yes -',
+            permissionCode: 'production.logs.view',
+            children: [
+              leaf('production.logs.view', key: 'prod_batch_list', customTitle: 'View Production Batches'),
+              leaf('production.logs.create', key: 'prod_batch_add', customTitle: 'Add Production Batch Entry'),
+              leaf('production.logs.edit', key: 'prod_batch_edit', customTitle: 'Edit Production Batch Entry'),
+              leaf('production.logs.delete', key: 'prod_batch_delete', customTitle: 'Delete Production Batch Entry', risk: 'critical', sensitive: true),
+            ],
+          ),
+          branch(
+            'ops_sales_branch',
+            'Sales view if yes -',
             permissionCode: 'sales.invoices.view',
             children: [
               branch(
-                'ops_cust_branch',
-                'Customers – View',
-                permissionCode: 'sales.customers.view',
-                children: [
-                  leaf('sales.customers.view', customTitle: 'View Customer Directory'),
-                  leaf('sales.customers.create', customTitle: 'Add Customer'),
-                  leaf('sales.customers.edit', customTitle: 'Edit Customer Details & Limits'),
-                ],
-              ),
-              branch(
-                'ops_invoices_branch',
-                'Sales Invoices & Orders – View',
+                'ops_sales_orders_branch',
+                'Sales Order -',
                 permissionCode: 'sales.invoices.view',
                 children: [
-                  leaf('sales.invoices.view', customTitle: 'View Sales Invoices & Orders List'),
-                  leaf('sales.invoices.create', customTitle: 'Create Sales Invoice & Dispatch', risk: 'critical'),
-                  leaf('sales.invoices.edit', customTitle: 'Edit Sales Invoice', risk: 'critical'),
-                  leaf('sales.invoices.cancel', customTitle: 'Cancel Sales Invoice / Issue Credit Note', risk: 'critical', sensitive: true),
+                  leaf('sales.invoices.view', key: 'sales_order_list', customTitle: 'View Sales Orders List'),
+                  leaf('sales.invoices.create', key: 'sales_order_add', customTitle: 'Add Sales Entry', risk: 'critical'),
+                  leaf('sales.invoices.edit', key: 'sales_order_edit', customTitle: 'Edit Sales Entry', risk: 'critical'),
+                  leaf('sales.invoices.cancel', key: 'sales_order_delete', customTitle: 'Delete Sales Entry', risk: 'critical', sensitive: true),
+                  leaf('sales.invoices.view', key: 'sales_order_details', customTitle: 'View Sales Details'),
+                  leaf('sales.receipts.collect', key: 'sales_collect_pay', customTitle: 'Collect Customer Payment', risk: 'critical', sensitive: true),
                 ],
               ),
               branch(
-                'ops_receipts_branch',
-                'Customer Payment Receipts',
-                permissionCode: 'sales.receipts.collect',
+                'ops_sales_inv_branch',
+                'Sales Invoices -',
+                permissionCode: 'sales.invoices.view',
                 children: [
-                  leaf('sales.receipts.collect', customTitle: 'Collect Customer Payment Receipt', risk: 'critical', sensitive: true),
-                ],
-              ),
-            ],
-          ),
-          branch(
-            'ops_production_group',
-            '3.3 Production & Processing – View & Access',
-            permissionCode: 'production.logs.view',
-            children: [
-              branch(
-                'ops_prod_logs_branch',
-                'Production Yield Logs – View',
-                permissionCode: 'production.logs.view',
-                children: [
-                  leaf('production.logs.view', customTitle: 'View Daily Production Yield Logs'),
-                  leaf('production.logs.create', customTitle: 'Record Daily Processing Batch (Create)'),
-                  leaf('production.logs.edit', customTitle: 'Edit Production Batch Entry'),
-                  leaf('production.logs.delete', customTitle: 'Delete Production Batch Entry', risk: 'critical', sensitive: true),
+                  leaf('sales.invoices.view', key: 'sales_inv_list', customTitle: 'View Sales Invoices List'),
+                  leaf('sales.invoices.view', key: 'sales_inv_details', customTitle: 'View Sales Invoice Details'),
+                  leaf('sales.invoices.view', key: 'sales_print_gst', customTitle: 'Print GST Tax Invoice'),
                 ],
               ),
               branch(
-                'ops_prod_analytics_branch',
-                'Yield & Analytics – View',
-                permissionCode: 'production.reports.view',
+                'ops_clients_branch',
+                'Clients -',
+                permissionCode: 'sales.customers.view',
                 children: [
-                  leaf('production.reports.view', customTitle: 'View Yield & Wastage Analytics'),
+                  leaf('sales.customers.view', key: 'client_list', customTitle: 'View Clients List'),
+                  leaf('sales.customers.create', key: 'client_add', customTitle: 'Add Client'),
+                  leaf('sales.customers.edit', key: 'client_edit', customTitle: 'Edit & Update Client Info'),
+                  leaf('sales.customers.edit', key: 'client_delete', customTitle: 'Delete Client', risk: 'critical', sensitive: true),
                 ],
               ),
             ],
@@ -1988,216 +1922,448 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
         ],
       ),
 
-      // 4. Asset Management – View & Access
+      // 4. Asset Management - View & Access if yes -
       branch(
         'mod_assets',
-        '4. Asset Management – View & Access',
+        'Asset Management - View & Access if yes -',
         permissionCode: 'assets.registry.view',
         icon: Icons.business_center_outlined,
         color: Colors.purple,
         children: [
           branch(
-            'ast_registry_group',
-            '4.1 Asset Registry – View & Access',
+            'ast_list_branch',
+            'Asset List view if yes -',
             permissionCode: 'assets.registry.view',
             children: [
-              leaf('assets.registry.view', customTitle: 'View Plant & Vehicle Asset Register'),
-              leaf('assets.registry.create', customTitle: 'Register New Asset (Add)'),
-              leaf('assets.registry.edit', customTitle: 'Edit & Update Asset Details'),
-              leaf('assets.registry.delete', customTitle: 'Decommission / Retire Asset (Delete)', risk: 'critical', sensitive: true),
+              leaf('assets.registry.view', key: 'ast_view_list', customTitle: 'View Assets List'),
+              leaf('assets.registry.create', key: 'ast_add', customTitle: 'Add Asset'),
+              leaf('assets.registry.edit', key: 'ast_edit', customTitle: 'Edit Asset'),
+              leaf('assets.registry.delete', key: 'ast_delete', customTitle: 'Delete Asset', risk: 'critical', sensitive: true),
+              leaf('assets.registry.view', key: 'ast_details', customTitle: 'View Asset Details'),
             ],
           ),
           branch(
-            'ast_maintenance_group',
-            '4.2 Asset Maintenance – View & Access',
+            'ast_maint_branch',
+            'Asset Maintenance view if yes -',
             permissionCode: 'assets.maintenance.view',
             children: [
-              branch(
-                'ast_maint_hist_branch',
-                'Maintenance Records & Tickets – View',
-                permissionCode: 'assets.maintenance.view',
-                children: [
-                  leaf('assets.maintenance.view', customTitle: 'View Maintenance Records & History'),
-                  leaf('assets.maintenance.create', customTitle: 'Log Maintenance Ticket & Service (Create)'),
-                  leaf('assets.maintenance.edit', customTitle: 'Edit Maintenance Ticket'),
-                ],
-              ),
-              branch(
-                'ast_maint_pay_branch',
-                'Maintenance Bills Payment',
-                permissionCode: 'assets.maintenance.pay',
-                children: [
-                  leaf('assets.maintenance.pay', customTitle: 'Pay Maintenance Bills (Disburse)', risk: 'critical', sensitive: true),
-                ],
-              ),
+              leaf('assets.maintenance.view', key: 'ast_maint_records', customTitle: 'View Maintenance Records'),
+              leaf('assets.maintenance.create', key: 'ast_maint_add', customTitle: 'Add Maintenance Ticket'),
+              leaf('assets.maintenance.edit', key: 'ast_maint_edit', customTitle: 'Edit Maintenance Ticket'),
+              leaf('assets.maintenance.edit', key: 'ast_maint_delete', customTitle: 'Delete Maintenance Record', risk: 'critical', sensitive: true),
+              leaf('assets.maintenance.pay', key: 'ast_maint_pay', customTitle: 'Pay Maintenance Bill', risk: 'critical', sensitive: true),
             ],
           ),
           branch(
-            'ast_documents_group',
-            '4.3 Asset Documents – View & Upload',
-            permissionCode: 'assets.documents.view',
+            'ast_overview_branch',
+            'Overview view if yes -',
+            permissionCode: 'assets.registry.view',
             children: [
-              leaf('assets.documents.view', customTitle: 'View Asset Documents & Bills'),
-              leaf('assets.documents.upload', customTitle: 'Upload Compliance / Service Document (Add)'),
-              leaf('assets.documents.delete', customTitle: 'Delete Asset Document', risk: 'critical', sensitive: true),
-            ],
-          ),
-          branch(
-            'ast_config_group',
-            '4.4 Asset Configuration – View & Edit',
-            permissionCode: 'assets.config.view',
-            children: [
-              leaf('assets.config.view', customTitle: 'View Dynamic Category Schemas & Fields'),
-              leaf('assets.config.manage', customTitle: 'Configure Dynamic Category Schemas & Fields (Edit)', risk: 'config'),
+              leaf('assets.registry.view', key: 'ast_ovw_metrics', customTitle: 'View Asset Overview & Metrics'),
+              leaf('assets.registry.view', key: 'ast_ovw_statutory', customTitle: 'View Statutory Compliance Reminders'),
+              leaf('assets.documents.view', key: 'ast_ovw_export', customTitle: 'Export Asset Register Report'),
             ],
           ),
         ],
       ),
 
-      // 5. Daily Ledger – View & Access
+      // 5. Daily Ledger - View & Access if yes -
       branch(
         'mod_ledger',
-        '5. Daily Ledger – View & Access',
+        'Daily Ledger - View & Access if yes -',
         permissionCode: 'ledger.daily.view',
         icon: Icons.account_balance_wallet_outlined,
         color: Colors.green.shade800,
         children: [
           branch(
-            'ldg_vouchers_group',
-            '5.1 Daily Ledger & Vouchers – View & Post',
+            'ldg_view_branch',
+            'Ledger view if yes -',
             permissionCode: 'ledger.daily.view',
             children: [
-              leaf('ledger.daily.view', customTitle: 'View Daily Ledger & Cash Book'),
-              leaf('ledger.vouchers.create', customTitle: 'Post Financial Voucher (Create / Add)', risk: 'critical', sensitive: true),
-              leaf('ledger.vouchers.edit', customTitle: 'Edit Financial Voucher', risk: 'critical', sensitive: true),
-              leaf('ledger.vouchers.reverse', customTitle: 'Reverse Financial Voucher (Delete)', risk: 'critical', sensitive: true),
-            ],
-          ),
-          branch(
-            'ldg_accounts_group',
-            '5.2 Payment Accounts – View & Manage',
-            permissionCode: 'ledger.accounts.view',
-            children: [
-              leaf('ledger.accounts.view', customTitle: 'View Payment Accounts & Balances'),
-              leaf('ledger.accounts.manage', customTitle: 'Manage Bank Accounts & Opening Balances (Add/Edit)', risk: 'critical', sensitive: true),
-            ],
-          ),
-          branch(
-            'ldg_transfers_group',
-            '5.3 Transfers & Liquidity',
-            permissionCode: 'ledger.transfers.create',
-            children: [
-              leaf('ledger.transfers.create', customTitle: 'Transfer Liquidity Between Accounts (Create)', risk: 'critical', sensitive: true),
-            ],
-          ),
-          branch(
-            'ldg_reconciliation_group',
-            '5.4 Reconciliation & Balance Sync',
-            permissionCode: 'ledger.reconciliation.perform',
-            children: [
-              leaf('ledger.reconciliation.perform', customTitle: 'Reconcile Daily Cash & Bank Books', risk: 'critical', sensitive: true),
-              leaf('ledger.balance.recalculate', customTitle: 'Force Balance Synchronization (CTE Engine)', risk: 'critical', sensitive: true),
-            ],
-          ),
-          branch(
-            'ldg_reports_group',
-            '5.5 Financial Reports – Export',
-            permissionCode: 'ledger.reports.export',
-            children: [
-              leaf('ledger.reports.export', customTitle: 'View & Export Ledger & Cash Books'),
+              leaf('ledger.daily.view', key: 'ldg_view_entries', customTitle: 'View Daily Ledger Entries'),
+              leaf('ledger.daily.view', key: 'ldg_view_details', customTitle: 'View Transaction Details'),
+              leaf('ledger.vouchers.create', key: 'ldg_add_voucher', customTitle: 'Add Financial Voucher', risk: 'critical', sensitive: true),
+              leaf('ledger.vouchers.edit', key: 'ldg_edit_voucher', customTitle: 'Edit Financial Voucher', risk: 'critical', sensitive: true),
+              leaf('ledger.vouchers.reverse', key: 'ldg_reverse_voucher', customTitle: 'Reverse Financial Voucher', risk: 'critical', sensitive: true),
             ],
           ),
         ],
       ),
 
-      // 6. Settings & Config – View & Access
+      // 6. Settings & config - View & Access -
       branch(
         'mod_settings',
-        '6. Settings & Config – View & Access',
+        'Settings & config - View & Access -',
         permissionCode: 'settings.organisation.view',
         icon: Icons.tune_outlined,
         color: Colors.cyan.shade800,
         children: [
           branch(
-            'set_org_group',
-            '6.1 Organisation Settings – View & Edit',
+            'set_system_branch',
+            'System - View & Access -',
             permissionCode: 'settings.organisation.view',
             children: [
-              leaf('settings.organisation.view', customTitle: 'View Organization Profile'),
-              leaf('settings.organisation.manage', customTitle: 'Edit & Update Organization Profile & Settings', risk: 'config'),
-            ],
-          ),
-          branch(
-            'set_companies_group',
-            '6.2 Company Management – View & Manage',
-            permissionCode: 'settings.companies.view',
-            children: [
-              leaf('settings.companies.view', customTitle: 'View Operating Companies & Branches List'),
-              leaf('settings.companies.create', customTitle: 'Provision New Operating Company (Add)', risk: 'config'),
-              leaf('settings.companies.manage', customTitle: 'Edit & Update Company Details & Profile', risk: 'config'),
-            ],
-          ),
-          branch(
-            'set_users_group',
-            '6.3 User Management – View & Access',
-            permissionCode: 'settings.users.view',
-            children: [
-              leaf('settings.users.view', customTitle: 'View System Users Directory'),
-              leaf('settings.users.create', customTitle: 'Add New System User (Create)', risk: 'config'),
-              leaf('settings.users.edit', customTitle: 'Edit User Credentials & Reset Password (Update)', risk: 'config'),
-              leaf('settings.users.assign_role', customTitle: 'Assign or Change User Roles', risk: 'config'),
-              leaf('settings.users.delete', customTitle: 'Deactivate / Delete User', risk: 'critical', sensitive: true),
-            ],
-          ),
-          branch(
-            'set_roles_group',
-            '6.4 Role & Permission Management – View & Manage',
-            permissionCode: 'settings.roles.view',
-            children: [
-              leaf('settings.roles.view', customTitle: 'View Roles & Permission Matrix'),
-              leaf('settings.roles.manage', customTitle: 'Manage & Toggle Role Permissions (Create/Edit)', risk: 'critical', sensitive: true),
-            ],
-          ),
-          branch(
-            'set_lookups_group',
-            '6.5 Lookup & Master Data Configuration – View & Manage',
-            permissionCode: 'settings.lookups.view',
-            children: [
-              leaf('settings.lookups.view', customTitle: 'View All Dropdown Categories & Values'),
-              leaf('settings.lookups.manage', customTitle: 'Manage Lookups & Conversion Ratios (Add/Edit/Delete)', risk: 'config'),
-            ],
-          ),
-          branch(
-            'set_sys_admin_group',
-            '6.6 System Administration & Security',
-            permissionCode: 'system.audit.view',
-            children: [
               branch(
-                'set_audit_sub',
-                'Audit Logs – View',
+                'set_org_branch',
+                'Organization - View & Access Organization -',
+                permissionCode: 'settings.organisation.view',
+                children: [
+                  branch(
+                    'set_org_all_branch',
+                    'ALL Organization -',
+                    permissionCode: 'settings.organisation.manage',
+                    children: [
+                      leaf('settings.organisation.manage', key: 'set_org_all_add', customTitle: 'Add Organization', risk: 'config'),
+                      leaf('settings.organisation.manage', key: 'set_org_all_edit', customTitle: 'Edit & Update Organization', risk: 'config'),
+                      leaf('settings.organisation.manage', key: 'set_org_all_toggle', customTitle: 'Active and Deactive Organization', risk: 'config'),
+                      leaf('settings.organisation.manage', key: 'set_org_all_delete', customTitle: 'Delete Organization', risk: 'critical', sensitive: true),
+                    ],
+                  ),
+                  branch(
+                    'set_org_own_branch',
+                    'Own Organization -',
+                    permissionCode: 'settings.organisation.manage',
+                    children: [
+                      leaf('settings.organisation.manage', key: 'set_org_own_edit', customTitle: 'Edit & Update Organization', risk: 'config'),
+                    ],
+                  ),
+                ],
+              ),
+              branch(
+                'set_comp_branch',
+                'Companies - View & Access Companies -',
+                permissionCode: 'settings.companies.view',
+                children: [
+                  branch(
+                    'set_comp_all_branch',
+                    'Who View & Access All Organization also can view & Access All Companies -',
+                    permissionCode: 'settings.companies.create',
+                    children: [
+                      leaf('settings.companies.create', key: 'set_comp_all_add', customTitle: 'Add Company', risk: 'config'),
+                      leaf('settings.companies.manage', key: 'set_comp_all_edit', customTitle: 'Edit & Update Company', risk: 'config'),
+                      leaf('settings.companies.manage', key: 'set_comp_all_toggle', customTitle: 'Active and Deactive Company', risk: 'config'),
+                      leaf('settings.companies.manage', key: 'set_comp_all_delete', customTitle: 'Delete Company', risk: 'critical', sensitive: true),
+                    ],
+                  ),
+                  branch(
+                    'set_comp_own_branch',
+                    'View and access Own Companies related to Own Organization -',
+                    permissionCode: 'settings.companies.create',
+                    children: [
+                      leaf('settings.companies.create', key: 'set_comp_own_add', customTitle: 'Add Company', risk: 'config'),
+                      leaf('settings.companies.manage', key: 'set_comp_own_edit', customTitle: 'Edit & Update Company', risk: 'config'),
+                      leaf('settings.companies.manage', key: 'set_comp_own_toggle', customTitle: 'Active and Deactive Company', risk: 'config'),
+                      leaf('settings.companies.manage', key: 'set_comp_own_delete', customTitle: 'Delete Company', risk: 'critical', sensitive: true),
+                    ],
+                  ),
+                ],
+              ),
+              branch(
+                'set_users_branch',
+                'Users -',
+                permissionCode: 'settings.users.view',
+                children: [
+                  branch(
+                    'set_users_scope_branch',
+                    'Who View & Access All Organization also can view & Access All Organization User else view and access only the Own Organization Related users -',
+                    permissionCode: 'settings.users.view',
+                    children: [
+                      leaf('settings.users.view', key: 'set_users_view_access', customTitle: 'View & Access'),
+                      leaf('settings.users.create', key: 'set_users_add', customTitle: 'Add User', risk: 'config'),
+                      leaf('settings.users.edit', key: 'set_users_edit', customTitle: 'Edit user', risk: 'config'),
+                      leaf('settings.users.delete', key: 'set_users_delete', customTitle: 'Delete User', risk: 'critical', sensitive: true),
+                    ],
+                  ),
+                ],
+              ),
+              branch(
+                'set_roles_branch',
+                'Role -',
+                permissionCode: 'settings.roles.view',
+                children: [
+                  branch(
+                    'set_roles_scope_branch',
+                    'Who View & Access All Organization also can view & Access All Organization Role else view and access only the Own Organization Related Role -',
+                    permissionCode: 'settings.roles.view',
+                    children: [
+                      leaf('settings.roles.view', key: 'set_roles_view_access', customTitle: 'View & Access'),
+                      leaf('settings.roles.view', key: 'set_roles_view_roles', customTitle: 'View Roles'),
+                      leaf('settings.roles.manage', key: 'set_roles_create', customTitle: 'Create Role', risk: 'critical', sensitive: true),
+                      leaf('settings.roles.manage', key: 'set_roles_edit', customTitle: 'Edit Role', risk: 'critical', sensitive: true),
+                      leaf('settings.roles.manage', key: 'set_roles_delete', customTitle: 'Delete Role', risk: 'critical', sensitive: true),
+                    ],
+                  ),
+                ],
+              ),
+              branch(
+                'set_user_roles_branch',
+                'User Roles -',
+                permissionCode: 'settings.roles.view',
+                children: [
+                  branch(
+                    'set_user_roles_scope_branch',
+                    'Who View & Access All Organization also can view & Access All Organization User Role else view and access only the Own Organization Related users Role -',
+                    permissionCode: 'settings.roles.view',
+                    children: [
+                      leaf('settings.roles.view', key: 'set_ur_view_access', customTitle: 'View & Access'),
+                      leaf('settings.roles.view', key: 'set_ur_view_roles', customTitle: 'View Roles'),
+                      leaf('settings.users.assign_role', key: 'set_ur_assign', customTitle: 'Assign Role', risk: 'config'),
+                      leaf('settings.users.assign_role', key: 'set_ur_edit', customTitle: 'Edit Role', risk: 'config'),
+                      leaf('settings.users.assign_role', key: 'set_ur_toggle', customTitle: 'Active/Deactive User Role', risk: 'config'),
+                      leaf('settings.users.assign_role', key: 'set_ur_delete', customTitle: 'Delete Role', risk: 'critical', sensitive: true),
+                    ],
+                  ),
+                ],
+              ),
+              branch(
+                'set_role_perms_branch',
+                'Role Permissions -',
+                permissionCode: 'settings.roles.view',
+                children: [
+                  branch(
+                    'set_rp_scope_branch',
+                    'Who View & Access All Organization also can view & Access All Organization User Role Permisssion else view and access only the Own Organization Related users Role Permission -',
+                    permissionCode: 'settings.roles.view',
+                    children: [
+                      leaf('settings.roles.view', key: 'set_rp_view_access', customTitle: 'View & Access'),
+                      leaf('settings.roles.view', key: 'set_rp_view_perm', customTitle: 'View Role Permission'),
+                      leaf('settings.roles.manage', key: 'set_rp_update', customTitle: 'Update or Edit Role Permisssion', risk: 'critical', sensitive: true),
+                    ],
+                  ),
+                ],
+              ),
+              branch(
+                'set_audit_branch',
+                'Audit Trail & Logs -',
                 permissionCode: 'system.audit.view',
                 children: [
-                  leaf('system.audit.view', customTitle: 'View System Audit Trail Logs'),
-                  leaf('system.audit.export', customTitle: 'Export Security & Access Audit Records'),
+                  leaf('system.audit.view', key: 'set_audit_scope_leaf', customTitle: 'Who View & Access All Organization also can view & Access All Organization related Audit Trail & Logs else view and access only the Own Organization Related Audit Trail & Logs'),
                 ],
               ),
               branch(
-                'set_reports_sub',
-                'Executive Dashboards & Reports – View',
+                'set_switch_comp_branch',
+                'Switch Company -',
+                permissionCode: 'settings.companies.view',
+                children: [
+                  leaf('settings.companies.view', key: 'set_switch_comp_leaf', customTitle: 'Who View & Access All Organization also can view & Access All Organization Related Companies else view and access only the Own Organization Related Companies'),
+                ],
+              ),
+              branch(
+                'set_display_prefs_branch',
+                'Display Prefs - View & Access -',
+                permissionCode: 'settings.organisation.view',
+                children: [
+                  leaf('settings.organisation.view', key: 'set_disp_pref_view', customTitle: 'View Display Preferences'),
+                  leaf('settings.organisation.manage', key: 'set_disp_pref_update', customTitle: 'Update Default Inventory Unit', risk: 'config'),
+                ],
+              ),
+              branch(
+                'set_notif_providers_branch',
+                'Notification Providers - View & Access -',
+                permissionCode: 'settings.organisation.view',
+                children: [
+                  leaf('settings.organisation.view', key: 'set_notif_view', customTitle: 'View Notification Providers'),
+                  leaf('settings.organisation.manage', key: 'set_notif_add', customTitle: 'Add Notification Provider', risk: 'config'),
+                  leaf('settings.organisation.manage', key: 'set_notif_edit', customTitle: 'Edit Notification Provider', risk: 'config'),
+                  leaf('settings.organisation.manage', key: 'set_notif_toggle', customTitle: 'Active and Deactive Notification Provider', risk: 'config'),
+                  leaf('settings.organisation.manage', key: 'set_notif_delete', customTitle: 'Delete Notification Provider', risk: 'critical', sensitive: true),
+                  leaf('settings.organisation.manage', key: 'set_notif_test', customTitle: 'Test Provider Channel', risk: 'config'),
+                ],
+              ),
+              branch(
+                'set_cloud_sync_branch',
+                'Cloud Database & Sync - View & Access -',
                 permissionCode: 'system.dashboard.view',
                 children: [
-                  leaf('system.dashboard.view', customTitle: 'View Executive Dashboard & KPIs'),
-                  leaf('system.reports.view', customTitle: 'View Analytical Business Reports'),
-                  leaf('system.reports.export', customTitle: 'Export Management Reports'),
+                  leaf('system.dashboard.view', key: 'set_cloud_view', customTitle: 'View Cloud Database Status'),
+                  leaf('system.dashboard.view', key: 'set_cloud_test', customTitle: 'Test Connection'),
+                  leaf('settings.organisation.manage', key: 'set_cloud_url', customTitle: 'Update Server Base URL', risk: 'config'),
+                  leaf('system.database.backup', key: 'set_cloud_sync_all', customTitle: 'Sync All Data', risk: 'critical', sensitive: true),
+                ],
+              ),
+            ],
+          ),
+          branch(
+            'set_ast_config_branch',
+            'Asset Configuration - View & Access -',
+            permissionCode: 'assets.config.view',
+            children: [
+              branch(
+                'set_ast_cats_branch',
+                'Asset Categories view if yes -',
+                permissionCode: 'assets.config.view',
+                children: [
+                  leaf('assets.config.view', key: 'set_ast_cat_view', customTitle: 'View Asset Categories'),
+                  leaf('assets.config.manage', key: 'set_ast_cat_add', customTitle: 'Add Asset Category', risk: 'config'),
+                  leaf('assets.config.manage', key: 'set_ast_cat_edit', customTitle: 'Edit Asset Category', risk: 'config'),
+                  leaf('assets.config.manage', key: 'set_ast_cat_toggle', customTitle: 'Active and Deactive Asset Category', risk: 'config'),
+                  leaf('assets.config.manage', key: 'set_ast_cat_delete', customTitle: 'Delete Asset Category', risk: 'critical', sensitive: true),
                 ],
               ),
               branch(
-                'set_db_sub',
-                'Database Backup & Recovery',
-                permissionCode: 'system.database.backup',
+                'set_ast_lookups_branch',
+                'Field Lookup view if yes -',
+                permissionCode: 'assets.config.view',
                 children: [
-                  leaf('system.database.backup', customTitle: 'Create Database Snapshot Backup', risk: 'critical', sensitive: true),
-                  leaf('system.database.restore', customTitle: 'Restore Database Snapshot', risk: 'critical', sensitive: true),
+                  leaf('assets.config.view', key: 'set_ast_fld_view', customTitle: 'View Field Lookups'),
+                  leaf('assets.config.manage', key: 'set_ast_fld_add', customTitle: 'Add Custom Field', risk: 'config'),
+                  leaf('assets.config.manage', key: 'set_ast_fld_edit', customTitle: 'Edit Custom Field', risk: 'config'),
+                  leaf('assets.config.manage', key: 'set_ast_fld_toggle', customTitle: 'Active and Deactive Custom Field', risk: 'config'),
+                ],
+              ),
+            ],
+          ),
+          branch(
+            'set_product_branch',
+            'Product - View & Access -',
+            permissionCode: 'settings.lookups.view',
+            children: [
+              branch(
+                'set_prod_types_branch',
+                'Product Types view if yes -',
+                permissionCode: 'settings.lookups.view',
+                children: [
+                  leaf('settings.lookups.view', key: 'set_ptype_view', customTitle: 'View Product Types'),
+                  leaf('settings.lookups.manage', key: 'set_ptype_add', customTitle: 'Add Product Type', risk: 'config'),
+                  leaf('settings.lookups.manage', key: 'set_ptype_edit', customTitle: 'Edit Product Type', risk: 'config'),
+                  leaf('settings.lookups.manage', key: 'set_ptype_delete', customTitle: 'Delete Product Type', risk: 'config'),
+                ],
+              ),
+              branch(
+                'set_products_branch',
+                'Products view if yes -',
+                permissionCode: 'inventory.items.manage',
+                children: [
+                  leaf('inventory.items.manage', key: 'set_prod_view', customTitle: 'View Products List'),
+                  leaf('inventory.items.manage', key: 'set_prod_add', customTitle: 'Add Product', risk: 'operational'),
+                  leaf('inventory.items.manage', key: 'set_prod_edit', customTitle: 'Edit Product', risk: 'operational'),
+                  leaf('inventory.items.manage', key: 'set_prod_delete', customTitle: 'Delete Product', risk: 'critical', sensitive: true),
+                ],
+              ),
+              branch(
+                'set_job_types_branch',
+                'Job Types view if yes -',
+                permissionCode: 'settings.lookups.view',
+                children: [
+                  leaf('settings.lookups.view', key: 'set_jtype_view', customTitle: 'View Job Types'),
+                  leaf('settings.lookups.manage', key: 'set_jtype_add', customTitle: 'Add Job Type', risk: 'config'),
+                  leaf('settings.lookups.manage', key: 'set_jtype_edit', customTitle: 'Edit Job Type', risk: 'config'),
+                  leaf('settings.lookups.manage', key: 'set_jtype_delete', customTitle: 'Delete Job Type', risk: 'config'),
+                ],
+              ),
+              branch(
+                'set_prod_ratios_branch',
+                'Production Ratios view if yes -',
+                permissionCode: 'settings.lookups.view',
+                children: [
+                  leaf('settings.lookups.view', key: 'set_pratio_view', customTitle: 'View Production Ratios'),
+                  leaf('settings.lookups.manage', key: 'set_pratio_add', customTitle: 'Add Production Ratio', risk: 'config'),
+                  leaf('settings.lookups.manage', key: 'set_pratio_edit', customTitle: 'Edit Production Ratio', risk: 'config'),
+                  leaf('settings.lookups.manage', key: 'set_pratio_delete', customTitle: 'Delete Production Ratio', risk: 'config'),
+                ],
+              ),
+              branch(
+                'set_uom_branch',
+                'Units of Measurement view if yes -',
+                permissionCode: 'settings.lookups.view',
+                children: [
+                  leaf('settings.lookups.view', key: 'set_uom_view', customTitle: 'View Units of Measurement'),
+                  leaf('settings.lookups.manage', key: 'set_uom_add', customTitle: 'Add Unit of Measurement', risk: 'config'),
+                  leaf('settings.lookups.manage', key: 'set_uom_edit', customTitle: 'Edit Unit of Measurement', risk: 'config'),
+                  leaf('settings.lookups.manage', key: 'set_uom_toggle', customTitle: 'Active and Deactive Unit of Measurement', risk: 'config'),
+                  leaf('settings.lookups.manage', key: 'set_uom_delete', customTitle: 'Delete Unit of Measurement', risk: 'config'),
+                ],
+              ),
+            ],
+          ),
+          branch(
+            'set_contacts_branch',
+            'Contacts & Parties - View & Access -',
+            permissionCode: 'settings.lookups.view',
+            children: [
+              branch(
+                'set_cust_groups_branch',
+                'Customer Groups view if yes -',
+                permissionCode: 'settings.lookups.view',
+                children: [
+                  leaf('settings.lookups.view', key: 'set_cgrp_view', customTitle: 'View Customer Groups'),
+                  leaf('settings.lookups.manage', key: 'set_cgrp_add', customTitle: 'Add Customer Group', risk: 'config'),
+                  leaf('settings.lookups.manage', key: 'set_cgrp_edit', customTitle: 'Edit Customer Group', risk: 'config'),
+                  leaf('settings.lookups.manage', key: 'set_cgrp_toggle', customTitle: 'Active and Deactive Customer Group', risk: 'config'),
+                  leaf('settings.lookups.manage', key: 'set_cgrp_delete', customTitle: 'Delete Customer Group', risk: 'config'),
+                ],
+              ),
+              branch(
+                'set_vend_groups_branch',
+                'Vendor Groups view if yes -',
+                permissionCode: 'settings.lookups.view',
+                children: [
+                  leaf('settings.lookups.view', key: 'set_vgrp_view', customTitle: 'View Vendor Groups'),
+                  leaf('settings.lookups.manage', key: 'set_vgrp_add', customTitle: 'Add Vendor Group', risk: 'config'),
+                  leaf('settings.lookups.manage', key: 'set_vgrp_edit', customTitle: 'Edit Vendor Group', risk: 'config'),
+                  leaf('settings.lookups.manage', key: 'set_vgrp_toggle', customTitle: 'Active and Deactive Vendor Group', risk: 'config'),
+                  leaf('settings.lookups.manage', key: 'set_vgrp_delete', customTitle: 'Delete Vendor Group', risk: 'config'),
+                ],
+              ),
+            ],
+          ),
+          branch(
+            'set_finance_branch',
+            'Finance - View & Access -',
+            permissionCode: 'ledger.accounts.view',
+            children: [
+              branch(
+                'set_pay_accounts_branch',
+                'Payment Accounts view if yes -',
+                permissionCode: 'ledger.accounts.view',
+                children: [
+                  leaf('ledger.accounts.view', key: 'set_pacc_view', customTitle: 'View Payment Accounts'),
+                  leaf('ledger.accounts.manage', key: 'set_pacc_add', customTitle: 'Add Payment Account', risk: 'critical', sensitive: true),
+                  leaf('ledger.accounts.manage', key: 'set_pacc_edit', customTitle: 'Edit Payment Account', risk: 'critical', sensitive: true),
+                  leaf('ledger.accounts.manage', key: 'set_pacc_delete', customTitle: 'Delete Payment Account', risk: 'critical', sensitive: true),
+                ],
+              ),
+              branch(
+                'set_pay_types_branch',
+                'Payment Account Types view if yes -',
+                permissionCode: 'settings.lookups.view',
+                children: [
+                  leaf('settings.lookups.view', key: 'set_patype_view', customTitle: 'View Payment Account Types'),
+                  leaf('settings.lookups.manage', key: 'set_patype_add', customTitle: 'Add Payment Account Type', risk: 'config'),
+                  leaf('settings.lookups.manage', key: 'set_patype_edit', customTitle: 'Edit Payment Account Type', risk: 'config'),
+                  leaf('settings.lookups.manage', key: 'set_patype_toggle', customTitle: 'Active and Deactive Payment Account Type', risk: 'config'),
+                  leaf('settings.lookups.manage', key: 'set_patype_delete', customTitle: 'Delete Payment Account Type', risk: 'config'),
+                ],
+              ),
+              branch(
+                'set_pay_modes_branch',
+                'Payment Modes view if yes -',
+                permissionCode: 'settings.lookups.view',
+                children: [
+                  leaf('settings.lookups.view', key: 'set_pmode_view', customTitle: 'View Payment Modes'),
+                  leaf('settings.lookups.manage', key: 'set_pmode_add', customTitle: 'Add Payment Mode', risk: 'config'),
+                  leaf('settings.lookups.manage', key: 'set_pmode_edit', customTitle: 'Edit Payment Mode', risk: 'config'),
+                  leaf('settings.lookups.manage', key: 'set_pmode_toggle', customTitle: 'Active and Deactive Payment Mode', risk: 'config'),
+                  leaf('settings.lookups.manage', key: 'set_pmode_delete', customTitle: 'Delete Payment Mode', risk: 'config'),
+                ],
+              ),
+            ],
+          ),
+          branch(
+            'set_hr_payroll_branch',
+            'HR & Payroll - View & Access -',
+            permissionCode: 'settings.lookups.view',
+            children: [
+              branch(
+                'set_wage_types_branch',
+                'Wage Types view if yes -',
+                permissionCode: 'settings.lookups.view',
+                children: [
+                  leaf('settings.lookups.view', key: 'set_wtype_view', customTitle: 'View Wage Types'),
+                  leaf('settings.lookups.manage', key: 'set_wtype_add', customTitle: 'Add Wage Type', risk: 'config'),
+                  leaf('settings.lookups.manage', key: 'set_wtype_edit', customTitle: 'Edit Wage Type', risk: 'config'),
+                  leaf('settings.lookups.manage', key: 'set_wtype_toggle', customTitle: 'Active and Deactive Wage Type', risk: 'config'),
+                  leaf('settings.lookups.manage', key: 'set_wtype_delete', customTitle: 'Delete Wage Type', risk: 'config'),
                 ],
               ),
             ],
