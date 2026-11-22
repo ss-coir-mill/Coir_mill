@@ -901,6 +901,34 @@ def db_insert(
 
             return {"id": existing_tx.id, "status": "updated", "is_idempotent": True}
 
+    if table.lower() == "product_types":
+        clean_name = (data.get("name") or "").strip()
+        existing_pt = None
+        if data.get("id"):
+            existing_pt = db.query(models.ProductType).filter(models.ProductType.id == data["id"]).first()
+        if not existing_pt and clean_name:
+            existing_pt = db.query(models.ProductType).filter(
+                (models.ProductType.company_id == target_cid) | (models.ProductType.company_id.is_(None)),
+                func.lower(models.ProductType.name) == clean_name.lower()
+            ).first()
+        if existing_pt:
+            return {"id": existing_pt.id, "status": "exists", "is_idempotent": True}
+
+    if table.lower() == "app_configurations":
+        clean_name = (data.get("name") or "").strip()
+        clean_cat = (data.get("category") or "").strip()
+        existing_cfg = None
+        if data.get("id"):
+            existing_cfg = db.query(models.AppConfiguration).filter(models.AppConfiguration.id == data["id"]).first()
+        if not existing_cfg and clean_name and clean_cat:
+            existing_cfg = db.query(models.AppConfiguration).filter(
+                models.AppConfiguration.category == clean_cat,
+                func.lower(models.AppConfiguration.name) == clean_name.lower(),
+                (models.AppConfiguration.company_id == target_cid) | (models.AppConfiguration.scope == "global")
+            ).first()
+        if existing_cfg:
+            return {"id": existing_cfg.id, "status": "exists", "is_idempotent": True}
+
     cols = [f"`{k}`" for k in data.keys()]
     placeholders = [f":{k}" for k in data.keys()]
     sql = f"INSERT INTO `{table}` ({', '.join(cols)}) VALUES ({', '.join(placeholders)})"

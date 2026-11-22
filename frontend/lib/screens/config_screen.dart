@@ -17,6 +17,9 @@ import 'company_select_screen.dart';
 import 'admin/organization_management_screen.dart';
 import 'admin/company_management_screen.dart';
 import 'admin/user_management_screen.dart';
+import 'admin/role_management_screen.dart';
+import 'admin/permission_management_screen.dart';
+import 'admin/user_role_assignment_screen.dart';
 import 'admin/role_permission_screen.dart';
 import 'admin/audit_log_screen.dart';
 import 'admin/notification_provider_dashboard_screen.dart';
@@ -141,6 +144,24 @@ class ConfigScreen extends StatelessWidget {
             MaterialPageRoute(builder: (_) => const UserManagementScreen()),
           ),
         ),
+      if (isSys || isOrg || company.isCompanyAdmin || company.hasPermission('roles', 'read') || company.hasPermission('roles', 'manage') || company.hasPermission('settings.roles', 'view') || company.hasPermission('settings.roles', 'manage'))
+        _buildConfigItem(
+          'Roles',
+          Icons.admin_panel_settings,
+          () => Navigator.push(
+            context,
+            MaterialPageRoute(builder: (_) => const RoleManagementScreen()),
+          ),
+        ),
+      if (isSys || isOrg || company.isCompanyAdmin || company.hasPermission('permissions', 'read') || company.hasPermission('settings.roles', 'view') || company.hasPermission('settings.roles', 'manage'))
+        _buildConfigItem(
+          'Permissions',
+          Icons.key,
+          () => Navigator.push(
+            context,
+            MaterialPageRoute(builder: (_) => const PermissionManagementScreen()),
+          ),
+        ),
       if (isSys || isOrg || company.isCompanyAdmin || company.hasPermission('roles', 'read') || company.hasPermission('roles', 'manage') || company.hasPermission('permissions', 'read') || company.hasPermission('roles.permissions', 'view') || company.hasPermission('settings.roles', 'view') || company.hasPermission('settings.roles', 'manage'))
         _buildConfigItem(
           'Role Permissions',
@@ -148,6 +169,15 @@ class ConfigScreen extends StatelessWidget {
           () => Navigator.push(
             context,
             MaterialPageRoute(builder: (_) => const RolePermissionScreen()),
+          ),
+        ),
+      if (isSys || isOrg || company.isCompanyAdmin || company.hasPermission('users', 'manage') || company.hasPermission('settings.users', 'assign_role') || company.hasPermission('settings.roles', 'manage') || company.hasPermission('roles', 'manage') || company.hasPermission('settings.users', 'manage'))
+        _buildConfigItem(
+          'User Roles',
+          Icons.badge,
+          () => Navigator.push(
+            context,
+            MaterialPageRoute(builder: (_) => const UserRoleAssignmentScreen()),
           ),
         ),
       if (isSys || isOrg || company.isCompanyAdmin || company.hasPermission('audit', 'read') || company.hasPermission('system.audit', 'view') || company.hasPermission('system.audit', 'export'))
@@ -217,7 +247,7 @@ class ConfigScreen extends StatelessWidget {
     ];
 
     final productItems = <Widget>[
-      if (isSys || isOrg || company.hasPermission('settings.lookups', 'view') || company.hasPermission('settings.lookups', 'manage') || company.hasPermission('inventory.items', 'manage') || company.hasPermission('inventory', 'read'))
+      if (isSys || isOrg || company.isCompanyAdmin || company.hasPermission('settings.lookups', 'view') || company.hasPermission('settings.lookups', 'manage') || company.hasPermission('inventory.items', 'manage') || company.hasPermission('inventory.items', 'view') || company.hasPermission('inventory.stock', 'view') || company.hasPermission('inventory', 'read') || company.hasLookupPermission('Product Type', 'view'))
         _buildConfigItem(
           'Product Types',
           Icons.category,
@@ -1454,6 +1484,7 @@ class ProductTypesTab extends StatefulWidget {
 class _ProductTypesTabState extends State<ProductTypesTab> {
   List<dynamic> _types = [];
   bool _isLoading = true;
+  String? _error;
 
   @override
   void initState() {
@@ -1471,12 +1502,27 @@ class _ProductTypesTabState extends State<ProductTypesTab> {
   }
 
   Future<void> _loadTypes() async {
-    final api = Provider.of<ApiService>(context, listen: false);
-    final types = await api.getProductTypes();
     setState(() {
-      _types = types;
-      _isLoading = false;
+      _isLoading = true;
+      _error = null;
     });
+    try {
+      final api = Provider.of<ApiService>(context, listen: false);
+      final types = await api.getProductTypes();
+      if (mounted) {
+        setState(() {
+          _types = types;
+          _isLoading = false;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _error = e.toString().replaceFirst('Exception: ', '');
+          _isLoading = false;
+        });
+      }
+    }
   }
 
   Future<String?> _showAddEditDialog([dynamic type]) async {
@@ -1602,10 +1648,46 @@ class _ProductTypesTabState extends State<ProductTypesTab> {
   Widget build(BuildContext context) {
     if (_isLoading) return const Center(child: CircularProgressIndicator());
     final company = Provider.of<CompanyProvider>(context);
-    final canManage = company.isSuperAdmin ||
+    final isSys = company.isSuperAdmin;
+    final isOrg = company.isOrgAdmin;
+    final canManage = isSys ||
+        isOrg ||
+        company.isCompanyAdmin ||
         company.hasPermission('settings.lookups', 'manage') ||
+        company.hasPermission('inventory.items', 'manage') ||
         company.hasPermission('settings', 'manage') ||
         company.hasPermission('config', 'manage');
+
+    if (_error != null) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24.0),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.error_outline, size: 48, color: Colors.red),
+              const SizedBox(height: 12),
+              Text(
+                'Failed to load product types',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.grey.shade800),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                _error!,
+                textAlign: TextAlign.center,
+                style: const TextStyle(fontSize: 13, color: Colors.red),
+              ),
+              const SizedBox(height: 16),
+              ElevatedButton.icon(
+                onPressed: _loadTypes,
+                icon: const Icon(Icons.refresh),
+                label: const Text('Retry'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
 
     return Column(
       children: [
@@ -1618,8 +1700,25 @@ class _ProductTypesTabState extends State<ProductTypesTab> {
               label: const Text("Add New Product Type"),
             ),
           ),
-        Expanded(
-          child: ListView.builder(
+        if (_types.isEmpty)
+          Expanded(
+            child: Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.category_outlined, size: 48, color: Colors.grey.shade400),
+                  const SizedBox(height: 12),
+                  Text(
+                    'No Product Types Found',
+                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: Colors.grey.shade700),
+                  ),
+                ],
+              ),
+            ),
+          )
+        else
+          Expanded(
+            child: ListView.builder(
             itemCount: _types.length,
             itemBuilder: (context, index) {
               final t = _types[index];

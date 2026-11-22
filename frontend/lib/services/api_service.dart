@@ -10543,15 +10543,39 @@ class ApiService {
 
   Future<List<dynamic>> getProductTypes() async {
     final compId = await _getCompanyId();
-    List<Map<String, dynamic>> types;
-    if (compId != null && compId > 0) {
-      types = await _db.query(
-        'product_types',
-        where: 'company_id = ? OR company_id IS NULL',
-        whereArgs: [compId],
-      );
-    } else {
-      types = await _db.queryAll('product_types');
+    List<Map<String, dynamic>> types = [];
+
+    // 1. Try to fetch from FastAPI REST endpoint
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/config/product_types/');
+      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 10));
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is List) {
+          types = decoded.map((e) => Map<String, dynamic>.from(e)).toList();
+        }
+      }
+    } catch (e) {
+      debugPrint('[ApiService] getProductTypes HTTP error: $e');
+    }
+
+    // 2. If REST returned empty or failed, fallback to local / sync database
+    if (types.isEmpty) {
+      try {
+        if (compId != null && compId > 0) {
+          types = await _db.query(
+            'product_types',
+            where: 'company_id = ? OR company_id IS NULL',
+            whereArgs: [compId],
+          );
+        } else {
+          types = await _db.queryAll('product_types');
+        }
+      } catch (e) {
+        debugPrint('[ApiService] getProductTypes query error: $e');
+      }
     }
 
     // Default required product types
@@ -10567,21 +10591,25 @@ class ApiService {
         if (compId != null && compId > 0) {
           insertData['company_id'] = compId;
         }
-        await _db.insert('product_types', insertData);
-        insertedAny = true;
+        try {
+          await _db.insert('product_types', insertData);
+          insertedAny = true;
+        } catch (_) {}
       }
     }
 
     if (insertedAny) {
-      if (compId != null && compId > 0) {
-        types = await _db.query(
-          'product_types',
-          where: 'company_id = ? OR company_id IS NULL',
-          whereArgs: [compId],
-        );
-      } else {
-        types = await _db.queryAll('product_types');
-      }
+      try {
+        if (compId != null && compId > 0) {
+          types = await _db.query(
+            'product_types',
+            where: 'company_id = ? OR company_id IS NULL',
+            whereArgs: [compId],
+          );
+        } else {
+          types = await _db.queryAll('product_types');
+        }
+      } catch (_) {}
     }
 
     // Deduplicate by name if company and global entries both exist
@@ -10597,13 +10625,12 @@ class ApiService {
     return deduped;
   }
 
-
-
   Future<bool> addProductType(Map<String, dynamic> data) async {
     final compId = await _getCompanyId();
     if (data['company_id'] == null && compId != null) {
       data['company_id'] = compId;
     }
+    bool createdViaApi = false;
     try {
       await initBaseUrl();
       final headers = await _getHeaders();
@@ -10615,6 +10642,7 @@ class ApiService {
       ).timeout(const Duration(seconds: 15));
 
       if (res.statusCode == 200 || res.statusCode == 201) {
+        createdViaApi = true;
         final decoded = jsonDecode(res.body);
         if (decoded is Map<String, dynamic> && decoded['id'] != null) {
           data['id'] = decoded['id'];
@@ -10639,53 +10667,74 @@ class ApiService {
       debugPrint('Backend sync error for product type, falling back to local: $e');
     }
 
-    await _db.insert('product_types', data);
+    if (!createdViaApi) {
+      await _db.insert('product_types', data);
+    }
+    await loadAppConfigurationsCache();
+    SyncService.triggerAutoSync(debounceSeconds: 1);
     return true;
   }
-
-
 
   Future<bool> updateProductType(int id, Map<String, dynamic> data) async {
-
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/config/product_types/$id');
+      final res = await http.put(
+        uri,
+        headers: headers,
+        body: jsonEncode({'name': data['name']}),
+      ).timeout(const Duration(seconds: 15));
+      if (res.statusCode != 200) {
+        String msg = 'Failed to update product type';
+        try {
+          final errBody = jsonDecode(res.body);
+          if (errBody is Map && errBody['detail'] != null) {
+            msg = errBody['detail'].toString();
+          }
+        } catch (_) {}
+        throw Exception(msg);
+      }
+    } catch (e) {
+      if (e.toString().contains('Failed to update') ||
+          e.toString().contains('already exists') ||
+          e.toString().contains('Read-only') ||
+          e.toString().contains('Permission denied')) {
+        rethrow;
+      }
+      debugPrint('Backend sync error updating product type: $e');
+    }
     await _db.update('product_types', data, id);
-
+    await loadAppConfigurationsCache();
+    SyncService.triggerAutoSync(debounceSeconds: 1);
     return true;
-
   }
-
-
 
   Future<bool> deleteProductType(int id) async {
-
     final db = await _db.database;
-
     final types = await db.query('product_types', where: 'id = ?', whereArgs: [id]);
-
     if (types.isNotEmpty) {
-
       final name = (types.first['name'] ?? '').toString().toLowerCase();
-
       if (name.contains('raw material') || name.contains('finished good') || name.contains('byproduct') || name.contains('waste')) {
-
         return false; // Protect essential system types from deletion
-
       }
-
     }
-
     final prods = await db.query('products', where: 'type_id = ?', whereArgs: [id]);
-
     if (prods.isNotEmpty) return false;
 
-
-
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/config/product_types/$id');
+      await http.delete(uri, headers: headers).timeout(const Duration(seconds: 15));
+    } catch (e) {
+      debugPrint('Backend sync error deleting product type: $e');
+    }
     await _db.delete('product_types', id);
-
+    await loadAppConfigurationsCache();
+    SyncService.triggerAutoSync(debounceSeconds: 1);
     return true;
-
   }
-
-
 
   // =========================================================================
 

@@ -1,5 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
+from sqlalchemy import func
+from datetime import datetime
 import models, schemas, auth
 from tenant_db_manager import get_tenant_db
 from rbac import RBACService
@@ -10,15 +12,41 @@ router = APIRouter(
 )
 
 def _check_product_type_perm(db: Session, user: models.User, company_id: int, action: str):
-    if (getattr(user, "is_global_admin", False) and user.role in ("SuperAdmin", "Admin")) or (user.role == "SuperAdmin" and (getattr(user, "is_global_admin", False) or user.id in (1, 16))):
+    # 1. SuperAdmin universal bypass
+    if (getattr(user, "is_global_admin", False) and user.role in ("SuperAdmin", "Admin")) or \
+       (user.role in ("SuperAdmin", "Admin") and (getattr(user, "is_global_admin", False) or user.id in (1, 16))):
         return True
+
+    # 2. OrgAdmin / CompanyAdmin check
+    if getattr(user, "role", None) in ("SuperAdmin", "OrgAdmin", "CompanyAdmin"):
+        return True
+
     read_actions = {"read", "view", "list"}
     if RBACService.is_read_only_user(db, user, company_id) and action not in read_actions:
         raise HTTPException(status_code=403, detail="Read-only access: lookup modifications are not permitted.")
-    if RBACService.has_permission(db, user, company_id, "inventory", action):
-        return True
-    clean_action = "update" if action == "edit" else action
+
+    # 3. Canonical taxonomy permissions check
+    if action in read_actions:
+        if RBACService.has_permission(db, user, company_id, "settings.lookups", "view") or \
+           RBACService.has_permission(db, user, company_id, "settings.lookups", "manage") or \
+           RBACService.has_permission(db, user, company_id, "inventory.items", "view") or \
+           RBACService.has_permission(db, user, company_id, "inventory.items", "manage") or \
+           RBACService.has_permission(db, user, company_id, "inventory.stock", "view") or \
+           RBACService.has_permission(db, user, company_id, "inventory", "read"):
+            return True
+    else:
+        if RBACService.has_permission(db, user, company_id, "settings.lookups", "manage") or \
+           RBACService.has_permission(db, user, company_id, "inventory.items", "manage") or \
+           RBACService.has_permission(db, user, company_id, "inventory", "manage"):
+            return True
+
     effective = RBACService.get_user_effective_permissions(db, user.id, company_id)
+    if "*:*" in effective or "*" in effective or "settings.lookups.manage" in effective:
+        return True
+    if action in read_actions and "settings.lookups.view" in effective:
+        return True
+
+    clean_action = "update" if action == "edit" else action
     if f"lookup.product_type.{clean_action}" in effective or f"lookup.product_type:{clean_action}" in effective:
         return True
     if f"lookup.product_type.create" in effective and action == "create":
@@ -48,12 +76,31 @@ def create_product_type(
     clean_name = product_type.name.strip()
     db_type = db.query(models.ProductType).filter(
         (models.ProductType.company_id == company_id) | (models.ProductType.company_id.is_(None)),
-        models.ProductType.name == clean_name
+        func.lower(models.ProductType.name) == clean_name.lower()
     ).first()
     if db_type:
         raise HTTPException(status_code=400, detail="Product type already exists")
     db_type = models.ProductType(company_id=company_id, name=clean_name)
     db.add(db_type)
+
+    # Sync to app_configurations for lookup system consistency
+    existing_cfg = db.query(models.AppConfiguration).filter(
+        models.AppConfiguration.category == "Product Type",
+        func.lower(models.AppConfiguration.name) == clean_name.lower(),
+        (models.AppConfiguration.company_id == company_id) | (models.AppConfiguration.scope == "global")
+    ).first()
+    if not existing_cfg:
+        new_cfg = models.AppConfiguration(
+            category="Product Type",
+            name=clean_name,
+            company_id=company_id,
+            scope="company" if company_id else "global",
+            status="Active",
+            sort_order=0,
+            created_at=datetime.utcnow()
+        )
+        db.add(new_cfg)
+
     db.commit()
     db.refresh(db_type)
     return db_type
@@ -95,16 +142,27 @@ def update_product_type(
         raise HTTPException(status_code=404, detail="Product type not found")
     
     clean_name = product_type.name.strip()
-    if clean_name != db_type.name:
+    if clean_name.lower() != db_type.name.lower():
         existing = db.query(models.ProductType).filter(
             (models.ProductType.company_id == company_id) | (models.ProductType.company_id.is_(None)),
-            models.ProductType.name == clean_name,
+            func.lower(models.ProductType.name) == clean_name.lower(),
             models.ProductType.id != type_id
         ).first()
         if existing:
             raise HTTPException(status_code=400, detail="Product type already exists")
 
+    old_name = db_type.name
     db_type.name = clean_name
+
+    # Sync update to app_configurations
+    cfg_item = db.query(models.AppConfiguration).filter(
+        models.AppConfiguration.category == "Product Type",
+        func.lower(models.AppConfiguration.name) == old_name.lower(),
+        (models.AppConfiguration.company_id == company_id) | (models.AppConfiguration.scope == "global")
+    ).first()
+    if cfg_item:
+        cfg_item.name = clean_name
+
     db.commit()
     db.refresh(db_type)
     return db_type
@@ -135,6 +193,15 @@ def delete_product_type(
     if linked_product:
         raise HTTPException(status_code=400, detail="Cannot delete type that is linked to products")
         
+    # Also delete from app_configurations if exists
+    cfg_item = db.query(models.AppConfiguration).filter(
+        models.AppConfiguration.category == "Product Type",
+        func.lower(models.AppConfiguration.name) == db_type.name.strip().lower(),
+        (models.AppConfiguration.company_id == company_id) | (models.AppConfiguration.scope == "global")
+    ).first()
+    if cfg_item:
+        db.delete(cfg_item)
+
     db.delete(db_type)
     db.commit()
     return {"status": "deleted"}

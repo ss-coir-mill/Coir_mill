@@ -490,7 +490,7 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
       bottom: TabBar(
         controller: _tabController,
         tabs: const [
-          Tab(icon: Icon(Icons.security_outlined), text: 'Role Permissions Matrix'),
+          Tab(icon: Icon(Icons.security_outlined), text: 'Role Permissions'),
           Tab(icon: Icon(Icons.manage_accounts_outlined), text: 'User Effective Capabilities'),
         ],
       ),

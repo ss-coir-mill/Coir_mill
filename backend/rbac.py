@@ -173,16 +173,17 @@ class RBACService:
             # If the role is specifically bound to an organization, it must match target_org
             if role_org and role_org != target_org:
                 return set()
-            # If role has no explicit org binding, verify assignment was scoped to target_org
+            # If role has no explicit org binding, verify assignment was scoped to target_org or directly to this company
             if not role_org:
-                user_has_org = registry_db.query(models.UserRole).filter(
-                    models.UserRole.user_id == user_id,
-                    models.UserRole.organization_id == target_org,
-                    models.UserRole.role_id == role_obj.id,
-                    active_cond
-                ).first()
-                if not user_has_org:
-                    return set()
+                if not (ur and ur.company_id == company_id):
+                    user_has_org = registry_db.query(models.UserRole).filter(
+                        models.UserRole.user_id == user_id,
+                        models.UserRole.organization_id == target_org,
+                        models.UserRole.role_id == role_obj.id,
+                        active_cond
+                    ).first()
+                    if not user_has_org:
+                        return set()
 
         # Retrieve permissions configured in database for this role
         role_perms = registry_db.query(models.Permission).join(
