@@ -38,6 +38,7 @@ from models_assets import (
     AssetMaintenanceRecord,
 )
 from rbac import RBACService
+from services.governance_guard import VerificationLockGuard
 
 
 router = APIRouter(prefix="/api/v1/assets", tags=["universal asset registry"])
@@ -530,6 +531,12 @@ def update_asset(
     Update asset core attributes and dynamic field values non-destructively.
     """
     _verify_asset_access(db, current_user, company_id, "edit")
+    VerificationLockGuard.check_mutation_allowed(
+        db=db,
+        current_user=current_user,
+        entity_type="universal_assets",
+        entity_id=asset_id
+    )
 
     asset = db.query(UniversalAsset).filter(
         UniversalAsset.id == asset_id,
@@ -606,6 +613,7 @@ def update_asset(
 
         db.commit()
         db.refresh(asset)
+        VerificationLockGuard.apply_post_mutation_transition("universal_assets", asset.id)
         return get_asset_detail(asset.id, company_id, current_user, db)
     except HTTPException:
         db.rollback()
@@ -628,6 +636,7 @@ def delete_asset(
     and asset status is safely transitioned to 'Decommissioned'.
     """
     _verify_asset_access(db, current_user, company_id, "delete")
+    VerificationLockGuard.check_mutation_allowed("universal_assets", asset_id)
 
     asset = db.query(UniversalAsset).filter(
         UniversalAsset.id == asset_id,
@@ -663,6 +672,7 @@ def delete_asset(
         db.query(AssetFieldValue).filter(AssetFieldValue.asset_id == asset_id).delete(synchronize_session=False)
         db.delete(asset)
         db.commit()
+        VerificationLockGuard.apply_post_mutation_transition("universal_assets", asset_id, is_delete=True)
         return {"status": "deleted", "message": f"Asset {asset.asset_code} deleted successfully."}
     except Exception as e:
         db.rollback()
@@ -680,6 +690,12 @@ def upgrade_asset_version(
     Upgrade an asset's category schema version to the latest published version.
     """
     _verify_asset_access(db, current_user, company_id, "edit")
+    VerificationLockGuard.check_mutation_allowed(
+        db=db,
+        current_user=current_user,
+        entity_type="universal_assets",
+        entity_id=asset_id
+    )
 
     asset = db.query(UniversalAsset).filter(
         UniversalAsset.id == asset_id,

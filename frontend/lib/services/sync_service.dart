@@ -130,4 +130,19 @@ class SyncService {
     }
     return id;
   }
+
+  /// Owner Decision 2: Evaluates if a record is sealed/locked against modifications.
+  static bool isRecordSealed(String? status) {
+    if (status == null) return false;
+    final s = status.trim().toUpperCase();
+    return s == 'VERIFIED' || s == 'LEGACY_SEALED' || s == 'SEALED';
+  }
+
+  /// Owner Decision 2: Enforces offline mutation boundary.
+  static bool isOfflineMutationAllowed(String? recordStatus) {
+    if (syncStatus.value == SyncStatus.offline) {
+      return !isRecordSealed(recordStatus);
+    }
+    return true;
+  }
 }

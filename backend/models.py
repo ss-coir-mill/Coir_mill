@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Float, ForeignKey, DateTime, Boolean, Text, UniqueConstraint
+from sqlalchemy import Column, Integer, String, Float, ForeignKey, DateTime, Boolean, Text, UniqueConstraint, BigInteger, Numeric, Date, SmallInteger, JSON, Enum
 from sqlalchemy.orm import relationship, synonym, validates
 from sqlalchemy.ext.hybrid import hybrid_property
 from database import Base
@@ -272,6 +272,15 @@ class AuditLog(Base):
     entity_id = Column(String(100), nullable=True)
     details = Column(Text, nullable=True)
     created_at = Column(DateTime, default=datetime.datetime.utcnow, index=True)
+    
+    # Phase 2 Additive Cryptographic Chaining & Context Columns
+    entry_hash = Column(String(64), nullable=True, index=True)
+    previous_hash = Column(String(64), nullable=True)
+    chain_index = Column(BigInteger, nullable=True, index=True)
+    is_tombstone = Column(SmallInteger, default=0, nullable=False)
+    correlation_id = Column(String(64), nullable=True, index=True)
+    diff_hash = Column(String(64), nullable=True)
+    payload_hash = Column(String(64), nullable=True)
 
 
 class User(Base):
@@ -1228,4 +1237,139 @@ from models_assets import (
     AssetMaintenancePayment,
     AssetLegacyMapping,
 )
+
+
+# =====================================================================
+# Phase 2 Governance & Audit Architecture Models
+# =====================================================================
+
+class RecordVerification(Base):
+    __tablename__ = "record_verifications"
+
+    id = Column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True)
+    organisation_id = Column(Integer, nullable=False, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id", ondelete="RESTRICT"), nullable=False, index=True)
+    target_table = Column(String(64), nullable=False)
+    target_record_id = Column(BigInteger, nullable=False)
+    risk_tier = Column(String(20), default="TIER_1", nullable=False)  # TIER_1, TIER_2, TIER_3
+    verified_by = Column(Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True)
+    verifier_role = Column(String(64), nullable=False)
+    verification_notes = Column(Text, nullable=True)
+    verification_metadata = Column(JSON, nullable=True)
+    is_active = Column(SmallInteger, default=1, nullable=False)
+    verified_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("target_table", "target_record_id", "is_active", name="uq_target_active_verification"),
+    )
+
+
+class RecordUnlockGrant(Base):
+    __tablename__ = "record_unlock_grants"
+
+    id = Column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True)
+    organisation_id = Column(Integer, nullable=False, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id", ondelete="RESTRICT"), nullable=False, index=True)
+    target_table = Column(String(64), nullable=False)
+    target_record_id = Column(BigInteger, nullable=False)
+    unlocked_by = Column(Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True)
+    reason = Column(Text, nullable=False)
+    duration_hours = Column(Integer, default=12, nullable=False)
+    granted_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+    expires_at = Column(DateTime, nullable=False, index=True)
+    revoked_at = Column(DateTime, nullable=True)
+    revoked_by = Column(Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=True)
+    status = Column(String(20), default="ACTIVE", nullable=False)  # ACTIVE, EXPIRED, REVOKED, CONSUMED
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+
+
+class FinancialAmendment(Base):
+    __tablename__ = "financial_amendments"
+
+    id = Column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True)
+    organisation_id = Column(Integer, nullable=False, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id", ondelete="RESTRICT"), nullable=False, index=True)
+    target_table = Column(String(64), nullable=False)
+    target_record_id = Column(BigInteger, nullable=False)
+    amendment_type = Column(String(32), nullable=False)  # CORRECTION, REVERSAL, RESTATED, DRIFT_HEALING
+    old_state = Column(JSON, nullable=False)
+    new_state = Column(JSON, nullable=False)
+    delta_amount = Column(Numeric(15, 2), nullable=True)
+    reason = Column(Text, nullable=False)
+    policy_version = Column(String(32), default="2026.11-v1.1", nullable=False, index=True)
+    unlock_grant_id = Column(BigInteger, ForeignKey("record_unlock_grants.id", ondelete="RESTRICT"), nullable=True)
+    created_by = Column(Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
+    approved_by = Column(Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+
+
+class DailyLedgerBalance(Base):
+    __tablename__ = "daily_ledger_balances"
+
+    id = Column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True)
+    organisation_id = Column(Integer, nullable=False, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id", ondelete="RESTRICT"), nullable=False, index=True)
+    account_id = Column(Integer, ForeignKey("accounts.id", ondelete="RESTRICT"), nullable=False, index=True)
+    ledger_date = Column(Date, nullable=False, index=True)
+    opening_balance = Column(Numeric(15, 2), default=0.00, nullable=False)
+    total_credit = Column(Numeric(15, 2), default=0.00, nullable=False)
+    total_debit = Column(Numeric(15, 2), default=0.00, nullable=False)
+    closing_balance = Column(Numeric(15, 2), default=0.00, nullable=False)
+    reconciled_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+    reconciliation_hash = Column(String(64), nullable=True)
+    is_closed = Column(SmallInteger, default=0, nullable=False)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("company_id", "account_id", "ledger_date", name="uq_ledger_account_date"),
+    )
+
+
+class IdempotencyKey(Base):
+    __tablename__ = "idempotency_keys"
+
+    id = Column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True)
+    organisation_id = Column(Integer, nullable=False, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id", ondelete="RESTRICT"), nullable=False, index=True)
+    idempotency_key = Column(String(64), nullable=False)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
+    request_hash = Column(String(64), nullable=False)
+    status = Column(String(20), default="IN_PROGRESS", nullable=False)  # IN_PROGRESS, COMPLETED, FAILED
+    response_code = Column(Integer, nullable=True)
+    response_body = Column(Text, nullable=True)
+    expires_at = Column(DateTime, nullable=False, index=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("company_id", "idempotency_key", name="uq_idempotency_key"),
+    )
+
+
+class AuditChainHead(Base):
+    __tablename__ = "audit_chain_heads"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    organisation_id = Column(Integer, nullable=False, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id", ondelete="RESTRICT"), nullable=False, unique=True)
+    head_index = Column(BigInteger, default=0, nullable=False)
+    last_log_hash = Column(String(64), nullable=False)
+    last_log_id = Column(BigInteger, nullable=False)
+    algorithm = Column(String(32), default="SHA-256", nullable=False)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow, nullable=False)
+
+
+class UserMFACredential(Base):
+    __tablename__ = "user_mfa_credentials"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, unique=True)
+    secret_seed = Column(String(255), nullable=False)
+    is_enabled = Column(Boolean, default=False, nullable=False)
+    recovery_codes = Column(Text, nullable=True)  # JSON-encoded bcrypt-hashed recovery codes
+    last_verified_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow, nullable=False)
+
 

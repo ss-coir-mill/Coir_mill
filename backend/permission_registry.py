@@ -79,6 +79,16 @@ MASTER_PERMISSIONS: List[PermissionDef] = [
         scope="company",
     ),
     PermissionDef(
+        code="hr.employees.verify",
+        name="Verify and Seal Employee Records",
+        module="hr",
+        screen="Employees",
+        tab_name="Employees Directory",
+        action="verify",
+        description="Verify and seal employee profiles, locking them against unauthorized edits and deletions by lower-level users.",
+        scope="company",
+    ),
+    PermissionDef(
         code="hr.attendance.view",
         name="View Attendance Calendar",
         module="hr",

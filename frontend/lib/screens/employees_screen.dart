@@ -7,6 +7,8 @@ import '../services/api_service.dart';
 import '../services/sync_service.dart';
 import '../providers/company_provider.dart';
 import '../widgets/contextual_lookup_dropdown.dart';
+import '../widgets/governance_badge.dart';
+import '../services/governance_service.dart';
 
 String getWageRateUnit(String wageType) {
   switch (wageType) {
@@ -41,9 +43,101 @@ class EmployeesTab extends StatefulWidget {
 }
 
 class _EmployeesTabState extends State<EmployeesTab> {
+  final GovernanceService _governanceService = GovernanceService(ApiService());
   List<dynamic> _employees = [];
   bool _isLoading = true;
   VoidCallback? _syncListener;
+
+  Future<void> _verifySingleEmployee(dynamic empId) async {
+    final id = int.tryParse(empId.toString());
+    if (id == null) return;
+    try {
+      await _governanceService.verifyRecord('employee', id);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Employee #$id verified & sealed successfully!'),
+            backgroundColor: Colors.green.shade700,
+          ),
+        );
+      }
+      _loadEmployees();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Verification failed: $e'),
+            backgroundColor: Colors.red.shade700,
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _verifyAllEmployees() async {
+    final unverifiedIds = _employees
+        .where((e) => e['is_verified'] != true && e['is_locked'] != true)
+        .map((e) => int.tryParse(e['id'].toString()))
+        .whereType<int>()
+        .toList();
+
+    if (unverifiedIds.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('All employee records are already verified & sealed!'),
+          ),
+        );
+      }
+      return;
+    }
+
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Verify All Employees'),
+        content: Text(
+          'Are you sure you want to verify and seal ${unverifiedIds.length} employee records? '
+          'Once sealed, they will be locked for lower-level users.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.indigo, foregroundColor: Colors.white),
+            child: Text('Verify ${unverifiedIds.length} Employees'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirm != true) return;
+
+    try {
+      final res = await _governanceService.verifyBulk(
+        entityType: 'employee',
+        entityIds: unverifiedIds,
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Bulk verification complete: ${res['verified_count'] ?? unverifiedIds.length} employees sealed!'),
+            backgroundColor: Colors.green.shade700,
+          ),
+        );
+      }
+      _loadEmployees();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Bulk verification failed: $e'),
+            backgroundColor: Colors.red.shade700,
+          ),
+        );
+      }
+    }
+  }
 
   @override
   void initState() {
@@ -441,15 +535,28 @@ class _EmployeesTabState extends State<EmployeesTab> {
         ? const Center(child: CircularProgressIndicator())
         : Column(
             children: [
-              if (canCreate)
-                Padding(
-                  padding: const EdgeInsets.all(8.0),
-                  child: ElevatedButton.icon(
-                    onPressed: _showAddDialog,
-                    icon: const Icon(Icons.person_add),
-                    label: const Text('Add Employee'),
-                  ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                child: Row(
+                  children: [
+                    if (canCreate)
+                      ElevatedButton.icon(
+                        onPressed: _showAddDialog,
+                        icon: const Icon(Icons.person_add),
+                        label: const Text('Add Employee'),
+                      ),
+                    const SizedBox(width: 8),
+                    if (companyProvider.isCompanyAdmin ||
+                        companyProvider.hasPermission('hr', 'manage') ||
+                        companyProvider.hasPermission('hr.employees', 'edit'))
+                      OutlinedButton.icon(
+                        onPressed: _verifyAllEmployees,
+                        icon: const Icon(Icons.verified_user, color: Colors.indigo),
+                        label: const Text('Verify All Employees'),
+                      ),
+                  ],
                 ),
+              ),
               Expanded(
                 child: _employees.isEmpty
                     ? const Center(
@@ -491,12 +598,25 @@ class _EmployeesTabState extends State<EmployeesTab> {
                             ),
                             child: ListTile(
                               onTap: () => _openEmployeeDetails(emp),
-                              title: Text(
-                                emp['name'] ?? '',
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 16,
-                                ),
+                              title: Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      emp['name'] ?? '',
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 16,
+                                      ),
+                                    ),
+                                  ),
+                                  GovernanceStatusBadge(
+                                    state: emp['is_unlocked'] == true
+                                        ? RecordLockState.unlocked
+                                        : (emp['is_verified'] == true || emp['is_locked'] == true
+                                            ? RecordLockState.verified
+                                            : RecordLockState.unverified),
+                                  ),
+                                ],
                               ),
                               subtitle: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -544,13 +664,27 @@ class _EmployeesTabState extends State<EmployeesTab> {
                                   ),
                                 ],
                               ),
-                              trailing: IconButton(
-                                icon: const Icon(
-                                  Icons.arrow_forward_ios,
-                                  size: 16,
-                                ),
-                                onPressed: () => _openEmployeeDetails(emp),
-                                tooltip: 'View Employee',
+                              trailing: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if ((emp['is_verified'] != true && emp['is_locked'] != true) &&
+                                      (companyProvider.isCompanyAdmin ||
+                                       companyProvider.hasPermission('hr', 'manage') ||
+                                       companyProvider.hasPermission('hr.employees', 'edit')))
+                                    IconButton(
+                                      icon: const Icon(Icons.check_circle_outline, color: Colors.indigo, size: 20),
+                                      tooltip: 'Verify & Seal Employee Record',
+                                      onPressed: () => _verifySingleEmployee(emp['id']),
+                                    ),
+                                  IconButton(
+                                    icon: const Icon(
+                                      Icons.arrow_forward_ios,
+                                      size: 16,
+                                    ),
+                                    onPressed: () => _openEmployeeDetails(emp),
+                                    tooltip: 'View Employee',
+                                  ),
+                                ],
                               ),
                             ),
                           );
@@ -1013,6 +1147,32 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
 
               ),
               const SizedBox(height: 20),
+              if (_empData['is_verified'] == true || _empData['is_locked'] == true) ...[
+                if (!Provider.of<CompanyProvider>(context, listen: false).isCompanyAdmin &&
+                    !Provider.of<CompanyProvider>(context, listen: false).hasPermission('hr', 'manage')) ...[
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: Colors.amber.shade50,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: Colors.amber.shade300),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(Icons.lock, color: Colors.amber.shade900),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'This employee profile has been verified & sealed by Admin. Lower-level users cannot edit information.',
+                            style: TextStyle(fontWeight: FontWeight.bold, color: Colors.amber.shade900, fontSize: 13),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                ],
+              ],
               Row(
                 mainAxisAlignment: MainAxisAlignment.end,
                 children: [
@@ -1026,19 +1186,22 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                   const SizedBox(width: 12),
                   if (Provider.of<CompanyProvider>(context, listen: false).hasPermission('hr', 'update') ||
                       Provider.of<CompanyProvider>(context, listen: false).hasPermission('hr', 'manage'))
-                    ElevatedButton(
-                      onPressed: _isSaving ? null : _saveEmployeeInfo,
-                      style: ElevatedButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+                    if (!((_empData['is_verified'] == true || _empData['is_locked'] == true) &&
+                          !Provider.of<CompanyProvider>(context, listen: false).isCompanyAdmin &&
+                          !Provider.of<CompanyProvider>(context, listen: false).hasPermission('hr', 'manage')))
+                      ElevatedButton(
+                        onPressed: _isSaving ? null : _saveEmployeeInfo,
+                        style: ElevatedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+                        ),
+                        child: _isSaving
+                            ? const SizedBox(
+                                width: 20,
+                                height: 20,
+                                child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                              )
+                            : const Text('Save Information'),
                       ),
-                      child: _isSaving
-                          ? const SizedBox(
-                              width: 20,
-                              height: 20,
-                              child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                            )
-                          : const Text('Save Information'),
-                    ),
                 ],
               ),
             ],
@@ -1461,16 +1624,80 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
     }
   }
 
+  final GovernanceService _governanceService = GovernanceService(ApiService());
+
+  Future<void> _verifyCurrentEmployee() async {
+    final empId = int.tryParse(_empData['id'].toString()) ?? _empData['id'] as int;
+    try {
+      await _governanceService.verifyRecord('employee', empId);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Employee #${_empData['name']} verified & sealed successfully!'),
+            backgroundColor: Colors.green.shade700,
+          ),
+        );
+        setState(() {
+          _empData['is_verified'] = true;
+          _empData['is_locked'] = true;
+        });
+      }
+      widget.onEmployeeUpdated();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Verification failed: $e'),
+            backgroundColor: Colors.red.shade700,
+          ),
+        );
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    final companyProvider = Provider.of<CompanyProvider>(context, listen: false);
+    final isVerified = _empData['is_verified'] == true || _empData['is_locked'] == true;
+    final isHigherLevel = companyProvider.isCompanyAdmin || companyProvider.hasPermission('hr', 'manage');
+
     return DefaultTabController(
       length: 3,
       child: Scaffold(
         appBar: AppBar(
-          title: Text(_empData['name']?.toString().isNotEmpty == true ? _empData['name'].toString() : 'Employee'),
+          title: Row(
+            children: [
+              Expanded(
+                child: Text(_empData['name']?.toString().isNotEmpty == true ? _empData['name'].toString() : 'Employee'),
+              ),
+              GovernanceStatusBadge(
+                state: _empData['is_unlocked'] == true
+                    ? RecordLockState.unlocked
+                    : (isVerified ? RecordLockState.verified : RecordLockState.unverified),
+              ),
+            ],
+          ),
           actions: [
-            if (Provider.of<CompanyProvider>(context, listen: false).hasPermission('hr', 'delete') ||
-                Provider.of<CompanyProvider>(context, listen: false).hasPermission('hr', 'manage'))
+            if (!isVerified && (isHigherLevel || companyProvider.hasPermission('hr.employees', 'edit')))
+              IconButton(
+                icon: const Icon(Icons.check_circle_outline, color: Colors.indigo),
+                tooltip: 'Verify & Seal Employee Profile',
+                onPressed: _verifyCurrentEmployee,
+              ),
+            if (isVerified && !isHigherLevel)
+              IconButton(
+                icon: const Icon(Icons.lock, color: Colors.blueGrey),
+                tooltip: 'Employee profile is verified and sealed by Admin: Locked',
+                onPressed: () {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('This employee record has been verified and sealed. Lower-level users cannot delete or edit it.'),
+                      backgroundColor: Colors.orange,
+                    ),
+                  );
+                },
+              )
+            else if (companyProvider.hasPermission('hr', 'delete') || companyProvider.hasPermission('hr', 'manage'))
               IconButton(
                 icon: const Icon(Icons.delete_outline, color: Colors.red),
                 tooltip: 'Remove Employee',

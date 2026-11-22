@@ -34,6 +34,7 @@ from models_assets import (
     AssetTypeVersion,
 )
 from rbac import RBACService
+from services.governance_guard import VerificationLockGuard, GovernanceAuditHook
 
 
 router = APIRouter(prefix="/api/v1/asset-maintenance", tags=["asset maintenance & payments"])
@@ -735,6 +736,12 @@ def update_maintenance_record(
     Guards financial integrity: if payments or vouchers exist, preserves audit trail.
     """
     _verify_maintenance_access(db, current_user, company_id, "edit")
+    VerificationLockGuard.check_mutation_allowed(
+        db=db,
+        current_user=current_user,
+        entity_type="asset_maintenance_records",
+        entity_id=maintenance_id
+    )
 
     maint = db.query(AssetMaintenanceRecord).filter(
         AssetMaintenanceRecord.id == maintenance_id,
@@ -831,6 +838,7 @@ def update_maintenance_record(
 
         db.commit()
         db.refresh(maint)
+        VerificationLockGuard.apply_post_mutation_transition("asset_maintenance_records", maint.id)
         return get_maintenance_detail(maint.id, company_id, current_user, db)
     except HTTPException:
         db.rollback()
@@ -857,6 +865,12 @@ def record_maintenance_payment(
     Decision 20: Every payment receives an immutable voucher ID.
     """
     _verify_maintenance_access(db, current_user, company_id, "payment")
+    VerificationLockGuard.check_mutation_allowed(
+        db=db,
+        current_user=current_user,
+        entity_type="asset_maintenance_records",
+        entity_id=maintenance_id
+    )
 
     maint = db.query(AssetMaintenanceRecord).filter(
         AssetMaintenanceRecord.id == maintenance_id,
@@ -1158,6 +1172,12 @@ def delete_maintenance_record(
     - If no payments or financial transactions exist, safely deletes particulars and the record.
     """
     _verify_maintenance_access(db, current_user, company_id, "delete")
+    VerificationLockGuard.check_mutation_allowed(
+        db=db,
+        current_user=current_user,
+        entity_type="asset_maintenance_records",
+        entity_id=maintenance_id
+    )
 
     record = db.query(AssetMaintenanceRecord).filter(
         AssetMaintenanceRecord.id == maintenance_id,
@@ -1199,6 +1219,7 @@ def delete_maintenance_record(
         # 2. Delete maintenance record
         db.delete(record)
         db.commit()
+        VerificationLockGuard.apply_post_mutation_transition("asset_maintenance_records", maintenance_id, is_delete=True)
 
         return {
             "status": "deleted",

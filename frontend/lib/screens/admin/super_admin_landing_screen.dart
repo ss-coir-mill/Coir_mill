@@ -11,6 +11,7 @@ import 'company_management_screen.dart';
 import 'user_management_screen.dart';
 import 'role_management_screen.dart';
 import 'audit_log_screen.dart';
+import 'verification_management_screen.dart';
 import 'notification_provider_dashboard_screen.dart';
 
 class SuperAdminLandingScreen extends StatefulWidget {
@@ -859,6 +860,18 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
                     Navigator.push(
                       context,
                       MaterialPageRoute(builder: (_) => const AuditLogScreen()),
+                    );
+                  },
+                ),
+                _buildToolCard(
+                  title: 'Governance & Verification',
+                  subtitle: 'Manage seals, unlock grants & financial amendments',
+                  icon: Icons.verified_user_outlined,
+                  color: Colors.teal.shade700,
+                  onTap: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const VerificationManagementScreen()),
                     );
                   },
                 ),

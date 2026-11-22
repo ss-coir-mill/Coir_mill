@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'dart:math' as math;
 import 'package:provider/provider.dart';
+import '../providers/company_provider.dart';
 import '../services/api_service.dart';
 import '../widgets/custom_scaffold.dart';
 import 'attendance_view_screen.dart';
@@ -10,6 +11,8 @@ import 'config_screen.dart';
 import '../services/calculation_service.dart';
 import '../services/sync_service.dart';
 import '../services/transaction_service.dart';
+import '../widgets/governance_badge.dart';
+import '../services/governance_service.dart';
 
 class HrEmployeesScreen extends StatelessWidget {
   final int initialTabIndex;
@@ -377,8 +380,111 @@ class WagesTab extends StatefulWidget {
 }
 
 class _WagesTabState extends State<WagesTab> {
+  final GovernanceService _governanceService = GovernanceService(ApiService());
   List<Map<String, dynamic>> _payrollHistory = [];
   bool _isLoading = true;
+
+  int _getBatchId(Map<String, dynamic> batch) {
+    if (batch['id'] != null) {
+      final id = int.tryParse(batch['id'].toString());
+      if (id != null) return id;
+    }
+    final rawDate = '${batch['from_date']}_${batch['to_date']}_${batch['create_date']}';
+    return rawDate.hashCode.abs();
+  }
+
+  Future<void> _verifySinglePayroll(Map<String, dynamic> batch) async {
+    final batchId = _getBatchId(batch);
+    try {
+      await _governanceService.verifyRecord('payroll', batchId);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Payroll batch (${batch['from_date']} → ${batch['to_date']}) verified & sealed!'),
+            backgroundColor: Colors.green.shade700,
+          ),
+        );
+        setState(() {
+          batch['is_verified'] = true;
+          batch['is_locked'] = true;
+        });
+      }
+      _loadPayrollHistory();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Verification failed: $e'),
+            backgroundColor: Colors.red.shade700,
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _verifyAllVisiblePayrolls() async {
+    final unverified = _payrollHistory
+        .where((b) => b['is_verified'] != true && b['is_locked'] != true)
+        .toList();
+
+    if (unverified.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('All visible payroll batches are already verified & sealed!'),
+          ),
+        );
+      }
+      return;
+    }
+
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Verify All Visible Payrolls'),
+        content: Text(
+          'Are you sure you want to verify and seal ${unverified.length} payroll batches? '
+          'Once sealed, they will be locked against deletion or alteration by lower-level users.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.indigo, foregroundColor: Colors.white),
+            child: Text('Verify ${unverified.length} Batches'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirm != true) return;
+
+    final batchIds = unverified.map((b) => _getBatchId(b)).toList();
+    try {
+      final res = await _governanceService.verifyBulk(
+        entityType: 'payroll',
+        entityIds: batchIds,
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Bulk verification complete: ${res['verified_count'] ?? batchIds.length} batches sealed!'),
+            backgroundColor: Colors.green.shade700,
+          ),
+        );
+      }
+      _loadPayrollHistory();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Bulk verification failed: $e'),
+            backgroundColor: Colors.red.shade700,
+          ),
+        );
+      }
+    }
+  }
 
   @override
   void initState() {
@@ -621,6 +727,15 @@ class _WagesTabState extends State<WagesTab> {
                 icon: const Icon(Icons.add, size: 18),
                 label: const Text('Create Payroll'),
               ),
+              const SizedBox(width: 8),
+              if (Provider.of<CompanyProvider>(context, listen: false).isCompanyAdmin ||
+                  Provider.of<CompanyProvider>(context, listen: false).hasPermission('hr', 'manage') ||
+                  Provider.of<CompanyProvider>(context, listen: false).hasPermission('hr.payroll', 'verify'))
+                OutlinedButton.icon(
+                  onPressed: _verifyAllVisiblePayrolls,
+                  icon: const Icon(Icons.verified_user, color: Colors.indigo, size: 18),
+                  label: const Text('Verify All Visible'),
+                ),
             ],
           ),
         ),
@@ -671,10 +786,43 @@ class _WagesTabState extends State<WagesTab> {
                                       style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: Colors.blue.shade800),
                                     ),
                                   ),
-                                  IconButton(
-                                    icon: const Icon(Icons.delete_outline, color: Colors.red, size: 20),
-                                    tooltip: 'Delete this payroll',
-                                    onPressed: () async {
+                                  GovernanceStatusBadge(
+                                    state: batch['is_unlocked'] == true
+                                        ? RecordLockState.unlocked
+                                        : (batch['is_verified'] == true || batch['is_locked'] == true
+                                            ? RecordLockState.verified
+                                            : RecordLockState.unverified),
+                                  ),
+                                  const SizedBox(width: 4),
+                                  if ((batch['is_verified'] != true && batch['is_locked'] != true) &&
+                                      (Provider.of<CompanyProvider>(context, listen: false).isCompanyAdmin ||
+                                       Provider.of<CompanyProvider>(context, listen: false).hasPermission('hr', 'manage') ||
+                                       Provider.of<CompanyProvider>(context, listen: false).hasPermission('hr.payroll', 'verify')))
+                                    IconButton(
+                                      icon: const Icon(Icons.check_circle_outline, color: Colors.indigo, size: 20),
+                                      tooltip: 'Verify & Seal This Payroll Batch',
+                                      onPressed: () => _verifySinglePayroll(batch),
+                                    ),
+                                  if ((batch['is_verified'] == true || batch['is_locked'] == true) &&
+                                      !Provider.of<CompanyProvider>(context, listen: false).isCompanyAdmin &&
+                                      !Provider.of<CompanyProvider>(context, listen: false).hasPermission('hr', 'manage'))
+                                    IconButton(
+                                      icon: const Icon(Icons.lock, color: Colors.blueGrey, size: 20),
+                                      tooltip: 'Payroll is verified & sealed by Admin: Deletion Locked',
+                                      onPressed: () {
+                                        ScaffoldMessenger.of(context).showSnackBar(
+                                          const SnackBar(
+                                            content: Text('This payroll batch has been verified and sealed. Lower-level users cannot delete it.'),
+                                            backgroundColor: Colors.orange,
+                                          ),
+                                        );
+                                      },
+                                    )
+                                  else
+                                    IconButton(
+                                      icon: const Icon(Icons.delete_outline, color: Colors.red, size: 20),
+                                      tooltip: 'Delete this payroll',
+                                      onPressed: () async {
                                       final confirm = await showDialog<bool>(
                                         context: context,
                                         builder: (ctx) => AlertDialog(

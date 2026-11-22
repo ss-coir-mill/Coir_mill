@@ -14,6 +14,14 @@ class CloudDatabaseConfig {
   static const String defaultDatabase = 'u528000132_ssms_db';
 }
 
+/// Thrown when an update or delete is attempted on a VERIFIED or LEGACY_SEALED record.
+class RecordLockedException implements Exception {
+  final String message;
+  RecordLockedException(this.message);
+  @override
+  String toString() => message;
+}
+
 /// Helper to provide drop-in compatibility for Sqflite.firstIntValue
 class Sqflite {
   static int? firstIntValue(List<Map<String, dynamic>> rows) {
@@ -417,6 +425,11 @@ class CloudDatabaseExecutor {
         SyncService.notifyDataChanged();
         return (data['rows_affected'] as num?)?.toInt() ?? 0;
       }
+      if (resp.statusCode == 423) {
+        final err = jsonDecode(resp.body);
+        final detail = err['detail'] ?? 'Record is locked/verified. Modification rejected.';
+        throw RecordLockedException(detail.toString());
+      }
     } catch (e) {
       debugPrint('[CloudDatabaseExecutor] update error: $e');
     }
@@ -448,6 +461,11 @@ class CloudDatabaseExecutor {
         final data = jsonDecode(resp.body);
         SyncService.notifyDataChanged();
         return (data['rows_affected'] as num?)?.toInt() ?? 0;
+      }
+      if (resp.statusCode == 423) {
+        final err = jsonDecode(resp.body);
+        final detail = err['detail'] ?? 'Record is locked/verified. Modification rejected.';
+        throw RecordLockedException(detail.toString());
       }
     } catch (e) {
       debugPrint('[CloudDatabaseExecutor] delete error: $e');

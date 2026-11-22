@@ -5,6 +5,7 @@ from typing import Optional, List, Dict, Any
 import models, auth, database
 from tenant_db_manager import get_tenant_db, get_registry_db
 from rbac import require_permission, RBACService
+from services.governance_guard import VerificationLockGuard
 
 router = APIRouter(prefix="/sync", tags=["sync"])
 
@@ -453,6 +454,23 @@ def push_table_records(
 
             server_id = existing
             if existing:
+                # Owner Decision 2: Enforce verification locking guard on offline sync updates
+                try:
+                    VerificationLockGuard.check_mutation_allowed(
+                        db=db,
+                        current_user=current_user,
+                        entity_type=table_name,
+                        entity_id=existing,
+                        is_delete=False
+                    )
+                except HTTPException as he:
+                    if he.status_code == 423:
+                        raise HTTPException(
+                            status_code=423,
+                            detail=f"CONFLICT_RECORD_LOCKED: Table '{table_name}' record #{existing} is locked/verified. Offline modification rejected."
+                        )
+                    raise he
+
                 # Update existing record idempotently
                 update_data = {k: v for k, v in data.items() if k != "id"}
                 if table_name == "accounts" and not update_data.get("extra_data"):
@@ -531,6 +549,22 @@ def delete_table_records(
             off_id = item.get("offline_id")
             rec_id = item.get("record_id") or item.get("id")
             entity_name = item.get("entity_name") or item.get("name")
+
+            if rec_id:
+                try:
+                    VerificationLockGuard.check_deletion_allowed(
+                        db=db,
+                        current_user=current_user,
+                        entity_type=target_table,
+                        entity_id=int(rec_id)
+                    )
+                except HTTPException as he:
+                    if he.status_code in (403, 423):
+                        raise HTTPException(
+                            status_code=423,
+                            detail=f"CONFLICT_RECORD_LOCKED: Table '{target_table}' record #{rec_id} is locked/verified. Offline deletion rejected."
+                        )
+                    raise he
 
             clauses = []
             params = {}
@@ -994,6 +1028,31 @@ def db_update(
 
     _verify_sync_action_permission(table, "update", data, current_user, company_id, reg_db)
 
+    # Owner Decision 2: Guard against updating locked/verified records via DB update proxy
+    if where:
+        try:
+            converted_w, w_p = _convert_positional_to_named(where, where_args)
+            pk = "organization_id" if table.lower() in ("organizations", "organisations") else "id"
+            id_rows = db.execute(text(f"SELECT `{pk}` FROM `{table}` WHERE {converted_w}"), w_p).fetchall()
+            for r in id_rows:
+                if r[0]:
+                    VerificationLockGuard.check_mutation_allowed(
+                        db=db,
+                        current_user=current_user,
+                        entity_type=table,
+                        entity_id=int(r[0]),
+                        is_delete=False
+                    )
+        except HTTPException as he:
+            if he.status_code == 423:
+                raise HTTPException(
+                    status_code=423,
+                    detail=f"CONFLICT_RECORD_LOCKED: Record in '{table}' is locked/verified. Update rejected."
+                )
+            raise he
+        except Exception:
+            pass
+
     # Track affected payment accounts for balance synchronization if updating transactions
     old_accounts = []
     if table.lower() == "transactions" and where:
@@ -1047,6 +1106,30 @@ def db_delete(
         table = "organizations"
 
     _verify_sync_action_permission(table, "delete", {}, current_user, company_id, reg_db)
+
+    # Owner Decision 2: Guard against deleting locked/verified records via DB delete proxy
+    if where:
+        try:
+            converted_w, w_p = _convert_positional_to_named(where, where_args)
+            pk = "organization_id" if table.lower() in ("organizations", "organisations") else "id"
+            id_rows = db.execute(text(f"SELECT `{pk}` FROM `{table}` WHERE {converted_w}"), w_p).fetchall()
+            for r in id_rows:
+                if r[0]:
+                    VerificationLockGuard.check_deletion_allowed(
+                        db=db,
+                        current_user=current_user,
+                        entity_type=table,
+                        entity_id=int(r[0])
+                    )
+        except HTTPException as he:
+            if he.status_code in (403, 423):
+                raise HTTPException(
+                    status_code=423,
+                    detail=f"CONFLICT_RECORD_LOCKED: Record in '{table}' is locked/verified or financial record. Deletion rejected."
+                )
+            raise he
+        except Exception:
+            pass
 
     # Track affected payment accounts for balance synchronization if deleting transactions
     old_accounts = []

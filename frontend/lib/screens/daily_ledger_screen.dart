@@ -8,6 +8,8 @@ import '../providers/company_provider.dart';
 import 'access_denied_screen.dart';
 import 'transaction_module_selection_screen.dart';
 import '../services/transaction_source_registry.dart';
+import '../widgets/governance_badge.dart';
+import '../services/governance_service.dart';
 
 class DailyLedgerScreen extends StatefulWidget {
   const DailyLedgerScreen({super.key});
@@ -19,12 +21,104 @@ class DailyLedgerScreen extends StatefulWidget {
 class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
   final TransactionService _txnService = TransactionService();
   final AssetMaintenanceService _assetMaintService = AssetMaintenanceService();
+  final GovernanceService _governanceService = GovernanceService(ApiService());
   List<Map<String, dynamic>> _transactions = [];
   Map<String, dynamic> _reportData = {};
   List<Map<String, dynamic>> _paymentAccounts = [];
   List<Map<String, dynamic>> _accountsWithBalances = [];
   Map<String, String> _employeeNames = {};
   bool _isLoading = true;
+
+  Future<void> _verifySingleTransaction(dynamic txnId) async {
+    final id = int.tryParse(txnId.toString());
+    if (id == null) return;
+    try {
+      await _governanceService.verifyRecord('transaction', id);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Transaction #$id verified & sealed successfully!'),
+            backgroundColor: Colors.green.shade700,
+          ),
+        );
+      }
+      _loadData();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Verification failed: $e'),
+            backgroundColor: Colors.red.shade700,
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _verifyAllVisibleTransactions() async {
+    final unverifiedIds = _transactions
+        .where((t) => t['is_verified'] != true && t['is_locked'] != true)
+        .map((t) => int.tryParse(t['id'].toString()))
+        .whereType<int>()
+        .toList();
+
+    if (unverifiedIds.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('All visible transactions are already verified & sealed!'),
+          ),
+        );
+      }
+      return;
+    }
+
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Verify All Visible Transactions'),
+        content: Text(
+          'Are you sure you want to verify and seal ${unverifiedIds.length} visible transactions? '
+          'Once sealed, they will be locked for editing and deletion.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.indigo, foregroundColor: Colors.white),
+            child: Text('Verify ${unverifiedIds.length} Records'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirm != true) return;
+
+    try {
+      final res = await _governanceService.verifyBulk(
+        entityType: 'transaction',
+        entityIds: unverifiedIds,
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Bulk verification complete: ${res['verified_count'] ?? unverifiedIds.length} records sealed!'),
+            backgroundColor: Colors.green.shade700,
+          ),
+        );
+      }
+      _loadData();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Bulk verification failed: $e'),
+            backgroundColor: Colors.red.shade700,
+          ),
+        );
+      }
+    }
+  }
 
   // Filters
   DateTime? _fromDate;
@@ -134,6 +228,14 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
           title: const Text('Daily Ledger & Reports'),
           actions: [
             _buildTopRightPaymentAccountSelector(),
+            if (companyProvider.isCompanyAdmin ||
+                companyProvider.hasPermission('ledger', 'manage') ||
+                companyProvider.hasPermission('ledger', 'update'))
+              IconButton(
+                icon: const Icon(Icons.verified_user),
+                tooltip: 'Verify & Seal All Visible Records',
+                onPressed: _verifyAllVisibleTransactions,
+              ),
             IconButton(
               icon: const Icon(Icons.refresh),
               tooltip: 'Refresh Ledger & Balances',
@@ -768,6 +870,15 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                       ),
                     ),
                   ),
+                  const SizedBox(width: 6),
+                  // Phase 2 Governance & Lock Seal Badge
+                  GovernanceStatusBadge(
+                    state: txn['is_unlocked'] == true
+                        ? RecordLockState.unlocked
+                        : (txn['is_verified'] == true || txn['is_locked'] == true
+                            ? RecordLockState.verified
+                            : RecordLockState.unverified),
+                  ),
                   const SizedBox(width: 8),
                   // Debit/Credit Indicator
                   Text(
@@ -786,8 +897,49 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                     constraints: const BoxConstraints(),
                     onPressed: () => TransactionSourceRegistry.navigateToSourceRecord(context, txn, onRefresh: _loadData),
                   ),
-                  // Edit Action if authorized
-                  if (companyProvider.hasPermission('ledger', 'update') ||
+                  // One-by-one Verify Action for Higher-Level Users
+                  if ((txn['is_verified'] != true && txn['is_locked'] != true) &&
+                      (companyProvider.isCompanyAdmin ||
+                       companyProvider.hasPermission('ledger', 'manage') ||
+                       companyProvider.hasPermission('ledger', 'update'))) ...[
+                    const SizedBox(width: 4),
+                    IconButton(
+                      icon: const Icon(Icons.check_circle_outline, size: 18, color: Colors.indigo),
+                      tooltip: 'Verify & Seal Transaction #${txn['id']}',
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(),
+                      onPressed: () => _verifySingleTransaction(txn['id']),
+                    ),
+                  ],
+                  // Edit Action with Role-based Lock Enforcement
+                  if (txn['is_verified'] == true || txn['is_locked'] == true) ...[
+                    if (!companyProvider.isCompanyAdmin && !companyProvider.hasPermission('ledger', 'manage')) ...[
+                      const SizedBox(width: 4),
+                      IconButton(
+                        icon: const Icon(Icons.lock, size: 18, color: Colors.blueGrey),
+                        tooltip: 'Sealed by Admin: Locked for lower-level users',
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(),
+                        onPressed: () {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text('This record has been verified & sealed by an admin. Lower-level users cannot edit or delete it.'),
+                              backgroundColor: Colors.orange,
+                            ),
+                          );
+                        },
+                      ),
+                    ] else ...[
+                      const SizedBox(width: 4),
+                      IconButton(
+                        icon: const Icon(Icons.lock_open, size: 18, color: Colors.amber),
+                        tooltip: 'Admin Edit / Unlock Sealed Transaction',
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(),
+                        onPressed: () => _showEditTransactionDialog(txn),
+                      ),
+                    ],
+                  ] else if (companyProvider.hasPermission('ledger', 'update') ||
                       companyProvider.hasPermission('ledger', 'manage')) ...[
                     const SizedBox(width: 6),
                     IconButton(

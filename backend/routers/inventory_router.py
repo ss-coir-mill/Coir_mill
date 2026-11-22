@@ -1,10 +1,18 @@
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Header
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import func
 from datetime import datetime
+from typing import Optional
 import models, schemas, crud, auth
 from tenant_db_manager import get_tenant_db
 from rbac import require_permission
+from services.lock_manager import LockManager
+from services.tenant_guard import TenantGuard
+from services.governance_guard import (
+    VerificationLockGuard,
+    GovernanceAuditHook,
+    IdempotencyGuard
+)
 
 router = APIRouter(prefix="/inventory", tags=["inventory"])
 
@@ -137,11 +145,18 @@ def buy_raw_material(
     purchase: schemas.RawMaterialPurchaseCreate,
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(require_permission("purchases", "create")),
-    db: Session = Depends(get_tenant_db)
+    db: Session = Depends(get_tenant_db),
+    x_idempotency_key: Optional[str] = Header(None)
 ):
     data = purchase.dict()
     if data.get('date') is None:
         del data['date'] # Use default (now) if not provided
+    
+    # Check idempotency
+    cached = IdempotencyGuard.check_or_reserve(x_idempotency_key, current_user.id, data)
+    if cached:
+        return cached[1]
+
     db_purchase = models.RawMaterialPurchase(company_id=company_id, **data)
     db.add(db_purchase)
     
@@ -153,13 +168,30 @@ def buy_raw_material(
     if product:
         product.stock_primary += db_purchase.quantity_primary
     
+    # Atomic Canonical Audit Hook
+    GovernanceAuditHook.record_audit(
+        db=db,
+        actor=current_user,
+        action="CREATE",
+        entity_type="raw_material_purchases",
+        entity_id=db_purchase.id,
+        company_id=company_id,
+        organisation_id=getattr(current_user, "organization_id", None),
+        after_state=data
+    )
+
     db.commit()
     # Re-fetch with relationships
-    return db.query(models.RawMaterialPurchase).options(
+    result = db.query(models.RawMaterialPurchase).options(
         joinedload(models.RawMaterialPurchase.product),
         joinedload(models.RawMaterialPurchase.employee),
         joinedload(models.RawMaterialPurchase.vendor)
     ).filter(models.RawMaterialPurchase.id == db_purchase.id).first()
+
+    if x_idempotency_key:
+        IdempotencyGuard.record_completed(x_idempotency_key, current_user.id, 200, result)
+
+    return result
 
 @router.get("/raw_materials", response_model=list[schemas.RawMaterialPurchase])
 def get_raw_materials(
@@ -183,18 +215,33 @@ def update_raw_material(
     current_user: models.User = Depends(require_permission("purchases", "update")),
     db: Session = Depends(get_tenant_db)
 ):
-    db_purchase = db.query(models.RawMaterialPurchase).filter(
-        (models.RawMaterialPurchase.company_id == company_id) | (models.RawMaterialPurchase.company_id.is_(None)),
-        models.RawMaterialPurchase.id == purchase_id
-    ).first()
+    # Level 1 Entity Lock
+    db_purchase = LockManager.acquire_level1_entity(db, models.RawMaterialPurchase, purchase_id)
     if not db_purchase:
         return {"error": "Not found"}
     
+    # Three-Tier Tenant Boundary Enforcement
+    TenantGuard.validate_record_access(db, current_user, db_purchase)
+
+    # Verification & Record-Lock Guard (Sealed records require unlock grant)
+    VerificationLockGuard.check_mutation_allowed(
+        db=db,
+        current_user=current_user,
+        entity_type="raw_material_purchases",
+        entity_id=purchase_id
+    )
+
+    before_state = {
+        "quantity_primary": db_purchase.quantity_primary,
+        "cost": float(db_purchase.cost) if db_purchase.cost is not None else None,
+        "vendor_id": db_purchase.vendor_id
+    }
+
     update_data = purchase_update.dict(exclude_unset=True)
     
     # Adjust Product Stock
     product = db.query(models.Product).filter(
-        (models.Product.company_id == company_id) | (models.Product.company_id.is_(None)),
+        (models.Product.company_id == db_purchase.company_id) | (models.Product.company_id.is_(None)),
         models.Product.id == db_purchase.product_id
     ).first()
     if product and 'quantity_primary' in update_data:
@@ -204,6 +251,22 @@ def update_raw_material(
     for key, value in update_data.items():
         setattr(db_purchase, key, value)
     
+    # Post-mutation transition (invalidates verification if verified)
+    VerificationLockGuard.apply_post_mutation_transition("raw_material_purchases", purchase_id)
+
+    # Atomic Canonical Audit Hook
+    GovernanceAuditHook.record_audit(
+        db=db,
+        actor=current_user,
+        action="UPDATE",
+        entity_type="raw_material_purchases",
+        entity_id=purchase_id,
+        company_id=db_purchase.company_id,
+        organisation_id=getattr(current_user, "organization_id", None),
+        before_state=before_state,
+        after_state=update_data
+    )
+
     db.commit()
     db.refresh(db_purchase)
     return db_purchase
@@ -215,22 +278,55 @@ def delete_raw_material(
     current_user: models.User = Depends(require_permission("purchases", "delete")),
     db: Session = Depends(get_tenant_db)
 ):
-    db_purchase = db.query(models.RawMaterialPurchase).filter(
-        (models.RawMaterialPurchase.company_id == company_id) | (models.RawMaterialPurchase.company_id.is_(None)),
-        models.RawMaterialPurchase.id == purchase_id
-    ).first()
+    # Level 1 Entity Lock
+    db_purchase = LockManager.acquire_level1_entity(db, models.RawMaterialPurchase, purchase_id)
     if not db_purchase:
         return {"error": "Not found"}
     
+    # Three-Tier Tenant Boundary Enforcement
+    TenantGuard.validate_record_access(db, current_user, db_purchase)
+
+    # Verification & Record-Lock Guard (Sealed records require unlock grant)
+    VerificationLockGuard.check_mutation_allowed(
+        db=db,
+        current_user=current_user,
+        entity_type="raw_material_purchases",
+        entity_id=purchase_id,
+        is_delete=True
+    )
+
+    before_state = {
+        "quantity_primary": db_purchase.quantity_primary,
+        "cost": float(db_purchase.cost) if db_purchase.cost is not None else None,
+        "vendor_id": db_purchase.vendor_id
+    }
+
     # Reverse Product Stock
     product = db.query(models.Product).filter(
-        (models.Product.company_id == company_id) | (models.Product.company_id.is_(None)),
+        (models.Product.company_id == db_purchase.company_id) | (models.Product.company_id.is_(None)),
         models.Product.id == db_purchase.product_id
     ).first()
     if product:
         product.stock_primary -= db_purchase.quantity_primary
         
     db.delete(db_purchase)
+
+    # Post-mutation transition (tombstone UUID generation)
+    VerificationLockGuard.apply_post_mutation_transition("raw_material_purchases", purchase_id, is_delete=True)
+
+    # Atomic Canonical Audit Hook
+    GovernanceAuditHook.record_audit(
+        db=db,
+        actor=current_user,
+        action="DELETE",
+        entity_type="raw_material_purchases",
+        entity_id=purchase_id,
+        company_id=db_purchase.company_id,
+        organisation_id=getattr(current_user, "organization_id", None),
+        before_state=before_state,
+        metadata={"deleted": True}
+    )
+
     db.commit()
     return {"status": "deleted"}
 

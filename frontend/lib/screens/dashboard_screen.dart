@@ -9,6 +9,7 @@ import 'inventory_screen.dart';
 import 'billing_screen.dart';
 import 'assets/universal_asset_home_screen.dart';
 import 'daily_ledger_screen.dart';
+import 'admin/verification_management_screen.dart';
 import '../providers/company_provider.dart';
 
 class DashboardScreen extends StatelessWidget {
@@ -97,6 +98,15 @@ class DashboardScreen extends StatelessWidget {
                         requiredModule: "ledger",
                       ));
                     }
+
+                    permittedCards.add(_buildCard(
+                      context,
+                      "Governance & Verification",
+                      Icons.verified_user_outlined,
+                      const VerificationManagementScreen(),
+                      subtitle: "Record sealing, unlocks & financial amendments",
+                      requiredModule: null,
+                    ));
 
                     if (company.canAccessSettings) {
                       permittedCards.add(_buildCard(

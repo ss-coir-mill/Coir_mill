@@ -4,6 +4,13 @@ from datetime import datetime
 import models, schemas, database, auth
 from tenant_db_manager import get_tenant_db
 from rbac import require_permission
+from services.lock_manager import LockManager
+from services.tenant_guard import TenantGuard
+from services.governance_guard import (
+    VerificationLockGuard,
+    GovernanceAuditHook,
+    SoDGuard
+)
 
 router = APIRouter(prefix="/hr", tags=["hr"])
 
@@ -147,12 +154,34 @@ def get_wages(company_id: int = Depends(auth.get_current_company_id), current_us
 
 @router.post("/wages/pay/{wage_id}")
 def pay_wage(wage_id: int, company_id: int = Depends(auth.get_current_company_id), current_user: models.User = Depends(require_permission("hr", "update")), db: Session = Depends(get_tenant_db)):
-    wage = db.query(models.WageRecord).filter(models.WageRecord.company_id == company_id, models.WageRecord.id == wage_id).first()
-    if wage:
-        wage.is_paid = True
-        db.commit()
-        return {"status": "paid"}
-    return {"error": "Not found"}
+    wage = LockManager.acquire_level1_entity(db, models.WageRecord, wage_id)
+    if not wage:
+        return {"error": "Not found"}
+
+    TenantGuard.validate_record_access(db, current_user, wage)
+
+    VerificationLockGuard.check_mutation_allowed(
+        db=db,
+        current_user=current_user,
+        entity_type="wage_records",
+        entity_id=wage_id
+    )
+
+    wage.is_paid = True
+
+    GovernanceAuditHook.record_audit(
+        db=db,
+        actor=current_user,
+        action="WAGE_PAID",
+        entity_type="wage_records",
+        entity_id=wage_id,
+        company_id=wage.company_id,
+        organisation_id=getattr(current_user, "organization_id", None),
+        after_state={"is_paid": True, "amount": float(wage.amount) if wage.amount else 0.0}
+    )
+
+    db.commit()
+    return {"status": "paid"}
 
 # --- Attendance ---
 @router.get("/attendance", response_model=list[schemas.Attendance])

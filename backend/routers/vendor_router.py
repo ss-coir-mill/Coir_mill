@@ -3,6 +3,7 @@ from sqlalchemy.orm import Session
 import models, schemas, auth
 from tenant_db_manager import get_tenant_db
 from rbac import require_permission
+from services.governance_guard import VerificationLockGuard
 
 router = APIRouter(prefix="/vendors", tags=["vendors"])
 
@@ -37,6 +38,12 @@ def update_vendor(
     current_user: models.User = Depends(require_permission("purchases", "update")),
     db: Session = Depends(get_tenant_db)
 ):
+    VerificationLockGuard.check_mutation_allowed(
+        db=db,
+        current_user=current_user,
+        entity_type="vendors",
+        entity_id=vendor_id
+    )
     db_vendor = db.query(models.Vendor).filter(
         (models.Vendor.company_id == company_id) | (models.Vendor.company_id.is_(None)),
         models.Vendor.id == vendor_id
@@ -47,6 +54,7 @@ def update_vendor(
         setattr(db_vendor, key, value)
     db.commit()
     db.refresh(db_vendor)
+    VerificationLockGuard.apply_post_mutation_transition("vendors", vendor_id)
     return db_vendor
 
 @router.delete("/{vendor_id}")
@@ -56,6 +64,12 @@ def delete_vendor(
     current_user: models.User = Depends(require_permission("purchases", "delete")),
     db: Session = Depends(get_tenant_db)
 ):
+    VerificationLockGuard.check_mutation_allowed(
+        db=db,
+        current_user=current_user,
+        entity_type="vendors",
+        entity_id=vendor_id
+    )
     db_vendor = db.query(models.Vendor).filter(
         (models.Vendor.company_id == company_id) | (models.Vendor.company_id.is_(None)),
         models.Vendor.id == vendor_id
@@ -64,4 +78,5 @@ def delete_vendor(
         raise HTTPException(status_code=404, detail="Vendor not found")
     db.delete(db_vendor)
     db.commit()
+    VerificationLockGuard.apply_post_mutation_transition("vendors", vendor_id, is_delete=True)
     return {"status": "deleted"}
