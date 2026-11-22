@@ -483,6 +483,8 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
       title: 'Access Control Center',
       bottom: TabBar(
         controller: _tabController,
+        isScrollable: true,
+        tabAlignment: TabAlignment.start,
         tabs: const [
           Tab(icon: Icon(Icons.security_outlined), text: 'Role Permissions'),
           Tab(icon: Icon(Icons.manage_accounts_outlined), text: 'User Effective Capabilities'),
@@ -813,7 +815,7 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
         children: [
           // Role Title + Preset Loader & Save Action
           LayoutBuilder(builder: (context, box) {
-            final isNarrow = box.maxWidth < 600;
+            final isNarrow = box.maxWidth < 720;
 
             final actionControls = Wrap(
               spacing: 8,
@@ -913,7 +915,7 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
 
           // Search & Risk Filter Toolbar
           LayoutBuilder(builder: (context, box) {
-            final isNarrow = box.maxWidth < 600;
+            final isNarrow = box.maxWidth < 720;
             if (isNarrow) {
               return Column(
                 children: [
@@ -985,8 +987,11 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
           const SizedBox(height: 12),
 
           // Access Sub Topics Header & Horizontal Scroll Row with Left/Right Arrows
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 4,
             children: [
               Text(
                 'Access Sub Topics',
@@ -1112,47 +1117,74 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
           color: Colors.grey.shade50,
-          child: Row(
-            children: [
-              Text(
-                'Role Permissions Tree (${_selectedPermissionIds.length} of ${_allPermissions.length} granted)',
-                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
-              ),
-              const Spacer(),
-              TextButton.icon(
-                icon: const Icon(Icons.unfold_more, size: 14),
-                label: const Text('Expand All', style: TextStyle(fontSize: 11)),
-                onPressed: () => _setAllExpanded(true),
-              ),
-              const SizedBox(width: 4),
-              TextButton.icon(
-                icon: const Icon(Icons.unfold_less, size: 14),
-                label: const Text('Collapse All', style: TextStyle(fontSize: 11)),
-                onPressed: () => _setAllExpanded(false),
-              ),
-              const SizedBox(width: 6),
-              OutlinedButton.icon(
-                icon: const Icon(Icons.done_all, size: 13),
-                label: const Text('Grant All', style: TextStyle(fontSize: 11)),
-                onPressed: () {
-                  setState(() {
-                    for (final p in _allPermissions) {
-                      _selectedPermissionIds.add(p['id'] as int);
-                    }
-                  });
-                },
-              ),
-              const SizedBox(width: 4),
-              OutlinedButton.icon(
-                icon: const Icon(Icons.remove_done, size: 13),
-                label: const Text('Revoke All', style: TextStyle(fontSize: 11)),
-                onPressed: () {
-                  setState(() {
-                    _selectedPermissionIds.clear();
-                  });
-                },
-              ),
-            ],
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final isNarrow = constraints.maxWidth < 750;
+              final buttons = Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  TextButton.icon(
+                    icon: const Icon(Icons.unfold_more, size: 14),
+                    label: const Text('Expand All', style: TextStyle(fontSize: 11)),
+                    onPressed: () => _setAllExpanded(true),
+                  ),
+                  TextButton.icon(
+                    icon: const Icon(Icons.unfold_less, size: 14),
+                    label: const Text('Collapse All', style: TextStyle(fontSize: 11)),
+                    onPressed: () => _setAllExpanded(false),
+                  ),
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.done_all, size: 13),
+                    label: const Text('Grant All', style: TextStyle(fontSize: 11)),
+                    onPressed: () {
+                      setState(() {
+                        for (final p in _allPermissions) {
+                          _selectedPermissionIds.add(p['id'] as int);
+                        }
+                      });
+                    },
+                  ),
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.remove_done, size: 13),
+                    label: const Text('Revoke All', style: TextStyle(fontSize: 11)),
+                    onPressed: () {
+                      setState(() {
+                        _selectedPermissionIds.clear();
+                      });
+                    },
+                  ),
+                ],
+              );
+
+              if (isNarrow) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Role Permissions Tree (${_selectedPermissionIds.length} of ${_allPermissions.length} granted)',
+                      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
+                    ),
+                    const SizedBox(height: 6),
+                    buttons,
+                  ],
+                );
+              }
+
+              return Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Role Permissions Tree (${_selectedPermissionIds.length} of ${_allPermissions.length} granted)',
+                      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  buttons,
+                ],
+              );
+            },
           ),
         ),
         const Divider(height: 1),
@@ -1447,9 +1479,11 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                           : null,
                       child: Row(
                         children: [
-                          Text(
-                            node.title,
-                            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
+                          Expanded(
+                            child: Text(
+                              node.title,
+                              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
+                            ),
                           ),
                           const SizedBox(width: 8),
                           Text(
@@ -1553,7 +1587,7 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
               children: [
                 Row(
                   children: [
-                    Flexible(
+                    Expanded(
                       child: Text(
                         node.title,
                         style: TextStyle(
@@ -1563,12 +1597,13 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                         ),
                       ),
                     ),
-                    const SizedBox(width: 6),
-                    if (node.isSensitive)
+                    if (node.isSensitive) ...[
+                      const SizedBox(width: 6),
                       const Tooltip(
                         message: 'Sensitive / Destructive Capability',
                         child: Icon(Icons.star, size: 12, color: Colors.red),
                       ),
+                    ],
                   ],
                 ),
                 if (node.subtitle != null && node.subtitle!.isNotEmpty) ...[
@@ -1580,13 +1615,15 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                 ],
                 if (node.permissionCode != null) ...[
                   const SizedBox(height: 2),
-                  Row(
+                  Wrap(
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 8,
+                    runSpacing: 4,
                     children: [
                       Text(
                         node.permissionCode!,
                         style: TextStyle(fontSize: 10, fontFamily: 'monospace', color: Colors.grey.shade500),
                       ),
-                      const SizedBox(width: 8),
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
                         decoration: BoxDecoration(
@@ -2451,39 +2488,93 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
           ),
         ],
       ),
-      child: Row(
-        children: [
-          Icon(Icons.warning_amber_rounded, color: Colors.amber.shade900),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Text(
-              'Unsaved modifications: $modifiedCount capability toggle(s) changed for ${_selectedRole?['name']}.',
-              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.amber.shade900),
-            ),
-          ),
-          OutlinedButton(
-            onPressed: () {
-              setState(() {
-                _selectedPermissionIds.clear();
-                _selectedPermissionIds.addAll(_initialPermissionIds);
-              });
-            },
-            child: const Text('Reset Changes'),
-          ),
-          const SizedBox(width: 12),
-          ElevatedButton.icon(
-            icon: _isSaving
-                ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                : const Icon(Icons.check, size: 18),
-            label: Text(_isSaving ? 'Saving...' : 'Save Permissions'),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: Theme.of(context).primaryColor,
-              foregroundColor: Colors.white,
-              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
-            ),
-            onPressed: _isSaving ? null : _savePermissions,
-          ),
-        ],
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final isNarrow = constraints.maxWidth < 650;
+          if (isNarrow) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Icon(Icons.warning_amber_rounded, color: Colors.amber.shade900),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        'Unsaved modifications: $modifiedCount capability toggle(s) changed for ${_selectedRole?['name']}.',
+                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.amber.shade900),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  alignment: WrapAlignment.end,
+                  spacing: 12,
+                  runSpacing: 8,
+                  children: [
+                    OutlinedButton(
+                      onPressed: () {
+                        setState(() {
+                          _selectedPermissionIds.clear();
+                          _selectedPermissionIds.addAll(_initialPermissionIds);
+                        });
+                      },
+                      child: const Text('Reset Changes'),
+                    ),
+                    ElevatedButton.icon(
+                      icon: _isSaving
+                          ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                          : const Icon(Icons.check, size: 18),
+                      label: Text(_isSaving ? 'Saving...' : 'Save Permissions'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Theme.of(context).primaryColor,
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+                      ),
+                      onPressed: _isSaving ? null : _savePermissions,
+                    ),
+                  ],
+                ),
+              ],
+            );
+          }
+
+          return Row(
+            children: [
+              Icon(Icons.warning_amber_rounded, color: Colors.amber.shade900),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  'Unsaved modifications: $modifiedCount capability toggle(s) changed for ${_selectedRole?['name']}.',
+                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.amber.shade900),
+                ),
+              ),
+              OutlinedButton(
+                onPressed: () {
+                  setState(() {
+                    _selectedPermissionIds.clear();
+                    _selectedPermissionIds.addAll(_initialPermissionIds);
+                  });
+                },
+                child: const Text('Reset Changes'),
+              ),
+              const SizedBox(width: 12),
+              ElevatedButton.icon(
+                icon: _isSaving
+                    ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                    : const Icon(Icons.check, size: 18),
+                label: Text(_isSaving ? 'Saving...' : 'Save Permissions'),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Theme.of(context).primaryColor,
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+                ),
+                onPressed: _isSaving ? null : _savePermissions,
+              ),
+            ],
+          );
+        },
       ),
     );
   }
