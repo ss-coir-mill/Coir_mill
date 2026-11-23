@@ -192,7 +192,7 @@ class ConfigScreen extends StatelessWidget {
         ),
       if (isSys || isOrg || company.isCompanyAdmin || company.hasPermission('ledger', 'manage') || company.hasPermission('settings', 'manage'))
         _buildConfigItem(
-          'Governance & Verification',
+          'Verification Management',
           Icons.verified_user,
           () => Navigator.push(
             context,

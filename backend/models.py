@@ -1373,3 +1373,81 @@ class UserMFACredential(Base):
     updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow, nullable=False)
 
 
+class VerificationPolicy(Base):
+    __tablename__ = "verification_policies"
+
+    id = Column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True)
+    organisation_id = Column(Integer, nullable=False, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id", ondelete="RESTRICT"), nullable=False, index=True)
+    rule_name = Column(String(255), nullable=False)
+    scope_level = Column(String(50), nullable=False)  # 'global', 'section', 'process'
+    target_module = Column(String(100), nullable=True)
+    target_sections = Column(Text, nullable=True)     # JSON array of section names
+    target_processes = Column(Text, nullable=True)    # JSON array of process permission codes
+    verification_required = Column(Boolean, default=True, nullable=False)
+    approval_condition = Column(String(50), default="any_one", nullable=False)  # 'any_one', 'all_assigned', 'minimum_approvals'
+    min_approvals = Column(Integer, default=1, nullable=False)
+    status = Column(String(20), default="active", nullable=False, index=True)  # 'active', 'inactive'
+    policy_version = Column(Integer, default=1, nullable=False)
+    created_by = Column(Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow, nullable=False)
+
+    verifiers = relationship("VerificationPolicyVerifier", back_populates="policy", cascade="all, delete-orphan")
+    history = relationship("VerificationPolicyHistory", back_populates="policy", cascade="all, delete-orphan")
+    creator = relationship("User", foreign_keys=[created_by])
+
+
+class VerificationPolicyVerifier(Base):
+    __tablename__ = "verification_policy_verifiers"
+
+    id = Column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True)
+    policy_id = Column(BigInteger().with_variant(Integer, "sqlite"), ForeignKey("verification_policies.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+
+    policy = relationship("VerificationPolicy", back_populates="verifiers")
+    user = relationship("User")
+
+    __table_args__ = (
+        UniqueConstraint("policy_id", "user_id", name="uq_policy_verifier"),
+    )
+
+
+class VerificationPolicyHistory(Base):
+    __tablename__ = "verification_policy_history"
+
+    id = Column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True)
+    policy_id = Column(BigInteger().with_variant(Integer, "sqlite"), ForeignKey("verification_policies.id", ondelete="CASCADE"), nullable=False, index=True)
+    policy_version = Column(Integer, nullable=False)
+    changed_by = Column(Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
+    change_type = Column(String(50), nullable=False)  # 'CREATE', 'UPDATE', 'STATUS_CHANGE', 'DELETE'
+    snapshot_data = Column(Text, nullable=False)      # JSON snapshot of policy and assigned verifiers
+    changed_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+
+    policy = relationship("VerificationPolicy", back_populates="history")
+    changer = relationship("User", foreign_keys=[changed_by])
+
+
+class RecordVerificationApproval(Base):
+    __tablename__ = "record_verification_approvals"
+
+    id = Column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True)
+    company_id = Column(Integer, ForeignKey("companies.id", ondelete="RESTRICT"), nullable=False, index=True)
+    policy_id = Column(BigInteger().with_variant(Integer, "sqlite"), ForeignKey("verification_policies.id", ondelete="SET NULL"), nullable=True, index=True)
+    target_table = Column(String(64), nullable=False, index=True)
+    target_record_id = Column(BigInteger, nullable=False, index=True)
+    verifier_id = Column(Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True)
+    decision = Column(String(20), default="APPROVED", nullable=False)  # 'APPROVED', 'REJECTED'
+    notes = Column(Text, nullable=True)
+    approved_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+
+    verifier = relationship("User", foreign_keys=[verifier_id])
+    policy = relationship("VerificationPolicy")
+
+    __table_args__ = (
+        UniqueConstraint("company_id", "target_table", "target_record_id", "verifier_id", name="uq_record_verifier_approval"),
+    )
+
+
+

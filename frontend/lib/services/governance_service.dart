@@ -228,4 +228,188 @@ class GovernanceService {
       throw Exception('Amendment rejection failed: ${response.body}');
     }
   }
+
+  // ===========================================================================
+  // CENTRALIZED VERIFICATION POLICY APIs
+  // ===========================================================================
+
+  /// Fetches overview KPI cards data
+  Future<Map<String, dynamic>> getPoliciesOverview() async {
+    final baseUrl = _apiService.baseUrl;
+    final headers = await _getHeaders();
+    final response = await http.get(
+      Uri.parse('$baseUrl/governance/policies/overview'),
+      headers: headers,
+    );
+    if (response.statusCode == 200) {
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    } else {
+      throw Exception('Failed to load overview: ${response.body}');
+    }
+  }
+
+  /// Fetches canonical module -> section -> process hierarchy
+  Future<Map<String, dynamic>> getSectionsAndProcesses() async {
+    final baseUrl = _apiService.baseUrl;
+    final headers = await _getHeaders();
+    final response = await http.get(
+      Uri.parse('$baseUrl/governance/policies/sections-and-processes'),
+      headers: headers,
+    );
+    if (response.statusCode == 200) {
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    } else {
+      throw Exception('Failed to load sections & processes: ${response.body}');
+    }
+  }
+
+  /// Fetches eligible active users that can be verifiers
+  Future<List<Map<String, dynamic>>> getEligibleVerifiers() async {
+    final baseUrl = _apiService.baseUrl;
+    final headers = await _getHeaders();
+    final response = await http.get(
+      Uri.parse('$baseUrl/governance/policies/eligible-verifiers'),
+      headers: headers,
+    );
+    if (response.statusCode == 200) {
+      final data = jsonDecode(response.body) as Map<String, dynamic>;
+      final list = data['eligible_verifiers'] as List<dynamic>? ?? [];
+      return list.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    } else {
+      throw Exception('Failed to load eligible verifiers: ${response.body}');
+    }
+  }
+
+  /// Lists verification policies with optional filters
+  Future<List<Map<String, dynamic>>> getPolicies({
+    String? scopeLevel,
+    String? status,
+    String? search,
+  }) async {
+    final baseUrl = _apiService.baseUrl;
+    final headers = await _getHeaders();
+    final params = <String, String>{};
+    if (scopeLevel != null && scopeLevel.isNotEmpty) params['scope_level'] = scopeLevel;
+    if (status != null && status.isNotEmpty) params['status'] = status;
+    if (search != null && search.isNotEmpty) params['search'] = search;
+
+    final uri = Uri.parse('$baseUrl/governance/policies').replace(queryParameters: params.isEmpty ? null : params);
+    final response = await http.get(uri, headers: headers);
+    if (response.statusCode == 200) {
+      final data = jsonDecode(response.body) as Map<String, dynamic>;
+      final list = data['policies'] as List<dynamic>? ?? [];
+      return list.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    } else {
+      throw Exception('Failed to load policies: ${response.body}');
+    }
+  }
+
+  /// Gets single policy detail with verifiers and history
+  Future<Map<String, dynamic>> getPolicyDetail(int policyId) async {
+    final baseUrl = _apiService.baseUrl;
+    final headers = await _getHeaders();
+    final response = await http.get(
+      Uri.parse('$baseUrl/governance/policies/$policyId'),
+      headers: headers,
+    );
+    if (response.statusCode == 200) {
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    } else {
+      throw Exception('Failed to load policy detail: ${response.body}');
+    }
+  }
+
+  /// Creates a new verification policy
+  Future<Map<String, dynamic>> createPolicy(Map<String, dynamic> payload) async {
+    final baseUrl = _apiService.baseUrl;
+    final headers = await _getHeaders();
+    final response = await http.post(
+      Uri.parse('$baseUrl/governance/policies'),
+      headers: headers,
+      body: jsonEncode(payload),
+    );
+    if (response.statusCode == 200) {
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    } else {
+      throw Exception('Failed to create policy: ${response.body}');
+    }
+  }
+
+  /// Updates an existing policy
+  Future<Map<String, dynamic>> updatePolicy(int policyId, Map<String, dynamic> payload) async {
+    final baseUrl = _apiService.baseUrl;
+    final headers = await _getHeaders();
+    final response = await http.put(
+      Uri.parse('$baseUrl/governance/policies/$policyId'),
+      headers: headers,
+      body: jsonEncode(payload),
+    );
+    if (response.statusCode == 200) {
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    } else {
+      throw Exception('Failed to update policy: ${response.body}');
+    }
+  }
+
+  /// Toggles policy status between active and inactive
+  Future<Map<String, dynamic>> togglePolicyStatus(int policyId) async {
+    final baseUrl = _apiService.baseUrl;
+    final headers = await _getHeaders();
+    final response = await http.post(
+      Uri.parse('$baseUrl/governance/policies/$policyId/toggle-status'),
+      headers: headers,
+    );
+    if (response.statusCode == 200) {
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    } else {
+      throw Exception('Failed to toggle policy status: ${response.body}');
+    }
+  }
+
+  /// Resolves the effective verification policy for a given entity or process
+  Future<Map<String, dynamic>> resolveEffectivePolicy(
+    String entityType, {
+    int? entityId,
+    String? processCode,
+  }) async {
+    final baseUrl = _apiService.baseUrl;
+    final headers = await _getHeaders();
+    final params = <String, String>{'entity_type': entityType};
+    if (entityId != null) params['entity_id'] = entityId.toString();
+    if (processCode != null) params['process_code'] = processCode;
+
+    final uri = Uri.parse('$baseUrl/governance/policies/resolve').replace(queryParameters: params);
+    final response = await http.get(uri, headers: headers);
+    if (response.statusCode == 200) {
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    } else {
+      throw Exception('Failed to resolve effective policy: ${response.body}');
+    }
+  }
+
+  /// Submits an individual verifier's approval under centralized verification policy
+  Future<Map<String, dynamic>> submitVerificationApproval({
+    required String entityType,
+    required int entityId,
+    String decision = 'APPROVED',
+    String? notes,
+  }) async {
+    final baseUrl = _apiService.baseUrl;
+    final headers = await _getHeaders();
+    final response = await http.post(
+      Uri.parse('$baseUrl/governance/verify-approval'),
+      headers: headers,
+      body: jsonEncode({
+        'entity_type': entityType,
+        'entity_id': entityId,
+        'decision': decision,
+        if (notes != null) 'notes': notes,
+      }),
+    );
+    if (response.statusCode == 200) {
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    } else {
+      throw Exception('Verification approval failed: ${response.body}');
+    }
+  }
 }

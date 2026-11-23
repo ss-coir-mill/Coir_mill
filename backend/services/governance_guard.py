@@ -473,6 +473,19 @@ class VerificationLockGuard:
 
         # 4. Sealed / Verified Record Lock Check
         if st.verification_status in (VerificationStatus.VERIFIED, VerificationStatus.LEGACY_SEALED) or st.lock_status == LockStatus.SEALED:
+            # Check if an effective verification policy explicitly exempts this entity from verification locking
+            if db is not None:
+                try:
+                    company_id = getattr(current_user, "company_id", None)
+                    if company_id:
+                        from services.policy_resolver import VerificationPolicyResolver
+                        pol = VerificationPolicyResolver.resolve_effective_policy(db, company_id, entity_type)
+                        if pol and not pol.verification_required:
+                            # Explicit exemption by policy allows modification
+                            return st
+                except Exception:
+                    pass
+
             grant = governance_registry.get_active_grant(entity_type, entity_id)
             if not grant and db is not None:
                 try:
