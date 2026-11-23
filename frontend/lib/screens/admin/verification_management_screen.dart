@@ -40,12 +40,26 @@ class _VerificationManagementScreenState
   List<dynamic> _modules = [];
   List<Map<String, dynamic>> _eligibleVerifiers = [];
 
+  // Verification Scope: 'global' or 'section_action'
+  String _configScope = 'global';
+
   // Global Config Working State
   bool _globalEnabled = false;
   List<int> _globalVerifierIds = [];
   DateTime? _globalStartDateTime;
   DateTime? _globalEndDateTime;
-  bool _globalIsInfinite = true;
+
+  // Section Inline Working State
+  final Map<String, bool> _sectionEnabledState = {};
+  final Map<String, List<int>> _sectionVerifierState = {};
+  final Map<String, DateTime?> _sectionStartState = {};
+  final Map<String, DateTime?> _sectionEndState = {};
+
+  // Process / Action Inline Working State
+  final Map<String, bool> _processEnabledState = {};
+  final Map<String, List<int>> _processVerifierState = {};
+  final Map<String, DateTime?> _processStartState = {};
+  final Map<String, DateTime?> _processEndState = {};
 
   // Activity Ledger Working State
   List<Map<String, dynamic>> _activityRecords = [];
@@ -108,14 +122,41 @@ class _VerificationManagementScreenState
           _globalEnabled = gp['verification_required'] == true && gp['status'] == 'active';
           _globalVerifierIds = List<int>.from(gp['assigned_verifier_ids'] ?? []);
           _globalStartDateTime = gp['start_date_time'] != null ? DateTime.tryParse(gp['start_date_time']) : null;
-          _globalEndDateTime = gp['end_date_time'] != null ? DateTime.tryParse(gp['end_date_time']) : null;
-          _globalIsInfinite = gp['is_infinite'] ?? true;
+          final isInf = gp['is_infinite'] ?? true;
+          _globalEndDateTime = isInf ? null : (gp['end_date_time'] != null ? DateTime.tryParse(gp['end_date_time']) : null);
         }
 
         _sectionPolicies = Map<String, dynamic>.from(hierData['section_policies'] ?? {});
         _processPolicies = Map<String, dynamic>.from(hierData['process_policies'] ?? {});
         final hierObj = hierData['hierarchy'] as Map<String, dynamic>? ?? {};
         _modules = hierObj['modules'] as List<dynamic>? ?? [];
+
+        // Initialize Section and Action working state
+        for (var m in _modules) {
+          final sections = m['sections'] as List<dynamic>? ?? [];
+          for (var s in sections) {
+            final sName = s['section_name'] as String;
+            final pol = _sectionPolicies[sName];
+            final active = pol != null && pol['verification_required'] == true && pol['status'] == 'active';
+            _sectionEnabledState[sName] = active;
+            _sectionVerifierState[sName] = List<int>.from(pol?['assigned_verifier_ids'] ?? []);
+            _sectionStartState[sName] = pol?['start_date_time'] != null ? DateTime.tryParse(pol!['start_date_time']) : null;
+            final isInf = pol?['is_infinite'] ?? true;
+            _sectionEndState[sName] = isInf ? null : (pol?['end_date_time'] != null ? DateTime.tryParse(pol!['end_date_time']) : null);
+
+            final procs = s['processes'] as List<dynamic>? ?? [];
+            for (var p in procs) {
+              final pCode = p['code'] as String;
+              final pPol = _processPolicies[pCode];
+              final pActive = pPol != null && pPol['config_mode'] == 'custom_on' && pPol['verification_required'] == true && pPol['status'] == 'active';
+              _processEnabledState[pCode] = pActive;
+              _processVerifierState[pCode] = List<int>.from(pPol?['assigned_verifier_ids'] ?? []);
+              _processStartState[pCode] = pPol?['start_date_time'] != null ? DateTime.tryParse(pPol!['start_date_time']) : null;
+              final pInf = pPol?['is_infinite'] ?? true;
+              _processEndState[pCode] = pInf ? null : (pPol?['end_date_time'] != null ? DateTime.tryParse(pPol!['end_date_time']) : null);
+            }
+          }
+        }
 
         _dashboardStats = statsData;
         _eligibleVerifiers = verifiersData;
@@ -183,6 +224,286 @@ class _VerificationManagementScreenState
   }
 
   // ===========================================================================
+  // DATE TIME HELPERS & FORMATTING
+  // ===========================================================================
+  Future<DateTime?> _pickDateTime(BuildContext context, DateTime? initial) async {
+    final now = DateTime.now();
+    final d = await showDatePicker(
+      context: context,
+      initialDate: initial ?? now,
+      firstDate: DateTime(2020),
+      lastDate: DateTime(2035),
+    );
+    if (d == null) return null;
+    if (!context.mounted) return null;
+    final t = await showTimePicker(
+      context: context,
+      initialTime: initial != null
+          ? TimeOfDay.fromDateTime(initial)
+          : const TimeOfDay(hour: 9, minute: 0),
+    );
+    if (t == null) return DateTime(d.year, d.month, d.day, 0, 0);
+    return DateTime(d.year, d.month, d.day, t.hour, t.minute);
+  }
+
+  String _formatDateTime(DateTime? dt) {
+    if (dt == null) return '';
+    final d = '${dt.day.toString().padLeft(2, '0')}/${dt.month.toString().padLeft(2, '0')}/${dt.year}';
+    final period = dt.hour >= 12 ? 'PM' : 'AM';
+    final h = dt.hour % 12 == 0 ? 12 : dt.hour % 12;
+    final m = dt.minute.toString().padLeft(2, '0');
+    return '$d $h:$m $period';
+  }
+
+  // ===========================================================================
+  // REUSABLE USER & DATE SELECTION CONTROLS
+  // ===========================================================================
+  Widget _buildUserSelectorField({
+    required List<int> selectedUserIds,
+    required ValueChanged<List<int>> onSelectionChanged,
+  }) {
+    final assignedUsers = _eligibleVerifiers
+        .where((u) => selectedUserIds.contains((u['id'] as num).toInt()))
+        .toList();
+
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: Colors.grey.shade50,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: Colors.grey.shade300),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Row(
+                children: [
+                  Icon(Icons.person_outline, size: 18, color: Colors.indigo.shade800),
+                  const SizedBox(width: 6),
+                  const Text(
+                    'User to Handle & Verify (by User Role):',
+                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                  ),
+                ],
+              ),
+              OutlinedButton.icon(
+                icon: const Icon(Icons.arrow_drop_down, size: 18),
+                label: Text(
+                  assignedUsers.isEmpty ? 'Select Users' : 'Edit (${assignedUsers.length})',
+                  style: const TextStyle(fontSize: 12),
+                ),
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                ),
+                onPressed: () => _openVerifierSelectorDialog(
+                  selectedIds: selectedUserIds,
+                  onSelectionChanged: onSelectionChanged,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          if (assignedUsers.isEmpty)
+            Text(
+              '⚠️ No user assigned (Will enter "Awaiting Assignment" on entry)',
+              style: TextStyle(fontSize: 12, color: Colors.amber.shade900, fontStyle: FontStyle.italic),
+            )
+          else
+            Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              children: assignedUsers.map((u) {
+                final uid = (u['id'] as num).toInt();
+                return Chip(
+                  visualDensity: VisualDensity.compact,
+                  backgroundColor: Colors.indigo.shade50,
+                  avatar: CircleAvatar(
+                    radius: 10,
+                    backgroundColor: Colors.indigo.shade800,
+                    child: Text(
+                      (u['username'] ?? 'U')[0].toUpperCase(),
+                      style: const TextStyle(fontSize: 9, color: Colors.white, fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                  label: Text(
+                    '${u['username']} (${u['role'] ?? 'Staff'})',
+                    style: TextStyle(fontSize: 11, color: Colors.indigo.shade900, fontWeight: FontWeight.w600),
+                  ),
+                  deleteIcon: const Icon(Icons.close, size: 14),
+                  onDeleted: () {
+                    final newIds = List<int>.from(selectedUserIds)..remove(uid);
+                    onSelectionChanged(newIds);
+                  },
+                );
+              }).toList(),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAccessDateRow({
+    required DateTime? startDateTime,
+    required DateTime? endDateTime,
+    required ValueChanged<DateTime?> onStartChanged,
+    required ValueChanged<DateTime?> onEndChanged,
+  }) {
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: Colors.grey.shade50,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: Colors.grey.shade300),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.date_range, size: 18, color: Colors.indigo.shade800),
+              const SizedBox(width: 6),
+              const Text(
+                'Access Date & Time (Start / End / Infinity):',
+                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 12,
+            runSpacing: 8,
+            children: [
+              // Start Date & Time
+              InkWell(
+                onTap: () async {
+                  final picked = await _pickDateTime(context, startDateTime);
+                  if (picked != null) onStartChanged(picked);
+                },
+                borderRadius: BorderRadius.circular(6),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(color: Colors.grey.shade300),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.calendar_today, size: 14, color: Colors.blueGrey),
+                      const SizedBox(width: 6),
+                      Text(
+                        startDateTime == null ? 'Start: Immediate' : 'Start: ${_formatDateTime(startDateTime)}',
+                        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w500),
+                      ),
+                      if (startDateTime != null) ...[
+                        const SizedBox(width: 4),
+                        GestureDetector(
+                          onTap: () => onStartChanged(null),
+                          child: const Icon(Icons.clear, size: 14, color: Colors.grey),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+
+              // End Date & Time / Infinity
+              InkWell(
+                onTap: () async {
+                  final picked = await _pickDateTime(context, endDateTime);
+                  if (picked != null) onEndChanged(picked);
+                },
+                borderRadius: BorderRadius.circular(6),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: endDateTime == null ? Colors.teal.shade50 : Colors.white,
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(color: endDateTime == null ? Colors.teal.shade300 : Colors.grey.shade300),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        endDateTime == null ? Icons.all_inclusive : Icons.event_busy,
+                        size: 16,
+                        color: endDateTime == null ? Colors.teal.shade800 : Colors.deepOrange,
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        endDateTime == null
+                            ? 'End: ♾️ Infinity Access (Default)'
+                            : 'End: ${_formatDateTime(endDateTime)}',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.bold,
+                          color: endDateTime == null ? Colors.teal.shade900 : Colors.grey.shade900,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      if (endDateTime != null)
+                        GestureDetector(
+                          onTap: () => onEndChanged(null),
+                          child: const Tooltip(
+                            message: 'Reset to Infinity Access',
+                            child: Icon(Icons.clear, size: 14, color: Colors.red),
+                          ),
+                        )
+                      else
+                        const Icon(Icons.edit, size: 13, color: Colors.teal),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildScopeSegment({
+    required String title,
+    required IconData icon,
+    required bool isSelected,
+    required VoidCallback onTap,
+  }) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 10),
+        decoration: BoxDecoration(
+          color: isSelected ? Colors.indigo.shade800 : Colors.transparent,
+          borderRadius: BorderRadius.circular(22),
+          boxShadow: isSelected
+              ? [BoxShadow(color: Colors.indigo.withValues(alpha: 0.3), blurRadius: 4, offset: const Offset(0, 2))]
+              : null,
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 18, color: isSelected ? Colors.white : Colors.grey.shade700),
+            const SizedBox(width: 8),
+            Text(
+              title,
+              style: TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.bold,
+                color: isSelected ? Colors.white : Colors.grey.shade800,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ===========================================================================
   // TAB 1: VERIFICATION CONFIGURATION (FEATURE A)
   // ===========================================================================
   Widget _buildVerificationConfigurationTab() {
@@ -215,34 +536,57 @@ class _VerificationManagementScreenState
           ),
           const SizedBox(height: 16),
 
-          // 1. GLOBAL VERIFICATION CARD
-          _buildGlobalVerificationCard(),
-          const SizedBox(height: 24),
-
-          // 2. BUSINESS SECTIONS & PROCESSES LIST
-          const Text(
-            'Business Sections & Operations',
-            style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+          // Scope Switcher: Global | Section/Action
+          Center(
+            child: Container(
+              margin: const EdgeInsets.only(bottom: 16),
+              decoration: BoxDecoration(
+                color: Colors.grey.shade200,
+                borderRadius: BorderRadius.circular(25),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _buildScopeSegment(
+                    title: 'Global',
+                    icon: Icons.public,
+                    isSelected: _configScope == 'global',
+                    onTap: () => setState(() => _configScope = 'global'),
+                  ),
+                  _buildScopeSegment(
+                    title: 'Section / Action',
+                    icon: Icons.account_tree_outlined,
+                    isSelected: _configScope == 'section_action',
+                    onTap: () => setState(() => _configScope = 'section_action'),
+                  ),
+                ],
+              ),
+            ),
           ),
-          const SizedBox(height: 6),
-          Text(
-            'Configure verification per business section or drill down into individual processes.',
-            style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
-          ),
-          const SizedBox(height: 12),
 
-          ..._modules.map((m) => _buildModuleSectionCard(m)),
+          // Scope Body
+          if (_configScope == 'global') ...[
+            _buildGlobalVerificationCard(),
+          ] else ...[
+            const Text(
+              'Business Sections & Operations',
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Toggle ON for entire section to apply verification to all child actions, or toggle OFF to configure specific actions below.',
+              style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+            ),
+            const SizedBox(height: 12),
+            ..._modules.map((m) => _buildModuleSectionCard(m)),
+          ],
         ],
       ),
     );
   }
 
-  // GLOBAL CARD
+  // GLOBAL CARD (Global | User | Start / End Date Time / Infinity)
   Widget _buildGlobalVerificationCard() {
-    final assignedUsers = _eligibleVerifiers
-        .where((u) => _globalVerifierIds.contains((u['id'] as num).toInt()))
-        .toList();
-
     return Card(
       elevation: 3,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
@@ -285,135 +629,43 @@ class _VerificationManagementScreenState
             const Divider(height: 24),
 
             if (_globalEnabled) ...[
-              // Assigned Verifiers
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  const Text('User to Handle & Verify:', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
-                  TextButton.icon(
-                    onPressed: () => _openVerifierSelectorDialog(
-                      selectedIds: _globalVerifierIds,
-                      onSelectionChanged: (newIds) {
-                        setState(() => _globalVerifierIds = newIds);
-                      },
-                    ),
-                    icon: const Icon(Icons.person_add_alt_1, size: 16),
-                    label: const Text('Select Users (by Role)'),
-                  ),
-                ],
+              // User Selector (by Role)
+              _buildUserSelectorField(
+                selectedUserIds: _globalVerifierIds,
+                onSelectionChanged: (newIds) {
+                  setState(() => _globalVerifierIds = newIds);
+                },
               ),
-              const SizedBox(height: 6),
-              if (assignedUsers.isEmpty)
-                Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: Colors.amber.shade50,
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: Colors.amber.shade200),
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(Icons.warning_amber_rounded, color: Colors.amber.shade800, size: 18),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          'No verifiers assigned. Records will enter "Awaiting Assignment" status.',
-                          style: TextStyle(fontSize: 12, color: Colors.amber.shade900),
-                        ),
-                      ),
-                    ],
-                  ),
-                )
-              else
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 6,
-                  children: assignedUsers.map((u) {
-                    final uid = (u['id'] as num).toInt();
-                    return Chip(
-                      avatar: CircleAvatar(
-                        backgroundColor: Colors.indigo.shade800,
-                        child: Text(
-                          (u['username'] ?? 'U')[0].toUpperCase(),
-                          style: const TextStyle(fontSize: 11, color: Colors.white),
-                        ),
-                      ),
-                      label: Text('${u['username']} (${u['role']})', style: const TextStyle(fontSize: 12)),
-                      deleteIcon: const Icon(Icons.close, size: 14),
-                      onDeleted: () {
-                        setState(() => _globalVerifierIds.remove(uid));
-                      },
-                    );
-                  }).toList(),
-                ),
+              const SizedBox(height: 12),
 
-              const SizedBox(height: 16),
-              // Validity Period
-              const Text('Assignment Validity Period:', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  Checkbox(
-                    value: _globalIsInfinite,
-                    onChanged: (val) {
-                      setState(() => _globalIsInfinite = val ?? true);
-                    },
-                  ),
-                  const Text('No Expiry (Always Active)', style: TextStyle(fontSize: 13)),
-                ],
+              // Access Date (Start / End / Infinity)
+              _buildAccessDateRow(
+                startDateTime: _globalStartDateTime,
+                endDateTime: _globalEndDateTime,
+                onStartChanged: (dt) => setState(() => _globalStartDateTime = dt),
+                onEndChanged: (dt) => setState(() => _globalEndDateTime = dt),
               ),
-              if (!_globalIsInfinite) ...[
-                const SizedBox(height: 6),
-                Row(
+              const SizedBox(height: 16),
+            ] else ...[
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Colors.grey.shade100,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Row(
                   children: [
+                    Icon(Icons.info_outline, size: 18, color: Colors.grey.shade700),
+                    const SizedBox(width: 8),
                     Expanded(
-                      child: OutlinedButton.icon(
-                        icon: const Icon(Icons.calendar_today, size: 16),
-                        label: Text(
-                          _globalStartDateTime == null
-                              ? 'Set Start Date'
-                              : 'From: ${_globalStartDateTime!.toLocal().toString().split('.').first}',
-                          style: const TextStyle(fontSize: 12),
-                        ),
-                        onPressed: () async {
-                          final d = await showDatePicker(
-                            context: context,
-                            initialDate: _globalStartDateTime ?? DateTime.now(),
-                            firstDate: DateTime(2020),
-                            lastDate: DateTime(2035),
-                          );
-                          if (d != null) {
-                            setState(() => _globalStartDateTime = d);
-                          }
-                        },
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        icon: const Icon(Icons.event_busy, size: 16),
-                        label: Text(
-                          _globalEndDateTime == null
-                              ? 'Set End Date'
-                              : 'To: ${_globalEndDateTime!.toLocal().toString().split('.').first}',
-                          style: const TextStyle(fontSize: 12),
-                        ),
-                        onPressed: () async {
-                          final d = await showDatePicker(
-                            context: context,
-                            initialDate: _globalEndDateTime ?? DateTime.now().add(const Duration(days: 30)),
-                            firstDate: DateTime(2020),
-                            lastDate: DateTime(2035),
-                          );
-                          if (d != null) {
-                            setState(() => _globalEndDateTime = d);
-                          }
-                        },
+                      child: Text(
+                        'Global verification is OFF. Mill operations bypass verification unless configured under Section / Action.',
+                        style: TextStyle(fontSize: 12, color: Colors.grey.shade800),
                       ),
                     ),
                   ],
                 ),
-              ],
+              ),
               const SizedBox(height: 16),
             ],
 
@@ -445,7 +697,7 @@ class _VerificationManagementScreenState
         assignedVerifierIds: _globalVerifierIds,
         startDateTime: _globalStartDateTime,
         endDateTime: _globalEndDateTime,
-        isInfinite: _globalIsInfinite,
+        isInfinite: _globalEndDateTime == null,
       );
       _showMessage('Global verification policy saved successfully!');
       _loadAllData();
@@ -501,18 +753,19 @@ class _VerificationManagementScreenState
   Widget _buildSectionTile(dynamic sec, String moduleName) {
     final secName = sec['section_name'] as String;
     final processes = sec['processes'] as List<dynamic>? ?? [];
-    final secPolicy = _sectionPolicies[secName];
-    final isEnabled = secPolicy != null && secPolicy['verification_required'] == true && secPolicy['status'] == 'active';
-    final assignedVids = secPolicy != null ? List<int>.from(secPolicy['assigned_verifier_ids'] ?? []) : <int>[];
+    final isEnabled = _sectionEnabledState[secName] ?? false;
+    final vids = _sectionVerifierState[secName] ?? [];
+    final startDt = _sectionStartState[secName];
+    final endDt = _sectionEndState[secName];
 
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(10),
-        side: BorderSide(color: isEnabled ? Colors.indigo.shade200 : Colors.grey.shade300),
+        side: BorderSide(color: isEnabled ? Colors.indigo.shade300 : Colors.grey.shade300),
       ),
       child: ExpansionTile(
-        initiallyExpanded: isEnabled,
+        initiallyExpanded: true,
         tilePadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
         title: Row(
           children: [
@@ -532,12 +785,12 @@ class _VerificationManagementScreenState
                   ),
                   Text(
                     isEnabled
-                        ? 'Verification ON for Entire Section (${assignedVids.length} verifier${assignedVids.length == 1 ? '' : 's'})'
-                        : (secPolicy != null ? 'Section Verification OFF • Only Selected Processes' : 'Inherits Global Policy'),
+                        ? '(Toggle ON for entire action in this section)'
+                        : '(else only selected Action Below)',
                     style: TextStyle(
                       fontSize: 12,
-                      color: isEnabled ? Colors.indigo.shade800 : Colors.grey.shade600,
-                      fontWeight: isEnabled ? FontWeight.w600 : FontWeight.normal,
+                      color: isEnabled ? Colors.indigo.shade800 : Colors.grey.shade700,
+                      fontWeight: isEnabled ? FontWeight.bold : FontWeight.w500,
                     ),
                   ),
                 ],
@@ -547,375 +800,270 @@ class _VerificationManagementScreenState
               value: isEnabled,
               activeColor: Colors.indigo,
               onChanged: (val) {
-                _openSectionConfigDialog(secName, moduleName, secPolicy);
+                setState(() => _sectionEnabledState[secName] = val);
               },
             ),
           ],
         ),
         children: [
-          // Section Quick Config Bar
-          Container(
-            padding: const EdgeInsets.all(12),
-            margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-            decoration: BoxDecoration(
-              color: isEnabled ? Colors.indigo.shade50 : Colors.grey.shade100,
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: isEnabled ? Colors.indigo.shade100 : Colors.grey.shade300),
-            ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+          if (isEnabled) ...[
+            // Inline Configuration for Entire Section
+            Container(
+              padding: const EdgeInsets.all(12),
+              margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              decoration: BoxDecoration(
+                color: Colors.indigo.shade50.withValues(alpha: 0.5),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: Colors.indigo.shade100),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
                     children: [
+                      Icon(Icons.shield, size: 18, color: Colors.indigo.shade800),
+                      const SizedBox(width: 6),
                       Text(
-                        isEnabled
-                            ? 'Toggle ON: Verification applies to all processes in $secName'
-                            : 'Toggle OFF: Only selected processes require verification below',
-                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: isEnabled ? Colors.indigo.shade900 : Colors.grey.shade800),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        'User to Handle & Verify: ${assignedVids.isEmpty ? 'None (Awaiting Assignment)' : '${assignedVids.length} users assigned'}',
-                        style: TextStyle(fontSize: 11, color: isEnabled ? Colors.indigo.shade700 : Colors.grey.shade600),
+                        'Section Verification: $secName (Applies to all actions)',
+                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.indigo.shade900),
                       ),
                     ],
                   ),
-                ),
-                TextButton.icon(
-                  onPressed: () => _openSectionConfigDialog(secName, moduleName, secPolicy),
-                  icon: const Icon(Icons.edit, size: 16),
-                  label: Text(isEnabled ? 'Edit Verifiers / Period' : 'Configure Section'),
-                  style: TextButton.styleFrom(foregroundColor: isEnabled ? Colors.indigo.shade900 : Colors.blueGrey),
-                ),
-              ],
+                  const SizedBox(height: 10),
+                  _buildUserSelectorField(
+                    selectedUserIds: vids,
+                    onSelectionChanged: (newIds) {
+                      setState(() => _sectionVerifierState[secName] = newIds);
+                    },
+                  ),
+                  const SizedBox(height: 10),
+                  _buildAccessDateRow(
+                    startDateTime: startDt,
+                    endDateTime: endDt,
+                    onStartChanged: (dt) => setState(() => _sectionStartState[secName] = dt),
+                    onEndChanged: (dt) => setState(() => _sectionEndState[secName] = dt),
+                  ),
+                  const SizedBox(height: 12),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: ElevatedButton.icon(
+                      onPressed: () => _saveSectionPolicyInline(secName, moduleName),
+                      icon: const Icon(Icons.save, size: 16),
+                      label: const Text('Save Section Policy'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.indigo,
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
-          ),
-          const Divider(height: 12),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-            child: Row(
-              children: [
-                Icon(Icons.subdirectory_arrow_right, size: 16, color: Colors.grey.shade600),
-                const SizedBox(width: 6),
-                Text(
-                  'Processes in $secName (${processes.length}):',
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.grey.shade700),
-                ),
-              ],
+          ] else ...[
+            // Section Toggle is OFF -> List Child Actions Below
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+              decoration: BoxDecoration(
+                color: Colors.amber.shade50,
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(color: Colors.amber.shade200),
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.info_outline, size: 16, color: Colors.amber.shade900),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Section toggle is OFF — Only selected actions below require verification:',
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.amber.shade900),
+                    ),
+                  ),
+                ],
+              ),
             ),
-          ),
-          ...processes.map((p) => _buildProcessRow(p, secName, moduleName, secPolicy)),
+            const SizedBox(height: 4),
+            ...processes.map((p) => _buildProcessRow(p, secName, moduleName)),
+          ],
           const SizedBox(height: 8),
         ],
       ),
     );
   }
 
-  // PROCESS ROW (INHERITED / CUSTOM ON / CUSTOM OFF)
-  Widget _buildProcessRow(dynamic proc, String secName, String moduleName, Map<String, dynamic>? secPolicy) {
+  Future<void> _saveSectionPolicyInline(String secName, String moduleName) async {
+    setState(() => _isLoading = true);
+    final isEnabled = _sectionEnabledState[secName] ?? false;
+    final vids = _sectionVerifierState[secName] ?? [];
+    final startDt = _sectionStartState[secName];
+    final endDt = _sectionEndState[secName];
+    final isInf = endDt == null;
+
+    try {
+      await _governanceService.saveSectionPolicy(
+        sectionName: secName,
+        moduleName: moduleName,
+        isEnabled: isEnabled,
+        assignedVerifierIds: vids,
+        startDateTime: startDt,
+        endDateTime: endDt,
+        isInfinite: isInf,
+      );
+      _showMessage('Section policy for "$secName" saved successfully!');
+      _loadAllData();
+    } catch (e) {
+      setState(() => _isLoading = false);
+      _showMessage('Failed to save section policy: $e', isError: true);
+    }
+  }
+
+  // PROCESS ROW (INLINE ACTION CONFIGURATION)
+  Widget _buildProcessRow(dynamic proc, String secName, String moduleName) {
     final procCode = proc['code'] as String;
     final procName = proc['name'] as String;
-    final pol = _processPolicies[procCode];
-    final configMode = pol != null ? pol['config_mode'] ?? 'custom_on' : 'inherited';
-    final assignedVids = pol != null ? List<int>.from(pol['assigned_verifier_ids'] ?? []) : <int>[];
-
-    Color badgeColor = Colors.grey;
-    String badgeText = 'Inherited';
-    if (configMode == 'custom_on') {
-      badgeColor = Colors.green;
-      badgeText = 'Custom ON (${assignedVids.length} users)';
-    } else if (configMode == 'custom_off') {
-      badgeColor = Colors.orange;
-      badgeText = 'Exempt (Custom OFF)';
-    }
+    final isProcEnabled = _processEnabledState[procCode] ?? false;
+    final vids = _processVerifierState[procCode] ?? [];
+    final startDt = _processStartState[procCode];
+    final endDt = _processEndState[procCode];
 
     return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: isProcEnabled ? Colors.indigo.shade50.withValues(alpha: 0.3) : Colors.white,
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: configMode == 'custom_on' ? Colors.green.shade200 : Colors.grey.shade200),
+        border: Border.all(
+          color: isProcEnabled ? Colors.indigo.shade200 : Colors.grey.shade300,
+        ),
       ),
-      child: Row(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+          Row(
+            children: [
+              Icon(
+                isProcEnabled ? Icons.check_circle : Icons.circle_outlined,
+                size: 18,
+                color: isProcEnabled ? Colors.indigo : Colors.grey,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '$procName ->',
+                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                    ),
+                    Text(
+                      isProcEnabled
+                          ? '$procCode • Verification Required'
+                          : '$procCode • Bypass (Direct Entry / Exempt)',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: isProcEnabled ? Colors.indigo.shade800 : Colors.grey.shade600,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Switch(
+                value: isProcEnabled,
+                activeColor: Colors.indigo,
+                onChanged: (val) {
+                  setState(() => _processEnabledState[procCode] = val);
+                },
+              ),
+            ],
+          ),
+          if (isProcEnabled) ...[
+            const Divider(height: 16),
+            _buildUserSelectorField(
+              selectedUserIds: vids,
+              onSelectionChanged: (newIds) {
+                setState(() => _processVerifierState[procCode] = newIds);
+              },
+            ),
+            const SizedBox(height: 8),
+            _buildAccessDateRow(
+              startDateTime: startDt,
+              endDateTime: endDt,
+              onStartChanged: (dt) => setState(() => _processStartState[procCode] = dt),
+              onEndChanged: (dt) => setState(() => _processEndState[procCode] = dt),
+            ),
+            const SizedBox(height: 10),
+            Align(
+              alignment: Alignment.centerRight,
+              child: ElevatedButton.icon(
+                onPressed: () => _saveProcessPolicyInline(procCode, secName, moduleName),
+                icon: const Icon(Icons.save, size: 15),
+                label: Text('Save Policy for $procName'),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.indigo,
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  textStyle: const TextStyle(fontSize: 12),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+                ),
+              ),
+            ),
+          ] else ...[
+            const SizedBox(height: 6),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text(procName, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
-                const SizedBox(height: 2),
-                Text(
-                  configMode == 'inherited'
-                      ? '$procCode • Inherits from Section/Global'
-                      : (configMode == 'custom_on'
-                          ? '$procCode • User to Handle & Verify assigned (${assignedVids.length})'
-                          : '$procCode • Explicitly Exempt from verification'),
-                  style: TextStyle(fontSize: 11, color: Colors.grey.shade600),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: Colors.grey.shade100,
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(color: Colors.grey.shade300),
+                  ),
+                  child: const Text(
+                    'Bypass Verification (Direct Entry)',
+                    style: TextStyle(fontSize: 11, color: Colors.blueGrey, fontWeight: FontWeight.bold),
+                  ),
+                ),
+                TextButton.icon(
+                  onPressed: () => _saveProcessPolicyInline(procCode, secName, moduleName),
+                  icon: const Icon(Icons.save, size: 14),
+                  label: const Text('Save Exemption', style: TextStyle(fontSize: 11)),
                 ),
               ],
             ),
-          ),
-          InkWell(
-            onTap: () => _openProcessConfigDialog(procCode, secName, moduleName, pol),
-            borderRadius: BorderRadius.circular(12),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-              decoration: BoxDecoration(
-                color: badgeColor.withValues(alpha: 0.12),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: badgeColor.withValues(alpha: 0.3)),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    badgeText,
-                    style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: badgeColor),
-                  ),
-                  const SizedBox(width: 4),
-                  Icon(Icons.arrow_drop_down, size: 16, color: badgeColor),
-                ],
-              ),
-            ),
-          ),
+          ],
         ],
       ),
     );
   }
 
-  // SECTION CONFIG MODAL
-  void _openSectionConfigDialog(String sectionName, String moduleName, Map<String, dynamic>? existingPol) {
-    bool isEnabled = existingPol != null ? existingPol['verification_required'] == true : true;
-    List<int> verifierIds = existingPol != null ? List<int>.from(existingPol['assigned_verifier_ids'] ?? []) : [];
-    bool isInfinite = existingPol != null ? (existingPol['is_infinite'] ?? true) : true;
-    DateTime? startDt = existingPol != null && existingPol['start_date_time'] != null
-        ? DateTime.tryParse(existingPol['start_date_time'])
-        : null;
-    DateTime? endDt = existingPol != null && existingPol['end_date_time'] != null
-        ? DateTime.tryParse(existingPol['end_date_time'])
-        : null;
+  Future<void> _saveProcessPolicyInline(String procCode, String secName, String moduleName) async {
+    setState(() => _isLoading = true);
+    final isEnabled = _processEnabledState[procCode] ?? false;
+    final vids = _processVerifierState[procCode] ?? [];
+    final startDt = _processStartState[procCode];
+    final endDt = _processEndState[procCode];
+    final isInf = endDt == null;
 
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) => StatefulBuilder(
-        builder: (context, setDialogState) {
-          final assignedUsers = _eligibleVerifiers.where((u) => verifierIds.contains((u['id'] as num).toInt())).toList();
-
-          return AlertDialog(
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-            title: Text('Configure Section: $sectionName', style: const TextStyle(fontWeight: FontWeight.bold)),
-            content: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  SwitchListTile(
-                    title: const Text('Require Verification for Section'),
-                    subtitle: const Text('Fixed Rule: ANY ONE ASSIGNED USER CAN APPROVE'),
-                    value: isEnabled,
-                    activeColor: Colors.indigo,
-                    onChanged: (val) => setDialogState(() => isEnabled = val),
-                  ),
-                  const Divider(),
-                  if (isEnabled) ...[
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        const Text('User to Handle & Verify:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                        TextButton.icon(
-                          onPressed: () => _openVerifierSelectorDialog(
-                            selectedIds: verifierIds,
-                            onSelectionChanged: (newIds) {
-                              setDialogState(() => verifierIds = newIds);
-                            },
-                          ),
-                          icon: const Icon(Icons.person_add, size: 16),
-                          label: const Text('Select Users (by Role)'),
-                        ),
-                      ],
-                    ),
-                    if (assignedUsers.isEmpty)
-                      Text('No verifiers assigned. (Awaiting assignment on entry)', style: TextStyle(fontSize: 12, color: Colors.amber.shade900))
-                    else
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 4,
-                        children: assignedUsers.map((u) {
-                          final uid = (u['id'] as num).toInt();
-                          return Chip(
-                            label: Text(u['username'], style: const TextStyle(fontSize: 11)),
-                            deleteIcon: const Icon(Icons.close, size: 14),
-                            onDeleted: () => setDialogState(() => verifierIds.remove(uid)),
-                          );
-                        }).toList(),
-                      ),
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        Checkbox(
-                          value: isInfinite,
-                          onChanged: (val) => setDialogState(() => isInfinite = val ?? true),
-                        ),
-                        const Text('Continuous Validity (Always Active)', style: TextStyle(fontSize: 13)),
-                      ],
-                    ),
-                  ],
-                ],
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(context),
-                child: const Text('Cancel'),
-              ),
-              ElevatedButton(
-                onPressed: () async {
-                  Navigator.pop(context);
-                  setState(() => _isLoading = true);
-                  try {
-                    await _governanceService.saveSectionPolicy(
-                      sectionName: sectionName,
-                      moduleName: moduleName,
-                      isEnabled: isEnabled,
-                      assignedVerifierIds: verifierIds,
-                      startDateTime: startDt,
-                      endDateTime: endDt,
-                      isInfinite: isInfinite,
-                    );
-                    _showMessage('Section policy for "$sectionName" saved successfully!');
-                    _loadAllData();
-                  } catch (e) {
-                    setState(() => _isLoading = false);
-                    _showMessage('Failed to save section policy: $e', isError: true);
-                  }
-                },
-                style: ElevatedButton.styleFrom(backgroundColor: Colors.indigo, foregroundColor: Colors.white),
-                child: const Text('Save Section Policy'),
-              ),
-            ],
-          );
-        },
-      ),
-    );
-  }
-
-  // PROCESS CONFIG MODAL (INHERITED / CUSTOM ON / CUSTOM OFF)
-  void _openProcessConfigDialog(String processCode, String sectionName, String moduleName, Map<String, dynamic>? existingPol) {
-    String configMode = existingPol != null ? (existingPol['config_mode'] ?? 'custom_on') : 'inherited';
-    List<int> verifierIds = existingPol != null ? List<int>.from(existingPol['assigned_verifier_ids'] ?? []) : [];
-    bool isInfinite = existingPol != null ? (existingPol['is_infinite'] ?? true) : true;
-
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) => StatefulBuilder(
-        builder: (context, setDialogState) {
-          final assignedUsers = _eligibleVerifiers.where((u) => verifierIds.contains((u['id'] as num).toInt())).toList();
-
-          return AlertDialog(
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-            title: Text('Process: $processCode', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-            content: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text('Configuration Mode:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                  RadioListTile<String>(
-                    title: const Text('Use Inherited Configuration'),
-                    subtitle: const Text('Inherits verification and verifiers from Section or Global'),
-                    value: 'inherited',
-                    groupValue: configMode,
-                    onChanged: (val) => setDialogState(() => configMode = val!),
-                  ),
-                  RadioListTile<String>(
-                    title: const Text('Custom Verification ON'),
-                    subtitle: const Text('Process requires verification with dedicated verifiers'),
-                    value: 'custom_on',
-                    groupValue: configMode,
-                    onChanged: (val) => setDialogState(() => configMode = val!),
-                  ),
-                  RadioListTile<String>(
-                    title: const Text('Explicit Exemption (Custom OFF)'),
-                    subtitle: const Text('Record bypasses verification immediately'),
-                    value: 'custom_off',
-                    groupValue: configMode,
-                    onChanged: (val) => setDialogState(() => configMode = val!),
-                  ),
-                  if (configMode == 'custom_on') ...[
-                    const Divider(),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        const Text('User to Handle & Verify:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                        TextButton.icon(
-                          onPressed: () => _openVerifierSelectorDialog(
-                            selectedIds: verifierIds,
-                            onSelectionChanged: (newIds) {
-                              setDialogState(() => verifierIds = newIds);
-                            },
-                          ),
-                          icon: const Icon(Icons.person_add, size: 16),
-                          label: const Text('Select Users (by Role)'),
-                        ),
-                      ],
-                    ),
-                    if (assignedUsers.isEmpty)
-                      Text('No verifiers assigned. (Awaiting assignment on entry)', style: TextStyle(fontSize: 12, color: Colors.amber.shade900))
-                    else
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 4,
-                        children: assignedUsers.map((u) {
-                          final uid = (u['id'] as num).toInt();
-                          return Chip(
-                            label: Text(u['username'], style: const TextStyle(fontSize: 11)),
-                            deleteIcon: const Icon(Icons.close, size: 14),
-                            onDeleted: () => setDialogState(() => verifierIds.remove(uid)),
-                          );
-                        }).toList(),
-                      ),
-                  ],
-                ],
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(context),
-                child: const Text('Cancel'),
-              ),
-              ElevatedButton(
-                onPressed: () async {
-                  Navigator.pop(context);
-                  setState(() => _isLoading = true);
-                  try {
-                    await _governanceService.saveProcessPolicy(
-                      processCode: processCode,
-                      sectionName: sectionName,
-                      moduleName: moduleName,
-                      configMode: configMode,
-                      assignedVerifierIds: verifierIds,
-                      isInfinite: isInfinite,
-                    );
-                    _showMessage('Process policy for "$processCode" updated successfully!');
-                    _loadAllData();
-                  } catch (e) {
-                    setState(() => _isLoading = false);
-                    _showMessage('Failed to save process policy: $e', isError: true);
-                  }
-                },
-                style: ElevatedButton.styleFrom(backgroundColor: Colors.indigo, foregroundColor: Colors.white),
-                child: const Text('Save Process Policy'),
-              ),
-            ],
-          );
-        },
-      ),
-    );
+    try {
+      await _governanceService.saveProcessPolicy(
+        processCode: procCode,
+        sectionName: secName,
+        moduleName: moduleName,
+        configMode: isEnabled ? 'custom_on' : 'custom_off',
+        assignedVerifierIds: vids,
+        startDateTime: startDt,
+        endDateTime: endDt,
+        isInfinite: isInf,
+      );
+      _showMessage('Action policy for "$procCode" saved successfully!');
+      _loadAllData();
+    } catch (e) {
+      setState(() => _isLoading = false);
+      _showMessage('Failed to save action policy: $e', isError: true);
+    }
   }
 
   // ROLE-GROUPED MULTI-USER VERIFIER SELECTOR DIALOG
