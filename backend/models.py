@@ -1388,6 +1388,12 @@ class VerificationPolicy(Base):
     approval_condition = Column(String(50), default="any_one", nullable=False)  # 'any_one', 'all_assigned', 'minimum_approvals'
     min_approvals = Column(Integer, default=1, nullable=False)
     status = Column(String(20), default="active", nullable=False, index=True)  # 'active', 'inactive'
+    start_date_time = Column(DateTime, nullable=True)
+    end_date_time = Column(DateTime, nullable=True)
+    is_infinite = Column(Boolean, default=True, nullable=False)
+    parent_section = Column(String(100), nullable=True)
+    config_mode = Column(String(30), default="custom_on", nullable=False)  # 'inherited', 'custom_on', 'custom_off'
+    rejection_reason = Column(Text, nullable=True)
     policy_version = Column(Integer, default=1, nullable=False)
     created_by = Column(Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
     created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
@@ -1448,6 +1454,31 @@ class RecordVerificationApproval(Base):
     __table_args__ = (
         UniqueConstraint("company_id", "target_table", "target_record_id", "verifier_id", name="uq_record_verifier_approval"),
     )
+
+
+class RecordEditDeleteRequest(Base):
+    __tablename__ = "record_edit_delete_requests"
+
+    id = Column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True)
+    organisation_id = Column(Integer, nullable=False, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id", ondelete="RESTRICT"), nullable=False, index=True)
+    target_table = Column(String(64), nullable=False, index=True)
+    target_record_id = Column(BigInteger, nullable=False, index=True)
+    request_type = Column(String(20), nullable=False, index=True)  # 'EDIT', 'DELETE'
+    reason = Column(Text, nullable=True)
+    requested_by = Column(Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True)
+    requested_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+    status = Column(String(30), default="PENDING", nullable=False, index=True)  # 'PENDING', 'AWAITING_ASSIGNMENT', 'APPROVED', 'REJECTED', 'IN_PROGRESS', 'COMPLETED', 'EXPIRED', 'FAILED'
+    reviewed_by = Column(Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=True, index=True)
+    reviewed_at = Column(DateTime, nullable=True)
+    rejection_reason = Column(Text, nullable=True)
+    unlock_grant_id = Column(BigInteger().with_variant(Integer, "sqlite"), ForeignKey("record_unlock_grants.id", ondelete="SET NULL"), nullable=True)
+    policy_version = Column(String(32), default="1", nullable=True)
+
+    requester = relationship("User", foreign_keys=[requested_by])
+    reviewer = relationship("User", foreign_keys=[reviewed_by])
+    unlock_grant = relationship("RecordUnlockGrant")
+
 
 
 

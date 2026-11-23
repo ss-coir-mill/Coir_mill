@@ -10,11 +10,14 @@ Level 1: Global Rule (Lowest Precedence)
 Supports:
 - Multi-Section and Multi-Process selections
 - Exemption policies (verification_required = False)
-- Multi-verifier approval conditions (any_one, all_assigned, minimum_approvals)
+- Validity Periods (start_date_time, end_date_time, is_infinite)
+- Fixed approval rule: ANY ONE ASSIGNED USER CAN APPROVE
 - Anti-Self Verification (Separation of Duties)
+- Awaiting Assignment detection
 """
 
 import json
+import datetime
 from typing import Dict, Any, List, Optional, Tuple, Set
 from sqlalchemy.orm import Session
 from sqlalchemy import text
@@ -89,24 +92,51 @@ class VerificationPolicyResolver:
         return {"modules": result, "table_mappings": TABLE_MAPPINGS}
 
     @classmethod
+    def evaluate_policy_status(
+        cls,
+        policy: models.VerificationPolicy,
+        now: Optional[datetime.datetime] = None
+    ) -> Tuple[bool, str]:
+        """
+        Evaluates dynamic policy lifecycle status:
+        - 'inactive': explicitly disabled
+        - 'scheduled': start_date_time in future
+        - 'expired': end_date_time in past (and not is_infinite)
+        - 'active': currently valid and enforceable
+        """
+        if policy.status != "active":
+            return False, "inactive"
+
+        cur_time = now or datetime.datetime.utcnow()
+
+        if policy.start_date_time and cur_time < policy.start_date_time:
+            return False, "scheduled"
+
+        if not policy.is_infinite and policy.end_date_time and cur_time > policy.end_date_time:
+            return False, "expired"
+
+        return True, "active"
+
+    @classmethod
     def resolve_effective_policy(
         cls,
         db: Session,
         company_id: int,
         entity_type: str,
-        process_code: Optional[str] = None
-    ) -> Optional[models.VerificationPolicy]:
+        process_code: Optional[str] = None,
+        now: Optional[datetime.datetime] = None
+    ) -> Tuple[Optional[models.VerificationPolicy], str]:
         """
         Resolves the single authoritative policy using deterministic precedence:
         Level 3 (Process) > Level 2 (Section) > Level 1 (Global).
+        Returns (effective_policy, source) where source in ('process', 'section', 'global', 'none').
         """
-        active_policies = db.query(models.VerificationPolicy).filter(
-            models.VerificationPolicy.company_id == company_id,
-            models.VerificationPolicy.status == "active"
+        all_policies = db.query(models.VerificationPolicy).filter(
+            models.VerificationPolicy.company_id == company_id
         ).order_by(models.VerificationPolicy.id.desc()).all()
 
-        if not active_policies:
-            return None
+        if not all_policies:
+            return None, "none"
 
         tbl_info = TABLE_MAPPINGS.get(entity_type.lower(), {})
         target_sec = tbl_info.get("section")
@@ -116,7 +146,12 @@ class VerificationPolicyResolver:
         section_policy = None
         global_policy = None
 
-        for pol in active_policies:
+        for pol in all_policies:
+            # Check policy active status & validity period
+            is_active, status_code = cls.evaluate_policy_status(pol, now)
+            if not is_active:
+                continue
+
             scope = pol.scope_level.lower()
 
             # Level 3: Individual Process Check
@@ -146,21 +181,61 @@ class VerificationPolicyResolver:
 
         # Precedence evaluation: Process > Section > Global
         if process_policy:
-            return process_policy
+            return process_policy, "process"
         if section_policy:
-            return section_policy
+            return section_policy, "section"
         if global_policy:
-            return global_policy
+            return global_policy, "global"
 
-        return None
+        return None, "none"
 
     @classmethod
-    def get_policy_assigned_verifier_ids(cls, db: Session, policy_id: int) -> List[int]:
-        """Returns the list of user IDs assigned as verifiers to the policy."""
-        rows = db.query(models.VerificationPolicyVerifier.user_id).filter(
+    def get_policy_assigned_verifiers(cls, db: Session, policy_id: int) -> List[Dict[str, Any]]:
+        """Returns assigned verifier user details with roles and company context."""
+        rows = db.query(models.VerificationPolicyVerifier).filter(
             models.VerificationPolicyVerifier.policy_id == policy_id
         ).all()
-        return [r[0] for r in rows]
+
+        results = []
+        for r in rows:
+            u = r.user
+            if u:
+                results.append({
+                    "id": u.id,
+                    "username": u.username,
+                    "name": getattr(u, "display_name", None) or u.username,
+                    "role": getattr(u, "role", "User"),
+                    "organization_id": getattr(u, "organization_id", None),
+                    "company_id": getattr(u, "company_id", None),
+                    "is_active": getattr(u, "is_active", True)
+                })
+        return results
+
+    @classmethod
+    def get_currently_eligible_verifier_ids(
+        cls,
+        db: Session,
+        policy: models.VerificationPolicy,
+        now: Optional[datetime.datetime] = None
+    ) -> List[int]:
+        """
+        Returns list of User IDs assigned to the policy who are currently active and within valid period.
+        """
+        is_active, _ = cls.evaluate_policy_status(policy, now)
+        if not is_active:
+            return []
+
+        rows = db.query(models.VerificationPolicyVerifier).filter(
+            models.VerificationPolicyVerifier.policy_id == policy.id
+        ).all()
+
+        eligible_ids = []
+        for r in rows:
+            u = r.user
+            if u and getattr(u, "is_active", True):
+                eligible_ids.append(u.id)
+
+        return eligible_ids
 
     @classmethod
     def check_approval_condition(
@@ -169,14 +244,16 @@ class VerificationPolicyResolver:
         company_id: int,
         entity_type: str,
         entity_id: int,
-        policy: models.VerificationPolicy
+        policy: models.VerificationPolicy,
+        now: Optional[datetime.datetime] = None
     ) -> Tuple[bool, int, int, List[int]]:
         """
-        Evaluates whether the record has fulfilled the policy's approval condition.
+        Evaluates whether the record has fulfilled the approval condition.
+        Per Master Specification: Fixed behavior: ANY ONE ASSIGNED USER CAN APPROVE.
         Returns (is_satisfied, current_approval_count, required_count, approved_verifier_ids).
         """
-        assigned_verifier_ids = cls.get_policy_assigned_verifier_ids(db, policy.id)
-        
+        eligible_vids = cls.get_currently_eligible_verifier_ids(db, policy, now)
+
         # Query distinct approved verifiers
         approvals = db.query(models.RecordVerificationApproval).filter(
             models.RecordVerificationApproval.company_id == company_id,
@@ -186,25 +263,16 @@ class VerificationPolicyResolver:
         ).all()
 
         approved_verifier_ids = [a.verifier_id for a in approvals]
-        # Filter to only assigned verifiers if policy has assigned verifiers
-        if assigned_verifier_ids:
-            valid_approved_ids = [uid for uid in approved_verifier_ids if uid in assigned_verifier_ids]
+        # Filter to only eligible assigned verifiers if policy has assigned verifiers
+        if eligible_vids:
+            valid_approved_ids = [uid for uid in approved_verifier_ids if uid in eligible_vids]
         else:
             valid_approved_ids = approved_verifier_ids
 
         distinct_valid_count = len(set(valid_approved_ids))
-        total_assigned = len(assigned_verifier_ids)
 
-        condition = (policy.approval_condition or "any_one").lower()
-
-        if condition == "all_assigned":
-            req_count = total_assigned if total_assigned > 0 else 1
-            satisfied = (distinct_valid_count >= req_count and (not assigned_verifier_ids or set(assigned_verifier_ids).issubset(set(valid_approved_ids))))
-        elif condition == "minimum_approvals":
-            req_count = max(1, policy.min_approvals or 1)
-            satisfied = (distinct_valid_count >= req_count)
-        else:  # "any_one"
-            req_count = 1
-            satisfied = (distinct_valid_count >= 1)
+        # Under the ratified specification: ANY ONE ASSIGNED USER CAN APPROVE
+        req_count = 1
+        satisfied = (distinct_valid_count >= 1)
 
         return (satisfied, distinct_valid_count, req_count, list(set(valid_approved_ids)))

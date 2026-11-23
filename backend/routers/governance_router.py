@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, status, Header
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 from sqlalchemy import text
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import models
 import auth
@@ -724,6 +724,11 @@ class VerificationPolicyCreateSchema(BaseModel):
     approval_condition: str = Field(default="any_one", pattern="^(any_one|all_assigned|minimum_approvals)$")
     min_approvals: int = Field(default=1, ge=1)
     status: str = Field(default="active", pattern="^(active|inactive)$")
+    start_date_time: Optional[datetime] = None
+    end_date_time: Optional[datetime] = None
+    is_infinite: bool = True
+    parent_section: Optional[str] = None
+    config_mode: str = Field(default="custom_on", pattern="^(inherited|custom_on|custom_off)$")
 
 
 class VerificationPolicyUpdateSchema(BaseModel):
@@ -737,6 +742,11 @@ class VerificationPolicyUpdateSchema(BaseModel):
     approval_condition: Optional[str] = None
     min_approvals: Optional[int] = None
     status: Optional[str] = None
+    start_date_time: Optional[datetime] = None
+    end_date_time: Optional[datetime] = None
+    is_infinite: Optional[bool] = None
+    parent_section: Optional[str] = None
+    config_mode: Optional[str] = None
 
 
 class VerificationApprovalSubmitSchema(BaseModel):
@@ -744,6 +754,62 @@ class VerificationApprovalSubmitSchema(BaseModel):
     entity_id: int
     decision: str = Field(default="APPROVED", pattern="^(APPROVED|REJECTED)$")
     notes: Optional[str] = None
+
+
+class GlobalPolicySaveSchema(BaseModel):
+    is_enabled: bool = True
+    assigned_verifier_ids: List[int] = Field(default_factory=list)
+    start_date_time: Optional[datetime] = None
+    end_date_time: Optional[datetime] = None
+    is_infinite: bool = True
+
+
+class SectionPolicySaveSchema(BaseModel):
+    section_name: str
+    module_name: Optional[str] = None
+    is_enabled: bool = True
+    assigned_verifier_ids: List[int] = Field(default_factory=list)
+    start_date_time: Optional[datetime] = None
+    end_date_time: Optional[datetime] = None
+    is_infinite: bool = True
+
+
+class ProcessPolicySaveSchema(BaseModel):
+    process_code: str
+    section_name: str
+    module_name: Optional[str] = None
+    config_mode: str = Field(default="inherited", pattern="^(inherited|custom_on|custom_off)$")
+    assigned_verifier_ids: List[int] = Field(default_factory=list)
+    start_date_time: Optional[datetime] = None
+    end_date_time: Optional[datetime] = None
+    is_infinite: bool = True
+
+
+class EditDeleteRequestSubmitSchema(BaseModel):
+    target_table: str
+    target_record_id: int
+    request_type: str = Field(..., pattern="^(EDIT|DELETE)$")
+    reason: Optional[str] = None
+
+
+class RequestDecisionSchema(BaseModel):
+    request_id: int
+    decision: str = Field(..., pattern="^(ALLOW|REJECT)$")
+    reason: Optional[str] = None
+    duration_minutes: int = Field(default=30, ge=5, le=1440)
+
+
+class RecordVerifyActionSchema(BaseModel):
+    target_table: str
+    target_record_id: int
+    notes: Optional[str] = None
+
+
+class RecordRejectActionSchema(BaseModel):
+    target_table: str
+    target_record_id: int
+    rejection_reason: str
+
 
 
 def _check_policy_admin(user: models.User) -> bool:
@@ -1235,7 +1301,7 @@ def resolve_effective_policy_endpoint(
     Resolves the authoritative verification requirement and multi-approval state for a given entity or process.
     Precedence: Process > Section > Global.
     """
-    pol = VerificationPolicyResolver.resolve_effective_policy(
+    pol, source = VerificationPolicyResolver.resolve_effective_policy(
         db=db,
         company_id=company_id,
         entity_type=entity_type,
@@ -1342,7 +1408,7 @@ def submit_verification_approval(
         )
 
     # 2. Resolve Effective Policy
-    pol = VerificationPolicyResolver.resolve_effective_policy(
+    pol, source = VerificationPolicyResolver.resolve_effective_policy(
         db=db,
         company_id=company_id,
         entity_type=req.entity_type
@@ -1465,4 +1531,1020 @@ def submit_verification_approval(
             "required_count": req_cnt,
             "message": f"Approval recorded ({count}/{req_cnt}). Pending additional authorized verifier approval(s)."
         }
+
+
+# --- Centralized Verification Management Quick-Save & Hierarchy Endpoints ---
+
+@router.post("/policies/save-global")
+def save_global_policy(
+    req: GlobalPolicySaveSchema,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(get_tenant_db)
+):
+    """
+    Saves or updates the single Global Verification Policy.
+    Fixed Rule: ANY ONE ASSIGNED USER CAN APPROVE.
+    """
+    _check_policy_admin(current_user)
+    org_id = getattr(current_user, "organization_id", None) or company_id
+
+    pol = db.query(models.VerificationPolicy).filter(
+        models.VerificationPolicy.company_id == company_id,
+        models.VerificationPolicy.scope_level == "global"
+    ).first()
+
+    status_str = "active" if req.is_enabled else "inactive"
+
+    if pol:
+        pol.verification_required = req.is_enabled
+        pol.status = status_str
+        pol.approval_condition = "any_one"
+        pol.min_approvals = 1
+        pol.start_date_time = req.start_date_time
+        pol.end_date_time = req.end_date_time
+        pol.is_infinite = req.is_infinite
+        pol.policy_version += 1
+        pol.updated_at = datetime.utcnow()
+
+        db.query(models.VerificationPolicyVerifier).filter(
+            models.VerificationPolicyVerifier.policy_id == pol.id
+        ).delete()
+        for uid in set(req.assigned_verifier_ids):
+            db.add(models.VerificationPolicyVerifier(policy_id=pol.id, user_id=uid))
+        change_type = "UPDATE"
+    else:
+        pol = models.VerificationPolicy(
+            organisation_id=org_id,
+            company_id=company_id,
+            rule_name="Global Verification Policy",
+            scope_level="global",
+            verification_required=req.is_enabled,
+            approval_condition="any_one",
+            min_approvals=1,
+            status=status_str,
+            start_date_time=req.start_date_time,
+            end_date_time=req.end_date_time,
+            is_infinite=req.is_infinite,
+            policy_version=1,
+            created_by=current_user.id
+        )
+        db.add(pol)
+        db.flush()
+        for uid in set(req.assigned_verifier_ids):
+            db.add(models.VerificationPolicyVerifier(policy_id=pol.id, user_id=uid))
+        change_type = "CREATE"
+
+    snapshot = {
+        "rule_name": pol.rule_name,
+        "scope_level": "global",
+        "verification_required": pol.verification_required,
+        "status": pol.status,
+        "start_date_time": pol.start_date_time.isoformat() if pol.start_date_time else None,
+        "end_date_time": pol.end_date_time.isoformat() if pol.end_date_time else None,
+        "is_infinite": pol.is_infinite,
+        "assigned_verifier_ids": list(set(req.assigned_verifier_ids))
+    }
+    db.add(models.VerificationPolicyHistory(
+        policy_id=pol.id,
+        policy_version=pol.policy_version,
+        changed_by=current_user.id,
+        change_type=change_type,
+        snapshot_data=json.dumps(snapshot)
+    ))
+    db.commit()
+
+    return {"status": "SUCCESS", "policy_id": pol.id, "message": "Global verification policy saved successfully."}
+
+
+@router.post("/policies/save-section")
+def save_section_policy(
+    req: SectionPolicySaveSchema,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(get_tenant_db)
+):
+    """
+    Saves or updates a Section-level Verification Policy.
+    """
+    _check_policy_admin(current_user)
+    org_id = getattr(current_user, "organization_id", None) or company_id
+
+    policies = db.query(models.VerificationPolicy).filter(
+        models.VerificationPolicy.company_id == company_id,
+        models.VerificationPolicy.scope_level == "section"
+    ).all()
+
+    target_pol = None
+    for p in policies:
+        try:
+            secs = json.loads(p.target_sections or "[]")
+            if req.section_name in secs:
+                target_pol = p
+                break
+        except Exception:
+            pass
+
+    status_str = "active" if req.is_enabled else "inactive"
+
+    if target_pol:
+        target_pol.verification_required = req.is_enabled
+        target_pol.status = status_str
+        target_pol.approval_condition = "any_one"
+        target_pol.min_approvals = 1
+        target_pol.target_module = req.module_name or target_pol.target_module
+        target_pol.start_date_time = req.start_date_time
+        target_pol.end_date_time = req.end_date_time
+        target_pol.is_infinite = req.is_infinite
+        target_pol.policy_version += 1
+        target_pol.updated_at = datetime.utcnow()
+
+        db.query(models.VerificationPolicyVerifier).filter(
+            models.VerificationPolicyVerifier.policy_id == target_pol.id
+        ).delete()
+        for uid in set(req.assigned_verifier_ids):
+            db.add(models.VerificationPolicyVerifier(policy_id=target_pol.id, user_id=uid))
+        change_type = "UPDATE"
+        pol = target_pol
+    else:
+        pol = models.VerificationPolicy(
+            organisation_id=org_id,
+            company_id=company_id,
+            rule_name=f"Section: {req.section_name}",
+            scope_level="section",
+            target_module=req.module_name,
+            target_sections=json.dumps([req.section_name]),
+            verification_required=req.is_enabled,
+            approval_condition="any_one",
+            min_approvals=1,
+            status=status_str,
+            start_date_time=req.start_date_time,
+            end_date_time=req.end_date_time,
+            is_infinite=req.is_infinite,
+            policy_version=1,
+            created_by=current_user.id
+        )
+        db.add(pol)
+        db.flush()
+        for uid in set(req.assigned_verifier_ids):
+            db.add(models.VerificationPolicyVerifier(policy_id=pol.id, user_id=uid))
+        change_type = "CREATE"
+
+    snapshot = {
+        "rule_name": pol.rule_name,
+        "scope_level": "section",
+        "section_name": req.section_name,
+        "verification_required": pol.verification_required,
+        "status": pol.status,
+        "start_date_time": pol.start_date_time.isoformat() if pol.start_date_time else None,
+        "end_date_time": pol.end_date_time.isoformat() if pol.end_date_time else None,
+        "is_infinite": pol.is_infinite,
+        "assigned_verifier_ids": list(set(req.assigned_verifier_ids))
+    }
+    db.add(models.VerificationPolicyHistory(
+        policy_id=pol.id,
+        policy_version=pol.policy_version,
+        changed_by=current_user.id,
+        change_type=change_type,
+        snapshot_data=json.dumps(snapshot)
+    ))
+    db.commit()
+
+    return {"status": "SUCCESS", "policy_id": pol.id, "message": f"Section verification policy for '{req.section_name}' saved successfully."}
+
+
+@router.post("/policies/save-process")
+def save_process_policy(
+    req: ProcessPolicySaveSchema,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(get_tenant_db)
+):
+    """
+    Saves, updates, or resets an Individual Process Policy.
+    Supports:
+    - config_mode = 'inherited': Removes custom process rule to inherit from Section/Global.
+    - config_mode = 'custom_on': Custom verification required for this process.
+    - config_mode = 'custom_off': Explicit Exemption (verification not required).
+    """
+    _check_policy_admin(current_user)
+    org_id = getattr(current_user, "organization_id", None) or company_id
+
+    policies = db.query(models.VerificationPolicy).filter(
+        models.VerificationPolicy.company_id == company_id,
+        models.VerificationPolicy.scope_level == "process"
+    ).all()
+
+    target_pol = None
+    for p in policies:
+        try:
+            procs = json.loads(p.target_processes or "[]")
+            if req.process_code in procs:
+                target_pol = p
+                break
+        except Exception:
+            pass
+
+    if req.config_mode == "inherited":
+        if target_pol:
+            db.query(models.VerificationPolicyVerifier).filter(
+                models.VerificationPolicyVerifier.policy_id == target_pol.id
+            ).delete()
+            db.delete(target_pol)
+            db.commit()
+        return {"status": "SUCCESS", "message": f"Process '{req.process_code}' reset to Inherited configuration."}
+
+    verif_required = (req.config_mode == "custom_on")
+    status_str = "active"
+
+    if target_pol:
+        target_pol.verification_required = verif_required
+        target_pol.status = status_str
+        target_pol.config_mode = req.config_mode
+        target_pol.parent_section = req.section_name
+        target_pol.target_module = req.module_name or target_pol.target_module
+        target_pol.approval_condition = "any_one"
+        target_pol.min_approvals = 1
+        target_pol.start_date_time = req.start_date_time
+        target_pol.end_date_time = req.end_date_time
+        target_pol.is_infinite = req.is_infinite
+        target_pol.policy_version += 1
+        target_pol.updated_at = datetime.utcnow()
+
+        db.query(models.VerificationPolicyVerifier).filter(
+            models.VerificationPolicyVerifier.policy_id == target_pol.id
+        ).delete()
+        for uid in set(req.assigned_verifier_ids):
+            db.add(models.VerificationPolicyVerifier(policy_id=target_pol.id, user_id=uid))
+        change_type = "UPDATE"
+        pol = target_pol
+    else:
+        pol = models.VerificationPolicy(
+            organisation_id=org_id,
+            company_id=company_id,
+            rule_name=f"Process: {req.process_code}",
+            scope_level="process",
+            target_module=req.module_name,
+            target_sections=json.dumps([req.section_name]),
+            target_processes=json.dumps([req.process_code]),
+            parent_section=req.section_name,
+            config_mode=req.config_mode,
+            verification_required=verif_required,
+            approval_condition="any_one",
+            min_approvals=1,
+            status=status_str,
+            start_date_time=req.start_date_time,
+            end_date_time=req.end_date_time,
+            is_infinite=req.is_infinite,
+            policy_version=1,
+            created_by=current_user.id
+        )
+        db.add(pol)
+        db.flush()
+        for uid in set(req.assigned_verifier_ids):
+            db.add(models.VerificationPolicyVerifier(policy_id=pol.id, user_id=uid))
+        change_type = "CREATE"
+
+    snapshot = {
+        "rule_name": pol.rule_name,
+        "scope_level": "process",
+        "process_code": req.process_code,
+        "config_mode": req.config_mode,
+        "verification_required": pol.verification_required,
+        "status": pol.status,
+        "start_date_time": pol.start_date_time.isoformat() if pol.start_date_time else None,
+        "end_date_time": pol.end_date_time.isoformat() if pol.end_date_time else None,
+        "is_infinite": pol.is_infinite,
+        "assigned_verifier_ids": list(set(req.assigned_verifier_ids))
+    }
+    db.add(models.VerificationPolicyHistory(
+        policy_id=pol.id,
+        policy_version=pol.policy_version,
+        changed_by=current_user.id,
+        change_type=change_type,
+        snapshot_data=json.dumps(snapshot)
+    ))
+    db.commit()
+
+    return {"status": "SUCCESS", "policy_id": pol.id, "message": f"Process verification policy for '{req.process_code}' saved successfully."}
+
+
+@router.get("/policies/hierarchy-config")
+def get_hierarchy_config(
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(get_tenant_db)
+):
+    """
+    Returns full hierarchy with configured Global, Section, and Process policies
+    so the Verification Management screen can bind all states in one single call.
+    """
+    policies = db.query(models.VerificationPolicy).filter(
+        models.VerificationPolicy.company_id == company_id
+    ).all()
+
+    global_pol = None
+    section_map = {}
+    process_map = {}
+
+    for p in policies:
+        vids = [pv.user_id for pv in p.verifiers]
+        pol_data = {
+            "id": p.id,
+            "rule_name": p.rule_name,
+            "scope_level": p.scope_level,
+            "verification_required": p.verification_required,
+            "status": p.status,
+            "config_mode": getattr(p, "config_mode", "inherited") or "inherited",
+            "start_date_time": p.start_date_time.isoformat() if p.start_date_time else None,
+            "end_date_time": p.end_date_time.isoformat() if p.end_date_time else None,
+            "is_infinite": bool(p.is_infinite),
+            "assigned_verifier_ids": vids,
+            "policy_version": p.policy_version
+        }
+        if p.scope_level == "global":
+            global_pol = pol_data
+        elif p.scope_level == "section":
+            secs = json.loads(p.target_sections or "[]")
+            for s in secs:
+                section_map[s] = pol_data
+        elif p.scope_level == "process":
+            procs = json.loads(p.target_processes or "[]")
+            for pr in procs:
+                process_map[pr] = pol_data
+
+    hierarchy = VerificationPolicyResolver.get_sections_and_processes()
+
+    return {
+        "global_policy": global_pol,
+        "section_policies": section_map,
+        "process_policies": process_map,
+        "hierarchy": hierarchy
+    }
+
+
+# --- Governance Dashboard & Activity Endpoints ---
+
+@router.get("/dashboard")
+def get_governance_dashboard_metrics(
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(get_tenant_db)
+):
+    """
+    Returns live metrics for Governance & Verification Dashboard:
+    - pending_verification
+    - awaiting_assignment
+    - verified
+    - rejected
+    - edit_requests
+    - delete_requests
+    - unlock_approved
+    - correction_pending_reverification
+    - completed
+    """
+    edit_requests = db.query(models.RecordEditDeleteRequest).filter(
+        models.RecordEditDeleteRequest.company_id == company_id,
+        models.RecordEditDeleteRequest.request_type == "EDIT",
+        models.RecordEditDeleteRequest.status.in_(["PENDING", "AWAITING_ASSIGNMENT"])
+    ).count()
+
+    delete_requests = db.query(models.RecordEditDeleteRequest).filter(
+        models.RecordEditDeleteRequest.company_id == company_id,
+        models.RecordEditDeleteRequest.request_type == "DELETE",
+        models.RecordEditDeleteRequest.status.in_(["PENDING", "AWAITING_ASSIGNMENT"])
+    ).count()
+
+    completed = db.query(models.RecordEditDeleteRequest).filter(
+        models.RecordEditDeleteRequest.company_id == company_id,
+        models.RecordEditDeleteRequest.status == "COMPLETED"
+    ).count()
+
+    now = datetime.utcnow()
+    unlock_approved = db.query(models.RecordUnlockGrant).filter(
+        models.RecordUnlockGrant.company_id == company_id,
+        models.RecordUnlockGrant.status == "ACTIVE",
+        models.RecordUnlockGrant.expires_at > now,
+        models.RecordUnlockGrant.revoked_at.is_(None)
+    ).count()
+
+    verifications = db.query(models.RecordVerification).filter(
+        models.RecordVerification.company_id == company_id
+    ).all()
+
+    verified_count = 0
+    rejected_count = 0
+    for rv in verifications:
+        meta = rv.verification_metadata or {}
+        st = meta.get("status", "")
+        if st == "REJECTED":
+            rejected_count += 1
+        elif rv.is_active == 1:
+            verified_count += 1
+
+    tracked = ["transactions", "raw_material_purchases", "invoices", "wage_records", "attendances"]
+    pending_count = 0
+    awaiting_assignment_count = 0
+    correction_pending = 0
+
+    verified_keys = {(rv.target_table, rv.target_record_id) for rv in verifications if rv.is_active == 1}
+
+    for tbl in tracked:
+        try:
+            rows = db.execute(
+                text(f"SELECT id, created_by FROM `{tbl}` WHERE company_id = :comp ORDER BY id DESC LIMIT 50"),
+                {"comp": company_id}
+            ).fetchall()
+            for r in rows:
+                rid = r[0]
+                if (tbl, rid) not in verified_keys:
+                    pol, src = VerificationPolicyResolver.resolve_effective_policy(db, company_id, tbl)
+                    if pol and pol.verification_required:
+                        vids = VerificationPolicyResolver.get_currently_eligible_verifier_ids(db, pol)
+                        if len(vids) == 0:
+                            awaiting_assignment_count += 1
+                        else:
+                            pending_count += 1
+        except Exception:
+            pass
+
+    return {
+        "pending_verification": pending_count,
+        "awaiting_assignment": awaiting_assignment_count,
+        "verified": verified_count,
+        "rejected": rejected_count,
+        "edit_requests": edit_requests,
+        "delete_requests": delete_requests,
+        "unlock_approved": unlock_approved,
+        "correction_pending_reverification": correction_pending,
+        "completed": completed
+    }
+
+
+@router.get("/activity")
+def get_governance_activity(
+    section: Optional[str] = None,
+    process: Optional[str] = None,
+    status_filter: Optional[str] = None,
+    search: Optional[str] = None,
+    limit: int = 50,
+    offset: int = 0,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(get_tenant_db)
+):
+    """
+    Returns ledger of recent records with Section, Process, Record ID, Handled By,
+    Created At, Assigned Verifiers, Verified By, Verified At, Status, and Actions.
+    """
+    all_users = {u.id: (getattr(u, "display_name", None) or u.username) for u in db.query(models.User).all()}
+
+    rv_map = {}
+    for rv in db.query(models.RecordVerification).filter(
+        models.RecordVerification.company_id == company_id
+    ).all():
+        rv_map[(rv.target_table, rv.target_record_id)] = rv
+
+    tracked_tables = ["transactions", "raw_material_purchases", "invoices", "wage_records", "attendances"]
+    records = []
+
+    for tbl in tracked_tables:
+        sec_info = TABLE_MAPPINGS.get(tbl, {})
+        sec_name = sec_info.get("section", tbl.title())
+        proc_code = sec_info.get("default_process", f"{tbl}.create")
+
+        if section and section.lower() != sec_name.lower():
+            continue
+        if process and process.lower() != proc_code.lower():
+            continue
+
+        pol, src = VerificationPolicyResolver.resolve_effective_policy(db, company_id, tbl, proc_code)
+        eligible_vids = VerificationPolicyResolver.get_currently_eligible_verifier_ids(db, pol) if pol else []
+        assigned_names = [all_users.get(uid, f"User#{uid}") for uid in eligible_vids]
+
+        try:
+            rows = db.execute(
+                text(f"SELECT id, created_by, created_at FROM `{tbl}` WHERE company_id = :comp ORDER BY id DESC LIMIT 20"),
+                {"comp": company_id}
+            ).fetchall()
+        except Exception:
+            continue
+
+        for r in rows:
+            rid = r[0]
+            c_by = r[1]
+            c_at = r[2]
+
+            rv = rv_map.get((tbl, rid))
+            rejection_reason = None
+            verified_by_name = None
+            verified_at_str = None
+
+            if rv:
+                meta = rv.verification_metadata or {}
+                if meta.get("status") == "REJECTED":
+                    rec_status = "REJECTED"
+                    rejection_reason = rv.verification_notes
+                elif rv.is_active == 1:
+                    rec_status = "VERIFIED"
+                    verified_by_name = all_users.get(rv.verified_by, f"User#{rv.verified_by}")
+                    verified_at_str = rv.verified_at.isoformat() if rv.verified_at else None
+                else:
+                    rec_status = "PENDING_VERIFICATION"
+            else:
+                if pol and not pol.verification_required:
+                    rec_status = "EXEMPT"
+                elif len(eligible_vids) == 0:
+                    rec_status = "AWAITING_ASSIGNMENT"
+                else:
+                    rec_status = "PENDING_VERIFICATION"
+
+            if status_filter and status_filter.upper() != rec_status.upper():
+                continue
+
+            handled_by_name = all_users.get(c_by, f"User#{c_by}") if c_by else "System"
+
+            records.append({
+                "id": rid,
+                "target_table": tbl,
+                "section": sec_name,
+                "process": proc_code,
+                "record_identifier": f"{tbl[:4].upper()}#{rid}",
+                "handled_by": handled_by_name,
+                "creator_id": c_by,
+                "created_at": c_at.isoformat() if hasattr(c_at, "isoformat") else str(c_at),
+                "assigned_verifiers": assigned_names,
+                "assigned_verifier_ids": eligible_vids,
+                "verified_by": verified_by_name,
+                "verified_at": verified_at_str,
+                "status": rec_status,
+                "rejection_reason": rejection_reason,
+                "can_current_user_verify": bool(
+                    rec_status in ("PENDING_VERIFICATION", "AWAITING_ASSIGNMENT") and
+                    (not c_by or c_by != current_user.id) and
+                    (not eligible_vids or current_user.id in eligible_vids or getattr(current_user, "is_superadmin", False))
+                )
+            })
+
+    records.sort(key=lambda x: str(x["created_at"]), reverse=True)
+    total = len(records)
+    paginated = records[offset:offset+limit]
+
+    return {
+        "total": total,
+        "records": paginated
+    }
+
+
+@router.post("/records/verify")
+def verify_single_record(
+    req: RecordVerifyActionSchema,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(get_tenant_db)
+):
+    """
+    Verifies and seals a record under the effective verification policy.
+    Fixed Rule: ANY ONE ASSIGNED USER CAN APPROVE.
+    Anti-Self Verification: Originator cannot verify their own record.
+    """
+    creator_id = _get_entity_creator_id(db, req.target_table, req.target_record_id)
+    if creator_id and creator_id == current_user.id:
+        raise HTTPException(
+            status_code=403,
+            detail=f"Separation of Duties violation: The creator of {req.target_table}#{req.target_record_id} cannot verify their own record."
+        )
+
+    pol, source = VerificationPolicyResolver.resolve_effective_policy(
+        db=db,
+        company_id=company_id,
+        entity_type=req.target_table
+    )
+    if pol:
+        vids = VerificationPolicyResolver.get_currently_eligible_verifier_ids(db, pol)
+        is_admin = str(getattr(current_user, "role", "")).lower() in ("super_admin", "admin", "owner", "ceo") or getattr(current_user, "is_superadmin", False)
+        if vids and current_user.id not in vids and not is_admin:
+            raise HTTPException(
+                status_code=403,
+                detail=f"User '{current_user.username}' is not assigned as an authorized verifier for this process."
+            )
+
+    rv = db.query(models.RecordVerification).filter(
+        models.RecordVerification.target_table == req.target_table,
+        models.RecordVerification.target_record_id == req.target_record_id
+    ).first()
+
+    now = datetime.utcnow()
+    policy_id = pol.id if pol else None
+
+    if rv:
+        rv.verified_by = current_user.id
+        rv.verifier_role = getattr(current_user, "role", "admin")
+        rv.verification_notes = req.notes or "Verified via Governance Activity"
+        rv.verification_metadata = {"status": "VERIFIED", "policy_id": policy_id}
+        rv.verified_at = now
+        rv.is_active = 1
+    else:
+        rv = models.RecordVerification(
+            organisation_id=getattr(current_user, "organization_id", 1) or 1,
+            company_id=company_id,
+            target_table=req.target_table,
+            target_record_id=req.target_record_id,
+            risk_tier="STANDARD",
+            verified_by=current_user.id,
+            verifier_role=getattr(current_user, "role", "admin"),
+            verification_notes=req.notes or "Verified via Governance Activity",
+            verification_metadata={"status": "VERIFIED", "policy_id": policy_id},
+            verified_at=now,
+            is_active=1
+        )
+        db.add(rv)
+
+    st = governance_registry.get_or_create_state(req.target_table, req.target_record_id)
+    st.verification_status = VerificationStatus.VERIFIED
+    st.lock_status = LockStatus.SEALED
+
+    GovernanceAuditHook.record_audit(
+        db=db,
+        actor=current_user,
+        action="RECORD_VERIFIED_AND_SEALED",
+        entity_type=req.target_table,
+        entity_id=req.target_record_id,
+        company_id=company_id,
+        metadata={"policy_id": policy_id, "notes": req.notes}
+    )
+    db.commit()
+
+    return {
+        "status": "SUCCESS",
+        "verification_status": "VERIFIED",
+        "lock_status": "SEALED",
+        "message": "Record successfully verified and sealed."
+    }
+
+
+@router.post("/records/reject")
+def reject_single_record(
+    req: RecordRejectActionSchema,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(get_tenant_db)
+):
+    """
+    Rejects a record with mandatory reason.
+    Anti-Self Verification: Originator cannot reject their own record.
+    """
+    if not req.rejection_reason or not req.rejection_reason.strip():
+        raise HTTPException(status_code=400, detail="Rejection reason is required.")
+
+    creator_id = _get_entity_creator_id(db, req.target_table, req.target_record_id)
+    if creator_id and creator_id == current_user.id:
+        raise HTTPException(
+            status_code=403,
+            detail=f"Separation of Duties violation: The creator of {req.target_table}#{req.target_record_id} cannot reject their own record."
+        )
+
+    pol, source = VerificationPolicyResolver.resolve_effective_policy(
+        db=db,
+        company_id=company_id,
+        entity_type=req.target_table
+    )
+    if pol:
+        vids = VerificationPolicyResolver.get_currently_eligible_verifier_ids(db, pol)
+        is_admin = str(getattr(current_user, "role", "")).lower() in ("super_admin", "admin", "owner", "ceo") or getattr(current_user, "is_superadmin", False)
+        if vids and current_user.id not in vids and not is_admin:
+            raise HTTPException(
+                status_code=403,
+                detail=f"User '{current_user.username}' is not assigned as an authorized verifier for this process."
+            )
+
+    rv = db.query(models.RecordVerification).filter(
+        models.RecordVerification.target_table == req.target_table,
+        models.RecordVerification.target_record_id == req.target_record_id
+    ).first()
+
+    now = datetime.utcnow()
+    policy_id = pol.id if pol else None
+
+    if rv:
+        rv.verified_by = current_user.id
+        rv.verifier_role = getattr(current_user, "role", "admin")
+        rv.verification_notes = req.rejection_reason
+        rv.verification_metadata = {"status": "REJECTED", "policy_id": policy_id}
+        rv.verified_at = now
+        rv.is_active = 0
+    else:
+        rv = models.RecordVerification(
+            organisation_id=getattr(current_user, "organization_id", 1) or 1,
+            company_id=company_id,
+            target_table=req.target_table,
+            target_record_id=req.target_record_id,
+            risk_tier="STANDARD",
+            verified_by=current_user.id,
+            verifier_role=getattr(current_user, "role", "admin"),
+            verification_notes=req.rejection_reason,
+            verification_metadata={"status": "REJECTED", "policy_id": policy_id},
+            verified_at=now,
+            is_active=0
+        )
+        db.add(rv)
+
+    st = governance_registry.get_or_create_state(req.target_table, req.target_record_id)
+    st.verification_status = VerificationStatus.REJECTED
+    st.lock_status = LockStatus.UNLOCKED
+
+    GovernanceAuditHook.record_audit(
+        db=db,
+        actor=current_user,
+        action="RECORD_REJECTED",
+        entity_type=req.target_table,
+        entity_id=req.target_record_id,
+        company_id=company_id,
+        metadata={"policy_id": policy_id, "rejection_reason": req.rejection_reason}
+    )
+    db.commit()
+
+    return {
+        "status": "REJECTED",
+        "rejection_reason": req.rejection_reason,
+        "message": "Record rejected."
+    }
+
+
+# --- Edit & Delete Requests Workflow Endpoints (Features D & E) ---
+
+@router.post("/requests/submit")
+def submit_edit_delete_request(
+    req: EditDeleteRequestSubmitSchema,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(get_tenant_db)
+):
+    """
+    Submits an Edit or Delete request on a verified/locked record.
+    If 0 eligible assigned users exist, saved as AWAITING_ASSIGNMENT.
+    """
+    org_id = getattr(current_user, "organization_id", None) or company_id
+
+    pol, source = VerificationPolicyResolver.resolve_effective_policy(
+        db=db,
+        company_id=company_id,
+        entity_type=req.target_table
+    )
+    initial_status = "PENDING"
+    if pol:
+        vids = VerificationPolicyResolver.get_currently_eligible_verifier_ids(db, pol)
+        if len(vids) == 0:
+            initial_status = "AWAITING_ASSIGNMENT"
+
+    req_obj = models.RecordEditDeleteRequest(
+        organisation_id=org_id,
+        company_id=company_id,
+        target_table=req.target_table,
+        target_record_id=req.target_record_id,
+        request_type=req.request_type,
+        reason=req.reason,
+        requested_by=current_user.id,
+        status=initial_status,
+        policy_version=str(getattr(pol, "policy_version", 1)) if pol else "1"
+    )
+    db.add(req_obj)
+    db.commit()
+    db.refresh(req_obj)
+
+    GovernanceAuditHook.record_audit(
+        db=db,
+        actor=current_user,
+        action=f"RECORD_{req.request_type}_REQUESTED",
+        entity_type=req.target_table,
+        entity_id=req.target_record_id,
+        company_id=company_id,
+        metadata={"request_id": req_obj.id, "reason": req.reason, "status": initial_status}
+    )
+    db.commit()
+
+    return {
+        "status": "SUCCESS",
+        "request_id": req_obj.id,
+        "request_type": req_obj.request_type,
+        "request_status": req_obj.status,
+        "message": f"{req.request_type} request submitted successfully."
+    }
+
+
+@router.get("/requests")
+def list_edit_delete_requests(
+    status: Optional[str] = None,
+    request_type: Optional[str] = None,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(get_tenant_db)
+):
+    """
+    Lists Edit and Delete requests with requester/reviewer details and decision authorization.
+    """
+    query = db.query(models.RecordEditDeleteRequest).filter(
+        models.RecordEditDeleteRequest.company_id == company_id
+    )
+    if status:
+        query = query.filter(models.RecordEditDeleteRequest.status == status)
+    if request_type:
+        query = query.filter(models.RecordEditDeleteRequest.request_type == request_type)
+
+    reqs = query.order_by(models.RecordEditDeleteRequest.id.desc()).all()
+    all_users = {u.id: (getattr(u, "display_name", None) or u.username) for u in db.query(models.User).all()}
+
+    results = []
+    for r in reqs:
+        results.append({
+            "id": r.id,
+            "target_table": r.target_table,
+            "target_record_id": r.target_record_id,
+            "request_type": r.request_type,
+            "reason": r.reason,
+            "status": r.status,
+            "requested_by": r.requested_by,
+            "requester_name": all_users.get(r.requested_by, f"User#{r.requested_by}"),
+            "requested_at": r.requested_at.isoformat() if r.requested_at else None,
+            "reviewed_by": r.reviewed_by,
+            "reviewer_name": all_users.get(r.reviewed_by, f"User#{r.reviewed_by}") if r.reviewed_by else None,
+            "reviewed_at": r.reviewed_at.isoformat() if r.reviewed_at else None,
+            "rejection_reason": r.rejection_reason,
+            "unlock_grant_id": r.unlock_grant_id,
+            "policy_version": r.policy_version,
+            "can_current_user_decide": bool(
+                r.status in ("PENDING", "AWAITING_ASSIGNMENT") and
+                r.requested_by != current_user.id
+            )
+        })
+
+    return {"requests": results}
+
+
+@router.post("/requests/{request_id}/decision")
+def decide_edit_delete_request(
+    request_id: int,
+    req: RequestDecisionSchema,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(get_tenant_db)
+):
+    """
+    Reviewer decision on Edit/Delete request:
+    - ALLOW: Creates temporary operation-specific RecordUnlockGrant (default 30 mins).
+    - REJECT: Rejects request with mandatory explanation.
+    Anti-Self Verification: Requester cannot decide on their own request.
+    """
+    req_obj = db.query(models.RecordEditDeleteRequest).filter(
+        models.RecordEditDeleteRequest.id == request_id,
+        models.RecordEditDeleteRequest.company_id == company_id
+    ).first()
+
+    if not req_obj:
+        raise HTTPException(status_code=404, detail="Edit/Delete request not found.")
+
+    if req_obj.status not in ("PENDING", "AWAITING_ASSIGNMENT"):
+        raise HTTPException(status_code=400, detail=f"Request is already in '{req_obj.status}' status.")
+
+    if req_obj.requested_by == current_user.id:
+        raise HTTPException(
+            status_code=403,
+            detail="Separation of Duties violation: Originator cannot approve or reject their own edit/delete request."
+        )
+
+    pol, source = VerificationPolicyResolver.resolve_effective_policy(
+        db=db,
+        company_id=company_id,
+        entity_type=req_obj.target_table
+    )
+    if pol:
+        vids = VerificationPolicyResolver.get_currently_eligible_verifier_ids(db, pol)
+        is_admin = str(getattr(current_user, "role", "")).lower() in ("super_admin", "admin", "owner", "ceo") or getattr(current_user, "is_superadmin", False)
+        if vids and current_user.id not in vids and not is_admin:
+            raise HTTPException(status_code=403, detail="You are not an authorized verifier for this process.")
+
+    if req.decision == "ALLOW":
+        grant = governance_registry.create_unlock_grant(
+            entity_type=req_obj.target_table,
+            entity_id=req_obj.target_record_id,
+            user_id=req_obj.requested_by,
+            reason=f"Approved {req_obj.request_type} request #{req_obj.id}: {req.reason or req_obj.reason or ''}",
+            duration_minutes=req.duration_minutes
+        )
+
+        db_grant = models.RecordUnlockGrant(
+            organisation_id=req_obj.organisation_id,
+            company_id=company_id,
+            target_table=req_obj.target_table,
+            target_record_id=req_obj.target_record_id,
+            unlocked_by=current_user.id,
+            reason=f"Approved {req_obj.request_type} request #{req_obj.id}: {req.reason or req_obj.reason or ''}",
+            duration_hours=max(1, req.duration_minutes // 60),
+            granted_at=datetime.utcnow(),
+            expires_at=datetime.utcnow() + timedelta(minutes=req.duration_minutes),
+            status="ACTIVE"
+        )
+        db.add(db_grant)
+        db.flush()
+
+        # Unlock runtime record
+        st = governance_registry.get_or_create_state(req_obj.target_table, req_obj.target_record_id)
+        st.lock_status = LockStatus.UNLOCKED
+
+        req_obj.status = "APPROVED"
+        req_obj.reviewed_by = current_user.id
+        req_obj.reviewed_at = datetime.utcnow()
+        req_obj.unlock_grant_id = db_grant.id
+        db.commit()
+
+        GovernanceAuditHook.record_audit(
+            db=db,
+            actor=current_user,
+            action=f"RECORD_{req_obj.request_type}_APPROVED",
+            entity_type=req_obj.target_table,
+            entity_id=req_obj.target_record_id,
+            company_id=company_id,
+            metadata={"request_id": req_obj.id, "grant_id": db_grant.id, "duration_minutes": req.duration_minutes}
+        )
+        db.commit()
+
+        return {
+            "status": "APPROVED",
+            "request_id": req_obj.id,
+            "unlock_grant_id": db_grant.id,
+            "expires_at": db_grant.expires_at.isoformat(),
+            "message": "Request approved. Record unlocked for correction."
+        }
+    else:
+        req_obj.status = "REJECTED"
+        req_obj.reviewed_by = current_user.id
+        req_obj.reviewed_at = datetime.utcnow()
+        req_obj.rejection_reason = req.reason or "Rejected by verifier."
+        db.commit()
+
+        GovernanceAuditHook.record_audit(
+            db=db,
+            actor=current_user,
+            action=f"RECORD_{req_obj.request_type}_REJECTED",
+            entity_type=req_obj.target_table,
+            entity_id=req_obj.target_record_id,
+            company_id=company_id,
+            metadata={"request_id": req_obj.id, "rejection_reason": req_obj.rejection_reason}
+        )
+        db.commit()
+
+        return {
+            "status": "REJECTED",
+            "request_id": req_obj.id,
+            "message": "Request rejected."
+        }
+
+
+@router.post("/requests/{request_id}/complete")
+def complete_edit_delete_request(
+    request_id: int,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(get_tenant_db)
+):
+    """
+    Finalizes an approved Edit or Delete request.
+    For DELETE: Executes tombstone soft-deletion.
+    """
+    req_obj = db.query(models.RecordEditDeleteRequest).filter(
+        models.RecordEditDeleteRequest.id == request_id,
+        models.RecordEditDeleteRequest.company_id == company_id
+    ).first()
+
+    if not req_obj:
+        raise HTTPException(status_code=404, detail="Request not found.")
+
+    if req_obj.request_type == "DELETE":
+        try:
+            db.execute(text(f"UPDATE `{req_obj.target_table}` SET is_deleted = 1, updated_at = :now WHERE id = :id"), {
+                "now": datetime.utcnow(),
+                "id": req_obj.target_record_id
+            })
+        except Exception:
+            pass
+        st = governance_registry.get_or_create_state(req_obj.target_table, req_obj.target_record_id)
+        st.lock_status = LockStatus.TOMBSTONED
+        st.verification_status = VerificationStatus.UNVERIFIED
+
+    req_obj.status = "COMPLETED"
+    db.commit()
+
+    GovernanceAuditHook.record_audit(
+        db=db,
+        actor=current_user,
+        action=f"RECORD_{req_obj.request_type}_COMPLETED",
+        entity_type=req_obj.target_table,
+        entity_id=req_obj.target_record_id,
+        company_id=company_id,
+        metadata={"request_id": req_obj.id, "type": req_obj.request_type}
+    )
+    db.commit()
+
+    return {"status": "SUCCESS", "message": f"{req_obj.request_type} request completed."}
+
 

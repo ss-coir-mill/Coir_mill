@@ -412,4 +412,308 @@ class GovernanceService {
       throw Exception('Verification approval failed: ${response.body}');
     }
   }
+
+  // ===========================================================================
+  // CENTRALIZED VERIFICATION HIERARCHY & QUICK SAVE APIs
+  // ===========================================================================
+
+  /// Fetches complete hierarchy and active configuration in a single call
+  Future<Map<String, dynamic>> getHierarchyConfig() async {
+    final baseUrl = _apiService.baseUrl;
+    final headers = await _getHeaders();
+    final response = await http.get(
+      Uri.parse('$baseUrl/governance/policies/hierarchy-config'),
+      headers: headers,
+    );
+    if (response.statusCode == 200) {
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    } else {
+      throw Exception('Failed to load hierarchy config: ${response.body}');
+    }
+  }
+
+  /// Saves or updates the Global Verification Policy
+  Future<Map<String, dynamic>> saveGlobalPolicy({
+    required bool isEnabled,
+    required List<int> assignedVerifierIds,
+    DateTime? startDateTime,
+    DateTime? endDateTime,
+    bool isInfinite = true,
+  }) async {
+    final baseUrl = _apiService.baseUrl;
+    final headers = await _getHeaders();
+    final response = await http.post(
+      Uri.parse('$baseUrl/governance/policies/save-global'),
+      headers: headers,
+      body: jsonEncode({
+        'is_enabled': isEnabled,
+        'assigned_verifier_ids': assignedVerifierIds,
+        'start_date_time': startDateTime?.toUtc().toIso8601String(),
+        'end_date_time': endDateTime?.toUtc().toIso8601String(),
+        'is_infinite': isInfinite,
+      }),
+    );
+    if (response.statusCode == 200) {
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    } else {
+      throw Exception('Failed to save global policy: ${response.body}');
+    }
+  }
+
+  /// Saves or updates a Section-level Verification Policy
+  Future<Map<String, dynamic>> saveSectionPolicy({
+    required String sectionName,
+    String? moduleName,
+    required bool isEnabled,
+    required List<int> assignedVerifierIds,
+    DateTime? startDateTime,
+    DateTime? endDateTime,
+    bool isInfinite = true,
+  }) async {
+    final baseUrl = _apiService.baseUrl;
+    final headers = await _getHeaders();
+    final response = await http.post(
+      Uri.parse('$baseUrl/governance/policies/save-section'),
+      headers: headers,
+      body: jsonEncode({
+        'section_name': sectionName,
+        'module_name': moduleName,
+        'is_enabled': isEnabled,
+        'assigned_verifier_ids': assignedVerifierIds,
+        'start_date_time': startDateTime?.toUtc().toIso8601String(),
+        'end_date_time': endDateTime?.toUtc().toIso8601String(),
+        'is_infinite': isInfinite,
+      }),
+    );
+    if (response.statusCode == 200) {
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    } else {
+      throw Exception('Failed to save section policy: ${response.body}');
+    }
+  }
+
+  /// Saves or resets an Individual Process Policy
+  /// configMode can be: 'inherited', 'custom_on', 'custom_off'
+  Future<Map<String, dynamic>> saveProcessPolicy({
+    required String processCode,
+    required String sectionName,
+    String? moduleName,
+    required String configMode,
+    List<int> assignedVerifierIds = const [],
+    DateTime? startDateTime,
+    DateTime? endDateTime,
+    bool isInfinite = true,
+  }) async {
+    final baseUrl = _apiService.baseUrl;
+    final headers = await _getHeaders();
+    final response = await http.post(
+      Uri.parse('$baseUrl/governance/policies/save-process'),
+      headers: headers,
+      body: jsonEncode({
+        'process_code': processCode,
+        'section_name': sectionName,
+        'module_name': moduleName,
+        'config_mode': configMode,
+        'assigned_verifier_ids': assignedVerifierIds,
+        'start_date_time': startDateTime?.toUtc().toIso8601String(),
+        'end_date_time': endDateTime?.toUtc().toIso8601String(),
+        'is_infinite': isInfinite,
+      }),
+    );
+    if (response.statusCode == 200) {
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    } else {
+      throw Exception('Failed to save process policy: ${response.body}');
+    }
+  }
+
+  // ===========================================================================
+  // GOVERNANCE DASHBOARD & ACTIVITY APIs
+  // ===========================================================================
+
+  /// Fetches live metric cards for Governance Dashboard
+  Future<Map<String, dynamic>> getDashboardStats() async {
+    final baseUrl = _apiService.baseUrl;
+    final headers = await _getHeaders();
+    final response = await http.get(
+      Uri.parse('$baseUrl/governance/dashboard'),
+      headers: headers,
+    );
+    if (response.statusCode == 200) {
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    } else {
+      throw Exception('Failed to load dashboard stats: ${response.body}');
+    }
+  }
+
+  /// Fetches governance activity ledger with search and filters
+  Future<Map<String, dynamic>> getActivityLedger({
+    String? section,
+    String? process,
+    String? statusFilter,
+    String? search,
+    int limit = 50,
+    int offset = 0,
+  }) async {
+    final baseUrl = _apiService.baseUrl;
+    final headers = await _getHeaders();
+    final params = <String, String>{
+      'limit': limit.toString(),
+      'offset': offset.toString(),
+    };
+    if (section != null && section.isNotEmpty) params['section'] = section;
+    if (process != null && process.isNotEmpty) params['process'] = process;
+    if (statusFilter != null && statusFilter.isNotEmpty) params['status_filter'] = statusFilter;
+    if (search != null && search.isNotEmpty) params['search'] = search;
+
+    final uri = Uri.parse('$baseUrl/governance/activity').replace(queryParameters: params);
+    final response = await http.get(uri, headers: headers);
+    if (response.statusCode == 200) {
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    } else {
+      throw Exception('Failed to load activity ledger: ${response.body}');
+    }
+  }
+
+  /// Single record verification from activity ledger
+  Future<Map<String, dynamic>> verifySingleRecord({
+    required String targetTable,
+    required int targetRecordId,
+    String? notes,
+  }) async {
+    final baseUrl = _apiService.baseUrl;
+    final headers = await _getHeaders();
+    final response = await http.post(
+      Uri.parse('$baseUrl/governance/records/verify'),
+      headers: headers,
+      body: jsonEncode({
+        'target_table': targetTable,
+        'target_record_id': targetRecordId,
+        if (notes != null) 'notes': notes,
+      }),
+    );
+    if (response.statusCode == 200) {
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    } else {
+      throw Exception('Verification failed: ${response.body}');
+    }
+  }
+
+  /// Single record rejection from activity ledger
+  Future<Map<String, dynamic>> rejectSingleRecord({
+    required String targetTable,
+    required int targetRecordId,
+    required String rejectionReason,
+  }) async {
+    final baseUrl = _apiService.baseUrl;
+    final headers = await _getHeaders();
+    final response = await http.post(
+      Uri.parse('$baseUrl/governance/records/reject'),
+      headers: headers,
+      body: jsonEncode({
+        'target_table': targetTable,
+        'target_record_id': targetRecordId,
+        'rejection_reason': rejectionReason,
+      }),
+    );
+    if (response.statusCode == 200) {
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    } else {
+      throw Exception('Rejection failed: ${response.body}');
+    }
+  }
+
+  // ===========================================================================
+  // EDIT & DELETE REQUESTS APIs (Features D & E)
+  // ===========================================================================
+
+  /// Submits an Edit or Delete request on a verified record
+  Future<Map<String, dynamic>> submitEditDeleteRequest({
+    required String targetTable,
+    required int targetRecordId,
+    required String requestType,
+    String? reason,
+  }) async {
+    final baseUrl = _apiService.baseUrl;
+    final headers = await _getHeaders();
+    final response = await http.post(
+      Uri.parse('$baseUrl/governance/requests/submit'),
+      headers: headers,
+      body: jsonEncode({
+        'target_table': targetTable,
+        'target_record_id': targetRecordId,
+        'request_type': requestType,
+        if (reason != null) 'reason': reason,
+      }),
+    );
+    if (response.statusCode == 200) {
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    } else {
+      throw Exception('Failed to submit request: ${response.body}');
+    }
+  }
+
+  /// Lists all Edit and Delete requests
+  Future<List<Map<String, dynamic>>> getEditDeleteRequests({
+    String? status,
+    String? requestType,
+  }) async {
+    final baseUrl = _apiService.baseUrl;
+    final headers = await _getHeaders();
+    final params = <String, String>{};
+    if (status != null && status.isNotEmpty) params['status'] = status;
+    if (requestType != null && requestType.isNotEmpty) params['request_type'] = requestType;
+
+    final uri = Uri.parse('$baseUrl/governance/requests').replace(queryParameters: params.isEmpty ? null : params);
+    final response = await http.get(uri, headers: headers);
+    if (response.statusCode == 200) {
+      final data = jsonDecode(response.body) as Map<String, dynamic>;
+      final list = data['requests'] as List<dynamic>? ?? [];
+      return list.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    } else {
+      throw Exception('Failed to load requests: ${response.body}');
+    }
+  }
+
+  /// Makes reviewer decision on Edit/Delete request
+  /// decision can be: 'ALLOW' or 'REJECT'
+  Future<Map<String, dynamic>> decideEditDeleteRequest({
+    required int requestId,
+    required String decision,
+    String? reason,
+    int durationMinutes = 30,
+  }) async {
+    final baseUrl = _apiService.baseUrl;
+    final headers = await _getHeaders();
+    final response = await http.post(
+      Uri.parse('$baseUrl/governance/requests/$requestId/decision'),
+      headers: headers,
+      body: jsonEncode({
+        'request_id': requestId,
+        'decision': decision,
+        if (reason != null) 'reason': reason,
+        'duration_minutes': durationMinutes,
+      }),
+    );
+    if (response.statusCode == 200) {
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    } else {
+      throw Exception('Decision failed: ${response.body}');
+    }
+  }
+
+  /// Completes an approved Edit or Delete request
+  Future<Map<String, dynamic>> completeEditDeleteRequest(int requestId) async {
+    final baseUrl = _apiService.baseUrl;
+    final headers = await _getHeaders();
+    final response = await http.post(
+      Uri.parse('$baseUrl/governance/requests/$requestId/complete'),
+      headers: headers,
+    );
+    if (response.statusCode == 200) {
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    } else {
+      throw Exception('Complete request failed: ${response.body}');
+    }
+  }
 }

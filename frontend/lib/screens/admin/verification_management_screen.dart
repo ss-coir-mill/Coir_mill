@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import '../../services/api_service.dart';
 import '../../services/governance_service.dart';
 import '../../widgets/custom_scaffold.dart';
-import '../../widgets/governance_badge.dart';
+import '../../widgets/request_edit_delete_dialog.dart';
 
 class VerificationManagementScreen extends StatefulWidget {
   const VerificationManagementScreen({super.key});
@@ -21,107 +21,116 @@ class _VerificationManagementScreenState
 
   bool _isLoading = false;
 
-  // Verification Overview Data
-  Map<String, dynamic> _overview = {
-    'total_rules': 0,
-    'global_rules': 0,
-    'section_rules': 0,
-    'process_rules': 0,
-    'active_rules': 0,
-    'inactive_rules': 0,
-    'unassigned_rules_count': 0,
+  // Overview KPI Data
+  Map<String, dynamic> _dashboardStats = {
+    'pending_verification': 0,
+    'awaiting_assignment': 0,
+    'verified': 0,
+    'rejected': 0,
+    'edit_requests': 0,
+    'delete_requests': 0,
+    'unlock_approved': 0,
+    'correction_pending_reverification': 0,
+    'completed': 0,
   };
 
-  // Rule Inventory & Metadata
-  List<Map<String, dynamic>> _policies = [];
-  List<Map<String, dynamic>> _filteredPolicies = [];
+  // Hierarchy & Policies Data
+  Map<String, dynamic>? _globalPolicy;
+  Map<String, dynamic> _sectionPolicies = {};
+  Map<String, dynamic> _processPolicies = {};
+  List<dynamic> _modules = [];
   List<Map<String, dynamic>> _eligibleVerifiers = [];
-  Map<String, dynamic> _sectionsAndProcesses = {};
 
-  // Table Filters
-  String _selectedScopeFilter = 'all';
+  // Global Config Working State
+  bool _globalEnabled = false;
+  List<int> _globalVerifierIds = [];
+  DateTime? _globalStartDateTime;
+  DateTime? _globalEndDateTime;
+  bool _globalIsInfinite = true;
+
+  // Activity Ledger Working State
+  List<Map<String, dynamic>> _activityRecords = [];
+  String _selectedSectionFilter = 'all';
   String _selectedStatusFilter = 'all';
   final TextEditingController _searchController = TextEditingController();
 
-  // Supplementary Form Controllers (Record Sealing & Unlock)
-  final _entityTypeController = TextEditingController(text: 'transaction');
-  final _entityIdController = TextEditingController();
-  Map<String, dynamic>? _searchedStatus;
-
-  final _unlockEntityTypeController = TextEditingController(text: 'transaction');
-  final _unlockEntityIdController = TextEditingController();
-  final _unlockReasonController = TextEditingController();
-  int _unlockDuration = 30;
-
-  final _amendmentIdController = TextEditingController();
-  final _mfaTokenController = TextEditingController();
-  final _reviewCommentsController = TextEditingController();
+  // Edit & Delete Requests State
+  List<Map<String, dynamic>> _editDeleteRequests = [];
+  String _requestStatusFilter = 'all';
 
   @override
   void initState() {
     super.initState();
     _tabController = TabController(length: 4, vsync: this);
     _governanceService = GovernanceService(_apiService);
-    _loadAllPolicyData();
+    _loadAllData();
   }
 
   @override
   void dispose() {
     _tabController.dispose();
     _searchController.dispose();
-    _entityTypeController.dispose();
-    _entityIdController.dispose();
-    _unlockEntityTypeController.dispose();
-    _unlockEntityIdController.dispose();
-    _unlockReasonController.dispose();
-    _amendmentIdController.dispose();
-    _mfaTokenController.dispose();
-    _reviewCommentsController.dispose();
     super.dispose();
   }
 
-  Future<void> _loadAllPolicyData() async {
+  Future<void> _loadAllData() async {
     setState(() => _isLoading = true);
     try {
-      final overviewFuture = _governanceService.getPoliciesOverview();
-      final policiesFuture = _governanceService.getPolicies();
+      final hierarchyFuture = _governanceService.getHierarchyConfig();
+      final statsFuture = _governanceService.getDashboardStats();
       final verifiersFuture = _governanceService.getEligibleVerifiers();
-      final hierarchyFuture = _governanceService.getSectionsAndProcesses();
+      final activityFuture = _governanceService.getActivityLedger(
+        section: _selectedSectionFilter == 'all' ? null : _selectedSectionFilter,
+        statusFilter: _selectedStatusFilter == 'all' ? null : _selectedStatusFilter,
+        search: _searchController.text.trim().isEmpty ? null : _searchController.text.trim(),
+      );
+      final requestsFuture = _governanceService.getEditDeleteRequests(
+        status: _requestStatusFilter == 'all' ? null : _requestStatusFilter,
+      );
 
       final results = await Future.wait([
-        overviewFuture,
-        policiesFuture,
-        verifiersFuture,
         hierarchyFuture,
+        statsFuture,
+        verifiersFuture,
+        activityFuture,
+        requestsFuture,
       ]);
 
+      final hierData = results[0] as Map<String, dynamic>;
+      final statsData = results[1] as Map<String, dynamic>;
+      final verifiersData = results[2] as List<Map<String, dynamic>>;
+      final activityData = results[3] as Map<String, dynamic>;
+      final requestsData = results[4] as List<Map<String, dynamic>>;
+
+      final gp = hierData['global_policy'] as Map<String, dynamic>?;
+
       setState(() {
-        _overview = results[0] as Map<String, dynamic>;
-        _policies = results[1] as List<Map<String, dynamic>>;
-        _eligibleVerifiers = results[2] as List<Map<String, dynamic>>;
-        _sectionsAndProcesses = results[3] as Map<String, dynamic>;
-        _applyFilters();
+        _globalPolicy = gp;
+        if (gp != null) {
+          _globalEnabled = gp['verification_required'] == true && gp['status'] == 'active';
+          _globalVerifierIds = List<int>.from(gp['assigned_verifier_ids'] ?? []);
+          _globalStartDateTime = gp['start_date_time'] != null ? DateTime.tryParse(gp['start_date_time']) : null;
+          _globalEndDateTime = gp['end_date_time'] != null ? DateTime.tryParse(gp['end_date_time']) : null;
+          _globalIsInfinite = gp['is_infinite'] ?? true;
+        }
+
+        _sectionPolicies = Map<String, dynamic>.from(hierData['section_policies'] ?? {});
+        _processPolicies = Map<String, dynamic>.from(hierData['process_policies'] ?? {});
+        final hierObj = hierData['hierarchy'] as Map<String, dynamic>? ?? {};
+        _modules = hierObj['modules'] as List<dynamic>? ?? [];
+
+        _dashboardStats = statsData;
+        _eligibleVerifiers = verifiersData;
+        _activityRecords = (activityData['records'] as List<dynamic>? ?? [])
+            .map((e) => Map<String, dynamic>.from(e as Map))
+            .toList();
+        _editDeleteRequests = requestsData;
         _isLoading = false;
       });
     } catch (e) {
       setState(() => _isLoading = false);
-      _showMessage('Failed to load verification policies: $e', isError: true);
+      _showMessage('Failed to load data: $e', isError: true);
     }
-  }
-
-  void _applyFilters() {
-    final query = _searchController.text.trim().toLowerCase();
-    setState(() {
-      _filteredPolicies = _policies.where((p) {
-        final matchesScope = _selectedScopeFilter == 'all' ||
-            (p['scope_level']?.toString().toLowerCase() == _selectedScopeFilter);
-        final matchesStatus = _selectedStatusFilter == 'all' ||
-            (p['status']?.toString().toLowerCase() == _selectedStatusFilter);
-        final ruleName = (p['rule_name'] ?? '').toString().toLowerCase();
-        final matchesSearch = query.isEmpty || ruleName.contains(query);
-        return matchesScope && matchesStatus && matchesSearch;
-      }).toList();
-    });
   }
 
   void _showMessage(String msg, {bool isError = false}) {
@@ -136,57 +145,293 @@ class _VerificationManagementScreenState
   }
 
   // ===========================================================================
-  // AREA A: OVERVIEW KPI CARDS
+  // BUILD SCREEN
   // ===========================================================================
-  Widget _buildOverviewSection() {
-    return Card(
-      elevation: 2,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      margin: const EdgeInsets.only(bottom: 16),
-      child: Padding(
+  @override
+  Widget build(BuildContext context) {
+    return CustomScaffold(
+      title: 'Verification Management',
+      body: Column(
+        children: [
+          TabBar(
+            controller: _tabController,
+            isScrollable: true,
+            labelColor: Theme.of(context).primaryColor,
+            unselectedLabelColor: Colors.grey.shade700,
+            indicatorColor: Theme.of(context).primaryColor,
+            indicatorWeight: 3,
+            tabs: const [
+              Tab(icon: Icon(Icons.tune), text: 'Verification Configuration'),
+              Tab(icon: Icon(Icons.shield_outlined), text: 'Governance & Activity'),
+              Tab(icon: Icon(Icons.rule_folder_outlined), text: 'Edit / Delete Requests'),
+              Tab(icon: Icon(Icons.history), text: 'Grants & History'),
+            ],
+          ),
+          if (_isLoading) const LinearProgressIndicator(),
+          Expanded(
+            child: TabBarView(
+              controller: _tabController,
+              children: [
+                _buildVerificationConfigurationTab(),
+                _buildGovernanceActivityTab(),
+                _buildEditDeleteRequestsTab(),
+                _buildGrantsAndHistoryTab(),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ===========================================================================
+  // TAB 1: VERIFICATION CONFIGURATION (FEATURE A)
+  // ===========================================================================
+  Widget _buildVerificationConfigurationTab() {
+    return RefreshIndicator(
+      onRefresh: _loadAllData,
+      child: ListView(
         padding: const EdgeInsets.all(16.0),
+        children: [
+          // Header Description Card
+          Card(
+            color: Colors.blue.shade50,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            child: Padding(
+              padding: const EdgeInsets.all(16.0),
+              child: Row(
+                children: [
+                  Icon(Icons.info_outline, color: Colors.blue.shade800, size: 28),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      'Configure verification requirements across your mill operations. '
+                      'Rules evaluate by hierarchy: Process > Section > Global. '
+                      'Fixed Rule: ANY ONE ASSIGNED USER CAN APPROVE.',
+                      style: TextStyle(fontSize: 13, color: Colors.blue.shade900, height: 1.4),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+
+          // 1. GLOBAL VERIFICATION CARD
+          _buildGlobalVerificationCard(),
+          const SizedBox(height: 24),
+
+          // 2. BUSINESS SECTIONS & PROCESSES LIST
+          const Text(
+            'Business Sections & Operations',
+            style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            'Configure verification per business section or drill down into individual processes.',
+            style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+          ),
+          const SizedBox(height: 12),
+
+          ..._modules.map((m) => _buildModuleSectionCard(m)),
+        ],
+      ),
+    );
+  }
+
+  // GLOBAL CARD
+  Widget _buildGlobalVerificationCard() {
+    final assignedUsers = _eligibleVerifiers
+        .where((u) => _globalVerifierIds.contains((u['id'] as num).toInt()))
+        .toList();
+
+    return Card(
+      elevation: 3,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      child: Padding(
+        padding: const EdgeInsets.all(18.0),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
               children: [
-                Icon(Icons.dashboard_customize, color: Theme.of(context).primaryColor),
-                const SizedBox(width: 8),
-                const Text(
-                  'Verification Overview',
-                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                CircleAvatar(
+                  backgroundColor: _globalEnabled ? Colors.indigo.shade100 : Colors.grey.shade200,
+                  child: Icon(Icons.public, color: _globalEnabled ? Colors.indigo.shade800 : Colors.grey),
                 ),
-                const Spacer(),
-                IconButton(
-                  icon: const Icon(Icons.refresh),
-                  tooltip: 'Reload Overview & Policies',
-                  onPressed: _loadAllPolicyData,
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Global Verification',
+                        style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+                      ),
+                      Text(
+                        'Applies to all mill operations unless overridden by a Section or Process rule',
+                        style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+                      ),
+                    ],
+                  ),
+                ),
+                Switch(
+                  value: _globalEnabled,
+                  activeColor: Colors.indigo,
+                  onChanged: (val) {
+                    setState(() => _globalEnabled = val);
+                  },
                 ),
               ],
             ),
-            const SizedBox(height: 12),
-            LayoutBuilder(
-              builder: (context, constraints) {
-                final crossAxisCount = constraints.maxWidth > 900
-                    ? 6
-                    : (constraints.maxWidth > 600 ? 3 : 2);
-                return GridView.count(
-                  crossAxisCount: crossAxisCount,
-                  shrinkWrap: true,
-                  physics: const NeverScrollableScrollPhysics(),
-                  crossAxisSpacing: 10,
-                  mainAxisSpacing: 10,
-                  childAspectRatio: 2.2,
+            const Divider(height: 24),
+
+            if (_globalEnabled) ...[
+              // Assigned Verifiers
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text('Assigned Verifiers:', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                  TextButton.icon(
+                    onPressed: () => _openVerifierSelectorDialog(
+                      selectedIds: _globalVerifierIds,
+                      onSelectionChanged: (newIds) {
+                        setState(() => _globalVerifierIds = newIds);
+                      },
+                    ),
+                    icon: const Icon(Icons.person_add_alt_1, size: 16),
+                    label: const Text('Select Verifiers'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              if (assignedUsers.isEmpty)
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: Colors.amber.shade50,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: Colors.amber.shade200),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(Icons.warning_amber_rounded, color: Colors.amber.shade800, size: 18),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'No verifiers assigned. Records will enter "Awaiting Assignment" status.',
+                          style: TextStyle(fontSize: 12, color: Colors.amber.shade900),
+                        ),
+                      ),
+                    ],
+                  ),
+                )
+              else
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: assignedUsers.map((u) {
+                    final uid = (u['id'] as num).toInt();
+                    return Chip(
+                      avatar: CircleAvatar(
+                        backgroundColor: Colors.indigo.shade800,
+                        child: Text(
+                          (u['username'] ?? 'U')[0].toUpperCase(),
+                          style: const TextStyle(fontSize: 11, color: Colors.white),
+                        ),
+                      ),
+                      label: Text('${u['username']} (${u['role']})', style: const TextStyle(fontSize: 12)),
+                      deleteIcon: const Icon(Icons.close, size: 14),
+                      onDeleted: () {
+                        setState(() => _globalVerifierIds.remove(uid));
+                      },
+                    );
+                  }).toList(),
+                ),
+
+              const SizedBox(height: 16),
+              // Validity Period
+              const Text('Assignment Validity Period:', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Checkbox(
+                    value: _globalIsInfinite,
+                    onChanged: (val) {
+                      setState(() => _globalIsInfinite = val ?? true);
+                    },
+                  ),
+                  const Text('No Expiry (Always Active)', style: TextStyle(fontSize: 13)),
+                ],
+              ),
+              if (!_globalIsInfinite) ...[
+                const SizedBox(height: 6),
+                Row(
                   children: [
-                    _buildKpiCard('Total Rules', '${_overview['total_rules'] ?? 0}', Icons.list_alt, Colors.blue),
-                    _buildKpiCard('Global Rules', '${_overview['global_rules'] ?? 0}', Icons.public, Colors.indigo),
-                    _buildKpiCard('Section Rules', '${_overview['section_rules'] ?? 0}', Icons.folder_special, Colors.teal),
-                    _buildKpiCard('Process Rules', '${_overview['process_rules'] ?? 0}', Icons.precision_manufacturing, Colors.deepPurple),
-                    _buildKpiCard('Active Rules', '${_overview['active_rules'] ?? 0}', Icons.check_circle, Colors.green),
-                    _buildKpiCard('Unassigned Verifiers', '${_overview['unassigned_rules_count'] ?? 0}', Icons.warning_amber_rounded, Colors.orange),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        icon: const Icon(Icons.calendar_today, size: 16),
+                        label: Text(
+                          _globalStartDateTime == null
+                              ? 'Set Start Date'
+                              : 'From: ${_globalStartDateTime!.toLocal().toString().split('.').first}',
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                        onPressed: () async {
+                          final d = await showDatePicker(
+                            context: context,
+                            initialDate: _globalStartDateTime ?? DateTime.now(),
+                            firstDate: DateTime(2020),
+                            lastDate: DateTime(2035),
+                          );
+                          if (d != null) {
+                            setState(() => _globalStartDateTime = d);
+                          }
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        icon: const Icon(Icons.event_busy, size: 16),
+                        label: Text(
+                          _globalEndDateTime == null
+                              ? 'Set End Date'
+                              : 'To: ${_globalEndDateTime!.toLocal().toString().split('.').first}',
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                        onPressed: () async {
+                          final d = await showDatePicker(
+                            context: context,
+                            initialDate: _globalEndDateTime ?? DateTime.now().add(const Duration(days: 30)),
+                            firstDate: DateTime(2020),
+                            lastDate: DateTime(2035),
+                          );
+                          if (d != null) {
+                            setState(() => _globalEndDateTime = d);
+                          }
+                        },
+                      ),
+                    ),
                   ],
-                );
-              },
+                ),
+              ],
+              const SizedBox(height: 16),
+            ],
+
+            Align(
+              alignment: Alignment.centerRight,
+              child: ElevatedButton.icon(
+                onPressed: _saveGlobalPolicy,
+                icon: const Icon(Icons.save, size: 18),
+                label: const Text('Save Global Policy'),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.indigo,
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                ),
+              ),
             ),
           ],
         ),
@@ -194,12 +439,629 @@ class _VerificationManagementScreenState
     );
   }
 
-  Widget _buildKpiCard(String title, String value, IconData icon, MaterialColor color) {
+  Future<void> _saveGlobalPolicy() async {
+    setState(() => _isLoading = true);
+    try {
+      await _governanceService.saveGlobalPolicy(
+        isEnabled: _globalEnabled,
+        assignedVerifierIds: _globalVerifierIds,
+        startDateTime: _globalStartDateTime,
+        endDateTime: _globalEndDateTime,
+        isInfinite: _globalIsInfinite,
+      );
+      _showMessage('Global verification policy saved successfully!');
+      _loadAllData();
+    } catch (e) {
+      setState(() => _isLoading = false);
+      _showMessage('Failed to save global policy: $e', isError: true);
+    }
+  }
+
+  // MODULE & SECTION CARD
+  Widget _buildModuleSectionCard(dynamic mod) {
+    final modName = (mod['module_name'] ?? 'Module').toString().toUpperCase();
+    final sections = mod['sections'] as List<dynamic>? ?? [];
+
+    return Card(
+      elevation: 2,
+      margin: const EdgeInsets.only(bottom: 16),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      child: Padding(
+        padding: const EdgeInsets.all(14.0),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: Colors.blueGrey.shade800,
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Text(
+                    modName,
+                    style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  '${sections.length} Business Sections',
+                  style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+                ),
+              ],
+            ),
+            const Divider(height: 20),
+            ...sections.map((s) => _buildSectionTile(s, mod['module_name'])),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // SECTION TILE WITH EXPANDABLE PROCESSES
+  Widget _buildSectionTile(dynamic sec, String moduleName) {
+    final secName = sec['section_name'] as String;
+    final processes = sec['processes'] as List<dynamic>? ?? [];
+    final secPolicy = _sectionPolicies[secName];
+    final isEnabled = secPolicy != null && secPolicy['verification_required'] == true && secPolicy['status'] == 'active';
+    final assignedVids = secPolicy != null ? List<int>.from(secPolicy['assigned_verifier_ids'] ?? []) : <int>[];
+
+    return ExpansionTile(
+      tilePadding: EdgeInsets.zero,
+      title: Row(
+        children: [
+          Icon(
+            isEnabled ? Icons.check_circle : Icons.radio_button_unchecked,
+            color: isEnabled ? Colors.green.shade700 : Colors.grey,
+            size: 20,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  secName,
+                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                ),
+                Text(
+                  isEnabled
+                      ? 'Verification ON • ${assignedVids.length} Assigned Verifier(s)'
+                      : (secPolicy != null ? 'Verification OFF' : 'Inherits Global'),
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: isEnabled ? Colors.green.shade800 : Colors.grey.shade600,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          IconButton(
+            icon: const Icon(Icons.settings, size: 20, color: Colors.blueGrey),
+            tooltip: 'Configure Section Policy',
+            onPressed: () => _openSectionConfigDialog(secName, moduleName, secPolicy),
+          ),
+        ],
+      ),
+      children: processes.map((p) => _buildProcessRow(p, secName, moduleName, secPolicy)).toList(),
+    );
+  }
+
+  // PROCESS ROW (INHERITED / CUSTOM ON / CUSTOM OFF)
+  Widget _buildProcessRow(dynamic proc, String secName, String moduleName, Map<String, dynamic>? secPolicy) {
+    final procCode = proc['code'] as String;
+    final procName = proc['name'] as String;
+    final pol = _processPolicies[procCode];
+    final configMode = pol != null ? pol['config_mode'] ?? 'custom_on' : 'inherited';
+
+    Color badgeColor = Colors.grey;
+    String badgeText = 'Inherited';
+    if (configMode == 'custom_on') {
+      badgeColor = Colors.green;
+      badgeText = 'Custom ON';
+    } else if (configMode == 'custom_off') {
+      badgeColor = Colors.orange;
+      badgeText = 'Exempt (Custom OFF)';
+    }
+
+    return Container(
+      margin: const EdgeInsets.only(left: 28, bottom: 8),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: Colors.grey.shade50,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: Colors.grey.shade200),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(procName, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                Text(procCode, style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
+              ],
+            ),
+          ),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+            decoration: BoxDecoration(
+              color: badgeColor.withOpacity(0.12),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: badgeColor.withOpacity(0.3)),
+            ),
+            child: Text(
+              badgeText,
+              style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: badgeColor),
+            ),
+          ),
+          IconButton(
+            icon: const Icon(Icons.edit_note, size: 20, color: Colors.indigo),
+            tooltip: 'Configure Process Mode',
+            onPressed: () => _openProcessConfigDialog(procCode, secName, moduleName, pol),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // SECTION CONFIG MODAL
+  void _openSectionConfigDialog(String sectionName, String moduleName, Map<String, dynamic>? existingPol) {
+    bool isEnabled = existingPol != null ? existingPol['verification_required'] == true : true;
+    List<int> verifierIds = existingPol != null ? List<int>.from(existingPol['assigned_verifier_ids'] ?? []) : [];
+    bool isInfinite = existingPol != null ? (existingPol['is_infinite'] ?? true) : true;
+    DateTime? startDt = existingPol != null && existingPol['start_date_time'] != null
+        ? DateTime.tryParse(existingPol['start_date_time'])
+        : null;
+    DateTime? endDt = existingPol != null && existingPol['end_date_time'] != null
+        ? DateTime.tryParse(existingPol['end_date_time'])
+        : null;
+
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setDialogState) {
+          final assignedUsers = _eligibleVerifiers.where((u) => verifierIds.contains((u['id'] as num).toInt())).toList();
+
+          return AlertDialog(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+            title: Text('Configure Section: $sectionName', style: const TextStyle(fontWeight: FontWeight.bold)),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SwitchListTile(
+                    title: const Text('Require Verification for Section'),
+                    subtitle: const Text('Fixed Rule: ANY ONE ASSIGNED USER CAN APPROVE'),
+                    value: isEnabled,
+                    activeColor: Colors.indigo,
+                    onChanged: (val) => setDialogState(() => isEnabled = val),
+                  ),
+                  const Divider(),
+                  if (isEnabled) ...[
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text('Assigned Verifiers:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                        TextButton.icon(
+                          onPressed: () => _openVerifierSelectorDialog(
+                            selectedIds: verifierIds,
+                            onSelectionChanged: (newIds) {
+                              setDialogState(() => verifierIds = newIds);
+                            },
+                          ),
+                          icon: const Icon(Icons.person_add, size: 16),
+                          label: const Text('Select Users'),
+                        ),
+                      ],
+                    ),
+                    if (assignedUsers.isEmpty)
+                      Text('No verifiers assigned. (Awaiting assignment on entry)', style: TextStyle(fontSize: 12, color: Colors.amber.shade900))
+                    else
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        children: assignedUsers.map((u) {
+                          final uid = (u['id'] as num).toInt();
+                          return Chip(
+                            label: Text(u['username'], style: const TextStyle(fontSize: 11)),
+                            deleteIcon: const Icon(Icons.close, size: 14),
+                            onDeleted: () => setDialogState(() => verifierIds.remove(uid)),
+                          );
+                        }).toList(),
+                      ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Checkbox(
+                          value: isInfinite,
+                          onChanged: (val) => setDialogState(() => isInfinite = val ?? true),
+                        ),
+                        const Text('Continuous Validity (Always Active)', style: TextStyle(fontSize: 13)),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton(
+                onPressed: () async {
+                  Navigator.pop(context);
+                  setState(() => _isLoading = true);
+                  try {
+                    await _governanceService.saveSectionPolicy(
+                      sectionName: sectionName,
+                      moduleName: moduleName,
+                      isEnabled: isEnabled,
+                      assignedVerifierIds: verifierIds,
+                      startDateTime: startDt,
+                      endDateTime: endDt,
+                      isInfinite: isInfinite,
+                    );
+                    _showMessage('Section policy for "$sectionName" saved successfully!');
+                    _loadAllData();
+                  } catch (e) {
+                    setState(() => _isLoading = false);
+                    _showMessage('Failed to save section policy: $e', isError: true);
+                  }
+                },
+                style: ElevatedButton.styleFrom(backgroundColor: Colors.indigo, foregroundColor: Colors.white),
+                child: const Text('Save Section Policy'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  // PROCESS CONFIG MODAL (INHERITED / CUSTOM ON / CUSTOM OFF)
+  void _openProcessConfigDialog(String processCode, String sectionName, String moduleName, Map<String, dynamic>? existingPol) {
+    String configMode = existingPol != null ? (existingPol['config_mode'] ?? 'custom_on') : 'inherited';
+    List<int> verifierIds = existingPol != null ? List<int>.from(existingPol['assigned_verifier_ids'] ?? []) : [];
+    bool isInfinite = existingPol != null ? (existingPol['is_infinite'] ?? true) : true;
+
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setDialogState) {
+          final assignedUsers = _eligibleVerifiers.where((u) => verifierIds.contains((u['id'] as num).toInt())).toList();
+
+          return AlertDialog(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+            title: Text('Process: $processCode', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('Configuration Mode:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                  RadioListTile<String>(
+                    title: const Text('Use Inherited Configuration'),
+                    subtitle: const Text('Inherits verification and verifiers from Section or Global'),
+                    value: 'inherited',
+                    groupValue: configMode,
+                    onChanged: (val) => setDialogState(() => configMode = val!),
+                  ),
+                  RadioListTile<String>(
+                    title: const Text('Custom Verification ON'),
+                    subtitle: const Text('Process requires verification with dedicated verifiers'),
+                    value: 'custom_on',
+                    groupValue: configMode,
+                    onChanged: (val) => setDialogState(() => configMode = val!),
+                  ),
+                  RadioListTile<String>(
+                    title: const Text('Explicit Exemption (Custom OFF)'),
+                    subtitle: const Text('Record bypasses verification immediately'),
+                    value: 'custom_off',
+                    groupValue: configMode,
+                    onChanged: (val) => setDialogState(() => configMode = val!),
+                  ),
+                  if (configMode == 'custom_on') ...[
+                    const Divider(),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text('Process Verifiers:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                        TextButton.icon(
+                          onPressed: () => _openVerifierSelectorDialog(
+                            selectedIds: verifierIds,
+                            onSelectionChanged: (newIds) {
+                              setDialogState(() => verifierIds = newIds);
+                            },
+                          ),
+                          icon: const Icon(Icons.person_add, size: 16),
+                          label: const Text('Select Users'),
+                        ),
+                      ],
+                    ),
+                    if (assignedUsers.isEmpty)
+                      Text('No verifiers assigned. (Awaiting assignment on entry)', style: TextStyle(fontSize: 12, color: Colors.amber.shade900))
+                    else
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        children: assignedUsers.map((u) {
+                          final uid = (u['id'] as num).toInt();
+                          return Chip(
+                            label: Text(u['username'], style: const TextStyle(fontSize: 11)),
+                            deleteIcon: const Icon(Icons.close, size: 14),
+                            onDeleted: () => setDialogState(() => verifierIds.remove(uid)),
+                          );
+                        }).toList(),
+                      ),
+                  ],
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton(
+                onPressed: () async {
+                  Navigator.pop(context);
+                  setState(() => _isLoading = true);
+                  try {
+                    await _governanceService.saveProcessPolicy(
+                      processCode: processCode,
+                      sectionName: sectionName,
+                      moduleName: moduleName,
+                      configMode: configMode,
+                      assignedVerifierIds: verifierIds,
+                      isInfinite: isInfinite,
+                    );
+                    _showMessage('Process policy for "$processCode" updated successfully!');
+                    _loadAllData();
+                  } catch (e) {
+                    setState(() => _isLoading = false);
+                    _showMessage('Failed to save process policy: $e', isError: true);
+                  }
+                },
+                style: ElevatedButton.styleFrom(backgroundColor: Colors.indigo, foregroundColor: Colors.white),
+                child: const Text('Save Process Policy'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  // MULTI-USER VERIFIER SELECTOR DIALOG
+  void _openVerifierSelectorDialog({
+    required List<int> selectedIds,
+    required ValueChanged<List<int>> onSelectionChanged,
+  }) {
+    final tempSelected = List<int>.from(selectedIds);
+    String searchQuery = '';
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setModalState) {
+          final filteredUsers = _eligibleVerifiers.where((u) {
+            final name = (u['username'] ?? '').toString().toLowerCase();
+            final role = (u['role'] ?? '').toString().toLowerCase();
+            return searchQuery.isEmpty || name.contains(searchQuery.toLowerCase()) || role.contains(searchQuery.toLowerCase());
+          }).toList();
+
+          return AlertDialog(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+            title: const Text('Select Authorized Verifiers', style: TextStyle(fontWeight: FontWeight.bold)),
+            content: SizedBox(
+              width: 400,
+              height: 400,
+              child: Column(
+                children: [
+                  TextField(
+                    decoration: const InputDecoration(
+                      hintText: 'Search eligible users...',
+                      prefixIcon: Icon(Icons.search, size: 18),
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                    onChanged: (val) => setModalState(() => searchQuery = val),
+                  ),
+                  const SizedBox(height: 12),
+                  Expanded(
+                    child: ListView.builder(
+                      itemCount: filteredUsers.length,
+                      itemBuilder: (context, idx) {
+                        final u = filteredUsers[idx];
+                        final uid = (u['id'] as num).toInt();
+                        final isChecked = tempSelected.contains(uid);
+
+                        return CheckboxListTile(
+                          value: isChecked,
+                          title: Text(u['username'] ?? '', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                          subtitle: Text('Role: ${u['role'] ?? "User"}', style: const TextStyle(fontSize: 11)),
+                          onChanged: (val) {
+                            setModalState(() {
+                              if (val == true) {
+                                tempSelected.add(uid);
+                              } else {
+                                tempSelected.remove(uid);
+                              }
+                            });
+                          },
+                        );
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton(
+                onPressed: () {
+                  onSelectionChanged(tempSelected);
+                  Navigator.pop(context);
+                },
+                child: Text('Done (${tempSelected.length} Selected)'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  // ===========================================================================
+  // TAB 2: GOVERNANCE & ACTIVITY LEDGER (FEATURE B)
+  // ===========================================================================
+  Widget _buildGovernanceActivityTab() {
+    return RefreshIndicator(
+      onRefresh: _loadAllData,
+      child: ListView(
+        padding: const EdgeInsets.all(16.0),
+        children: [
+          // KPI Metric Dashboard Cards
+          _buildKpiMetricsGrid(),
+          const SizedBox(height: 16),
+
+          // Filters & Search Bar
+          Card(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            child: Padding(
+              padding: const EdgeInsets.all(12.0),
+              child: Wrap(
+                spacing: 12,
+                runSpacing: 10,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  SizedBox(
+                    width: 250,
+                    child: TextField(
+                      controller: _searchController,
+                      decoration: const InputDecoration(
+                        hintText: 'Search records...',
+                        prefixIcon: Icon(Icons.search, size: 18),
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                        contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                      ),
+                      onChanged: (_) => _loadAllData(),
+                    ),
+                  ),
+                  DropdownButton<String>(
+                    value: _selectedStatusFilter,
+                    items: const [
+                      DropdownMenuItem(value: 'all', child: Text('All Statuses')),
+                      DropdownMenuItem(value: 'PENDING_VERIFICATION', child: Text('Pending Verification')),
+                      DropdownMenuItem(value: 'AWAITING_ASSIGNMENT', child: Text('Awaiting Assignment')),
+                      DropdownMenuItem(value: 'VERIFIED', child: Text('Verified & Sealed')),
+                      DropdownMenuItem(value: 'REJECTED', child: Text('Rejected')),
+                      DropdownMenuItem(value: 'EXEMPT', child: Text('Exempt')),
+                    ],
+                    onChanged: (val) {
+                      if (val != null) {
+                        setState(() => _selectedStatusFilter = val);
+                        _loadAllData();
+                      }
+                    },
+                  ),
+                  ElevatedButton.icon(
+                    onPressed: _loadAllData,
+                    icon: const Icon(Icons.refresh, size: 16),
+                    label: const Text('Refresh'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+
+          // Activity Ledger Table
+          Card(
+            elevation: 2,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            child: Padding(
+              padding: const EdgeInsets.all(16.0),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('Record Verification Activity', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 12),
+                  if (_activityRecords.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 32),
+                      child: Center(child: Text('No activity records matching filters.')),
+                    )
+                  else
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: DataTable(
+                        headingRowColor: WidgetStateProperty.all(Colors.grey.shade100),
+                        columns: const [
+                          DataColumn(label: Text('Section', style: TextStyle(fontWeight: FontWeight.bold))),
+                          DataColumn(label: Text('Record', style: TextStyle(fontWeight: FontWeight.bold))),
+                          DataColumn(label: Text('Handled By', style: TextStyle(fontWeight: FontWeight.bold))),
+                          DataColumn(label: Text('Created At', style: TextStyle(fontWeight: FontWeight.bold))),
+                          DataColumn(label: Text('Assigned Verifiers', style: TextStyle(fontWeight: FontWeight.bold))),
+                          DataColumn(label: Text('Verified By', style: TextStyle(fontWeight: FontWeight.bold))),
+                          DataColumn(label: Text('Status', style: TextStyle(fontWeight: FontWeight.bold))),
+                          DataColumn(label: Text('Actions', style: TextStyle(fontWeight: FontWeight.bold))),
+                        ],
+                        rows: _activityRecords.map((r) => _buildActivityDataRow(r)).toList(),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildKpiMetricsGrid() {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final crossAxisCount = constraints.maxWidth > 900 ? 4 : (constraints.maxWidth > 600 ? 3 : 2);
+        return GridView.count(
+          crossAxisCount: crossAxisCount,
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          childAspectRatio: 2.3,
+          crossAxisSpacing: 10,
+          mainAxisSpacing: 10,
+          children: [
+            _buildMetricCard('Pending Verification', _dashboardStats['pending_verification'].toString(), Icons.pending_actions, Colors.amber),
+            _buildMetricCard('Awaiting Assignment', _dashboardStats['awaiting_assignment'].toString(), Icons.person_search, Colors.red),
+            _buildMetricCard('Verified & Sealed', _dashboardStats['verified'].toString(), Icons.check_circle, Colors.green),
+            _buildMetricCard('Rejected Records', _dashboardStats['rejected'].toString(), Icons.cancel, Colors.deepOrange),
+            _buildMetricCard('Pending Edit Requests', _dashboardStats['edit_requests'].toString(), Icons.edit_note, Colors.orange),
+            _buildMetricCard('Pending Delete Requests', _dashboardStats['delete_requests'].toString(), Icons.delete_outline, Colors.red),
+            _buildMetricCard('Active Unlocks', _dashboardStats['unlock_approved'].toString(), Icons.lock_open, Colors.teal),
+            _buildMetricCard('Completed Requests', _dashboardStats['completed'].toString(), Icons.done_all, Colors.blueGrey),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildMetricCard(String title, String val, IconData icon, Color color) {
+    final textColor = color is MaterialColor ? color.shade800 : color;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: BoxDecoration(
         color: color.withOpacity(0.08),
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(10),
         border: Border.all(color: color.withOpacity(0.2)),
       ),
       child: Row(
@@ -215,20 +1077,8 @@ class _VerificationManagementScreenState
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                Text(
-                  value,
-                  style: TextStyle(
-                    fontSize: 20,
-                    fontWeight: FontWeight.bold,
-                    color: color.shade800,
-                  ),
-                ),
-                Text(
-                  title,
-                  style: TextStyle(fontSize: 11, color: Colors.grey.shade700),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
+                Text(val, style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: textColor)),
+                Text(title, style: TextStyle(fontSize: 11, color: Colors.grey.shade700), maxLines: 1, overflow: TextOverflow.ellipsis),
               ],
             ),
           ),
@@ -237,36 +1087,207 @@ class _VerificationManagementScreenState
     );
   }
 
-  // ===========================================================================
-  // AREA B: CREATE / EDIT VERIFICATION RULE DIALOG
-  // ===========================================================================
-  void _openRuleFormDialog({Map<String, dynamic>? existingRule}) {
+  DataRow _buildActivityDataRow(Map<String, dynamic> r) {
+    final status = r['status'] ?? 'PENDING';
+    final canVerify = r['can_current_user_verify'] == true;
+    final assigned = (r['assigned_verifiers'] as List<dynamic>? ?? []).join(', ');
+
+    Color statusColor = Colors.grey;
+    if (status == 'VERIFIED') statusColor = Colors.green;
+    if (status == 'REJECTED') statusColor = Colors.red;
+    if (status == 'PENDING_VERIFICATION') statusColor = Colors.amber.shade800;
+    if (status == 'AWAITING_ASSIGNMENT') statusColor = Colors.deepOrange;
+    if (status == 'EXEMPT') statusColor = Colors.blueGrey;
+
+    return DataRow(
+      cells: [
+        DataCell(Text(r['section'] ?? '')),
+        DataCell(Text(r['record_identifier'] ?? '')),
+        DataCell(Text(r['handled_by'] ?? '')),
+        DataCell(Text(r['created_at'] != null ? r['created_at'].toString().split('T').first : '')),
+        DataCell(Text(assigned.isEmpty ? 'None' : assigned)),
+        DataCell(Text(r['verified_by'] ?? '—')),
+        DataCell(
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            decoration: BoxDecoration(
+              color: statusColor.withOpacity(0.12),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: statusColor.withOpacity(0.3)),
+            ),
+            child: Text(
+              status.replaceAll('_', ' '),
+              style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: statusColor),
+            ),
+          ),
+        ),
+        DataCell(
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (canVerify) ...[
+                IconButton(
+                  icon: const Icon(Icons.check_circle_outline, color: Colors.green, size: 20),
+                  tooltip: 'Verify & Seal',
+                  onPressed: () => _verifyRecordDirect(r['target_table'], (r['id'] as num).toInt()),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.highlight_off, color: Colors.red, size: 20),
+                  tooltip: 'Reject Record',
+                  onPressed: () => _openRejectRecordDialog(r['target_table'], (r['id'] as num).toInt()),
+                ),
+              ],
+              if (status == 'VERIFIED') ...[
+                IconButton(
+                  icon: const Icon(Icons.edit_note, color: Colors.orange, size: 20),
+                  tooltip: 'Request Edit',
+                  onPressed: () => showRequestEditDeleteDialog(
+                    context: context,
+                    targetTable: r['target_table'],
+                    targetRecordId: (r['id'] as num).toInt(),
+                    requestType: 'EDIT',
+                    onSubmitted: _loadAllData,
+                  ),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.delete_outline, color: Colors.red, size: 20),
+                  tooltip: 'Request Deletion',
+                  onPressed: () => showRequestEditDeleteDialog(
+                    context: context,
+                    targetTable: r['target_table'],
+                    targetRecordId: (r['id'] as num).toInt(),
+                    requestType: 'DELETE',
+                    onSubmitted: _loadAllData,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _verifyRecordDirect(String table, int id) async {
+    setState(() => _isLoading = true);
+    try {
+      await _governanceService.verifySingleRecord(targetTable: table, targetRecordId: id);
+      _showMessage('Record $table#$id verified and sealed successfully!');
+      _loadAllData();
+    } catch (e) {
+      setState(() => _isLoading = false);
+      _showMessage('Verification failed: $e', isError: true);
+    }
+  }
+
+  void _openRejectRecordDialog(String table, int id) {
+    final reasonCtrl = TextEditingController();
     showDialog(
       context: context,
-      barrierDismissible: false,
-      builder: (ctx) => _VerificationRuleFormDialog(
-        existingRule: existingRule,
-        eligibleVerifiers: _eligibleVerifiers,
-        sectionsAndProcesses: _sectionsAndProcesses,
-        governanceService: _governanceService,
-        onSaved: () {
-          _loadAllPolicyData();
-          _showMessage(
-            existingRule == null
-                ? 'Verification rule created successfully!'
-                : 'Verification rule updated successfully!',
-          );
-        },
+      builder: (ctx) => AlertDialog(
+        title: Text('Reject Record $table#$id'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text('A mandatory rejection reason is required:'),
+            const SizedBox(height: 8),
+            TextField(
+              controller: reasonCtrl,
+              maxLines: 3,
+              decoration: const InputDecoration(border: OutlineInputBorder(), hintText: 'State reason for rejection...'),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+          ElevatedButton(
+            onPressed: () async {
+              if (reasonCtrl.text.trim().isEmpty) {
+                _showMessage('Rejection reason cannot be blank', isError: true);
+                return;
+              }
+              Navigator.pop(context);
+              setState(() => _isLoading = true);
+              try {
+                await _governanceService.rejectSingleRecord(
+                  targetTable: table,
+                  targetRecordId: id,
+                  rejectionReason: reasonCtrl.text.trim(),
+                );
+                _showMessage('Record rejected.');
+                _loadAllData();
+              } catch (e) {
+                setState(() => _isLoading = false);
+                _showMessage('Rejection failed: $e', isError: true);
+              }
+            },
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.red, foregroundColor: Colors.white),
+            child: const Text('Confirm Rejection'),
+          ),
+        ],
       ),
     );
   }
 
   // ===========================================================================
-  // AREA C: MANAGE VERIFICATION RULES TABLE
+  // TAB 3: EDIT & DELETE REQUESTS QUEUE (FEATURES D & E)
   // ===========================================================================
-  Widget _buildManageRulesSection() {
+  Widget _buildEditDeleteRequestsTab() {
+    return RefreshIndicator(
+      onRefresh: _loadAllData,
+      child: ListView(
+        padding: const EdgeInsets.all(16.0),
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              const Text('Pending Edit & Deletion Approvals', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+              DropdownButton<String>(
+                value: _requestStatusFilter,
+                items: const [
+                  DropdownMenuItem(value: 'all', child: Text('All Requests')),
+                  DropdownMenuItem(value: 'PENDING', child: Text('Pending Only')),
+                  DropdownMenuItem(value: 'APPROVED', child: Text('Approved / Unlocked')),
+                  DropdownMenuItem(value: 'REJECTED', child: Text('Rejected')),
+                  DropdownMenuItem(value: 'COMPLETED', child: Text('Completed')),
+                ],
+                onChanged: (val) {
+                  if (val != null) {
+                    setState(() => _requestStatusFilter = val);
+                    _loadAllData();
+                  }
+                },
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          if (_editDeleteRequests.isEmpty)
+            const Card(
+              child: Padding(
+                padding: EdgeInsets.all(32.0),
+                child: Center(child: Text('No edit or delete requests found.')),
+              ),
+            )
+          else
+            ..._editDeleteRequests.map((r) => _buildEditDeleteRequestCard(r)),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildEditDeleteRequestCard(Map<String, dynamic> r) {
+    final isEdit = r['request_type'] == 'EDIT';
+    final status = r['status'] ?? 'PENDING';
+    final canDecide = r['can_current_user_decide'] == true;
+
+    Color badgeColor = Colors.orange;
+    if (status == 'APPROVED') badgeColor = Colors.green;
+    if (status == 'REJECTED') badgeColor = Colors.red;
+    if (status == 'COMPLETED') badgeColor = Colors.blueGrey;
+
     return Card(
       elevation: 2,
+      margin: const EdgeInsets.only(bottom: 12),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       child: Padding(
         padding: const EdgeInsets.all(16.0),
@@ -275,1222 +1296,215 @@ class _VerificationManagementScreenState
           children: [
             Row(
               children: [
-                const Text(
-                  'Configured Verification Rules',
-                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                Icon(
+                  isEdit ? Icons.edit_note : Icons.delete_outline,
+                  color: isEdit ? Colors.orange.shade800 : Colors.red.shade800,
+                  size: 24,
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  '${r['request_type']} Request: ${r['target_table'].toString().toUpperCase()} #${r['target_record_id']}',
+                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
                 ),
                 const Spacer(),
-                ElevatedButton.icon(
-                  onPressed: () => _openRuleFormDialog(),
-                  icon: const Icon(Icons.add, size: 18),
-                  label: const Text('Create Rule'),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Theme.of(context).primaryColor,
-                    foregroundColor: Colors.white,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: badgeColor.withOpacity(0.12),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: badgeColor.withOpacity(0.3)),
+                  ),
+                  child: Text(
+                    status,
+                    style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: badgeColor),
                   ),
                 ),
               ],
             ),
-            const SizedBox(height: 12),
-            // Filter controls row
-            Wrap(
-              spacing: 12,
-              runSpacing: 10,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                SizedBox(
-                  width: 250,
-                  child: TextField(
-                    controller: _searchController,
-                    decoration: InputDecoration(
-                      hintText: 'Search by rule name...',
-                      prefixIcon: const Icon(Icons.search, size: 20),
-                      suffixIcon: _searchController.text.isNotEmpty
-                          ? IconButton(
-                              icon: const Icon(Icons.clear, size: 18),
-                              onPressed: () {
-                                _searchController.clear();
-                                _applyFilters();
-                              },
-                            )
-                          : null,
-                      isDense: true,
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                    ),
-                    onChanged: (_) => _applyFilters(),
-                  ),
-                ),
-                DropdownButton<String>(
-                  value: _selectedScopeFilter,
-                  items: const [
-                    DropdownMenuItem(value: 'all', child: Text('All Scopes')),
-                    DropdownMenuItem(value: 'global', child: Text('Global Only')),
-                    DropdownMenuItem(value: 'section', child: Text('Section Only')),
-                    DropdownMenuItem(value: 'process', child: Text('Process Only')),
-                  ],
-                  onChanged: (val) {
-                    if (val != null) {
-                      setState(() => _selectedScopeFilter = val);
-                      _applyFilters();
-                    }
-                  },
-                ),
-                DropdownButton<String>(
-                  value: _selectedStatusFilter,
-                  items: const [
-                    DropdownMenuItem(value: 'all', child: Text('All Statuses')),
-                    DropdownMenuItem(value: 'active', child: Text('Active')),
-                    DropdownMenuItem(value: 'inactive', child: Text('Inactive')),
-                  ],
-                  onChanged: (val) {
-                    if (val != null) {
-                      setState(() => _selectedStatusFilter = val);
-                      _applyFilters();
-                    }
-                  },
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            // Table
-            if (_filteredPolicies.isEmpty)
+            const Divider(height: 20),
+            Text('Requester: ${r['requester_name'] ?? "Unknown"} • ${r['requested_at']}'),
+            if (r['reason'] != null && r['reason'].toString().isNotEmpty)
               Padding(
-                padding: const EdgeInsets.symmetric(vertical: 36.0),
-                child: Center(
-                  child: Column(
-                    children: [
-                      Icon(Icons.rule_folder_outlined, size: 48, color: Colors.grey.shade400),
-                      const SizedBox(height: 8),
-                      Text(
-                        'No verification rules configured matching the selected criteria.',
-                        style: TextStyle(color: Colors.grey.shade600, fontSize: 14),
-                      ),
-                    ],
-                  ),
-                ),
-              )
-            else
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: DataTable(
-                  columnSpacing: 18,
-                  headingRowColor: WidgetStateProperty.all(Colors.grey.shade100),
-                  columns: const [
-                    DataColumn(label: Text('Rule Name', style: TextStyle(fontWeight: FontWeight.bold))),
-                    DataColumn(label: Text('Scope', style: TextStyle(fontWeight: FontWeight.bold))),
-                    DataColumn(label: Text('Target Sections / Processes', style: TextStyle(fontWeight: FontWeight.bold))),
-                    DataColumn(label: Text('Requirement', style: TextStyle(fontWeight: FontWeight.bold))),
-                    DataColumn(label: Text('Verifiers', style: TextStyle(fontWeight: FontWeight.bold))),
-                    DataColumn(label: Text('Approval Condition', style: TextStyle(fontWeight: FontWeight.bold))),
-                    DataColumn(label: Text('Status', style: TextStyle(fontWeight: FontWeight.bold))),
-                    DataColumn(label: Text('Version', style: TextStyle(fontWeight: FontWeight.bold))),
-                    DataColumn(label: Text('Actions', style: TextStyle(fontWeight: FontWeight.bold))),
-                  ],
-                  rows: _filteredPolicies.map((policy) {
-                    final scope = (policy['scope_level'] ?? 'global').toString().toUpperCase();
-                    final req = policy['verification_required'] == true;
-                    final isActive = policy['status'] == 'active';
-                    final verifiers = (policy['verifiers'] as List<dynamic>? ?? []);
-                    final cond = policy['approval_condition'] ?? 'any_one';
-                    final minApp = policy['min_approvals'] ?? 1;
-
-                    String targetDesc = 'All Sections & Processes';
-                    if (scope == 'SECTION') {
-                      final secs = (policy['target_sections'] as List<dynamic>? ?? []);
-                      targetDesc = secs.isEmpty ? 'None' : secs.join(', ');
-                    } else if (scope == 'PROCESS') {
-                      final procs = (policy['target_processes'] as List<dynamic>? ?? []);
-                      targetDesc = procs.isEmpty ? 'None' : '${procs.length} process(es)';
-                    }
-
-                    String condDesc = 'Any One';
-                    if (cond == 'all_assigned') {
-                      condDesc = 'All Assigned (${verifiers.length})';
-                    } else if (cond == 'minimum_approvals') {
-                      condDesc = 'Min $minApp of ${verifiers.length}';
-                    }
-
-                    return DataRow(
-                      cells: [
-                        DataCell(
-                          Text(
-                            policy['rule_name'] ?? 'Unnamed',
-                            style: const TextStyle(fontWeight: FontWeight.w600),
-                          ),
-                        ),
-                        DataCell(
-                          Chip(
-                            label: Text(scope, style: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold)),
-                            padding: EdgeInsets.zero,
-                            visualDensity: VisualDensity.compact,
-                            backgroundColor: scope == 'GLOBAL'
-                                ? Colors.indigo.shade50
-                                : (scope == 'SECTION' ? Colors.teal.shade50 : Colors.purple.shade50),
-                          ),
-                        ),
-                        DataCell(
-                          ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 180),
-                            child: Text(
-                              targetDesc,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(fontSize: 12),
-                            ),
-                          ),
-                        ),
-                        DataCell(
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                            decoration: BoxDecoration(
-                              color: req ? Colors.green.shade50 : Colors.amber.shade50,
-                              borderRadius: BorderRadius.circular(4),
-                              border: Border.all(color: req ? Colors.green.shade300 : Colors.amber.shade300),
-                            ),
-                            child: Text(
-                              req ? 'Required' : 'Exempt',
-                              style: TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.bold,
-                                color: req ? Colors.green.shade800 : Colors.amber.shade900,
-                              ),
-                            ),
-                          ),
-                        ),
-                        DataCell(
-                          Text(
-                            verifiers.isEmpty
-                                ? 'None Assigned'
-                                : '${verifiers.length} User(s)',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: verifiers.isEmpty && req ? Colors.red : Colors.black87,
-                              fontWeight: verifiers.isEmpty && req ? FontWeight.bold : FontWeight.normal,
-                            ),
-                          ),
-                        ),
-                        DataCell(Text(condDesc, style: const TextStyle(fontSize: 12))),
-                        DataCell(
-                          Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                isActive ? Icons.check_circle : Icons.cancel,
-                                size: 16,
-                                color: isActive ? Colors.green : Colors.grey,
-                              ),
-                              const SizedBox(width: 4),
-                              Text(
-                                isActive ? 'Active' : 'Inactive',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  color: isActive ? Colors.green.shade800 : Colors.grey.shade700,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        DataCell(Text('v${policy['policy_version'] ?? 1}')),
-                        DataCell(
-                          Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              IconButton(
-                                icon: const Icon(Icons.info_outline, size: 18, color: Colors.blue),
-                                tooltip: 'View Detail & History',
-                                onPressed: () => _viewRuleDetailDialog(policy['id']),
-                              ),
-                              IconButton(
-                                icon: const Icon(Icons.edit, size: 18, color: Colors.teal),
-                                tooltip: 'Edit Rule',
-                                onPressed: () => _openRuleFormDialog(existingRule: policy),
-                              ),
-                              IconButton(
-                                icon: Icon(
-                                  isActive ? Icons.toggle_on : Icons.toggle_off,
-                                  size: 24,
-                                  color: isActive ? Colors.green : Colors.grey,
-                                ),
-                                tooltip: isActive ? 'Deactivate Rule' : 'Activate Rule',
-                                onPressed: () => _togglePolicyStatus(policy['id']),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    );
-                  }).toList(),
-                ),
+                padding: const EdgeInsets.only(top: 6),
+                child: Text('Reason: ${r['reason']}', style: TextStyle(fontStyle: FontStyle.italic, color: Colors.grey.shade800)),
               ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Future<void> _togglePolicyStatus(int policyId) async {
-    setState(() => _isLoading = true);
-    try {
-      final res = await _governanceService.togglePolicyStatus(policyId);
-      final newStatus = res['new_status'] ?? 'updated';
-      _showMessage('Rule status updated to $newStatus.');
-      await _loadAllPolicyData();
-    } catch (e) {
-      setState(() => _isLoading = false);
-      _showMessage('Failed to change rule status: $e', isError: true);
-    }
-  }
-
-  // ===========================================================================
-  // AREA D: RULE DETAIL & VERSION AUDIT HISTORY DIALOG
-  // ===========================================================================
-  Future<void> _viewRuleDetailDialog(int policyId) async {
-    setState(() => _isLoading = true);
-    try {
-      final detail = await _governanceService.getPolicyDetail(policyId);
-      setState(() => _isLoading = false);
-
-      if (!mounted) return;
-      showDialog(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: Row(
-            children: [
-              const Icon(Icons.verified, color: Colors.blue),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  '${detail['rule_name']} (v${detail['policy_version']})',
-                  style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-                ),
+            if (r['reviewer_name'] != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text('Reviewed By: ${r['reviewer_name']} at ${r['reviewed_at']}'),
               ),
-            ],
-          ),
-          content: SizedBox(
-            width: 650,
-            child: SingleChildScrollView(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  _buildDetailRow('Scope Level', (detail['scope_level'] ?? '').toUpperCase()),
-                  _buildDetailRow('Verification Requirement', detail['verification_required'] == true ? 'Required' : 'Exempt (Not Required)'),
-                  _buildDetailRow('Approval Condition', detail['approval_condition'] ?? 'any_one'),
-                  _buildDetailRow('Minimum Approvals', '${detail['min_approvals'] ?? 1}'),
-                  _buildDetailRow('Status', (detail['status'] ?? '').toUpperCase()),
-                  _buildDetailRow('Created By', detail['creator_name'] ?? 'Admin'),
-                  _buildDetailRow('Created At', detail['created_at'] ?? 'N/A'),
-                  _buildDetailRow('Last Updated', detail['updated_at'] ?? 'N/A'),
-                  const Divider(height: 24),
-                  const Text(
-                    'Assigned Verifiers',
-                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
-                  ),
-                  const SizedBox(height: 6),
-                  Builder(
-                    builder: (context) {
-                      final verifiers = (detail['verifiers'] as List<dynamic>? ?? []);
-                      if (verifiers.isEmpty) {
-                        return const Text('None assigned (fallback to default permissions)', style: TextStyle(color: Colors.grey));
-                      }
-                      return Wrap(
-                        spacing: 8,
-                        children: verifiers.map<Widget>((v) {
-                          return Chip(
-                            avatar: const Icon(Icons.person, size: 16),
-                            label: Text('${v['username']} (${v['role']})'),
-                          );
-                        }).toList(),
-                      );
-                    },
-                  ),
-                  const Divider(height: 24),
-                  const Text(
-                    'Version Audit Trail',
-                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
-                  ),
-                  const SizedBox(height: 6),
-                  Builder(
-                    builder: (context) {
-                      final history = (detail['history'] as List<dynamic>? ?? []);
-                      if (history.isEmpty) {
-                        return const Text('No historical revisions recorded.', style: TextStyle(color: Colors.grey));
-                      }
-                      return ListView.separated(
-                        shrinkWrap: true,
-                        physics: const NeverScrollableScrollPhysics(),
-                        itemCount: history.length,
-                        separatorBuilder: (context, index) => const Divider(height: 8),
-                        itemBuilder: (ctx, idx) {
-                          final h = history[idx];
-                          return ListTile(
-                            dense: true,
-                            contentPadding: EdgeInsets.zero,
-                            leading: CircleAvatar(
-                              radius: 14,
-                              backgroundColor: Colors.blue.shade50,
-                              child: Text(
-                                'v${h['policy_version']}',
-                                style: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold),
-                              ),
-                            ),
-                            title: Text(
-                              '${h['change_type']} by ${h['changer_name']}',
-                              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
-                            ),
-                            subtitle: Text(
-                              'Timestamp: ${h['changed_at']}',
-                              style: TextStyle(fontSize: 11, color: Colors.grey.shade600),
-                            ),
-                          );
-                        },
-                      );
-                    },
-                  ),
-                ],
+            if (r['rejection_reason'] != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text('Rejection Reason: ${r['rejection_reason']}', style: const TextStyle(color: Colors.red)),
               ),
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Close'),
-            ),
-          ],
-        ),
-      );
-    } catch (e) {
-      setState(() => _isLoading = false);
-      _showMessage('Failed to load policy detail: $e', isError: true);
-    }
-  }
+            const SizedBox(height: 12),
 
-  Widget _buildDetailRow(String label, String value) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 3),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(
-            width: 170,
-            child: Text(
-              '$label:',
-              style: TextStyle(fontWeight: FontWeight.w600, color: Colors.grey.shade800, fontSize: 13),
-            ),
-          ),
-          Expanded(
-            child: Text(
-              value,
-              style: const TextStyle(fontSize: 13),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  // ===========================================================================
-  // MAIN BUILD & SUPPLEMENTARY TABS (Record Sealing, Unlock, Amendments)
-  // ===========================================================================
-  @override
-  Widget build(BuildContext context) {
-    return CustomScaffold(
-      title: 'Verification Management',
-      body: Column(
-        children: [
-          TabBar(
-            controller: _tabController,
-            isScrollable: true,
-            labelColor: Theme.of(context).primaryColor,
-            unselectedLabelColor: Colors.grey,
-            tabs: const [
-              Tab(icon: Icon(Icons.rule), text: 'Verification Rules'),
-              Tab(icon: Icon(Icons.verified_user), text: 'Record Sealing'),
-              Tab(icon: Icon(Icons.lock_open), text: 'Unlock Requests'),
-              Tab(icon: Icon(Icons.rate_review), text: 'Amendments'),
-            ],
-          ),
-          if (_isLoading) const LinearProgressIndicator(),
-          Expanded(
-            child: TabBarView(
-              controller: _tabController,
-              children: [
-                // Tab 1: Centralized Verification Management
-                RefreshIndicator(
-                  onRefresh: _loadAllPolicyData,
-                  child: SingleChildScrollView(
-                    padding: const EdgeInsets.all(16.0),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        _buildOverviewSection(),
-                        _buildManageRulesSection(),
-                      ],
-                    ),
-                  ),
-                ),
-                // Tab 2: Record Sealing
-                _buildVerificationTab(),
-                // Tab 3: Unlock Requests
-                _buildUnlockTab(),
-                // Tab 4: Financial Amendments
-                _buildAmendmentTab(),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildVerificationTab() {
-    return SingleChildScrollView(
-      padding: const EdgeInsets.all(16.0),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Card(
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-            child: Padding(
-              padding: const EdgeInsets.all(16.0),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text('Inspect & Verify Record', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-                  const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: DropdownButtonFormField<String>(
-                          value: _entityTypeController.text,
-                          decoration: const InputDecoration(labelText: 'Entity Type', border: OutlineInputBorder()),
-                          items: const [
-                            DropdownMenuItem(value: 'transaction', child: Text('Transaction / Ledger')),
-                            DropdownMenuItem(value: 'voucher', child: Text('Financial Voucher')),
-                            DropdownMenuItem(value: 'wage_record', child: Text('Wage / Job Work Record')),
-                            DropdownMenuItem(value: 'payroll', child: Text('Payroll Record')),
-                            DropdownMenuItem(value: 'raw_material_purchase', child: Text('Material Purchase')),
-                            DropdownMenuItem(value: 'invoice', child: Text('Sales Invoice')),
-                            DropdownMenuItem(value: 'attendance', child: Text('Attendance')),
-                            DropdownMenuItem(value: 'employee', child: Text('Employee')),
-                          ],
-                          onChanged: (val) {
-                            if (val != null) setState(() => _entityTypeController.text = val);
-                          },
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: TextField(
-                          controller: _entityIdController,
-                          decoration: const InputDecoration(labelText: 'Record ID', border: OutlineInputBorder()),
-                          keyboardType: TextInputType.number,
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      ElevatedButton.icon(
-                        onPressed: _fetchRecordStatus,
-                        icon: const Icon(Icons.search),
-                        label: const Text('Inspect'),
-                        style: ElevatedButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16)),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 16),
-          if (_searchedStatus != null)
-            Card(
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-              child: Padding(
-                padding: const EdgeInsets.all(16.0),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        const Text('Record Governance State', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-                        const Spacer(),
-                        GovernanceStatusBadge(state: _resolveRecordState(_searchedStatus!)),
-                      ],
-                    ),
-                    const Divider(height: 24),
-                    Text('Verification Status: ${_searchedStatus!['verification_status']}'),
-                    Text('Lock Status: ${_searchedStatus!['lock_status']}'),
-                    Text('Reconciliation Status: ${_searchedStatus!['reconciliation_status']}'),
-                    Text('Lifecycle Status: ${_searchedStatus!['lifecycle_status']}'),
-                    const SizedBox(height: 16),
-                    if (_searchedStatus!['is_verified'] != true)
-                      ElevatedButton.icon(
-                        onPressed: _verifyCurrentRecord,
-                        icon: const Icon(Icons.check_circle_outline),
-                        label: const Text('Verify and Seal Record'),
-                        style: ElevatedButton.styleFrom(backgroundColor: Colors.green, foregroundColor: Colors.white),
-                      ),
-                  ],
-                ),
-              ),
-            ),
-        ],
-      ),
-    );
-  }
-
-  RecordLockState _resolveRecordState(Map<String, dynamic> status) {
-    if (status['is_unlocked'] == true) return RecordLockState.unlocked;
-    if (status['is_verified'] == true || status['is_locked'] == true) return RecordLockState.verified;
-    return RecordLockState.unverified;
-  }
-
-  Future<void> _fetchRecordStatus() async {
-    final entityType = _entityTypeController.text.trim();
-    final entityId = int.tryParse(_entityIdController.text.trim());
-    if (entityId == null) {
-      _showMessage('Please enter a valid numeric Entity ID', isError: true);
-      return;
-    }
-    setState(() => _isLoading = true);
-    try {
-      final res = await _governanceService.getGovernanceStatus(entityType, entityId);
-      setState(() {
-        _searchedStatus = res;
-        _isLoading = false;
-      });
-    } catch (e) {
-      setState(() => _isLoading = false);
-      _showMessage('Error fetching record status: $e', isError: true);
-    }
-  }
-
-  Future<void> _verifyCurrentRecord() async {
-    final entityType = _entityTypeController.text.trim();
-    final entityId = int.tryParse(_entityIdController.text.trim());
-    if (entityId == null) return;
-    setState(() => _isLoading = true);
-    try {
-      final res = await _governanceService.submitVerificationApproval(
-        entityType: entityType,
-        entityId: entityId,
-      );
-      _showMessage(res['message'] ?? 'Record verified successfully!');
-      await _fetchRecordStatus();
-    } catch (e) {
-      setState(() => _isLoading = false);
-      _showMessage('Verification failed: $e', isError: true);
-    }
-  }
-
-  Widget _buildUnlockTab() {
-    return SingleChildScrollView(
-      padding: const EdgeInsets.all(16.0),
-      child: Card(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-        child: Padding(
-          padding: const EdgeInsets.all(16.0),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text('Request Temporary Record Unlock', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-              const SizedBox(height: 12),
-              DropdownButtonFormField<String>(
-                value: _unlockEntityTypeController.text,
-                decoration: const InputDecoration(labelText: 'Entity Type', border: OutlineInputBorder()),
-                items: const [
-                  DropdownMenuItem(value: 'transaction', child: Text('Transaction / Ledger')),
-                  DropdownMenuItem(value: 'wage_record', child: Text('Wage / Job Work Record')),
-                  DropdownMenuItem(value: 'payroll', child: Text('Payroll Record')),
-                  DropdownMenuItem(value: 'raw_material_purchase', child: Text('Material Purchase')),
-                  DropdownMenuItem(value: 'invoice', child: Text('Sales Invoice')),
-                ],
-                onChanged: (val) {
-                  if (val != null) setState(() => _unlockEntityTypeController.text = val);
-                },
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: _unlockEntityIdController,
-                decoration: const InputDecoration(labelText: 'Record ID', border: OutlineInputBorder()),
-                keyboardType: TextInputType.number,
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: _unlockReasonController,
-                decoration: const InputDecoration(labelText: 'Reason for Unlock (Mandatory)', border: OutlineInputBorder()),
-                maxLines: 2,
-              ),
-              const SizedBox(height: 12),
-              DropdownButtonFormField<int>(
-                value: _unlockDuration,
-                decoration: const InputDecoration(labelText: 'Unlock Duration', border: OutlineInputBorder()),
-                items: const [
-                  DropdownMenuItem(value: 15, child: Text('15 Minutes')),
-                  DropdownMenuItem(value: 30, child: Text('30 Minutes (Standard)')),
-                  DropdownMenuItem(value: 60, child: Text('1 Hour')),
-                  DropdownMenuItem(value: 120, child: Text('2 Hours')),
-                ],
-                onChanged: (val) {
-                  if (val != null) setState(() => _unlockDuration = val);
-                },
-              ),
-              const SizedBox(height: 16),
-              ElevatedButton.icon(
-                onPressed: _requestUnlock,
-                icon: const Icon(Icons.lock_open),
-                label: const Text('Submit Unlock Request'),
-                style: ElevatedButton.styleFrom(backgroundColor: Colors.orange.shade800, foregroundColor: Colors.white),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Future<void> _requestUnlock() async {
-    final entityType = _unlockEntityTypeController.text.trim();
-    final entityId = int.tryParse(_unlockEntityIdController.text.trim());
-    final reason = _unlockReasonController.text.trim();
-    if (entityId == null || reason.isEmpty) {
-      _showMessage('Please fill all required fields', isError: true);
-      return;
-    }
-    setState(() => _isLoading = true);
-    try {
-      final res = await _governanceService.requestUnlock(
-        entityType: entityType,
-        entityId: entityId,
-        reason: reason,
-        durationMinutes: _unlockDuration,
-      );
-      _showMessage('Unlock requested successfully! Grant ID: ${res['grant_id'] ?? res['id']}');
-      _unlockReasonController.clear();
-      setState(() => _isLoading = false);
-    } catch (e) {
-      setState(() => _isLoading = false);
-      _showMessage('Unlock request failed: $e', isError: true);
-    }
-  }
-
-  Widget _buildAmendmentTab() {
-    return SingleChildScrollView(
-      padding: const EdgeInsets.all(16.0),
-      child: Card(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-        child: Padding(
-          padding: const EdgeInsets.all(16.0),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text('Review & Approve Financial Amendment', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-              const SizedBox(height: 12),
-              TextField(
-                controller: _amendmentIdController,
-                decoration: const InputDecoration(labelText: 'Amendment ID', border: OutlineInputBorder()),
-                keyboardType: TextInputType.number,
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: _mfaTokenController,
-                decoration: const InputDecoration(labelText: 'MFA TOTP Token (For Tier 3 > ₹50,000)', border: OutlineInputBorder()),
-                keyboardType: TextInputType.number,
-              ),
-              const SizedBox(height: 16),
+            // Decision Buttons
+            if (canDecide)
               Row(
+                mainAxisAlignment: MainAxisAlignment.end,
                 children: [
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.close, size: 16, color: Colors.red),
+                    label: const Text('Reject Request', style: TextStyle(color: Colors.red)),
+                    onPressed: () => _openRequestDecisionDialog(r['id'], 'REJECT'),
+                  ),
+                  const SizedBox(width: 12),
                   ElevatedButton.icon(
-                    onPressed: _approveAmendment,
-                    icon: const Icon(Icons.check),
-                    label: const Text('Approve Amendment'),
-                    style: ElevatedButton.styleFrom(backgroundColor: Colors.green, foregroundColor: Colors.white),
+                    icon: const Icon(Icons.lock_open, size: 16),
+                    label: const Text('Allow — Unlock for Correction'),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.green.shade700,
+                      foregroundColor: Colors.white,
+                    ),
+                    onPressed: () => _openRequestDecisionDialog(r['id'], 'ALLOW'),
                   ),
                 ],
               ),
-            ],
-          ),
+            if (status == 'APPROVED')
+              Align(
+                alignment: Alignment.centerRight,
+                child: ElevatedButton.icon(
+                  icon: const Icon(Icons.done_all, size: 16),
+                  label: const Text('Mark Completed'),
+                  style: ElevatedButton.styleFrom(backgroundColor: Colors.blueGrey, foregroundColor: Colors.white),
+                  onPressed: () async {
+                    setState(() => _isLoading = true);
+                    try {
+                      await _governanceService.completeEditDeleteRequest((r['id'] as num).toInt());
+                      _showMessage('Request marked as completed.');
+                      _loadAllData();
+                    } catch (e) {
+                      setState(() => _isLoading = false);
+                      _showMessage('Failed to complete request: $e', isError: true);
+                    }
+                  },
+                ),
+              ),
+          ],
         ),
       ),
     );
   }
 
-  Future<void> _approveAmendment() async {
-    final amendmentId = int.tryParse(_amendmentIdController.text.trim());
-    if (amendmentId == null) {
-      _showMessage('Please enter a valid Amendment ID', isError: true);
-      return;
-    }
-    setState(() => _isLoading = true);
-    try {
-      final mfa = _mfaTokenController.text.trim();
-      await _governanceService.approveAmendment(
-        amendmentId: amendmentId,
-        mfaToken: mfa.isNotEmpty ? mfa : null,
-      );
-      _showMessage('Amendment #$amendmentId approved successfully!');
-      _amendmentIdController.clear();
-      _mfaTokenController.clear();
-      setState(() => _isLoading = false);
-    } catch (e) {
-      setState(() => _isLoading = false);
-      _showMessage('Amendment approval failed: $e', isError: true);
-    }
-  }
-}
+  void _openRequestDecisionDialog(int requestId, String decision) {
+    final reasonCtrl = TextEditingController();
+    int durationMinutes = 30;
 
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setModalState) {
+          final isAllow = decision == 'ALLOW';
 
-// =============================================================================
-// VERIFICATION RULE CREATE / EDIT FORM MODAL
-// =============================================================================
-class _VerificationRuleFormDialog extends StatefulWidget {
-  final Map<String, dynamic>? existingRule;
-  final List<Map<String, dynamic>> eligibleVerifiers;
-  final Map<String, dynamic> sectionsAndProcesses;
-  final GovernanceService governanceService;
-  final VoidCallback onSaved;
-
-  const _VerificationRuleFormDialog({
-    this.existingRule,
-    required this.eligibleVerifiers,
-    required this.sectionsAndProcesses,
-    required this.governanceService,
-    required this.onSaved,
-  });
-
-  @override
-  State<_VerificationRuleFormDialog> createState() =>
-      _VerificationRuleFormDialogState();
-}
-
-class _VerificationRuleFormDialogState
-    extends State<_VerificationRuleFormDialog> {
-  final _formKey = GlobalKey<FormState>();
-
-  late TextEditingController _ruleNameController;
-  late String _scopeLevel; // 'global', 'section', 'process'
-  late bool _verificationRequired;
-  late String _approvalCondition; // 'any_one', 'all_assigned', 'minimum_approvals'
-  late int _minApprovals;
-  late String _status; // 'active', 'inactive'
-
-  List<String> _selectedSections = [];
-  List<String> _selectedProcesses = [];
-  List<int> _selectedVerifierIds = [];
-
-  bool _isSaving = false;
-
-  @override
-  void initState() {
-    super.initState();
-    final rule = widget.existingRule;
-    _ruleNameController = TextEditingController(text: rule?['rule_name'] ?? '');
-    _scopeLevel = (rule?['scope_level'] ?? 'global').toString().toLowerCase();
-    _verificationRequired = rule?['verification_required'] ?? true;
-    _approvalCondition = rule?['approval_condition'] ?? 'any_one';
-    _minApprovals = rule?['min_approvals'] ?? 1;
-    _status = rule?['status'] ?? 'active';
-
-    if (rule != null) {
-      _selectedSections = List<String>.from(rule['target_sections'] ?? []);
-      _selectedProcesses = List<String>.from(rule['target_processes'] ?? []);
-      final vers = rule['verifiers'] as List<dynamic>? ?? [];
-      _selectedVerifierIds = vers.map((v) => (v['user_id'] as num).toInt()).toList();
-    }
-  }
-
-  @override
-  void dispose() {
-    _ruleNameController.dispose();
-    super.dispose();
-  }
-
-  Future<void> _submit() async {
-    if (!_formKey.currentState!.validate()) return;
-
-    if (_scopeLevel == 'section' && _selectedSections.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please select at least one Section.'), backgroundColor: Colors.red),
-      );
-      return;
-    }
-    if (_scopeLevel == 'process' && _selectedProcesses.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please select at least one Process.'), backgroundColor: Colors.red),
-      );
-      return;
-    }
-
-    if (_verificationRequired) {
-      if (_approvalCondition == 'all_assigned' && _selectedVerifierIds.isEmpty) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Assigned verifiers required when condition is "All Assigned".'), backgroundColor: Colors.red),
-        );
-        return;
-      }
-      if (_approvalCondition == 'minimum_approvals' && _minApprovals > _selectedVerifierIds.length) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Minimum approvals ($_minApprovals) cannot exceed assigned verifiers (${_selectedVerifierIds.length}).'),
-            backgroundColor: Colors.red,
-          ),
-        );
-        return;
-      }
-    }
-
-    setState(() => _isSaving = true);
-    final payload = {
-      'rule_name': _ruleNameController.text.trim(),
-      'scope_level': _scopeLevel,
-      'target_sections': _selectedSections,
-      'target_processes': _selectedProcesses,
-      'verification_required': _verificationRequired,
-      'assigned_verifier_ids': _selectedVerifierIds,
-      'approval_condition': _approvalCondition,
-      'min_approvals': _minApprovals,
-      'status': _status,
-    };
-
-    try {
-      if (widget.existingRule == null) {
-        final res = await widget.governanceService.createPolicy(payload);
-        final conflicts = (res['conflicts'] as List<dynamic>? ?? []);
-        if (conflicts.isNotEmpty && mounted) {
-          await showDialog(
-            context: context,
-            builder: (c) => AlertDialog(
-              title: const Row(
-                children: [
-                  Icon(Icons.warning, color: Colors.orange),
-                  SizedBox(width: 8),
-                  Text('Precedence & Overlap Notice'),
+          return AlertDialog(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+            title: Text(isAllow ? 'Allow Unlock for Correction' : 'Reject Request'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (isAllow) ...[
+                  const Text('Record will be unlocked temporarily for correction:'),
+                  const SizedBox(height: 10),
+                  DropdownButtonFormField<int>(
+                    value: durationMinutes,
+                    decoration: const InputDecoration(labelText: 'Unlock Duration', border: OutlineInputBorder()),
+                    items: const [
+                      DropdownMenuItem(value: 15, child: Text('15 Minutes')),
+                      DropdownMenuItem(value: 30, child: Text('30 Minutes (Standard)')),
+                      DropdownMenuItem(value: 60, child: Text('1 Hour')),
+                      DropdownMenuItem(value: 120, child: Text('2 Hours')),
+                    ],
+                    onChanged: (val) => setModalState(() => durationMinutes = val ?? 30),
+                  ),
+                  const SizedBox(height: 12),
                 ],
-              ),
-              content: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text('The new rule was saved, but please note these potential overlaps:'),
-                  const SizedBox(height: 8),
-                  ...conflicts.map((conf) => Text('• $conf', style: const TextStyle(fontSize: 12))),
-                ],
-              ),
-              actions: [
-                TextButton(onPressed: () => Navigator.pop(c), child: const Text('Understood')),
+                TextField(
+                  controller: reasonCtrl,
+                  maxLines: 3,
+                  decoration: InputDecoration(
+                    labelText: isAllow ? 'Approval Note (Optional)' : 'Rejection Reason (Required)',
+                    border: const OutlineInputBorder(),
+                  ),
+                ),
               ],
             ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+              ElevatedButton(
+                onPressed: () async {
+                  if (!isAllow && reasonCtrl.text.trim().isEmpty) {
+                    _showMessage('Please provide a reason for rejection', isError: true);
+                    return;
+                  }
+                  Navigator.pop(context);
+                  setState(() => _isLoading = true);
+                  try {
+                    await _governanceService.decideEditDeleteRequest(
+                      requestId: requestId,
+                      decision: decision,
+                      reason: reasonCtrl.text.trim().isEmpty ? null : reasonCtrl.text.trim(),
+                      durationMinutes: durationMinutes,
+                    );
+                    _showMessage('Decision recorded successfully!');
+                    _loadAllData();
+                  } catch (e) {
+                    setState(() => _isLoading = false);
+                    _showMessage('Failed to record decision: $e', isError: true);
+                  }
+                },
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: isAllow ? Colors.green.shade700 : Colors.red.shade700,
+                  foregroundColor: Colors.white,
+                ),
+                child: Text(isAllow ? 'Confirm Unlock' : 'Confirm Rejection'),
+              ),
+            ],
           );
-        }
-      } else {
-        final policyId = widget.existingRule!['id'] as int;
-        await widget.governanceService.updatePolicy(policyId, payload);
-      }
-
-      if (mounted) {
-        Navigator.pop(context);
-        widget.onSaved();
-      }
-    } catch (e) {
-      setState(() => _isSaving = false);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error saving rule: $e'), backgroundColor: Colors.red),
-        );
-      }
-    }
+        },
+      ),
+    );
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final modules = (widget.sectionsAndProcesses['modules'] as List<dynamic>? ?? []);
-
-    return AlertDialog(
-      title: Text(
-        widget.existingRule == null ? 'Create Verification Rule' : 'Edit Verification Rule',
-        style: const TextStyle(fontWeight: FontWeight.bold),
-      ),
-      content: SizedBox(
-        width: 650,
-        child: Form(
-          key: _formKey,
-          child: SingleChildScrollView(
+  // ===========================================================================
+  // TAB 4: ACTIVE GRANTS & POLICY AUDIT HISTORY
+  // ===========================================================================
+  Widget _buildGrantsAndHistoryTab() {
+    return ListView(
+      padding: const EdgeInsets.all(16.0),
+      children: [
+        Card(
+          elevation: 2,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          child: const Padding(
+            padding: EdgeInsets.all(16.0),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // 1. Rule Name
-                TextFormField(
-                  controller: _ruleNameController,
-                  decoration: const InputDecoration(
-                    labelText: 'Rule Name *',
-                    hintText: 'e.g., Mandatory Payroll & Advance Verification',
-                    border: OutlineInputBorder(),
-                  ),
-                  validator: (val) =>
-                      val == null || val.trim().isEmpty ? 'Please enter a rule name' : null,
-                ),
-                const SizedBox(height: 16),
-
-                // 2. Apply To (Scope Level)
-                const Text('Apply To *', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                const SizedBox(height: 4),
-                Row(
-                  children: [
-                    Expanded(
-                      child: RadioListTile<String>(
-                        title: const Text('Global', style: TextStyle(fontSize: 12)),
-                        subtitle: const Text('All sections & processes', style: TextStyle(fontSize: 10)),
-                        value: 'global',
-                        groupValue: _scopeLevel,
-                        dense: true,
-                        onChanged: (val) => setState(() => _scopeLevel = val!),
-                      ),
-                    ),
-                    Expanded(
-                      child: RadioListTile<String>(
-                        title: const Text('Section(s)', style: TextStyle(fontSize: 12)),
-                        subtitle: const Text('Specific section(s)', style: TextStyle(fontSize: 10)),
-                        value: 'section',
-                        groupValue: _scopeLevel,
-                        dense: true,
-                        onChanged: (val) => setState(() => _scopeLevel = val!),
-                      ),
-                    ),
-                    Expanded(
-                      child: RadioListTile<String>(
-                        title: const Text('Process(es)', style: TextStyle(fontSize: 12)),
-                        subtitle: const Text('Individual processes', style: TextStyle(fontSize: 10)),
-                        value: 'process',
-                        groupValue: _scopeLevel,
-                        dense: true,
-                        onChanged: (val) => setState(() => _scopeLevel = val!),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-
-                // 3. Hierarchy Target Selectors
-                if (_scopeLevel == 'section') ...[
-                  const Text('Select Particular Section(s) *', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                  const SizedBox(height: 6),
-                  Container(
-                    height: 160,
-                    decoration: BoxDecoration(
-                      border: Border.all(color: Colors.grey.shade300),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: ListView(
-                      children: modules.expand<Widget>((m) {
-                        final modName = (m['module_name'] ?? '').toString().toUpperCase();
-                        final secs = (m['sections'] as List<dynamic>? ?? []);
-                        return [
-                          Container(
-                            color: Colors.grey.shade100,
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                            child: Text(modName, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 11)),
-                          ),
-                          ...secs.map((s) {
-                            final secName = s['section_name'] as String;
-                            final isChecked = _selectedSections.contains(secName);
-                            return CheckboxListTile(
-                              title: Text(secName, style: const TextStyle(fontSize: 12)),
-                              value: isChecked,
-                              dense: true,
-                              onChanged: (bool? val) {
-                                setState(() {
-                                  if (val == true) {
-                                    _selectedSections.add(secName);
-                                  } else {
-                                    _selectedSections.remove(secName);
-                                  }
-                                });
-                              },
-                            );
-                          }),
-                        ];
-                      }).toList(),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                ],
-
-                if (_scopeLevel == 'process') ...[
-                  const Text('Select Particular Process(es) *', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                  const SizedBox(height: 6),
-                  Container(
-                    height: 180,
-                    decoration: BoxDecoration(
-                      border: Border.all(color: Colors.grey.shade300),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: ListView(
-                      children: modules.expand<Widget>((m) {
-                        final modName = (m['module_name'] ?? '').toString().toUpperCase();
-                        final secs = (m['sections'] as List<dynamic>? ?? []);
-                        return [
-                          Container(
-                            color: Colors.grey.shade100,
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                            child: Text(modName, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 11)),
-                          ),
-                          ...secs.expand<Widget>((s) {
-                            final procs = (s['processes'] as List<dynamic>? ?? []);
-                            return procs.map((p) {
-                              final code = p['code'] as String;
-                              final name = p['name'] as String;
-                              final isChecked = _selectedProcesses.contains(code);
-                              return CheckboxListTile(
-                                title: Text(name, style: const TextStyle(fontSize: 12)),
-                                subtitle: Text(code, style: TextStyle(fontSize: 10, color: Colors.grey.shade600)),
-                                value: isChecked,
-                                dense: true,
-                                onChanged: (bool? val) {
-                                  setState(() {
-                                    if (val == true) {
-                                      _selectedProcesses.add(code);
-                                    } else {
-                                      _selectedProcesses.remove(code);
-                                    }
-                                  });
-                                },
-                              );
-                            });
-                          }),
-                        ];
-                      }).toList(),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                ],
-
-                // 4. Verification Requirement (Required vs Not Required / Exemption)
-                const Text('Verification Requirement *', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                Row(
-                  children: [
-                    Expanded(
-                      child: RadioListTile<bool>(
-                        title: const Text('Required', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-                        subtitle: const Text('Records require verification', style: TextStyle(fontSize: 10)),
-                        value: true,
-                        groupValue: _verificationRequired,
-                        dense: true,
-                        onChanged: (val) => setState(() => _verificationRequired = val!),
-                      ),
-                    ),
-                    Expanded(
-                      child: RadioListTile<bool>(
-                        title: const Text('Not Required (Exempt)', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-                        subtitle: const Text('Exempt from verification', style: TextStyle(fontSize: 10)),
-                        value: false,
-                        groupValue: _verificationRequired,
-                        dense: true,
-                        onChanged: (val) => setState(() => _verificationRequired = val!),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 16),
-
-                // 5. Assigned Verifiers (Search & Multi-select)
-                if (_verificationRequired) ...[
-                  const Text('Assigned Verifiers', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                  const SizedBox(height: 4),
-                  const Text('Select authorized users who can verify records governed by this rule.', style: TextStyle(fontSize: 11, color: Colors.grey)),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
-                    children: widget.eligibleVerifiers.map((u) {
-                      final uid = (u['id'] as num).toInt();
-                      final isSelected = _selectedVerifierIds.contains(uid);
-                      return FilterChip(
-                        selected: isSelected,
-                        avatar: CircleAvatar(
-                          radius: 10,
-                          backgroundColor: isSelected ? Colors.white : Colors.grey.shade300,
-                          child: Icon(Icons.person, size: 12, color: isSelected ? Theme.of(context).primaryColor : Colors.black54),
-                        ),
-                        label: Text('${u['username']} (${u['role']})', style: const TextStyle(fontSize: 12)),
-                        onSelected: (bool selected) {
-                          setState(() {
-                            if (selected) {
-                              _selectedVerifierIds.add(uid);
-                            } else {
-                              _selectedVerifierIds.remove(uid);
-                            }
-                          });
-                        },
-                      );
-                    }).toList(),
-                  ),
-                  const SizedBox(height: 16),
-
-                  // 6. Approval Condition
-                  const Text('Approval Condition *', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                  DropdownButtonFormField<String>(
-                    value: _approvalCondition,
-                    decoration: const InputDecoration(border: OutlineInputBorder(), isDense: true),
-                    items: const [
-                      DropdownMenuItem(value: 'any_one', child: Text('Any One Assigned Verifier')),
-                      DropdownMenuItem(value: 'all_assigned', child: Text('All Assigned Verifiers')),
-                      DropdownMenuItem(value: 'minimum_approvals', child: Text('Minimum Number of Approvals')),
-                    ],
-                    onChanged: (val) {
-                      if (val != null) setState(() => _approvalCondition = val);
-                    },
-                  ),
-                  if (_approvalCondition == 'minimum_approvals') ...[
-                    const SizedBox(height: 10),
-                    TextFormField(
-                      initialValue: _minApprovals.toString(),
-                      decoration: const InputDecoration(
-                        labelText: 'Minimum Required Approvals *',
-                        border: OutlineInputBorder(),
-                        isDense: true,
-                      ),
-                      keyboardType: TextInputType.number,
-                      onChanged: (val) {
-                        final n = int.tryParse(val.trim());
-                        if (n != null) _minApprovals = n;
-                      },
-                    ),
-                  ],
-                  const SizedBox(height: 16),
-                ],
-
-                // 7. Rule Status
-                const Text('Rule Status *', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                DropdownButtonFormField<String>(
-                  value: _status,
-                  decoration: const InputDecoration(border: OutlineInputBorder(), isDense: true),
-                  items: const [
-                    DropdownMenuItem(value: 'active', child: Text('Active')),
-                    DropdownMenuItem(value: 'inactive', child: Text('Inactive')),
-                  ],
-                  onChanged: (val) {
-                    if (val != null) setState(() => _status = val);
-                  },
-                ),
+                Text('Active Unlock Grants', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                SizedBox(height: 12),
+                Text('Real-time temporary unlock grants permitting record edits prior to re-sealing.'),
               ],
             ),
           ),
         ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: _isSaving ? null : () => Navigator.pop(context),
-          child: const Text('Cancel'),
-        ),
-        ElevatedButton(
-          onPressed: _isSaving ? null : _submit,
-          style: ElevatedButton.styleFrom(
-            backgroundColor: Theme.of(context).primaryColor,
-            foregroundColor: Colors.white,
+        const SizedBox(height: 16),
+        Card(
+          elevation: 2,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          child: const Padding(
+            padding: EdgeInsets.all(16.0),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Verification Policy Version History', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                SizedBox(height: 12),
+                Text('Complete immutable audit log of administrative configuration updates and policy versions.'),
+              ],
+            ),
           ),
-          child: _isSaving
-              ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-              : const Text('Save Rule'),
         ),
       ],
     );

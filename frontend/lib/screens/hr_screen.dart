@@ -13,6 +13,7 @@ import '../services/sync_service.dart';
 import '../services/transaction_service.dart';
 import '../widgets/governance_badge.dart';
 import '../services/governance_service.dart';
+import '../widgets/request_edit_delete_dialog.dart';
 
 class HrEmployeesScreen extends StatelessWidget {
   final int initialTabIndex;
@@ -2407,6 +2408,55 @@ class _JobWorkTabState extends State<JobWorkTab> {
                                         icon: const Icon(Icons.check_circle_outline, color: Colors.indigo, size: 20),
                                         tooltip: 'Verify & Seal Job Work Entry',
                                         onPressed: () => _verifySingleJobWork(int.tryParse(item['id'].toString()) ?? 0),
+                                      ),
+                                    ],
+                                    if (isVerified && !isUnlocked) ...[
+                                      const SizedBox(width: 4),
+                                      PopupMenuButton<String>(
+                                        icon: const Icon(Icons.more_vert, size: 20, color: Colors.grey),
+                                        tooltip: 'Record Actions',
+                                        onSelected: (val) {
+                                          final recId = int.tryParse(item['id'].toString()) ?? 0;
+                                          if (val == 'request_edit') {
+                                            showRequestEditDeleteDialog(
+                                              context: context,
+                                              targetTable: 'wage_records',
+                                              targetRecordId: recId,
+                                              requestType: 'EDIT',
+                                              onSubmitted: _loadData,
+                                            );
+                                          } else if (val == 'request_delete') {
+                                            showRequestEditDeleteDialog(
+                                              context: context,
+                                              targetTable: 'wage_records',
+                                              targetRecordId: recId,
+                                              requestType: 'DELETE',
+                                              onSubmitted: _loadData,
+                                            );
+                                          }
+                                        },
+                                        itemBuilder: (ctx) => const [
+                                          PopupMenuItem(
+                                            value: 'request_edit',
+                                            child: Row(
+                                              children: [
+                                                Icon(Icons.edit_note, color: Colors.orange, size: 18),
+                                                SizedBox(width: 8),
+                                                Text('Request Edit'),
+                                              ],
+                                            ),
+                                          ),
+                                          PopupMenuItem(
+                                            value: 'request_delete',
+                                            child: Row(
+                                              children: [
+                                                Icon(Icons.delete_outline, color: Colors.red, size: 18),
+                                                SizedBox(width: 8),
+                                                Text('Request Delete'),
+                                              ],
+                                            ),
+                                          ),
+                                        ],
                                       ),
                                     ],
                                   ],
