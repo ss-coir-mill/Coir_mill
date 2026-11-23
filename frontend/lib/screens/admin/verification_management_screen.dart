@@ -497,7 +497,7 @@ class _VerificationManagementScreenState
     );
   }
 
-  // SECTION TILE WITH EXPANDABLE PROCESSES
+  // SECTION TILE WITH INLINE CONFIGURATION AND PROCESSES
   Widget _buildSectionTile(dynamic sec, String moduleName) {
     final secName = sec['section_name'] as String;
     final processes = sec['processes'] as List<dynamic>? ?? [];
@@ -505,44 +505,111 @@ class _VerificationManagementScreenState
     final isEnabled = secPolicy != null && secPolicy['verification_required'] == true && secPolicy['status'] == 'active';
     final assignedVids = secPolicy != null ? List<int>.from(secPolicy['assigned_verifier_ids'] ?? []) : <int>[];
 
-    return ExpansionTile(
-      tilePadding: EdgeInsets.zero,
-      title: Row(
-        children: [
-          Icon(
-            isEnabled ? Icons.check_circle : Icons.radio_button_unchecked,
-            color: isEnabled ? Colors.green.shade700 : Colors.grey,
-            size: 20,
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  secName,
-                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
-                ),
-                Text(
-                  isEnabled
-                      ? 'Verification ON • ${assignedVids.length} Assigned Verifier(s)'
-                      : (secPolicy != null ? 'Verification OFF' : 'Inherits Global'),
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: isEnabled ? Colors.green.shade800 : Colors.grey.shade600,
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(10),
+        side: BorderSide(color: isEnabled ? Colors.indigo.shade200 : Colors.grey.shade300),
+      ),
+      child: ExpansionTile(
+        initiallyExpanded: isEnabled,
+        tilePadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+        title: Row(
+          children: [
+            Icon(
+              isEnabled ? Icons.verified : Icons.tune,
+              color: isEnabled ? Colors.indigo : Colors.grey.shade700,
+              size: 22,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    secName,
+                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
                   ),
+                  Text(
+                    isEnabled
+                        ? 'Verification ON for Entire Section (${assignedVids.length} verifier${assignedVids.length == 1 ? '' : 's'})'
+                        : (secPolicy != null ? 'Section Verification OFF • Only Selected Processes' : 'Inherits Global Policy'),
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: isEnabled ? Colors.indigo.shade800 : Colors.grey.shade600,
+                      fontWeight: isEnabled ? FontWeight.w600 : FontWeight.normal,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Switch(
+              value: isEnabled,
+              activeColor: Colors.indigo,
+              onChanged: (val) {
+                _openSectionConfigDialog(secName, moduleName, secPolicy);
+              },
+            ),
+          ],
+        ),
+        children: [
+          // Section Quick Config Bar
+          Container(
+            padding: const EdgeInsets.all(12),
+            margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            decoration: BoxDecoration(
+              color: isEnabled ? Colors.indigo.shade50 : Colors.grey.shade100,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: isEnabled ? Colors.indigo.shade100 : Colors.grey.shade300),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        isEnabled
+                            ? 'Toggle ON: Verification applies to all processes in $secName'
+                            : 'Toggle OFF: Only selected processes require verification below',
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: isEnabled ? Colors.indigo.shade900 : Colors.grey.shade800),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        'User to Handle & Verify: ${assignedVids.isEmpty ? 'None (Awaiting Assignment)' : '${assignedVids.length} users assigned'}',
+                        style: TextStyle(fontSize: 11, color: isEnabled ? Colors.indigo.shade700 : Colors.grey.shade600),
+                      ),
+                    ],
+                  ),
+                ),
+                TextButton.icon(
+                  onPressed: () => _openSectionConfigDialog(secName, moduleName, secPolicy),
+                  icon: const Icon(Icons.edit, size: 16),
+                  label: Text(isEnabled ? 'Edit Verifiers / Period' : 'Configure Section'),
+                  style: TextButton.styleFrom(foregroundColor: isEnabled ? Colors.indigo.shade900 : Colors.blueGrey),
                 ),
               ],
             ),
           ),
-          IconButton(
-            icon: const Icon(Icons.settings, size: 20, color: Colors.blueGrey),
-            tooltip: 'Configure Section Policy',
-            onPressed: () => _openSectionConfigDialog(secName, moduleName, secPolicy),
+          const Divider(height: 12),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+            child: Row(
+              children: [
+                Icon(Icons.subdirectory_arrow_right, size: 16, color: Colors.grey.shade600),
+                const SizedBox(width: 6),
+                Text(
+                  'Processes in $secName (${processes.length}):',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.grey.shade700),
+                ),
+              ],
+            ),
           ),
+          ...processes.map((p) => _buildProcessRow(p, secName, moduleName, secPolicy)),
+          const SizedBox(height: 8),
         ],
       ),
-      children: processes.map((p) => _buildProcessRow(p, secName, moduleName, secPolicy)).toList(),
     );
   }
 
@@ -552,24 +619,25 @@ class _VerificationManagementScreenState
     final procName = proc['name'] as String;
     final pol = _processPolicies[procCode];
     final configMode = pol != null ? pol['config_mode'] ?? 'custom_on' : 'inherited';
+    final assignedVids = pol != null ? List<int>.from(pol['assigned_verifier_ids'] ?? []) : <int>[];
 
     Color badgeColor = Colors.grey;
     String badgeText = 'Inherited';
     if (configMode == 'custom_on') {
       badgeColor = Colors.green;
-      badgeText = 'Custom ON';
+      badgeText = 'Custom ON (${assignedVids.length} users)';
     } else if (configMode == 'custom_off') {
       badgeColor = Colors.orange;
       badgeText = 'Exempt (Custom OFF)';
     }
 
     return Container(
-      margin: const EdgeInsets.only(left: 28, bottom: 8),
-      padding: const EdgeInsets.all(10),
+      margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
-        color: Colors.grey.shade50,
+        color: Colors.white,
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: Colors.grey.shade200),
+        border: Border.all(color: configMode == 'custom_on' ? Colors.green.shade200 : Colors.grey.shade200),
       ),
       child: Row(
         children: [
@@ -578,26 +646,40 @@ class _VerificationManagementScreenState
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(procName, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
-                Text(procCode, style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
+                const SizedBox(height: 2),
+                Text(
+                  configMode == 'inherited'
+                      ? '$procCode • Inherits from Section/Global'
+                      : (configMode == 'custom_on'
+                          ? '$procCode • User to Handle & Verify assigned (${assignedVids.length})'
+                          : '$procCode • Explicitly Exempt from verification'),
+                  style: TextStyle(fontSize: 11, color: Colors.grey.shade600),
+                ),
               ],
             ),
           ),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-            decoration: BoxDecoration(
-              color: badgeColor.withOpacity(0.12),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: badgeColor.withOpacity(0.3)),
+          InkWell(
+            onTap: () => _openProcessConfigDialog(procCode, secName, moduleName, pol),
+            borderRadius: BorderRadius.circular(12),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              decoration: BoxDecoration(
+                color: badgeColor.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: badgeColor.withValues(alpha: 0.3)),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    badgeText,
+                    style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: badgeColor),
+                  ),
+                  const SizedBox(width: 4),
+                  Icon(Icons.arrow_drop_down, size: 16, color: badgeColor),
+                ],
+              ),
             ),
-            child: Text(
-              badgeText,
-              style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: badgeColor),
-            ),
-          ),
-          IconButton(
-            icon: const Icon(Icons.edit_note, size: 20, color: Colors.indigo),
-            tooltip: 'Configure Process Mode',
-            onPressed: () => _openProcessConfigDialog(procCode, secName, moduleName, pol),
           ),
         ],
       ),
