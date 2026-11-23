@@ -970,6 +970,156 @@ def list_verification_policies(
     return {"policies": results}
 
 
+@router.get("/policies/hierarchy-config")
+def get_hierarchy_config(
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(get_tenant_db)
+):
+    """
+    Returns full hierarchy with configured Global, Section, and Process policies
+    so the Verification Management screen can bind all states in one single call.
+    """
+    policies = db.query(models.VerificationPolicy).filter(
+        models.VerificationPolicy.company_id == company_id
+    ).all()
+
+    global_pol = None
+    section_map = {}
+    process_map = {}
+
+    for p in policies:
+        vids = [pv.user_id for pv in p.verifiers]
+        pol_data = {
+            "id": p.id,
+            "rule_name": p.rule_name,
+            "scope_level": p.scope_level,
+            "verification_required": p.verification_required,
+            "status": p.status,
+            "config_mode": getattr(p, "config_mode", "inherited") or "inherited",
+            "start_date_time": p.start_date_time.isoformat() if p.start_date_time else None,
+            "end_date_time": p.end_date_time.isoformat() if p.end_date_time else None,
+            "is_infinite": bool(p.is_infinite),
+            "assigned_verifier_ids": vids,
+            "policy_version": p.policy_version
+        }
+        if p.scope_level == "global":
+            global_pol = pol_data
+        elif p.scope_level == "section":
+            secs = json.loads(p.target_sections or "[]")
+            for s in secs:
+                section_map[s] = pol_data
+        elif p.scope_level == "process":
+            procs = json.loads(p.target_processes or "[]")
+            for pr in procs:
+                process_map[pr] = pol_data
+
+    hierarchy = VerificationPolicyResolver.get_sections_and_processes()
+
+    return {
+        "global_policy": global_pol,
+        "section_policies": section_map,
+        "process_policies": process_map,
+        "hierarchy": hierarchy
+    }
+
+
+@router.get("/policies/resolve")
+def resolve_effective_policy_endpoint(
+    entity_type: str,
+    entity_id: Optional[int] = None,
+    process_code: Optional[str] = None,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(get_tenant_db)
+):
+    """
+    Resolves the authoritative verification requirement and multi-approval state for a given entity or process.
+    Precedence: Process > Section > Global.
+    """
+    pol, source = VerificationPolicyResolver.resolve_effective_policy(
+        db=db,
+        company_id=company_id,
+        entity_type=entity_type,
+        process_code=process_code
+    )
+
+    if not pol:
+        return {
+            "has_policy": False,
+            "verification_required": True,  # Fallback standard requirement
+            "effective_scope": "default",
+            "approval_condition": "any_one",
+            "min_approvals": 1,
+            "assigned_verifiers": [],
+            "current_approvals": [],
+            "is_fully_verified": False,
+            "can_current_user_verify": True
+        }
+
+    # Fetch assigned verifiers
+    assigned_vids = VerificationPolicyResolver.get_policy_assigned_verifier_ids(db, pol.id)
+    assigned_users = []
+    for u in db.query(models.User).filter(models.User.id.in_(assigned_vids)).all():
+        assigned_users.append({
+            "id": u.id,
+            "username": u.username,
+            "role": getattr(u, "role", "User")
+        })
+
+    # Check multi-approvals if entity_id is provided
+    is_fully_verified = False
+    current_approvals = []
+    if entity_id:
+        satisfied, count, req_cnt, valid_vids = VerificationPolicyResolver.check_approval_condition(
+            db=db,
+            company_id=company_id,
+            entity_type=entity_type,
+            entity_id=entity_id,
+            policy=pol
+        )
+        is_fully_verified = satisfied
+
+        # Check existing approvals
+        for a in db.query(models.RecordVerificationApproval).filter(
+            models.RecordVerificationApproval.company_id == company_id,
+            models.RecordVerificationApproval.target_table == entity_type,
+            models.RecordVerificationApproval.target_record_id == entity_id
+        ).all():
+            v_name = a.verifier.username if a.verifier else f"User#{a.verifier_id}"
+            current_approvals.append({
+                "verifier_id": a.verifier_id,
+                "verifier_name": v_name,
+                "decision": a.decision,
+                "approved_at": a.approved_at.isoformat() if a.approved_at else None
+            })
+
+    # Check Anti-Self Verification (Creator SoD)
+    creator_id = _get_entity_creator_id(db, entity_type, entity_id) if entity_id else None
+    is_creator = bool(creator_id and creator_id == current_user.id)
+
+    # Can current user verify:
+    # 1. Not creator
+    # 2. Must be in assigned verifiers (if assigned verifiers are configured)
+    is_assigned = (not assigned_vids) or (current_user.id in assigned_vids)
+    can_verify = (not is_creator) and is_assigned and not any(a["verifier_id"] == current_user.id for a in current_approvals)
+
+    return {
+        "has_policy": True,
+        "policy_id": pol.id,
+        "rule_name": pol.rule_name,
+        "effective_scope": pol.scope_level,
+        "verification_required": pol.verification_required,
+        "approval_condition": pol.approval_condition,
+        "min_approvals": pol.min_approvals,
+        "assigned_verifiers": assigned_users,
+        "current_approvals": current_approvals,
+        "is_fully_verified": is_fully_verified,
+        "can_current_user_verify": can_verify,
+        "is_creator": is_creator
+    }
+
+
 @router.get("/policies/{policy_id}")
 def get_verification_policy_detail(
     policy_id: int,
@@ -1286,102 +1436,6 @@ def toggle_policy_status(
     db.commit()
 
     return {"status": "SUCCESS", "new_status": new_status}
-
-
-@router.get("/policies/resolve")
-def resolve_effective_policy_endpoint(
-    entity_type: str,
-    entity_id: Optional[int] = None,
-    process_code: Optional[str] = None,
-    company_id: int = Depends(auth.get_current_company_id),
-    current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(get_tenant_db)
-):
-    """
-    Resolves the authoritative verification requirement and multi-approval state for a given entity or process.
-    Precedence: Process > Section > Global.
-    """
-    pol, source = VerificationPolicyResolver.resolve_effective_policy(
-        db=db,
-        company_id=company_id,
-        entity_type=entity_type,
-        process_code=process_code
-    )
-
-    if not pol:
-        return {
-            "has_policy": False,
-            "verification_required": True,  # Fallback standard requirement
-            "effective_scope": "default",
-            "approval_condition": "any_one",
-            "min_approvals": 1,
-            "assigned_verifiers": [],
-            "current_approvals": [],
-            "is_fully_verified": False,
-            "can_current_user_verify": True
-        }
-
-    # Fetch assigned verifiers
-    assigned_vids = VerificationPolicyResolver.get_policy_assigned_verifier_ids(db, pol.id)
-    assigned_users = []
-    for u in db.query(models.User).filter(models.User.id.in_(assigned_vids)).all():
-        assigned_users.append({
-            "id": u.id,
-            "username": u.username,
-            "role": getattr(u, "role", "User")
-        })
-
-    # Check multi-approvals if entity_id is provided
-    is_fully_verified = False
-    current_approvals = []
-    if entity_id:
-        satisfied, count, req_cnt, valid_vids = VerificationPolicyResolver.check_approval_condition(
-            db=db,
-            company_id=company_id,
-            entity_type=entity_type,
-            entity_id=entity_id,
-            policy=pol
-        )
-        is_fully_verified = satisfied
-
-        # Check existing approvals
-        for a in db.query(models.RecordVerificationApproval).filter(
-            models.RecordVerificationApproval.company_id == company_id,
-            models.RecordVerificationApproval.target_table == entity_type,
-            models.RecordVerificationApproval.target_record_id == entity_id
-        ).all():
-            v_name = a.verifier.username if a.verifier else f"User#{a.verifier_id}"
-            current_approvals.append({
-                "verifier_id": a.verifier_id,
-                "verifier_name": v_name,
-                "decision": a.decision,
-                "approved_at": a.approved_at.isoformat() if a.approved_at else None
-            })
-
-    # Check Anti-Self Verification (Creator SoD)
-    creator_id = _get_entity_creator_id(db, entity_type, entity_id) if entity_id else None
-    is_creator = bool(creator_id and creator_id == current_user.id)
-
-    # Can current user verify:
-    # 1. Not creator
-    # 2. Must be in assigned verifiers (if assigned verifiers are configured)
-    is_assigned = (not assigned_vids) or (current_user.id in assigned_vids)
-    can_verify = (not is_creator) and is_assigned and not any(a["verifier_id"] == current_user.id for a in current_approvals)
-
-    return {
-        "has_policy": True,
-        "policy_id": pol.id,
-        "rule_name": pol.rule_name,
-        "effective_scope": pol.scope_level,
-        "verification_required": pol.verification_required,
-        "approval_condition": pol.approval_condition,
-        "min_approvals": pol.min_approvals,
-        "assigned_verifiers": assigned_users,
-        "current_approvals": current_approvals,
-        "is_fully_verified": is_fully_verified,
-        "can_current_user_verify": can_verify,
-        "is_creator": is_creator
-    }
 
 
 @router.post("/verify-approval")
@@ -1827,60 +1881,6 @@ def save_process_policy(
     db.commit()
 
     return {"status": "SUCCESS", "policy_id": pol.id, "message": f"Process verification policy for '{req.process_code}' saved successfully."}
-
-
-@router.get("/policies/hierarchy-config")
-def get_hierarchy_config(
-    company_id: int = Depends(auth.get_current_company_id),
-    current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(get_tenant_db)
-):
-    """
-    Returns full hierarchy with configured Global, Section, and Process policies
-    so the Verification Management screen can bind all states in one single call.
-    """
-    policies = db.query(models.VerificationPolicy).filter(
-        models.VerificationPolicy.company_id == company_id
-    ).all()
-
-    global_pol = None
-    section_map = {}
-    process_map = {}
-
-    for p in policies:
-        vids = [pv.user_id for pv in p.verifiers]
-        pol_data = {
-            "id": p.id,
-            "rule_name": p.rule_name,
-            "scope_level": p.scope_level,
-            "verification_required": p.verification_required,
-            "status": p.status,
-            "config_mode": getattr(p, "config_mode", "inherited") or "inherited",
-            "start_date_time": p.start_date_time.isoformat() if p.start_date_time else None,
-            "end_date_time": p.end_date_time.isoformat() if p.end_date_time else None,
-            "is_infinite": bool(p.is_infinite),
-            "assigned_verifier_ids": vids,
-            "policy_version": p.policy_version
-        }
-        if p.scope_level == "global":
-            global_pol = pol_data
-        elif p.scope_level == "section":
-            secs = json.loads(p.target_sections or "[]")
-            for s in secs:
-                section_map[s] = pol_data
-        elif p.scope_level == "process":
-            procs = json.loads(p.target_processes or "[]")
-            for pr in procs:
-                process_map[pr] = pol_data
-
-    hierarchy = VerificationPolicyResolver.get_sections_and_processes()
-
-    return {
-        "global_policy": global_pol,
-        "section_policies": section_map,
-        "process_policies": process_map,
-        "hierarchy": hierarchy
-    }
 
 
 # --- Governance Dashboard & Activity Endpoints ---
