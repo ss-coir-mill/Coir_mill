@@ -289,7 +289,7 @@ class _VerificationManagementScreenState
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  const Text('Assigned Verifiers:', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                  const Text('User to Handle & Verify:', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
                   TextButton.icon(
                     onPressed: () => _openVerifierSelectorDialog(
                       selectedIds: _globalVerifierIds,
@@ -298,7 +298,7 @@ class _VerificationManagementScreenState
                       },
                     ),
                     icon: const Icon(Icons.person_add_alt_1, size: 16),
-                    label: const Text('Select Verifiers'),
+                    label: const Text('Select Users (by Role)'),
                   ),
                 ],
               ),
@@ -643,7 +643,7 @@ class _VerificationManagementScreenState
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        const Text('Assigned Verifiers:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                        const Text('User to Handle & Verify:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
                         TextButton.icon(
                           onPressed: () => _openVerifierSelectorDialog(
                             selectedIds: verifierIds,
@@ -652,7 +652,7 @@ class _VerificationManagementScreenState
                             },
                           ),
                           icon: const Icon(Icons.person_add, size: 16),
-                          label: const Text('Select Users'),
+                          label: const Text('Select Users (by Role)'),
                         ),
                       ],
                     ),
@@ -769,7 +769,7 @@ class _VerificationManagementScreenState
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        const Text('Process Verifiers:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                        const Text('User to Handle & Verify:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
                         TextButton.icon(
                           onPressed: () => _openVerifierSelectorDialog(
                             selectedIds: verifierIds,
@@ -778,7 +778,7 @@ class _VerificationManagementScreenState
                             },
                           ),
                           icon: const Icon(Icons.person_add, size: 16),
-                          label: const Text('Select Users'),
+                          label: const Text('Select Users (by Role)'),
                         ),
                       ],
                     ),
@@ -1050,11 +1050,11 @@ class _VerificationManagementScreenState
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   SizedBox(
-                    width: 250,
+                    width: 280,
                     child: TextField(
                       controller: _searchController,
                       decoration: const InputDecoration(
-                        hintText: 'Search records...',
+                        hintText: 'Search Section, Process, or Global...',
                         prefixIcon: Icon(Icons.search, size: 18),
                         border: OutlineInputBorder(),
                         isDense: true,
@@ -1113,14 +1113,14 @@ class _VerificationManagementScreenState
                       child: DataTable(
                         headingRowColor: WidgetStateProperty.all(Colors.grey.shade100),
                         columns: const [
-                          DataColumn(label: Text('Section', style: TextStyle(fontWeight: FontWeight.bold))),
+                          DataColumn(label: Text('Process / Section', style: TextStyle(fontWeight: FontWeight.bold))),
                           DataColumn(label: Text('Record', style: TextStyle(fontWeight: FontWeight.bold))),
-                          DataColumn(label: Text('Handled By', style: TextStyle(fontWeight: FontWeight.bold))),
-                          DataColumn(label: Text('Created At', style: TextStyle(fontWeight: FontWeight.bold))),
-                          DataColumn(label: Text('Assigned Verifiers', style: TextStyle(fontWeight: FontWeight.bold))),
+                          DataColumn(label: Text('Done By Whom', style: TextStyle(fontWeight: FontWeight.bold))),
+                          DataColumn(label: Text('Date & Time', style: TextStyle(fontWeight: FontWeight.bold))),
+                          DataColumn(label: Text('User to Handle & Verify', style: TextStyle(fontWeight: FontWeight.bold))),
                           DataColumn(label: Text('Verified By', style: TextStyle(fontWeight: FontWeight.bold))),
                           DataColumn(label: Text('Status', style: TextStyle(fontWeight: FontWeight.bold))),
-                          DataColumn(label: Text('Actions', style: TextStyle(fontWeight: FontWeight.bold))),
+                          DataColumn(label: Text('Actions (Verify / Reject / Rollback)', style: TextStyle(fontWeight: FontWeight.bold))),
                         ],
                         rows: _activityRecords.map((r) => _buildActivityDataRow(r)).toList(),
                       ),
@@ -1542,7 +1542,7 @@ class _VerificationManagementScreenState
                   const SizedBox(width: 12),
                   ElevatedButton.icon(
                     icon: const Icon(Icons.lock_open, size: 16),
-                    label: const Text('Allow — Unlock for Correction'),
+                    label: const Text('Allow by (Rollback Verified / Unlock)'),
                     style: ElevatedButton.styleFrom(
                       backgroundColor: Colors.green.shade700,
                       foregroundColor: Colors.white,
