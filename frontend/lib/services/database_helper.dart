@@ -390,8 +390,20 @@ class CloudDatabaseExecutor {
         SyncService.notifyDataChanged();
         return (data['id'] as num?)?.toInt() ?? 0;
       }
+      if (resp.statusCode >= 400) {
+        try {
+          final err = jsonDecode(resp.body);
+          final detail = err['detail'] ?? 'Insert rejected (HTTP ${resp.statusCode})';
+          debugPrint('[CloudDatabaseExecutor] insert rejected: $detail');
+          throw Exception(detail.toString());
+        } catch (e) {
+          if (e is Exception) rethrow;
+          throw Exception('Insert failed with status ${resp.statusCode}: ${resp.body}');
+        }
+      }
     } catch (e) {
       debugPrint('[CloudDatabaseExecutor] insert error: $e');
+      rethrow;
     }
     return 0;
   }
@@ -430,8 +442,20 @@ class CloudDatabaseExecutor {
         final detail = err['detail'] ?? 'Record is locked/verified. Modification rejected.';
         throw RecordLockedException(detail.toString());
       }
+      if (resp.statusCode >= 400) {
+        try {
+          final err = jsonDecode(resp.body);
+          final detail = err['detail'] ?? 'Update rejected (HTTP ${resp.statusCode})';
+          debugPrint('[CloudDatabaseExecutor] update rejected: $detail');
+          throw Exception(detail.toString());
+        } catch (e) {
+          if (e is Exception) rethrow;
+          throw Exception('Update failed with status ${resp.statusCode}: ${resp.body}');
+        }
+      }
     } catch (e) {
       debugPrint('[CloudDatabaseExecutor] update error: $e');
+      rethrow;
     }
     return 0;
   }
@@ -467,8 +491,20 @@ class CloudDatabaseExecutor {
         final detail = err['detail'] ?? 'Record is locked/verified. Modification rejected.';
         throw RecordLockedException(detail.toString());
       }
+      if (resp.statusCode >= 400) {
+        try {
+          final err = jsonDecode(resp.body);
+          final detail = err['detail'] ?? 'Delete rejected (HTTP ${resp.statusCode})';
+          debugPrint('[CloudDatabaseExecutor] delete rejected: $detail');
+          throw Exception(detail.toString());
+        } catch (e) {
+          if (e is Exception) rethrow;
+          throw Exception('Delete failed with status ${resp.statusCode}: ${resp.body}');
+        }
+      }
     } catch (e) {
       debugPrint('[CloudDatabaseExecutor] delete error: $e');
+      rethrow;
     }
     return 0;
   }

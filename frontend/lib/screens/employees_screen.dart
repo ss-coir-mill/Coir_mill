@@ -548,7 +548,9 @@ class _EmployeesTabState extends State<EmployeesTab> {
                     const SizedBox(width: 8),
                     if (companyProvider.isCompanyAdmin ||
                         companyProvider.hasPermission('hr', 'manage') ||
-                        companyProvider.hasPermission('hr.employees', 'edit'))
+                        companyProvider.hasPermission('hr.employees', 'edit') ||
+                        companyProvider.hasPermission('hr.employees', 'verify') ||
+                        companyProvider.hasPermission('hr', 'verify'))
                       OutlinedButton.icon(
                         onPressed: _verifyAllEmployees,
                         icon: const Icon(Icons.verified_user, color: Colors.indigo),
@@ -670,7 +672,9 @@ class _EmployeesTabState extends State<EmployeesTab> {
                                   if ((emp['is_verified'] != true && emp['is_locked'] != true) &&
                                       (companyProvider.isCompanyAdmin ||
                                        companyProvider.hasPermission('hr', 'manage') ||
-                                       companyProvider.hasPermission('hr.employees', 'edit')))
+                                       companyProvider.hasPermission('hr.employees', 'edit') ||
+                                       companyProvider.hasPermission('hr.employees', 'verify') ||
+                                       companyProvider.hasPermission('hr', 'verify')))
                                     IconButton(
                                       icon: const Icon(Icons.check_circle_outline, color: Colors.indigo, size: 20),
                                       tooltip: 'Verify & Seal Employee Record',

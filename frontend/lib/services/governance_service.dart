@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
 import 'api_service.dart';
 
 class GovernanceService {
@@ -8,9 +9,16 @@ class GovernanceService {
   GovernanceService(this._apiService);
 
   Future<Map<String, String>> _getHeaders() async {
+    final prefs = await SharedPreferences.getInstance();
+    final token = prefs.getString('jwt_token') ?? '';
+    final rawCompId = prefs.get('company_id') ?? prefs.get('selected_company_id');
+    final cid = rawCompId is int ? rawCompId : int.tryParse(rawCompId?.toString() ?? '');
+
     return {
       'Content-Type': 'application/json',
       'Accept': 'application/json',
+      if (token.isNotEmpty) 'Authorization': 'Bearer $token',
+      if (cid != null && cid > 0) 'X-Company-ID': cid.toString(),
     };
   }
 

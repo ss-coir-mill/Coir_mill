@@ -5907,71 +5907,50 @@ class ApiService {
 
 
   Future<bool> saveAttendanceRecord(Map<String, dynamic> data) async {
-
     final db = await _db.database;
-
     final datePrefix = data['date'].toString().split('T').first.split(' ').first;
-
     final int empId = int.tryParse(data['employee_id']?.toString() ?? '0') ?? 0;
-
     final row = Map<String, dynamic>.from(data);
-
     row['employee_id'] = empId;
-
     row['date'] = datePrefix;
-
     row['is_closed'] ??= 0;
-
     row['is_dirty'] = 1;
 
-
+    final compId = await _getCompanyId();
+    if (compId != null && compId > 0) {
+      row['company_id'] = compId;
+    }
 
     // Issue 1: When Absent, permission hours and hours worked must be strictly 0.0
-
     if (row['status'] == 'Absent') {
-
       row['permission_hours'] = 0.0;
-
       row['permission_reason'] = '';
-
       row['hours_worked'] = 0.0;
-
     }
-
-
 
     if (!row.containsKey('offline_id') || row['offline_id'] == null || row['offline_id'].toString().isEmpty) {
-
       try {
-
         final devId = await SyncService.getDeviceIdStatic();
-
         row['offline_id'] = '${devId}_attendances_${empId}_$datePrefix';
-
       } catch (_) {}
-
     }
 
-
-
     await db.transaction((txn) async {
-
       // Upsert: Remove existing open attendance record for this date & employee first
+      final whereClause = (compId != null && compId > 0)
+          ? 'employee_id = ? AND (date = ? OR date LIKE ?) AND is_closed = 0 AND (company_id = ? OR company_id IS NULL)'
+          : 'employee_id = ? AND (date = ? OR date LIKE ?) AND is_closed = 0';
+      final whereArguments = (compId != null && compId > 0)
+          ? [empId, datePrefix, '$datePrefix%', compId]
+          : [empId, datePrefix, '$datePrefix%'];
 
       await txn.delete(
-
         'attendances',
-
-        where: 'employee_id = ? AND (date = ? OR date LIKE ?) AND is_closed = 0',
-
-        whereArgs: [empId, datePrefix, '$datePrefix%'],
-
+        where: whereClause,
+        whereArgs: whereArguments,
       );
-
       await txn.insert('attendances', row);
-
     });
-
     SyncService.dataChangeNotifier.value++;
 
     SyncService.triggerAutoSync(debounceSeconds: 2);

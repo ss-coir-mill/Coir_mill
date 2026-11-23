@@ -966,6 +966,74 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
   List<dynamic> _employees = [];
   Map<int, Map<String, dynamic>> _attendanceMap = {};
   bool _isLoading = true;
+  final GovernanceService _governanceService = GovernanceService(ApiService());
+
+  Future<void> _verifyVisibleAttendance() async {
+    final List<int> unverifiedIds = [];
+    for (var empMap in _attendanceMap.values) {
+      for (var att in empMap.values) {
+        if (att is Map && att['id'] != null) {
+          final isLocked = att['is_verified'] == 1 || att['is_verified'] == true || att['is_locked'] == 1 || att['is_locked'] == true;
+          if (!isLocked) {
+            final id = int.tryParse(att['id'].toString()) ?? 0;
+            if (id > 0) unverifiedIds.add(id);
+          }
+        }
+      }
+    }
+    final cleanIds = unverifiedIds.toSet().toList();
+    if (cleanIds.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('All visible attendance records are already verified and sealed.')),
+      );
+      return;
+    }
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Verify Attendance Records'),
+        content: Text(
+          'Are you sure you want to verify and seal ${cleanIds.length} attendance record(s) for the current period?\n\n'
+          'Once sealed, they will be locked against unauthorized modifications by lower-level users.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton.icon(
+            icon: const Icon(Icons.verified),
+            label: Text('Verify ${cleanIds.length} Record(s)'),
+            onPressed: () => Navigator.pop(ctx, true),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true) return;
+
+    setState(() => _isLoading = true);
+    try {
+      final res = await _governanceService.verifyBulk(
+        entityType: 'attendances',
+        entityIds: cleanIds,
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('${res['verified_count'] ?? cleanIds.length} attendance record(s) successfully verified and sealed!'),
+            backgroundColor: Colors.teal,
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Verification error: $e'), backgroundColor: Colors.red),
+        );
+      }
+    } finally {
+      if (mounted) _loadData();
+    }
+  }
 
   @override
   void initState() {
@@ -1428,6 +1496,10 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
   void _showEditAttendanceDialog(DateTime date, Map<String, dynamic> emp) {
     final dateStr = date.toIso8601String().split('T').first;
     final existingRecord = _attendanceMap[emp['id']]?[dateStr];
+    final bool isRecordLocked = existingRecord != null &&
+        (existingRecord['is_verified'] == 1 || existingRecord['is_verified'] == true ||
+         existingRecord['is_locked'] == 1 || existingRecord['is_locked'] == true) &&
+        existingRecord['is_unlocked'] != true;
     final String wageType = emp['wage_type']?.toString()?? '';
     final List<String> statusOptions = wageType == 'Hourly'? ['Present', 'Absent'] : ['Present', 'Absent'];
     String status = existingRecord?['status']?.toString()?? 'Present';
@@ -1444,12 +1516,42 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
         return StatefulBuilder(
           builder: (dialogCtx, setDialogState) {
             return AlertDialog(
-              title: Text('Attendance: ${emp['name']}'),
+              title: Row(
+                children: [
+                  Expanded(child: Text('Attendance: ${emp['name']}')),
+                  GovernanceStatusBadge(
+                    state: isRecordLocked ? RecordLockState.verified : RecordLockState.unverified,
+                  ),
+                ],
+              ),
               content: SingleChildScrollView(
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    if (isRecordLocked) ...[
+                      Container(
+                        margin: const EdgeInsets.only(bottom: 12),
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: Colors.amber.shade50,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: Colors.amber.shade300),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(Icons.lock, color: Colors.amber.shade900, size: 20),
+                            const SizedBox(width: 8),
+                            const Expanded(
+                              child: Text(
+                                'This record is verified and locked by Administrator. Modification requires an approved unlock grant.',
+                                style: TextStyle(fontSize: 12, color: Colors.black87),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                     Text('Date: $dateStr', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.grey)),
                     const SizedBox(height: 12),
                     const Text('Status', style: TextStyle(fontSize: 13, color: Colors.grey, fontWeight: FontWeight.w600)),
@@ -1543,7 +1645,7 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                   child: const Text('Cancel'),
                 ),
                 FilledButton(
-                  onPressed: isSaving ? null : () async {
+                  onPressed: (isSaving || isRecordLocked) ? null : () async {
                     setDialogState(() => isSaving = true);
                     final api = Provider.of<ApiService>(context, listen: false);
                     final double hoursVal = double.tryParse(hoursCtrl.text)?? 0.0;
@@ -1702,6 +1804,21 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                       },
                     ),
                   ],
+                  if (Provider.of<CompanyProvider>(context, listen: false).isCompanyAdmin ||
+                      Provider.of<CompanyProvider>(context, listen: false).hasPermission('hr', 'manage') ||
+                      Provider.of<CompanyProvider>(context, listen: false).hasPermission('hr.attendance', 'verify') ||
+                      Provider.of<CompanyProvider>(context, listen: false).hasPermission('hr.attendance', 'mark')) ...[
+                    const SizedBox(width: 8),
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 0),
+                      ),
+                      icon: const Icon(Icons.verified_user, size: 16, color: Colors.indigo),
+                      label: const Text('Verify Visible', style: TextStyle(fontSize: 12)),
+                      onPressed: _verifyVisibleAttendance,
+                    ),
+                  ],
                 ],
               ),
               const SizedBox(height: 6),
@@ -1848,6 +1965,85 @@ class JobWorkTab extends StatefulWidget {
 class _JobWorkTabState extends State<JobWorkTab> {
   List<dynamic> _entries = [];
   bool _isLoading = true;
+  final GovernanceService _governanceService = GovernanceService(ApiService());
+
+  Future<void> _verifySingleJobWork(int id) async {
+    try {
+      await _governanceService.verifyRecord('job_work_entries', id);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Job Work entry verified and sealed successfully!'), backgroundColor: Colors.teal),
+        );
+        _loadData();
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Verification failed: $e'), backgroundColor: Colors.red),
+        );
+      }
+    }
+  }
+
+  Future<void> _verifyAllJobWork() async {
+    final unverified = _entries.where((item) =>
+      item['is_verified'] != true && item['is_verified'] != 1 &&
+      item['is_locked'] != true && item['is_locked'] != 1
+    ).toList();
+
+    if (unverified.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('All visible Job Work entries are already verified and sealed.')),
+      );
+      return;
+    }
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Verify All Job Work Entries'),
+        content: Text(
+          'Are you sure you want to verify and seal ${unverified.length} Job Work entry/entries?\n\n'
+          'Once sealed, they will be locked against unauthorized modifications by lower-level users.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton.icon(
+            icon: const Icon(Icons.verified),
+            label: Text('Verify ${unverified.length} Entries'),
+            onPressed: () => Navigator.pop(ctx, true),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true) return;
+
+    setState(() => _isLoading = true);
+    try {
+      final ids = unverified.map((e) => int.tryParse(e['id'].toString()) ?? 0).where((id) => id > 0).toList();
+      final res = await _governanceService.verifyBulk(
+        entityType: 'job_work_entries',
+        entityIds: ids,
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('${res['verified_count'] ?? ids.length} Job Work entries verified and sealed!'),
+            backgroundColor: Colors.teal,
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Bulk verification error: $e'), backgroundColor: Colors.red),
+        );
+      }
+    } finally {
+      if (mounted) _loadData();
+    }
+  }
 
   @override
   void initState() {
@@ -2130,14 +2326,32 @@ class _JobWorkTabState extends State<JobWorkTab> {
   Widget build(BuildContext context) {
     if (_isLoading) return const Center(child: CircularProgressIndicator());
 
+    final companyProvider = Provider.of<CompanyProvider>(context, listen: false);
+    final canVerify = companyProvider.isCompanyAdmin ||
+        companyProvider.hasPermission('hr', 'manage') ||
+        companyProvider.hasPermission('hr.job_work', 'verify') ||
+        companyProvider.hasPermission('hr.job_work', 'create') ||
+        companyProvider.hasPermission('hr.job_work', 'edit');
+
     return Column(
       children: [
         Padding(
           padding: const EdgeInsets.all(8.0),
-          child: ElevatedButton.icon(
-            onPressed: _showAddDialog,
-            icon: const Icon(Icons.add_task),
-            label: const Text('Add Job Work Entry'),
+          child: Row(
+            children: [
+              ElevatedButton.icon(
+                onPressed: _showAddDialog,
+                icon: const Icon(Icons.add_task),
+                label: const Text('Add Job Work Entry'),
+              ),
+              const SizedBox(width: 8),
+              if (canVerify)
+                OutlinedButton.icon(
+                  onPressed: _verifyAllJobWork,
+                  icon: const Icon(Icons.verified_user, color: Colors.indigo),
+                  label: const Text('Verify All Visible'),
+                ),
+            ],
           ),
         ),
         Expanded(
@@ -2153,6 +2367,13 @@ class _JobWorkTabState extends State<JobWorkTab> {
                     final double qty = (item['quantity'] as num? ?? 0).toDouble();
                     final String empNames = item['employee_names']?.toString() ?? 'None';
 
+                    final bool isVerified = item['is_verified'] == true || item['is_verified'] == 1 ||
+                        item['is_locked'] == true || item['is_locked'] == 1;
+                    final bool isUnlocked = item['is_unlocked'] == true || item['is_unlocked'] == 1;
+                    final lockState = isUnlocked
+                        ? RecordLockState.unlocked
+                        : (isVerified ? RecordLockState.verified : RecordLockState.unverified);
+
                     return Card(
                       margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                       child: Padding(
@@ -2163,13 +2384,32 @@ class _JobWorkTabState extends State<JobWorkTab> {
                             Row(
                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
-                                Text(
-                                  item['job_type'] ?? '',
-                                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                                Row(
+                                  children: [
+                                    Text(
+                                      item['job_type'] ?? '',
+                                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    GovernanceStatusBadge(state: lockState),
+                                  ],
                                 ),
-                                Text(
-                                  '₹${total.toStringAsFixed(2)}',
-                                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: Colors.blue.shade800),
+                                Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(
+                                      '₹${total.toStringAsFixed(2)}',
+                                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: Colors.blue.shade800),
+                                    ),
+                                    if (canVerify && !isVerified) ...[
+                                      const SizedBox(width: 4),
+                                      IconButton(
+                                        icon: const Icon(Icons.check_circle_outline, color: Colors.indigo, size: 20),
+                                        tooltip: 'Verify & Seal Job Work Entry',
+                                        onPressed: () => _verifySingleJobWork(int.tryParse(item['id'].toString()) ?? 0),
+                                      ),
+                                    ],
+                                  ],
                                 ),
                               ],
                             ),

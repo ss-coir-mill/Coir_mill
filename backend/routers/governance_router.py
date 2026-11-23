@@ -91,26 +91,6 @@ class BatchSealLegacySchema(BaseModel):
     reason: str = Field(default="Administrative baseline cut-off seal (Owner Decision 1)")
 
 
-def _normalize_entity_type(entity_type: str) -> str:
-    """Normalizes entity names between frontend singular names and backend table names."""
-    et = entity_type.strip().lower()
-    mapping = {
-        "transaction": "transactions",
-        "employee": "employees",
-        "wage_record": "wage_records",
-        "payroll": "payrolls",
-        "purchase": "raw_material_purchases",
-        "raw_material_purchase": "raw_material_purchases",
-        "invoice": "invoices",
-        "gst_invoice": "gst_invoices",
-        "asset": "assets",
-        "account": "accounts",
-        "attendance": "attendances",
-        "inventory": "inventory_ledger"
-    }
-    return mapping.get(et, et)
-
-
 def _get_entity_creator_id(db: Session, entity_type: str, entity_id: int) -> Optional[int]:
     """Inspects created_by column to enforce Separation of Duties (Anti-Self Verification)."""
     try:
@@ -125,7 +105,7 @@ def _get_entity_creator_id(db: Session, entity_type: str, entity_id: int) -> Opt
 def _check_verification_permission(user: models.User, company_id: int, entity_type: str, reg_db: Session):
     """Enforces role-based permission for verifying specific module entities."""
     role_name = getattr(user, "role", "").lower()
-    if role_name in ("super_admin", "ceo", "admin") or RBACService.is_system_admin_user(reg_db, user):
+    if role_name in ("super_admin", "ceo", "admin", "owner", "org_admin", "orgadmin", "manager") or RBACService.is_system_admin_user(reg_db, user):
         return
 
     perm_map = {
@@ -134,6 +114,8 @@ def _check_verification_permission(user: models.User, company_id: int, entity_ty
         "wage_records": ("hr.payroll", "verify"),
         "payrolls": ("hr.payroll", "verify"),
         "employees": ("hr.employees", "verify"),
+        "attendances": ("hr.attendance", "verify"),
+        "job_work_entries": ("hr.job_work", "verify"),
         "raw_material_purchases": ("purchases", "verify"),
         "invoices": ("sales", "verify"),
         "gst_invoices": ("sales", "verify"),
@@ -143,7 +125,10 @@ def _check_verification_permission(user: models.User, company_id: int, entity_ty
     mod, act = perm_map.get(entity_type.lower(), ("ledger", "update"))
     if not RBACService.has_permission(reg_db, user, company_id, mod, act):
         fallback_mod = mod.split('.')[0]
-        if not RBACService.has_permission(reg_db, user, company_id, fallback_mod, "update"):
+        if not (RBACService.has_permission(reg_db, user, company_id, fallback_mod, "update") or
+                RBACService.has_permission(reg_db, user, company_id, fallback_mod, "manage") or
+                RBACService.has_permission(reg_db, user, company_id, fallback_mod, "edit") or
+                RBACService.has_permission(reg_db, user, company_id, mod, "edit")):
             raise HTTPException(status_code=403, detail=f"Permission denied: Missing verification permission for '{entity_type}'.")
 
 
@@ -245,17 +230,16 @@ def verify_records_bulk(
     Transitions multiple unverified records into VERIFIED and SEALED state in bulk.
     Enforces module permissions, Separation of Duties (anti-self verification), and database persistence.
     """
-    normalized_type = _normalize_entity_type(req.entity_type)
-    _check_verification_permission(current_user, company_id, normalized_type, reg_db)
+    _check_verification_permission(current_user, company_id, req.entity_type, reg_db)
 
     verified_count = 0
     for eid in req.entity_ids:
         # Separation of Duties check
-        creator_id = _get_entity_creator_id(db, normalized_type, eid)
+        creator_id = _get_entity_creator_id(db, req.entity_type, eid)
         if creator_id and creator_id == current_user.id:
             raise SoDViolationException(f"Separation of Duties violation: Originator cannot verify their own record #{eid}.")
 
-        st = governance_registry.get_or_create_state(normalized_type, eid)
+        st = governance_registry.get_or_create_state(req.entity_type, eid)
         v, l, r, lif = validate_and_apply_transition(
             action=GovernanceAction.VERIFY,
             current_verif=st.verification_status,
@@ -269,7 +253,7 @@ def verify_records_bulk(
         # Database persistence
         try:
             rv = db.query(models.RecordVerification).filter(
-                models.RecordVerification.target_table == normalized_type,
+                models.RecordVerification.target_table == req.entity_type,
                 models.RecordVerification.target_record_id == eid,
                 models.RecordVerification.is_active == 1
             ).first()
@@ -281,7 +265,7 @@ def verify_records_bulk(
                 db.add(models.RecordVerification(
                     organisation_id=getattr(current_user, "organization_id", 1) or 1,
                     company_id=company_id,
-                    target_table=normalized_type,
+                    target_table=req.entity_type,
                     target_record_id=eid,
                     risk_tier="TIER_1",
                     verified_by=current_user.id,
@@ -296,7 +280,7 @@ def verify_records_bulk(
             db=db,
             actor=current_user,
             action="RECORD_VERIFIED",
-            entity_type=normalized_type,
+            entity_type=req.entity_type,
             entity_id=eid,
             company_id=company_id,
             organisation_id=getattr(current_user, "organization_id", None),
@@ -326,15 +310,14 @@ def verify_record(
     Locked records can no longer be edited without an approved unlock grant.
     Enforces module permissions, Separation of Duties (anti-self verification), and database persistence.
     """
-    normalized_type = _normalize_entity_type(entity_type)
-    _check_verification_permission(current_user, company_id, normalized_type, reg_db)
+    _check_verification_permission(current_user, company_id, entity_type, reg_db)
 
     # Separation of Duties check
-    creator_id = _get_entity_creator_id(db, normalized_type, entity_id)
+    creator_id = _get_entity_creator_id(db, entity_type, entity_id)
     if creator_id and creator_id == current_user.id:
         raise SoDViolationException(f"Separation of Duties violation: Originator cannot verify their own record #{entity_id}.")
 
-    st = governance_registry.get_or_create_state(normalized_type, entity_id)
+    st = governance_registry.get_or_create_state(entity_type, entity_id)
     v, l, r, lif = validate_and_apply_transition(
         action=GovernanceAction.VERIFY,
         current_verif=st.verification_status,
@@ -348,7 +331,7 @@ def verify_record(
     # Database persistence
     try:
         rv = db.query(models.RecordVerification).filter(
-            models.RecordVerification.target_table == normalized_type,
+            models.RecordVerification.target_table == entity_type,
             models.RecordVerification.target_record_id == entity_id,
             models.RecordVerification.is_active == 1
         ).first()
@@ -360,7 +343,7 @@ def verify_record(
             db.add(models.RecordVerification(
                 organisation_id=getattr(current_user, "organization_id", 1) or 1,
                 company_id=company_id,
-                target_table=normalized_type,
+                target_table=entity_type,
                 target_record_id=entity_id,
                 risk_tier="TIER_1",
                 verified_by=current_user.id,
@@ -376,7 +359,7 @@ def verify_record(
         db=db,
         actor=current_user,
         action="RECORD_VERIFIED",
-        entity_type=normalized_type,
+        entity_type=entity_type,
         entity_id=entity_id,
         company_id=company_id,
         organisation_id=getattr(current_user, "organization_id", None),
@@ -386,7 +369,7 @@ def verify_record(
 
     return {
         "status": "success",
-        "entity_type": normalized_type,
+        "entity_type": entity_type,
         "entity_id": entity_id,
         "verification_status": v.value,
         "lock_status": l.value

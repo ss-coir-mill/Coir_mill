@@ -144,15 +144,15 @@ def _verify_sync_action_permission(
             req_perms = [("hr.employees", "delete")]
 
     elif tbl == "attendances":
-        req_perms = [("hr.attendance", "mark")]
+        req_perms = [("hr.attendance", "mark"), ("hr.attendance", "edit"), ("hr", "edit"), ("hr.attendance", "view"), ("hr", "manage")]
 
     elif tbl == "job_work_entries":
         if act == "insert":
-            req_perms = [("hr.job_work", "create")]
+            req_perms = [("hr.job_work", "create"), ("hr", "manage"), ("hr", "edit")]
         elif act == "update":
-            req_perms = [("hr.job_work", "edit")]
+            req_perms = [("hr.job_work", "edit"), ("hr.job_work", "create"), ("hr", "manage"), ("hr", "edit")]
         elif act == "delete":
-            req_perms = [("hr.job_work", "delete")]
+            req_perms = [("hr.job_work", "delete"), ("hr", "manage"), ("hr", "edit")]
 
     elif tbl == "transactions":
         src = str(data.get("source_module", "")).upper()
@@ -878,6 +878,8 @@ def db_insert(
 
     valid_cols = {col["name"] for col in insp.get_columns(table)}
     data = {k: v for k, v in values.items() if k in valid_cols}
+    if "id" in data and (data["id"] is None or data["id"] == 0 or data["id"] == "0"):
+        del data["id"]
 
     _verify_sync_action_permission(table, "insert", data, current_user, company_id, reg_db)
 
