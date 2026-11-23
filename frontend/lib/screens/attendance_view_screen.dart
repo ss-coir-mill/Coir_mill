@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../services/api_service.dart';
 import '../widgets/custom_scaffold.dart';
+import '../widgets/request_edit_delete_dialog.dart';
 
 class AttendanceViewScreen extends StatefulWidget {
   const AttendanceViewScreen({Key? key}) : super(key: key);
@@ -57,6 +58,7 @@ class _AttendanceViewScreenState extends State<AttendanceViewScreen> {
                         DataColumn(label: Text('Status', style: TextStyle(fontWeight: FontWeight.bold))),
                         DataColumn(label: Text('Hours', style: TextStyle(fontWeight: FontWeight.bold))),
                         DataColumn(label: Text('Notes', style: TextStyle(fontWeight: FontWeight.bold))),
+                        DataColumn(label: Text('Actions', style: TextStyle(fontWeight: FontWeight.bold))),
                       ],
                       rows: _attendanceRecords.map((record) {
                         return DataRow(
@@ -66,6 +68,54 @@ class _AttendanceViewScreenState extends State<AttendanceViewScreen> {
                             DataCell(Text(record['status'] ?? '')),
                             DataCell(Text(record['hours_worked']?.toString() ?? '')),
                             DataCell(Text(record['notes'] ?? '')),
+                            DataCell(
+                              PopupMenuButton<String>(
+                                icon: const Icon(Icons.more_vert, size: 20, color: Colors.grey),
+                                tooltip: 'Record Actions',
+                                onSelected: (val) {
+                                  final recId = int.tryParse(record['id']?.toString() ?? '') ?? 0;
+                                  if (val == 'request_edit') {
+                                    showRequestEditDeleteDialog(
+                                      context: context,
+                                      targetTable: 'attendances',
+                                      targetRecordId: recId,
+                                      requestType: 'EDIT',
+                                      onSubmitted: _fetchAttendance,
+                                    );
+                                  } else if (val == 'request_delete') {
+                                    showRequestEditDeleteDialog(
+                                      context: context,
+                                      targetTable: 'attendances',
+                                      targetRecordId: recId,
+                                      requestType: 'DELETE',
+                                      onSubmitted: _fetchAttendance,
+                                    );
+                                  }
+                                },
+                                itemBuilder: (ctx) => const [
+                                  PopupMenuItem(
+                                    value: 'request_edit',
+                                    child: Row(
+                                      children: [
+                                        Icon(Icons.edit_note, color: Colors.orange, size: 18),
+                                        SizedBox(width: 8),
+                                        Text('Request Edit'),
+                                      ],
+                                    ),
+                                  ),
+                                  PopupMenuItem(
+                                    value: 'request_delete',
+                                    child: Row(
+                                      children: [
+                                        Icon(Icons.delete_outline, color: Colors.red, size: 18),
+                                        SizedBox(width: 8),
+                                        Text('Request Delete'),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
                           ],
                         );
                       }).toList(),

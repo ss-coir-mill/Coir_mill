@@ -35,7 +35,6 @@ class _VerificationManagementScreenState
   };
 
   // Hierarchy & Policies Data
-  Map<String, dynamic>? _globalPolicy;
   Map<String, dynamic> _sectionPolicies = {};
   Map<String, dynamic> _processPolicies = {};
   List<dynamic> _modules = [];
@@ -105,7 +104,6 @@ class _VerificationManagementScreenState
       final gp = hierData['global_policy'] as Map<String, dynamic>?;
 
       setState(() {
-        _globalPolicy = gp;
         if (gp != null) {
           _globalEnabled = gp['verification_required'] == true && gp['status'] == 'active';
           _globalVerifierIds = List<int>.from(gp['assigned_verifier_ids'] ?? []);
@@ -838,7 +836,7 @@ class _VerificationManagementScreenState
     );
   }
 
-  // MULTI-USER VERIFIER SELECTOR DIALOG
+  // ROLE-GROUPED MULTI-USER VERIFIER SELECTOR DIALOG
   void _openVerifierSelectorDialog({
     required List<int> selectedIds,
     required ValueChanged<List<int>> onSelectionChanged,
@@ -850,54 +848,160 @@ class _VerificationManagementScreenState
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (context, setModalState) {
+          final query = searchQuery.trim().toLowerCase();
           final filteredUsers = _eligibleVerifiers.where((u) {
             final name = (u['username'] ?? '').toString().toLowerCase();
             final role = (u['role'] ?? '').toString().toLowerCase();
-            return searchQuery.isEmpty || name.contains(searchQuery.toLowerCase()) || role.contains(searchQuery.toLowerCase());
+            return query.isEmpty || name.contains(query) || role.contains(query);
           }).toList();
 
+          // Group users by role
+          final Map<String, List<Map<String, dynamic>>> groupedByRole = {};
+          for (var u in filteredUsers) {
+            final roleName = (u['role'] ?? 'Staff').toString().toUpperCase();
+            groupedByRole.putIfAbsent(roleName, () => []).add(u);
+          }
+
           return AlertDialog(
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-            title: const Text('Select Authorized Verifiers', style: TextStyle(fontWeight: FontWeight.bold)),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            title: Row(
+              children: [
+                const Icon(Icons.people_alt, color: Colors.indigo),
+                const SizedBox(width: 8),
+                const Text('Assign Users to Handle & Verify', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17)),
+              ],
+            ),
             content: SizedBox(
-              width: 400,
-              height: 400,
+              width: 440,
+              height: 480,
               child: Column(
                 children: [
                   TextField(
-                    decoration: const InputDecoration(
-                      hintText: 'Search eligible users...',
-                      prefixIcon: Icon(Icons.search, size: 18),
-                      border: OutlineInputBorder(),
+                    decoration: InputDecoration(
+                      hintText: 'Search staff by name or role...',
+                      prefixIcon: const Icon(Icons.search, size: 18),
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
                       isDense: true,
                     ),
                     onChanged: (val) => setModalState(() => searchQuery = val),
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 10),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text('${tempSelected.length} user(s) selected', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.indigo.shade800)),
+                      if (tempSelected.isNotEmpty)
+                        TextButton(
+                          onPressed: () => setModalState(() => tempSelected.clear()),
+                          style: TextButton.styleFrom(padding: EdgeInsets.zero, visualDensity: VisualDensity.compact),
+                          child: const Text('Clear All', style: TextStyle(fontSize: 11, color: Colors.red)),
+                        ),
+                    ],
+                  ),
+                  const Divider(height: 12),
                   Expanded(
-                    child: ListView.builder(
-                      itemCount: filteredUsers.length,
-                      itemBuilder: (context, idx) {
-                        final u = filteredUsers[idx];
-                        final uid = (u['id'] as num).toInt();
-                        final isChecked = tempSelected.contains(uid);
+                    child: groupedByRole.isEmpty
+                        ? const Center(child: Text('No users match your search.'))
+                        : ListView(
+                            children: groupedByRole.entries.map((entry) {
+                              final roleTitle = entry.key;
+                              final roleUsers = entry.value;
+                              final roleUserIds = roleUsers.map((u) => (u['id'] as num).toInt()).toList();
+                              final isAllRoleSelected = roleUserIds.isNotEmpty && roleUserIds.every((id) => tempSelected.contains(id));
 
-                        return CheckboxListTile(
-                          value: isChecked,
-                          title: Text(u['username'] ?? '', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
-                          subtitle: Text('Role: ${u['role'] ?? "User"}', style: const TextStyle(fontSize: 11)),
-                          onChanged: (val) {
-                            setModalState(() {
-                              if (val == true) {
-                                tempSelected.add(uid);
-                              } else {
-                                tempSelected.remove(uid);
-                              }
-                            });
-                          },
-                        );
-                      },
-                    ),
+                              return Container(
+                                margin: const EdgeInsets.only(bottom: 8),
+                                decoration: BoxDecoration(
+                                  color: Colors.grey.shade50,
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(color: Colors.grey.shade200),
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    // Role Header with Select All in Role
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                      decoration: BoxDecoration(
+                                        color: Colors.indigo.shade50,
+                                        borderRadius: const BorderRadius.vertical(top: Radius.circular(8)),
+                                      ),
+                                      child: Row(
+                                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                        children: [
+                                          Text(
+                                            roleTitle,
+                                            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Colors.indigo.shade900),
+                                          ),
+                                          InkWell(
+                                            onTap: () {
+                                              setModalState(() {
+                                                if (isAllRoleSelected) {
+                                                  tempSelected.removeWhere((id) => roleUserIds.contains(id));
+                                                } else {
+                                                  for (var id in roleUserIds) {
+                                                    if (!tempSelected.contains(id)) tempSelected.add(id);
+                                                  }
+                                                }
+                                              });
+                                            },
+                                            child: Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                Checkbox(
+                                                  value: isAllRoleSelected,
+                                                  visualDensity: VisualDensity.compact,
+                                                  onChanged: (_) {
+                                                    setModalState(() {
+                                                      if (isAllRoleSelected) {
+                                                        tempSelected.removeWhere((id) => roleUserIds.contains(id));
+                                                      } else {
+                                                        for (var id in roleUserIds) {
+                                                          if (!tempSelected.contains(id)) tempSelected.add(id);
+                                                        }
+                                                      }
+                                                    });
+                                                  },
+                                                ),
+                                                Text(
+                                                  isAllRoleSelected ? 'Deselect Role' : 'Select All in Role',
+                                                  style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    // Individual User Checkboxes
+                                    ...roleUsers.map((u) {
+                                      final uid = (u['id'] as num).toInt();
+                                      final isChecked = tempSelected.contains(uid);
+
+                                      return CheckboxListTile(
+                                        dense: true,
+                                        value: isChecked,
+                                        title: Text(u['username'] ?? '', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                                        subtitle: Text(
+                                          'ID: #$uid${u['designation'] != null ? ' • ${u['designation']}' : ''}',
+                                          style: TextStyle(fontSize: 11, color: Colors.grey.shade600),
+                                        ),
+                                        onChanged: (val) {
+                                          setModalState(() {
+                                            if (val == true) {
+                                              tempSelected.add(uid);
+                                            } else {
+                                              tempSelected.remove(uid);
+                                            }
+                                          });
+                                        },
+                                      );
+                                    }),
+                                  ],
+                                ),
+                              );
+                            }).toList(),
+                          ),
                   ),
                 ],
               ),
@@ -912,6 +1016,7 @@ class _VerificationManagementScreenState
                   onSelectionChanged(tempSelected);
                   Navigator.pop(context);
                 },
+                style: ElevatedButton.styleFrom(backgroundColor: Colors.indigo, foregroundColor: Colors.white),
                 child: Text('Done (${tempSelected.length} Selected)'),
               ),
             ],
@@ -1139,6 +1244,11 @@ class _VerificationManagementScreenState
               ],
               if (status == 'VERIFIED') ...[
                 IconButton(
+                  icon: const Icon(Icons.lock_open, color: Colors.blueGrey, size: 20),
+                  tooltip: 'Rollback Verified (Unlock for correction)',
+                  onPressed: () => _openRollbackUnlockDialog(r['target_table'], (r['id'] as num).toInt()),
+                ),
+                IconButton(
                   icon: const Icon(Icons.edit_note, color: Colors.orange, size: 20),
                   tooltip: 'Request Edit',
                   onPressed: () => showRequestEditDeleteDialog(
@@ -1178,6 +1288,85 @@ class _VerificationManagementScreenState
       setState(() => _isLoading = false);
       _showMessage('Verification failed: $e', isError: true);
     }
+  }
+
+  void _openRollbackUnlockDialog(String table, int id) {
+    final reasonCtrl = TextEditingController();
+    int durationMinutes = 30;
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+          title: Row(
+            children: [
+              const Icon(Icons.lock_open, color: Colors.indigo),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text('Rollback Verification & Unlock ($table #$id)', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+              ),
+            ],
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('This unlocks the record temporarily for correction by factory staff:'),
+              const SizedBox(height: 12),
+              DropdownButtonFormField<int>(
+                value: durationMinutes,
+                decoration: const InputDecoration(labelText: 'Unlock Duration', border: OutlineInputBorder()),
+                items: const [
+                  DropdownMenuItem(value: 15, child: Text('15 Minutes')),
+                  DropdownMenuItem(value: 30, child: Text('30 Minutes (Recommended)')),
+                  DropdownMenuItem(value: 60, child: Text('1 Hour')),
+                  DropdownMenuItem(value: 120, child: Text('2 Hours')),
+                ],
+                onChanged: (val) => setDialogState(() => durationMinutes = val ?? 30),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: reasonCtrl,
+                maxLines: 2,
+                decoration: const InputDecoration(
+                  labelText: 'Reason for Rollback / Unlock (Optional)',
+                  border: OutlineInputBorder(),
+                  hintText: 'e.g. Price typo correction, wage rate mismatch...',
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              onPressed: () async {
+                Navigator.pop(context);
+                setState(() => _isLoading = true);
+                try {
+                  await _governanceService.requestUnlock(
+                    entityType: table,
+                    entityId: id,
+                    reason: reasonCtrl.text.trim().isEmpty ? 'Rollback verification by manager' : reasonCtrl.text.trim(),
+                    durationMinutes: durationMinutes,
+                  );
+                  _showMessage('Record $table#$id unlocked for correction ($durationMinutes mins).');
+                  _loadAllData();
+                } catch (e) {
+                  setState(() => _isLoading = false);
+                  _showMessage('Unlock failed: $e', isError: true);
+                }
+              },
+              style: ElevatedButton.styleFrom(backgroundColor: Colors.indigo, foregroundColor: Colors.white),
+              child: const Text('Confirm Unlock'),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   void _openRejectRecordDialog(String table, int id) {
