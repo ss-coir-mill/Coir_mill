@@ -568,17 +568,76 @@ class _VerificationManagementScreenState
           if (_configScope == 'global') ...[
             _buildGlobalVerificationCard(),
           ] else ...[
-            const Text(
-              'Business Sections & Operations',
-              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              'Toggle ON for entire section to apply verification to all child actions, or toggle OFF to configure specific actions below.',
-              style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Business Sections & Actions',
+                      style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Toggle ON for entire section, or toggle OFF to configure individual actions below.',
+                      style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+                    ),
+                  ],
+                ),
+                TextButton.icon(
+                  onPressed: _loadAllData,
+                  icon: const Icon(Icons.refresh, size: 16),
+                  label: const Text('Refresh'),
+                ),
+              ],
             ),
             const SizedBox(height: 12),
-            ..._modules.map((m) => _buildModuleSectionCard(m)),
+            if (_isLoading && _modules.isEmpty)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 40.0),
+                child: Center(
+                  child: Column(
+                    children: [
+                      CircularProgressIndicator(),
+                      SizedBox(height: 12),
+                      Text('Loading sections and actions from server...', style: TextStyle(fontSize: 13, color: Colors.blueGrey)),
+                    ],
+                  ),
+                ),
+              )
+            else if (_modules.isEmpty)
+              Card(
+                color: Colors.amber.shade50,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                child: Padding(
+                  padding: const EdgeInsets.all(24.0),
+                  child: Column(
+                    children: [
+                      Icon(Icons.warning_amber_rounded, size: 40, color: Colors.amber.shade800),
+                      const SizedBox(height: 8),
+                      const Text(
+                        'No sections or actions loaded.',
+                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                      ),
+                      const SizedBox(height: 4),
+                      const Text(
+                        'Check backend connection or click below to reload data.',
+                        style: TextStyle(fontSize: 12, color: Colors.grey),
+                      ),
+                      const SizedBox(height: 14),
+                      ElevatedButton.icon(
+                        onPressed: _loadAllData,
+                        icon: const Icon(Icons.refresh, size: 16),
+                        label: const Text('Retry Loading Data'),
+                        style: ElevatedButton.styleFrom(backgroundColor: Colors.indigo, foregroundColor: Colors.white),
+                      ),
+                    ],
+                  ),
+                ),
+              )
+            else
+              ..._modules.map((m) => _buildModuleSectionCard(m)),
           ],
         ],
       ),
@@ -759,136 +818,147 @@ class _VerificationManagementScreenState
     final endDt = _sectionEndState[secName];
 
     return Card(
-      margin: const EdgeInsets.only(bottom: 12),
+      margin: const EdgeInsets.only(bottom: 16),
+      elevation: 2,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(10),
-        side: BorderSide(color: isEnabled ? Colors.indigo.shade300 : Colors.grey.shade300),
-      ),
-      child: ExpansionTile(
-        initiallyExpanded: true,
-        tilePadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-        title: Row(
-          children: [
-            Icon(
-              isEnabled ? Icons.verified : Icons.tune,
-              color: isEnabled ? Colors.indigo : Colors.grey.shade700,
-              size: 22,
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    secName,
-                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
-                  ),
-                  Text(
-                    isEnabled
-                        ? '(Toggle ON for entire action in this section)'
-                        : '(else only selected Action Below)',
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: isEnabled ? Colors.indigo.shade800 : Colors.grey.shade700,
-                      fontWeight: isEnabled ? FontWeight.bold : FontWeight.w500,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            Switch(
-              value: isEnabled,
-              activeColor: Colors.indigo,
-              onChanged: (val) {
-                setState(() => _sectionEnabledState[secName] = val);
-              },
-            ),
-          ],
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(
+          color: isEnabled ? Colors.indigo.shade400 : Colors.grey.shade300,
+          width: isEnabled ? 1.5 : 1.0,
         ),
-        children: [
-          if (isEnabled) ...[
-            // Inline Configuration for Entire Section
-            Container(
-              padding: const EdgeInsets.all(12),
-              margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              decoration: BoxDecoration(
-                color: Colors.indigo.shade50.withValues(alpha: 0.5),
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: Colors.indigo.shade100),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(14.0),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // Section Header Row
+            Row(
+              children: [
+                CircleAvatar(
+                  radius: 18,
+                  backgroundColor: isEnabled ? Colors.indigo.shade100 : Colors.grey.shade200,
+                  child: Icon(
+                    isEnabled ? Icons.verified : Icons.account_tree_outlined,
+                    color: isEnabled ? Colors.indigo.shade800 : Colors.grey.shade700,
+                    size: 20,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Icon(Icons.shield, size: 18, color: Colors.indigo.shade800),
-                      const SizedBox(width: 6),
                       Text(
-                        'Section Verification: $secName (Applies to all actions)',
-                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.indigo.shade900),
+                        secName,
+                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        isEnabled
+                            ? '(Toggle ON for entire action in this section)'
+                            : '(else only selected Action Below)',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: isEnabled ? Colors.indigo.shade800 : Colors.grey.shade700,
+                          fontWeight: isEnabled ? FontWeight.bold : FontWeight.w600,
+                        ),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 10),
-                  _buildUserSelectorField(
-                    selectedUserIds: vids,
-                    onSelectionChanged: (newIds) {
-                      setState(() => _sectionVerifierState[secName] = newIds);
-                    },
-                  ),
-                  const SizedBox(height: 10),
-                  _buildAccessDateRow(
-                    startDateTime: startDt,
-                    endDateTime: endDt,
-                    onStartChanged: (dt) => setState(() => _sectionStartState[secName] = dt),
-                    onEndChanged: (dt) => setState(() => _sectionEndState[secName] = dt),
-                  ),
-                  const SizedBox(height: 12),
-                  Align(
-                    alignment: Alignment.centerRight,
-                    child: ElevatedButton.icon(
-                      onPressed: () => _saveSectionPolicyInline(secName, moduleName),
-                      icon: const Icon(Icons.save, size: 16),
-                      label: const Text('Save Section Policy'),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.indigo,
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                ),
+                Switch(
+                  value: isEnabled,
+                  activeColor: Colors.indigo,
+                  onChanged: (val) {
+                    setState(() => _sectionEnabledState[secName] = val);
+                  },
+                ),
+              ],
+            ),
+            const Divider(height: 20),
+
+            if (isEnabled) ...[
+              // Entire Section Inline Configuration
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Colors.indigo.shade50.withValues(alpha: 0.5),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: Colors.indigo.shade100),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(Icons.shield, size: 16, color: Colors.indigo.shade800),
+                        const SizedBox(width: 6),
+                        Text(
+                          'Section Verification Active: $secName (${processes.length} actions covered)',
+                          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Colors.indigo.shade900),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    _buildUserSelectorField(
+                      selectedUserIds: vids,
+                      onSelectionChanged: (newIds) {
+                        setState(() => _sectionVerifierState[secName] = newIds);
+                      },
+                    ),
+                    const SizedBox(height: 10),
+                    _buildAccessDateRow(
+                      startDateTime: startDt,
+                      endDateTime: endDt,
+                      onStartChanged: (dt) => setState(() => _sectionStartState[secName] = dt),
+                      onEndChanged: (dt) => setState(() => _sectionEndState[secName] = dt),
+                    ),
+                    const SizedBox(height: 12),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: ElevatedButton.icon(
+                        onPressed: () => _saveSectionPolicyInline(secName, moduleName),
+                        icon: const Icon(Icons.save, size: 16),
+                        label: const Text('Save Section Policy'),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.indigo,
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                        ),
                       ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
-            ),
-          ] else ...[
-            // Section Toggle is OFF -> List Child Actions Below
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-              margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-              decoration: BoxDecoration(
-                color: Colors.amber.shade50,
-                borderRadius: BorderRadius.circular(6),
-                border: Border.all(color: Colors.amber.shade200),
-              ),
-              child: Row(
-                children: [
-                  Icon(Icons.info_outline, size: 16, color: Colors.amber.shade900),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      'Section toggle is OFF — Only selected actions below require verification:',
-                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.amber.shade900),
+            ] else ...[
+              // Section Toggle is OFF -> List Child Actions Below
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                margin: const EdgeInsets.only(bottom: 8),
+                decoration: BoxDecoration(
+                  color: Colors.amber.shade50,
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(color: Colors.amber.shade200),
+                ),
+                child: Row(
+                  children: [
+                    Icon(Icons.info_outline, size: 16, color: Colors.amber.shade900),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Section toggle is OFF — Only selected actions below require verification (${processes.length} actions):',
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.amber.shade900),
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
-            ),
-            const SizedBox(height: 4),
-            ...processes.map((p) => _buildProcessRow(p, secName, moduleName)),
+              ...processes.map((p) => _buildProcessRow(p, secName, moduleName)),
+            ],
           ],
-          const SizedBox(height: 8),
-        ],
+        ),
       ),
     );
   }
