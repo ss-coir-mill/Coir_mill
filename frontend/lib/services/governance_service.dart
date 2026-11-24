@@ -9,6 +9,7 @@ class GovernanceService {
   GovernanceService(this._apiService);
 
   Future<Map<String, String>> _getHeaders() async {
+    await _apiService.initBaseUrl();
     final prefs = await SharedPreferences.getInstance();
     final token = prefs.getString('jwt_token') ?? '';
     final rawCompId = prefs.get('company_id') ?? prefs.get('selected_company_id');

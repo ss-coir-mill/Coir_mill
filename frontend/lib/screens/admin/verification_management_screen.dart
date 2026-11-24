@@ -88,88 +88,373 @@ class _VerificationManagementScreenState
 
   Future<void> _loadAllData() async {
     setState(() => _isLoading = true);
+    await _apiService.initBaseUrl();
+
+    Map<String, dynamic> hierData = {};
+    Map<String, dynamic> statsData = {};
+    List<Map<String, dynamic>> verifiersData = [];
+    Map<String, dynamic> activityData = {};
+    List<Map<String, dynamic>> requestsData = [];
+
+    // 1. Fetch Hierarchy Config
     try {
-      final hierarchyFuture = _governanceService.getHierarchyConfig();
-      final statsFuture = _governanceService.getDashboardStats();
-      final verifiersFuture = _governanceService.getEligibleVerifiers();
-      final activityFuture = _governanceService.getActivityLedger(
+      hierData = await _governanceService.getHierarchyConfig();
+    } catch (e) {
+      debugPrint('[VerificationScreen] getHierarchyConfig error: $e');
+    }
+
+    // 2. Fetch Eligible Verifiers (with fallback to ApiService.getUsers)
+    try {
+      verifiersData = await _governanceService.getEligibleVerifiers();
+    } catch (e) {
+      debugPrint('[VerificationScreen] getEligibleVerifiers error: $e');
+    }
+
+    if (verifiersData.isEmpty) {
+      try {
+        final usersList = await _apiService.getUsers();
+        verifiersData = usersList.map((u) {
+          final m = Map<String, dynamic>.from(u as Map);
+          return {
+            'id': m['id'] is int ? m['id'] : int.tryParse(m['id']?.toString() ?? '0') ?? 0,
+            'username': m['username'] ?? m['name'] ?? 'User #${m['id']}',
+            'role': m['role_name'] ?? m['role'] ?? 'Staff',
+            'designation': m['designation'],
+          };
+        }).toList();
+      } catch (e) {
+        debugPrint('[VerificationScreen] fallback getUsers error: $e');
+      }
+    }
+
+    // 3. Fetch Dashboard Stats
+    try {
+      statsData = await _governanceService.getDashboardStats();
+    } catch (e) {
+      debugPrint('[VerificationScreen] getDashboardStats error: $e');
+    }
+
+    // 4. Fetch Activity Ledger
+    try {
+      activityData = await _governanceService.getActivityLedger(
         section: _selectedSectionFilter == 'all' ? null : _selectedSectionFilter,
         statusFilter: _selectedStatusFilter == 'all' ? null : _selectedStatusFilter,
         search: _searchController.text.trim().isEmpty ? null : _searchController.text.trim(),
       );
-      final requestsFuture = _governanceService.getEditDeleteRequests(
+    } catch (e) {
+      debugPrint('[VerificationScreen] getActivityLedger error: $e');
+    }
+
+    // 5. Fetch Edit/Delete Requests
+    try {
+      requestsData = await _governanceService.getEditDeleteRequests(
         status: _requestStatusFilter == 'all' ? null : _requestStatusFilter,
       );
+    } catch (e) {
+      debugPrint('[VerificationScreen] getEditDeleteRequests error: $e');
+    }
 
-      final results = await Future.wait([
-        hierarchyFuture,
-        statsFuture,
-        verifiersFuture,
-        activityFuture,
-        requestsFuture,
-      ]);
+    final gp = hierData['global_policy'] as Map<String, dynamic>?;
 
-      final hierData = results[0] as Map<String, dynamic>;
-      final statsData = results[1] as Map<String, dynamic>;
-      final verifiersData = results[2] as List<Map<String, dynamic>>;
-      final activityData = results[3] as Map<String, dynamic>;
-      final requestsData = results[4] as List<Map<String, dynamic>>;
+    setState(() {
+      if (gp != null) {
+        _globalEnabled = gp['verification_required'] == true && gp['status'] == 'active';
+        _globalVerifierIds = List<int>.from(gp['assigned_verifier_ids'] ?? []);
+        _globalStartDateTime = gp['start_date_time'] != null ? DateTime.tryParse(gp['start_date_time']) : null;
+        final isInf = gp['is_infinite'] ?? true;
+        _globalEndDateTime = isInf ? null : (gp['end_date_time'] != null ? DateTime.tryParse(gp['end_date_time']) : null);
+      }
 
-      final gp = hierData['global_policy'] as Map<String, dynamic>?;
+      _sectionPolicies = Map<String, dynamic>.from(hierData['section_policies'] ?? {});
+      _processPolicies = Map<String, dynamic>.from(hierData['process_policies'] ?? {});
+      final hierObj = hierData['hierarchy'] as Map<String, dynamic>? ?? {};
+      final fetchedModules = hierObj['modules'] as List<dynamic>? ?? [];
 
-      setState(() {
-        if (gp != null) {
-          _globalEnabled = gp['verification_required'] == true && gp['status'] == 'active';
-          _globalVerifierIds = List<int>.from(gp['assigned_verifier_ids'] ?? []);
-          _globalStartDateTime = gp['start_date_time'] != null ? DateTime.tryParse(gp['start_date_time']) : null;
-          final isInf = gp['is_infinite'] ?? true;
-          _globalEndDateTime = isInf ? null : (gp['end_date_time'] != null ? DateTime.tryParse(gp['end_date_time']) : null);
-        }
+      _modules = fetchedModules.isNotEmpty ? fetchedModules : _getDefaultTaxonomy();
 
-        _sectionPolicies = Map<String, dynamic>.from(hierData['section_policies'] ?? {});
-        _processPolicies = Map<String, dynamic>.from(hierData['process_policies'] ?? {});
-        final hierObj = hierData['hierarchy'] as Map<String, dynamic>? ?? {};
-        _modules = hierObj['modules'] as List<dynamic>? ?? [];
+      // Initialize Section and Action working state
+      for (var m in _modules) {
+        final sections = m['sections'] as List<dynamic>? ?? [];
+        for (var s in sections) {
+          final sName = s['section_name'] as String;
+          final pol = _sectionPolicies[sName];
+          final active = pol != null && pol['verification_required'] == true && pol['status'] == 'active';
+          _sectionEnabledState[sName] = active;
+          _sectionVerifierState[sName] = List<int>.from(pol?['assigned_verifier_ids'] ?? []);
+          _sectionStartState[sName] = pol?['start_date_time'] != null ? DateTime.tryParse(pol!['start_date_time']) : null;
+          final isInf = pol?['is_infinite'] ?? true;
+          _sectionEndState[sName] = isInf ? null : (pol?['end_date_time'] != null ? DateTime.tryParse(pol!['end_date_time']) : null);
 
-        // Initialize Section and Action working state
-        for (var m in _modules) {
-          final sections = m['sections'] as List<dynamic>? ?? [];
-          for (var s in sections) {
-            final sName = s['section_name'] as String;
-            final pol = _sectionPolicies[sName];
-            final active = pol != null && pol['verification_required'] == true && pol['status'] == 'active';
-            _sectionEnabledState[sName] = active;
-            _sectionVerifierState[sName] = List<int>.from(pol?['assigned_verifier_ids'] ?? []);
-            _sectionStartState[sName] = pol?['start_date_time'] != null ? DateTime.tryParse(pol!['start_date_time']) : null;
-            final isInf = pol?['is_infinite'] ?? true;
-            _sectionEndState[sName] = isInf ? null : (pol?['end_date_time'] != null ? DateTime.tryParse(pol!['end_date_time']) : null);
-
-            final procs = s['processes'] as List<dynamic>? ?? [];
-            for (var p in procs) {
-              final pCode = p['code'] as String;
-              final pPol = _processPolicies[pCode];
-              final pActive = pPol != null && pPol['config_mode'] == 'custom_on' && pPol['verification_required'] == true && pPol['status'] == 'active';
-              _processEnabledState[pCode] = pActive;
-              _processVerifierState[pCode] = List<int>.from(pPol?['assigned_verifier_ids'] ?? []);
-              _processStartState[pCode] = pPol?['start_date_time'] != null ? DateTime.tryParse(pPol!['start_date_time']) : null;
-              final pInf = pPol?['is_infinite'] ?? true;
-              _processEndState[pCode] = pInf ? null : (pPol?['end_date_time'] != null ? DateTime.tryParse(pPol!['end_date_time']) : null);
-            }
+          final procs = s['processes'] as List<dynamic>? ?? [];
+          for (var p in procs) {
+            final pCode = p['code'] as String;
+            final pPol = _processPolicies[pCode];
+            final pActive = pPol != null && pPol['config_mode'] == 'custom_on' && pPol['verification_required'] == true && pPol['status'] == 'active';
+            _processEnabledState[pCode] = pActive;
+            _processVerifierState[pCode] = List<int>.from(pPol?['assigned_verifier_ids'] ?? []);
+            _processStartState[pCode] = pPol?['start_date_time'] != null ? DateTime.tryParse(pPol!['start_date_time']) : null;
+            final pInf = pPol?['is_infinite'] ?? true;
+            _processEndState[pCode] = pInf ? null : (pPol?['end_date_time'] != null ? DateTime.tryParse(pPol!['end_date_time']) : null);
           }
         }
+      }
 
-        _dashboardStats = statsData;
-        _eligibleVerifiers = verifiersData;
-        _activityRecords = (activityData['records'] as List<dynamic>? ?? [])
-            .map((e) => Map<String, dynamic>.from(e as Map))
-            .toList();
-        _editDeleteRequests = requestsData;
-        _isLoading = false;
-      });
-    } catch (e) {
-      setState(() => _isLoading = false);
-      _showMessage('Failed to load data: $e', isError: true);
-    }
+      if (statsData.isNotEmpty) _dashboardStats = statsData;
+      _eligibleVerifiers = verifiersData;
+      _activityRecords = (activityData['records'] as List<dynamic>? ?? [])
+          .map((e) => Map<String, dynamic>.from(e as Map))
+          .toList();
+      _editDeleteRequests = requestsData;
+      _isLoading = false;
+    });
+  }
+
+  List<dynamic> _getDefaultTaxonomy() {
+    return [
+      {
+        'module_name': 'hr',
+        'sections': [
+          {
+            'section_name': 'Employees',
+            'processes': [
+              {'code': 'hr.employees.create', 'name': 'Add Employee'},
+              {'code': 'hr.employees.view', 'name': 'View Employee Directory'},
+              {'code': 'hr.employees.edit', 'name': 'Edit Employee Details'},
+              {'code': 'hr.employees.delete', 'name': 'Delete / Deactivate Employee'},
+              {'code': 'hr.employees.verify', 'name': 'Verify and Seal Employee Records'},
+            ]
+          },
+          {
+            'section_name': 'Payroll',
+            'processes': [
+              {'code': 'hr.payroll.calculate', 'name': 'Calculate Monthly Payroll'},
+              {'code': 'hr.payroll.view', 'name': 'View Payroll Runs & Slips'},
+              {'code': 'hr.payroll.disburse', 'name': 'Disburse Salary Payments'},
+            ]
+          },
+          {
+            'section_name': 'Attendance',
+            'processes': [
+              {'code': 'hr.attendance.mark', 'name': 'Mark Daily Attendance'},
+              {'code': 'hr.attendance.view', 'name': 'View Attendance Calendar'},
+            ]
+          },
+          {
+            'section_name': 'Advances',
+            'processes': [
+              {'code': 'hr.advances.create', 'name': 'Record Advance Request'},
+              {'code': 'hr.advances.view', 'name': 'View Salary Advances'},
+              {'code': 'hr.advances.disburse', 'name': 'Disburse Salary Advance Funds'},
+            ]
+          },
+          {
+            'section_name': 'Job Work',
+            'processes': [
+              {'code': 'hr.job_work.create', 'name': 'Record Job Work Entry'},
+              {'code': 'hr.job_work.view', 'name': 'View Job Work Logs'},
+              {'code': 'hr.job_work.edit', 'name': 'Edit Job Work Entry'},
+              {'code': 'hr.job_work.delete', 'name': 'Delete Job Work Entry'},
+            ]
+          },
+        ]
+      },
+      {
+        'module_name': 'inventory',
+        'sections': [
+          {
+            'section_name': 'Adjustments',
+            'processes': [
+              {'code': 'inventory.adjustments.create', 'name': 'Record Stock Adjustment'},
+              {'code': 'inventory.adjustments.view', 'name': 'View Stock Adjustment History'},
+            ]
+          },
+          {
+            'section_name': 'Items Catalog',
+            'processes': [
+              {'code': 'inventory.items.manage', 'name': 'Manage Inventory Item Master'},
+            ]
+          },
+          {
+            'section_name': 'Movements',
+            'processes': [
+              {'code': 'inventory.movements.view', 'name': 'View Stock Movement Ledger'},
+            ]
+          },
+          {
+            'section_name': 'Stock Summary',
+            'processes': [
+              {'code': 'inventory.stock.view', 'name': 'View Real-Time Stock Balances'},
+            ]
+          },
+          {
+            'section_name': 'Transfers',
+            'processes': [
+              {'code': 'inventory.transfers.manage', 'name': 'Manage Inter-Branch Transfers'},
+            ]
+          },
+          {
+            'section_name': 'Valuation',
+            'processes': [
+              {'code': 'inventory.valuation.view', 'name': 'View Financial Stock Valuation'},
+            ]
+          },
+        ]
+      },
+      {
+        'module_name': 'purchases',
+        'sections': [
+          {
+            'section_name': 'Purchases',
+            'processes': [
+              {'code': 'purchases.orders.create', 'name': 'Record Raw Material Purchase'},
+              {'code': 'purchases.orders.view', 'name': 'View Purchase Inward Orders'},
+              {'code': 'purchases.orders.edit', 'name': 'Edit Purchase Order'},
+              {'code': 'purchases.orders.cancel', 'name': 'Cancel / Reverse Purchase Order'},
+              {'code': 'purchases.payments.disburse', 'name': 'Disburse Vendor Payment'},
+            ]
+          },
+          {
+            'section_name': 'Vendors',
+            'processes': [
+              {'code': 'purchases.vendors.create', 'name': 'Add Supplier'},
+              {'code': 'purchases.vendors.view', 'name': 'View Vendor Directory'},
+              {'code': 'purchases.vendors.edit', 'name': 'Edit Supplier Details & Terms'},
+            ]
+          },
+        ]
+      },
+      {
+        'module_name': 'sales',
+        'sections': [
+          {
+            'section_name': 'Invoicing',
+            'processes': [
+              {'code': 'sales.invoices.create', 'name': 'Create Sales Invoice & Dispatch'},
+              {'code': 'sales.invoices.view', 'name': 'View Sales Invoices & Orders'},
+              {'code': 'sales.invoices.edit', 'name': 'Edit Sales Invoice'},
+              {'code': 'sales.invoices.cancel', 'name': 'Cancel Sales Invoice / Issue Credit Note'},
+              {'code': 'sales.receipts.collect', 'name': 'Collect Customer Payment Receipt'},
+            ]
+          },
+          {
+            'section_name': 'Customers',
+            'processes': [
+              {'code': 'sales.customers.create', 'name': 'Add Customer'},
+              {'code': 'sales.customers.view', 'name': 'View Customer Directory'},
+              {'code': 'sales.customers.edit', 'name': 'Edit Customer Details & Credit Limits'},
+            ]
+          },
+        ]
+      },
+      {
+        'module_name': 'production',
+        'sections': [
+          {
+            'section_name': 'Daily Processing',
+            'processes': [
+              {'code': 'production.logs.create', 'name': 'Record Daily Processing Batch'},
+              {'code': 'production.logs.view', 'name': 'View Daily Production Yield Logs'},
+              {'code': 'production.logs.edit', 'name': 'Edit Production Batch Entry'},
+              {'code': 'production.logs.delete', 'name': 'Delete Production Batch Entry'},
+            ]
+          },
+          {
+            'section_name': 'Production Reports',
+            'processes': [
+              {'code': 'production.reports.view', 'name': 'View Yield & Wastage Analytics'},
+            ]
+          },
+        ]
+      },
+      {
+        'module_name': 'ledger',
+        'sections': [
+          {
+            'section_name': 'Daily Ledger',
+            'processes': [
+              {'code': 'ledger.vouchers.create', 'name': 'Post Financial Voucher'},
+              {'code': 'ledger.daily.view', 'name': 'View Daily Ledger & Cash Book'},
+              {'code': 'ledger.vouchers.edit', 'name': 'Edit Financial Voucher'},
+              {'code': 'ledger.vouchers.reverse', 'name': 'Reverse Financial Voucher'},
+              {'code': 'ledger.transfers.create', 'name': 'Transfer Liquidity Between Accounts'},
+              {'code': 'ledger.balance.recalculate', 'name': 'Force Balance Synchronization'},
+            ]
+          },
+          {
+            'section_name': 'Payment Accounts',
+            'processes': [
+              {'code': 'ledger.accounts.manage', 'name': 'Manage Bank Accounts & Opening Balances'},
+              {'code': 'ledger.accounts.view', 'name': 'View Payment Accounts & Balances'},
+            ]
+          },
+          {
+            'section_name': 'Reconciliation',
+            'processes': [
+              {'code': 'ledger.reconciliation.perform', 'name': 'Reconcile Daily Cash & Bank Books'},
+            ]
+          },
+          {
+            'section_name': 'Reports',
+            'processes': [
+              {'code': 'ledger.reports.export', 'name': 'Export Ledger & Cash Books'},
+            ]
+          },
+        ]
+      },
+      {
+        'module_name': 'assets',
+        'sections': [
+          {
+            'section_name': 'Asset Register',
+            'processes': [
+              {'code': 'assets.registry.create', 'name': 'Register New Asset'},
+              {'code': 'assets.registry.view', 'name': 'View Plant Asset Register'},
+              {'code': 'assets.registry.edit', 'name': 'Edit Asset Details'},
+              {'code': 'assets.registry.delete', 'name': 'Decommission / Retire Asset'},
+            ]
+          },
+          {
+            'section_name': 'Maintenance',
+            'processes': [
+              {'code': 'assets.maintenance.create', 'name': 'Log Maintenance Ticket & Services'},
+              {'code': 'assets.maintenance.view', 'name': 'View Maintenance Records & History'},
+              {'code': 'assets.maintenance.edit', 'name': 'Edit Maintenance Ticket'},
+              {'code': 'assets.maintenance.pay', 'name': 'Pay Maintenance Bills'},
+            ]
+          },
+        ]
+      },
+      {
+        'module_name': 'settings',
+        'sections': [
+          {
+            'section_name': 'Users',
+            'processes': [
+              {'code': 'settings.users.create', 'name': 'Add New System User'},
+              {'code': 'settings.users.view', 'name': 'View User Accounts Directory'},
+              {'code': 'settings.users.edit', 'name': 'Edit User Credentials & Reset Password'},
+              {'code': 'settings.users.assign_role', 'name': 'Assign or Change User Roles'},
+              {'code': 'settings.users.delete', 'name': 'Deactivate / Delete User'},
+            ]
+          },
+          {
+            'section_name': 'Companies',
+            'processes': [
+              {'code': 'settings.companies.create', 'name': 'Provision New Operating Company'},
+              {'code': 'settings.companies.view', 'name': 'View Operating Companies & Branches'},
+              {'code': 'settings.companies.manage', 'name': 'Manage Company Profile'},
+            ]
+          },
+          {
+            'section_name': 'Roles',
+            'processes': [
+              {'code': 'settings.roles.manage', 'name': 'Manage Roles & Permission Toggles'},
+              {'code': 'settings.roles.view', 'name': 'View Roles & Permission Matrix'},
+            ]
+          },
+        ]
+      },
+    ];
   }
 
   void _showMessage(String msg, {bool isError = false}) {

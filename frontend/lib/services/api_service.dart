@@ -28,7 +28,7 @@ class ApiService {
 
   static const String defaultBaseUrl = 'https://coir-mill.onrender.com';
 
-  String _baseUrl = defaultBaseUrl;
+  static String _baseUrl = defaultBaseUrl;
 
 
 
