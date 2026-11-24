@@ -28,21 +28,37 @@ from permission_registry import MASTER_PERMISSIONS, PermissionDef
 # Mapping from database tables to canonical section and default process codes
 TABLE_MAPPINGS: Dict[str, Dict[str, str]] = {
     "employees": {"module": "hr", "section": "Employees", "default_process": "hr.employees.create"},
+    "employee": {"module": "hr", "section": "Employees", "default_process": "hr.employees.create"},
     "attendances": {"module": "hr", "section": "Attendance", "default_process": "hr.attendance.mark"},
+    "attendance": {"module": "hr", "section": "Attendance", "default_process": "hr.attendance.mark"},
     "wage_records": {"module": "hr", "section": "Job Work", "default_process": "hr.job_work.create"},
+    "job_work": {"module": "hr", "section": "Job Work", "default_process": "hr.job_work.create"},
+    "job_work_entries": {"module": "hr", "section": "Job Work", "default_process": "hr.job_work.create"},
     "payrolls": {"module": "hr", "section": "Payroll", "default_process": "hr.payroll.create"},
+    "payroll": {"module": "hr", "section": "Payroll", "default_process": "hr.payroll.create"},
+    "payroll_batches": {"module": "hr", "section": "Payroll", "default_process": "hr.payroll.create"},
     "vendors": {"module": "purchases", "section": "Vendors", "default_process": "purchases.vendors.create"},
+    "vendor": {"module": "purchases", "section": "Vendors", "default_process": "purchases.vendors.create"},
     "raw_material_purchases": {"module": "purchases", "section": "Purchases", "default_process": "purchases.purchases.create"},
+    "purchase": {"module": "purchases", "section": "Purchases", "default_process": "purchases.purchases.create"},
+    "purchases": {"module": "purchases", "section": "Purchases", "default_process": "purchases.purchases.create"},
     "customers": {"module": "sales", "section": "Customers", "default_process": "sales.customers.create"},
+    "customer": {"module": "sales", "section": "Customers", "default_process": "sales.customers.create"},
     "invoices": {"module": "sales", "section": "Invoicing", "default_process": "sales.invoicing.create"},
+    "invoice": {"module": "sales", "section": "Invoicing", "default_process": "sales.invoicing.create"},
     "gst_invoices": {"module": "sales", "section": "Invoicing", "default_process": "sales.invoicing.create"},
+    "gst_invoice": {"module": "sales", "section": "Invoicing", "default_process": "sales.invoicing.create"},
     "inventory_adjustments": {"module": "inventory", "section": "Adjustments", "default_process": "inventory.adjustments.create"},
     "production_entries": {"module": "production", "section": "Daily Processing", "default_process": "production.daily_processing.create"},
     "assets": {"module": "assets", "section": "Asset Register", "default_process": "assets.register.create"},
+    "asset": {"module": "assets", "section": "Asset Register", "default_process": "assets.register.create"},
     "asset_maintenances": {"module": "assets", "section": "Maintenance", "default_process": "assets.maintenance.create"},
     "transactions": {"module": "ledger", "section": "Daily Ledger", "default_process": "ledger.daily_ledger.create"},
+    "transaction": {"module": "ledger", "section": "Daily Ledger", "default_process": "ledger.daily_ledger.create"},
+    "daily_ledger": {"module": "ledger", "section": "Daily Ledger", "default_process": "ledger.daily_ledger.create"},
     "vouchers": {"module": "ledger", "section": "Daily Ledger", "default_process": "ledger.daily_ledger.create"},
     "accounts": {"module": "ledger", "section": "Payment Accounts", "default_process": "ledger.accounts.create"},
+    "account": {"module": "ledger", "section": "Payment Accounts", "default_process": "ledger.accounts.create"},
 }
 
 
@@ -188,6 +204,14 @@ class VerificationPolicyResolver:
             return global_policy, "global"
 
         return None, "none"
+
+    @classmethod
+    def get_policy_assigned_verifier_ids(cls, db: Session, policy_id: int) -> List[int]:
+        """Returns list of user IDs explicitly assigned to the given policy."""
+        rows = db.query(models.VerificationPolicyVerifier.user_id).filter(
+            models.VerificationPolicyVerifier.policy_id == policy_id
+        ).all()
+        return [int(r[0]) for r in rows if r[0] is not None]
 
     @classmethod
     def get_policy_assigned_verifiers(cls, db: Session, policy_id: int) -> List[Dict[str, Any]]:

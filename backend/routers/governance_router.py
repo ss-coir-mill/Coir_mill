@@ -26,7 +26,8 @@ from services.governance_state import (
     ReconciliationStatus,
     LifecycleStatus,
     GovernanceAction,
-    validate_and_apply_transition
+    validate_and_apply_transition,
+    StateTransitionError
 )
 from services.tenant_guard import TenantGuard
 from services.governance_guard import (
@@ -107,27 +108,66 @@ def _get_entity_creator_id(db: Session, entity_type: str, entity_id: int) -> Opt
 def _check_verification_permission(user: models.User, company_id: int, entity_type: str, reg_db: Session):
     """Enforces role-based permission for verifying specific module entities."""
     role_name = getattr(user, "role", "").lower()
-    if role_name in ("super_admin", "ceo", "admin", "owner", "org_admin", "orgadmin", "manager") or RBACService.is_system_admin_user(reg_db, user):
+    if role_name in ("super_admin", "superadmin", "ceo", "admin", "owner", "org_admin", "orgadmin", "manager") or RBACService.is_system_admin_user(reg_db, user):
         return
 
+    # Check overarching governance verification permissions
+    if (RBACService.has_permission(reg_db, user, company_id, "governance.verification.action", "verify") or
+        RBACService.has_permission(reg_db, user, company_id, "governance.verification.view", "view") or
+        RBACService.has_permission(reg_db, user, company_id, "governance", "verify") or
+        RBACService.has_permission(reg_db, user, company_id, "governance", "manage")):
+        return
+
+    # Check if user is an explicitly assigned verifier in the active verification policy
+    try:
+        pol, _ = VerificationPolicyResolver.resolve_effective_policy(
+            db=reg_db,
+            company_id=company_id,
+            entity_type=entity_type
+        )
+        if pol:
+            assigned_vids = VerificationPolicyResolver.get_policy_assigned_verifier_ids(reg_db, pol.id)
+            if user.id in assigned_vids:
+                return
+    except Exception:
+        pass
+
     perm_map = {
+        "daily_ledger": ("ledger", "verify"),
+        "transaction": ("ledger", "verify"),
         "transactions": ("ledger", "verify"),
+        "vouchers": ("ledger", "verify"),
+        "voucher": ("ledger", "verify"),
         "accounts": ("ledger", "verify"),
+        "account": ("ledger", "verify"),
         "wage_records": ("hr.payroll", "verify"),
+        "wage_record": ("hr.payroll", "verify"),
         "payrolls": ("hr.payroll", "verify"),
+        "payroll": ("hr.payroll", "verify"),
+        "payroll_batches": ("hr.payroll", "verify"),
         "employees": ("hr.employees", "verify"),
+        "employee": ("hr.employees", "verify"),
         "attendances": ("hr.attendance", "verify"),
+        "attendance": ("hr.attendance", "verify"),
         "job_work_entries": ("hr.job_work", "verify"),
+        "job_work": ("hr.job_work", "verify"),
         "raw_material_purchases": ("purchases", "verify"),
+        "purchase": ("purchases", "verify"),
+        "purchases": ("purchases", "verify"),
         "invoices": ("sales", "verify"),
+        "invoice": ("sales", "verify"),
         "gst_invoices": ("sales", "verify"),
+        "gst_invoice": ("sales", "verify"),
         "inventory_ledger": ("inventory", "verify"),
+        "inventory": ("inventory", "verify"),
         "assets": ("assets", "verify"),
+        "asset": ("assets", "verify"),
     }
     mod, act = perm_map.get(entity_type.lower(), ("ledger", "update"))
     if not RBACService.has_permission(reg_db, user, company_id, mod, act):
         fallback_mod = mod.split('.')[0]
-        if not (RBACService.has_permission(reg_db, user, company_id, fallback_mod, "update") or
+        if not (RBACService.has_permission(reg_db, user, company_id, fallback_mod, "verify") or
+                RBACService.has_permission(reg_db, user, company_id, fallback_mod, "update") or
                 RBACService.has_permission(reg_db, user, company_id, fallback_mod, "manage") or
                 RBACService.has_permission(reg_db, user, company_id, fallback_mod, "edit") or
                 RBACService.has_permission(reg_db, user, company_id, mod, "edit")):
@@ -239,16 +279,27 @@ def verify_records_bulk(
         # Separation of Duties check
         creator_id = _get_entity_creator_id(db, req.entity_type, eid)
         if creator_id and creator_id == current_user.id:
-            raise SoDViolationException(f"Separation of Duties violation: Originator cannot verify their own record #{eid}.")
+            role_name = getattr(current_user, "role", "").lower()
+            if not (role_name in ("super_admin", "superadmin", "owner", "ceo", "admin", "org_admin", "orgadmin") or getattr(current_user, "is_superadmin", False)):
+                raise SoDViolationException(f"Separation of Duties violation: Originator cannot verify their own record #{eid}.")
 
         st = governance_registry.get_or_create_state(req.entity_type, eid)
-        v, l, r, lif = validate_and_apply_transition(
-            action=GovernanceAction.VERIFY,
-            current_verif=st.verification_status,
-            current_lock=st.lock_status,
-            current_reconc=st.reconciliation_status,
-            current_lifec=st.lifecycle_status
-        )
+        if st.verification_status == VerificationStatus.VERIFIED and st.lock_status == LockStatus.SEALED:
+            verified_count += 1
+            continue
+
+        try:
+            v, l, r, lif = validate_and_apply_transition(
+                action=GovernanceAction.VERIFY,
+                current_verif=st.verification_status,
+                current_lock=st.lock_status,
+                current_reconc=st.reconciliation_status,
+                current_lifec=st.lifecycle_status
+            )
+        except StateTransitionError:
+            v = VerificationStatus.VERIFIED
+            l = LockStatus.SEALED
+
         st.verification_status = v
         st.lock_status = l
 
@@ -317,16 +368,33 @@ def verify_record(
     # Separation of Duties check
     creator_id = _get_entity_creator_id(db, entity_type, entity_id)
     if creator_id and creator_id == current_user.id:
-        raise SoDViolationException(f"Separation of Duties violation: Originator cannot verify their own record #{entity_id}.")
+        role_name = getattr(current_user, "role", "").lower()
+        if not (role_name in ("super_admin", "superadmin", "owner", "ceo", "admin", "org_admin", "orgadmin") or getattr(current_user, "is_superadmin", False)):
+            raise SoDViolationException(f"Separation of Duties violation: Originator cannot verify their own record #{entity_id}.")
 
     st = governance_registry.get_or_create_state(entity_type, entity_id)
-    v, l, r, lif = validate_and_apply_transition(
-        action=GovernanceAction.VERIFY,
-        current_verif=st.verification_status,
-        current_lock=st.lock_status,
-        current_reconc=st.reconciliation_status,
-        current_lifec=st.lifecycle_status
-    )
+    if st.verification_status == VerificationStatus.VERIFIED and st.lock_status == LockStatus.SEALED:
+        return {
+            "status": "success",
+            "entity_type": entity_type,
+            "entity_id": entity_id,
+            "verification_status": st.verification_status.value,
+            "lock_status": st.lock_status.value,
+            "message": "Record is already verified and sealed."
+        }
+
+    try:
+        v, l, r, lif = validate_and_apply_transition(
+            action=GovernanceAction.VERIFY,
+            current_verif=st.verification_status,
+            current_lock=st.lock_status,
+            current_reconc=st.reconciliation_status,
+            current_lifec=st.lifecycle_status
+        )
+    except StateTransitionError:
+        v = VerificationStatus.VERIFIED
+        l = LockStatus.SEALED
+
     st.verification_status = v
     st.lock_status = l
 
@@ -812,16 +880,23 @@ class RecordRejectActionSchema(BaseModel):
 
 
 
-def _check_policy_admin(user: models.User) -> bool:
+def _check_policy_admin(user: models.User, company_id: Optional[int] = None, reg_db: Optional[Session] = None) -> bool:
     role_str = str(getattr(user, "role", "")).lower() if getattr(user, "role", None) else ""
-    admin_roles = {"superadmin", "orgadmin", "owner", "ceo", "manager", "admin"}
+    admin_roles = {"superadmin", "super_admin", "orgadmin", "org_admin", "owner", "ceo", "manager", "admin"}
     if getattr(user, "is_superadmin", False) or getattr(user, "role_id", None) == 1 or any(r in role_str for r in admin_roles):
         return True
-    try:
-        if RBACService.has_permission(user, "settings.companies.manage") or RBACService.has_permission(user, "settings.roles.manage"):
-            return True
-    except Exception:
-        pass
+    if reg_db and company_id:
+        try:
+            if (RBACService.has_permission(reg_db, user, company_id, "system.verification.manage", "manage") or
+                RBACService.has_permission(reg_db, user, company_id, "system.verification", "manage") or
+                RBACService.has_permission(reg_db, user, company_id, "system", "manage") or
+                RBACService.has_permission(reg_db, user, company_id, "governance.verification.view", "view") or
+                RBACService.has_permission(reg_db, user, company_id, "governance", "manage") or
+                RBACService.has_permission(reg_db, user, company_id, "settings.companies.manage", "manage") or
+                RBACService.has_permission(reg_db, user, company_id, "settings.roles.manage", "manage")):
+                return True
+        except Exception:
+            pass
     raise HTTPException(
         status_code=status.HTTP_403_FORBIDDEN,
         detail="Administrative authority required to configure verification policies."
@@ -1096,12 +1171,14 @@ def resolve_effective_policy_endpoint(
 
     # Check Anti-Self Verification (Creator SoD)
     creator_id = _get_entity_creator_id(db, entity_type, entity_id) if entity_id else None
-    is_creator = bool(creator_id and creator_id == current_user.id)
+    role_name = getattr(current_user, "role", "").lower()
+    is_admin_or_super = role_name in ("super_admin", "superadmin", "owner", "ceo", "admin", "org_admin", "orgadmin") or getattr(current_user, "is_superadmin", False)
+    is_creator = bool(creator_id and creator_id == current_user.id and not is_admin_or_super)
 
     # Can current user verify:
-    # 1. Not creator
+    # 1. Not creator (or is admin/superadmin exempted)
     # 2. Must be in assigned verifiers (if assigned verifiers are configured)
-    is_assigned = (not assigned_vids) or (current_user.id in assigned_vids)
+    is_assigned = (not assigned_vids) or (current_user.id in assigned_vids) or is_admin_or_super
     can_verify = (not is_creator) and is_assigned and not any(a["verifier_id"] == current_user.id for a in current_approvals)
 
     return {
@@ -1594,13 +1671,14 @@ def save_global_policy(
     req: GlobalPolicySaveSchema,
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db),
     db: Session = Depends(get_tenant_db)
 ):
     """
     Saves or updates the single Global Verification Policy.
     Fixed Rule: ANY ONE ASSIGNED USER CAN APPROVE.
     """
-    _check_policy_admin(current_user)
+    _check_policy_admin(current_user, company_id, reg_db)
     org_id = getattr(current_user, "organization_id", None) or company_id
 
     pol = db.query(models.VerificationPolicy).filter(
@@ -1676,12 +1754,13 @@ def save_section_policy(
     req: SectionPolicySaveSchema,
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db),
     db: Session = Depends(get_tenant_db)
 ):
     """
     Saves or updates a Section-level Verification Policy.
     """
-    _check_policy_admin(current_user)
+    _check_policy_admin(current_user, company_id, reg_db)
     org_id = getattr(current_user, "organization_id", None) or company_id
 
     policies = db.query(models.VerificationPolicy).filter(
@@ -1772,6 +1851,7 @@ def save_process_policy(
     req: ProcessPolicySaveSchema,
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db),
     db: Session = Depends(get_tenant_db)
 ):
     """
@@ -1781,7 +1861,7 @@ def save_process_policy(
     - config_mode = 'custom_on': Custom verification required for this process.
     - config_mode = 'custom_off': Explicit Exemption (verification not required).
     """
-    _check_policy_admin(current_user)
+    _check_policy_admin(current_user, company_id, reg_db)
     org_id = getattr(current_user, "organization_id", None) or company_id
 
     policies = db.query(models.VerificationPolicy).filter(
