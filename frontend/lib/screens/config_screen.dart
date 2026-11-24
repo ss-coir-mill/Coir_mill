@@ -190,13 +190,13 @@ class ConfigScreen extends StatelessWidget {
             MaterialPageRoute(builder: (_) => const AuditLogScreen()),
           ),
         ),
-      if (isSys || isOrg || company.isCompanyAdmin || company.hasPermission('ledger', 'manage') || company.hasPermission('settings', 'manage'))
+      if (isSys || isOrg || company.isCompanyAdmin || company.hasPermission('system.verification.manage', 'manage') || company.hasPermission('settings', 'manage') || company.hasPermission('ledger', 'manage'))
         _buildConfigItem(
           'Verification Management',
           Icons.verified_user,
           () => Navigator.push(
             context,
-            MaterialPageRoute(builder: (_) => const VerificationManagementScreen()),
+            MaterialPageRoute(builder: (_) => const VerificationManagementScreen(mode: VerificationScreenMode.adminConfig)),
           ),
         ),
       if (company.canSwitchCompany || isSys || isOrg)

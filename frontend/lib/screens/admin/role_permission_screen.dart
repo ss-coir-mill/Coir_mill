@@ -2218,6 +2218,28 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                   leaf('system.database.backup', key: 'set_cloud_sync_all', customTitle: 'Sync All Data', risk: 'critical', sensitive: true),
                 ],
               ),
+              branch(
+                'set_verification_mgmt_branch',
+                'Verification Management - Configure & Assign -',
+                permissionCode: 'system.verification.manage',
+                children: [
+                  leaf('system.verification.manage', key: 'set_verif_mgmt_config', customTitle: 'Configure Verification Policies (Global, Section, Action)', risk: 'config'),
+                  leaf('system.verification.manage', key: 'set_verif_mgmt_assign', customTitle: 'Assign Verifiers & Validity Dates', risk: 'config'),
+                  leaf('system.verification.manage', key: 'set_verif_mgmt_history', customTitle: 'View Grants & Policy Version History', risk: 'standard'),
+                ],
+              ),
+              branch(
+                'set_governance_branch',
+                'Governance & Verification - Ledger & Actions -',
+                permissionCode: 'governance.verification.view',
+                children: [
+                  leaf('governance.verification.view', key: 'set_gov_view_ledger', customTitle: 'View Record Verification Ledger'),
+                  leaf('governance.verification.action', key: 'set_gov_verify_records', customTitle: 'Verify and Seal Operational Records', risk: 'operational'),
+                  leaf('governance.verification.action', key: 'set_gov_reject_records', customTitle: 'Reject Unapproved Records with Reason', risk: 'operational'),
+                  leaf('governance.verification.action', key: 'set_gov_unlock_records', customTitle: 'Rollback Verified (Unlock for Correction)', risk: 'critical', sensitive: true),
+                  leaf('governance.requests.decide', key: 'set_gov_decide_requests', customTitle: 'Approve / Reject Edit & Deletion Requests', risk: 'critical'),
+                ],
+              ),
             ],
           ),
           branch(

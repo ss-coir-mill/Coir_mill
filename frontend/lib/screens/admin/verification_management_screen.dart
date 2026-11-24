@@ -4,12 +4,31 @@ import '../../services/governance_service.dart';
 import '../../widgets/custom_scaffold.dart';
 import '../../widgets/request_edit_delete_dialog.dart';
 
+enum VerificationScreenMode {
+  adminConfig,       // Verification Management (Configuration + Grants History)
+  dailyGovernance,   // Governance & Verification (Activity Ledger + Edit/Delete Requests)
+  full,              // All 4 tabs
+}
+
 class VerificationManagementScreen extends StatefulWidget {
-  const VerificationManagementScreen({super.key});
+  final VerificationScreenMode mode;
+  const VerificationManagementScreen({
+    super.key,
+    this.mode = VerificationScreenMode.adminConfig,
+  });
 
   @override
   State<VerificationManagementScreen> createState() =>
       _VerificationManagementScreenState();
+}
+
+class GovernanceVerificationScreen extends StatelessWidget {
+  const GovernanceVerificationScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return const VerificationManagementScreen(mode: VerificationScreenMode.dailyGovernance);
+  }
 }
 
 class _VerificationManagementScreenState
@@ -74,7 +93,8 @@ class _VerificationManagementScreenState
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 4, vsync: this);
+    final tabCount = widget.mode == VerificationScreenMode.full ? 4 : 2;
+    _tabController = TabController(length: tabCount, vsync: this);
     _governanceService = GovernanceService(_apiService);
     _loadAllData();
   }
@@ -473,8 +493,51 @@ class _VerificationManagementScreenState
   // ===========================================================================
   @override
   Widget build(BuildContext context) {
+    final isAdminConfig = widget.mode == VerificationScreenMode.adminConfig;
+    final isDailyGov = widget.mode == VerificationScreenMode.dailyGovernance;
+
+    final String screenTitle = isDailyGov
+        ? 'Governance & Verification'
+        : 'Verification Management';
+
+    final List<Widget> tabs = [];
+    final List<Widget> views = [];
+
+    if (isAdminConfig) {
+      tabs.addAll(const [
+        Tab(icon: Icon(Icons.tune), text: 'Verification Configuration'),
+        Tab(icon: Icon(Icons.history), text: 'Grants & Policy History'),
+      ]);
+      views.addAll([
+        _buildVerificationConfigurationTab(),
+        _buildGrantsAndHistoryTab(),
+      ]);
+    } else if (isDailyGov) {
+      tabs.addAll(const [
+        Tab(icon: Icon(Icons.shield_outlined), text: 'Record Verification Ledger'),
+        Tab(icon: Icon(Icons.rule_folder_outlined), text: 'Edit / Delete Requests'),
+      ]);
+      views.addAll([
+        _buildGovernanceActivityTab(),
+        _buildEditDeleteRequestsTab(),
+      ]);
+    } else {
+      tabs.addAll(const [
+        Tab(icon: Icon(Icons.tune), text: 'Verification Configuration'),
+        Tab(icon: Icon(Icons.shield_outlined), text: 'Record Verification Ledger'),
+        Tab(icon: Icon(Icons.rule_folder_outlined), text: 'Edit / Delete Requests'),
+        Tab(icon: Icon(Icons.history), text: 'Grants & Policy History'),
+      ]);
+      views.addAll([
+        _buildVerificationConfigurationTab(),
+        _buildGovernanceActivityTab(),
+        _buildEditDeleteRequestsTab(),
+        _buildGrantsAndHistoryTab(),
+      ]);
+    }
+
     return CustomScaffold(
-      title: 'Verification Management',
+      title: screenTitle,
       body: Column(
         children: [
           TabBar(
@@ -484,23 +547,13 @@ class _VerificationManagementScreenState
             unselectedLabelColor: Colors.grey.shade700,
             indicatorColor: Theme.of(context).primaryColor,
             indicatorWeight: 3,
-            tabs: const [
-              Tab(icon: Icon(Icons.tune), text: 'Verification Configuration'),
-              Tab(icon: Icon(Icons.shield_outlined), text: 'Governance & Activity'),
-              Tab(icon: Icon(Icons.rule_folder_outlined), text: 'Edit / Delete Requests'),
-              Tab(icon: Icon(Icons.history), text: 'Grants & History'),
-            ],
+            tabs: tabs,
           ),
           if (_isLoading) const LinearProgressIndicator(),
           Expanded(
             child: TabBarView(
               controller: _tabController,
-              children: [
-                _buildVerificationConfigurationTab(),
-                _buildGovernanceActivityTab(),
-                _buildEditDeleteRequestsTab(),
-                _buildGrantsAndHistoryTab(),
-              ],
+              children: views,
             ),
           ),
         ],

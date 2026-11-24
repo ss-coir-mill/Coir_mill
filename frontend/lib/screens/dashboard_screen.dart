@@ -99,14 +99,18 @@ class DashboardScreen extends StatelessWidget {
                       ));
                     }
 
-                    permittedCards.add(_buildCard(
-                      context,
-                      "Governance & Verification",
-                      Icons.verified_user_outlined,
-                      const VerificationManagementScreen(),
-                      subtitle: "Record sealing, unlocks & financial amendments",
-                      requiredModule: null,
-                    ));
+                    final isSuper = company.isSuperAdmin;
+                    final isOrg = company.isOrgAdmin;
+                    if (company.hasPermission('governance.verification.view', 'view') || company.isCompanyAdmin || isSuper || isOrg || company.hasPermission('ledger', 'read') || company.hasModuleAccess('ledger')) {
+                      permittedCards.add(_buildCard(
+                        context,
+                        "Governance & Verification",
+                        Icons.verified_user_outlined,
+                        const GovernanceVerificationScreen(),
+                        subtitle: "Record sealing, unlocks & approvals",
+                        requiredModule: null,
+                      ));
+                    }
 
                     if (company.canAccessSettings) {
                       permittedCards.add(_buildCard(
