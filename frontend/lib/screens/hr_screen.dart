@@ -382,6 +382,7 @@ class WagesTab extends StatefulWidget {
 
 class _WagesTabState extends State<WagesTab> {
   final GovernanceService _governanceService = GovernanceService(ApiService());
+  bool _isPayrollVerificationEnabled = false;
   List<Map<String, dynamic>> _payrollHistory = [];
   bool _isLoading = true;
 
@@ -504,9 +505,14 @@ class _WagesTabState extends State<WagesTab> {
     setState(() => _isLoading = true);
     final api = Provider.of<ApiService>(context, listen: false);
     final data = await api.getPayrollHistory();
+    bool verifReq = false;
+    try {
+      verifReq = await _governanceService.isVerificationRequired('payrolls', sectionName: 'Payroll');
+    } catch (_) {}
     if (!mounted) return;
     setState(() {
       _payrollHistory = data;
+      _isPayrollVerificationEnabled = verifReq;
       _isLoading = false;
     });
   }
@@ -728,15 +734,18 @@ class _WagesTabState extends State<WagesTab> {
                 icon: const Icon(Icons.add, size: 18),
                 label: const Text('Create Payroll'),
               ),
-              const SizedBox(width: 8),
-              if (Provider.of<CompanyProvider>(context, listen: false).isCompanyAdmin ||
-                  Provider.of<CompanyProvider>(context, listen: false).hasPermission('hr', 'manage') ||
-                  Provider.of<CompanyProvider>(context, listen: false).hasPermission('hr.payroll', 'verify'))
+              if (_isPayrollVerificationEnabled &&
+                  (Provider.of<CompanyProvider>(context, listen: false).isCompanyAdmin ||
+                   Provider.of<CompanyProvider>(context, listen: false).hasPermission('hr', 'manage') ||
+                   Provider.of<CompanyProvider>(context, listen: false).hasPermission('hr.payroll', 'verify') ||
+                   Provider.of<CompanyProvider>(context, listen: false).hasPermission('governance.verification.action', 'verify'))) ...[
+                const SizedBox(width: 8),
                 OutlinedButton.icon(
                   onPressed: _verifyAllVisiblePayrolls,
                   icon: const Icon(Icons.verified_user, color: Colors.indigo, size: 18),
                   label: const Text('Verify All Visible'),
                 ),
+              ],
             ],
           ),
         ),
@@ -787,23 +796,25 @@ class _WagesTabState extends State<WagesTab> {
                                       style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: Colors.blue.shade800),
                                     ),
                                   ),
-                                  GovernanceStatusBadge(
-                                    state: batch['is_unlocked'] == true
-                                        ? RecordLockState.unlocked
-                                        : (batch['is_verified'] == true || batch['is_locked'] == true
-                                            ? RecordLockState.verified
-                                            : RecordLockState.unverified),
-                                  ),
-                                  const SizedBox(width: 4),
-                                  if ((batch['is_verified'] != true && batch['is_locked'] != true) &&
-                                      (Provider.of<CompanyProvider>(context, listen: false).isCompanyAdmin ||
-                                       Provider.of<CompanyProvider>(context, listen: false).hasPermission('hr', 'manage') ||
-                                       Provider.of<CompanyProvider>(context, listen: false).hasPermission('hr.payroll', 'verify')))
-                                    IconButton(
-                                      icon: const Icon(Icons.check_circle_outline, color: Colors.indigo, size: 20),
-                                      tooltip: 'Verify & Seal This Payroll Batch',
-                                      onPressed: () => _verifySinglePayroll(batch),
+                                  if (_isPayrollVerificationEnabled) ...[
+                                    GovernanceStatusBadge(
+                                      state: batch['is_unlocked'] == true
+                                          ? RecordLockState.unlocked
+                                          : (batch['is_verified'] == true || batch['is_locked'] == true
+                                              ? RecordLockState.verified
+                                              : RecordLockState.unverified),
                                     ),
+                                    const SizedBox(width: 4),
+                                    if ((batch['is_verified'] != true && batch['is_locked'] != true) &&
+                                        (Provider.of<CompanyProvider>(context, listen: false).isCompanyAdmin ||
+                                         Provider.of<CompanyProvider>(context, listen: false).hasPermission('hr', 'manage') ||
+                                         Provider.of<CompanyProvider>(context, listen: false).hasPermission('hr.payroll', 'verify')))
+                                      IconButton(
+                                        icon: const Icon(Icons.check_circle_outline, color: Colors.indigo, size: 20),
+                                        tooltip: 'Verify & Seal This Payroll Batch',
+                                        onPressed: () => _verifySinglePayroll(batch),
+                                      ),
+                                  ],
                                   if ((batch['is_verified'] == true || batch['is_locked'] == true) &&
                                       !Provider.of<CompanyProvider>(context, listen: false).isCompanyAdmin &&
                                       !Provider.of<CompanyProvider>(context, listen: false).hasPermission('hr', 'manage'))
@@ -967,6 +978,7 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
   List<dynamic> _employees = [];
   Map<int, Map<String, dynamic>> _attendanceMap = {};
   bool _isLoading = true;
+  bool _isAttendanceVerificationEnabled = false;
   final GovernanceService _governanceService = GovernanceService(ApiService());
 
   Future<void> _verifyVisibleAttendance() async {
@@ -1059,6 +1071,8 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
     final api = Provider.of<ApiService>(context, listen: false);
     final emps = await api.getEmployees();
     if (!mounted) return;
+    final isVerifReq = await _governanceService.isVerificationRequired('attendances', sectionName: 'Attendance');
+    if (!mounted) return;
 
     final dates = _displayDates;
     final firstMonth = "${dates.first.year}-${dates.first.month.toString().padLeft(2, '0')}";
@@ -1090,6 +1104,7 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
     setState(() {
       _employees = emps;
       _attendanceMap = map;
+      _isAttendanceVerificationEnabled = isVerifReq;
       _isLoading = false;
     });
   }
@@ -1520,9 +1535,10 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
               title: Row(
                 children: [
                   Expanded(child: Text('Attendance: ${emp['name']}')),
-                  GovernanceStatusBadge(
-                    state: isRecordLocked ? RecordLockState.verified : RecordLockState.unverified,
-                  ),
+                  if (_isAttendanceVerificationEnabled)
+                    GovernanceStatusBadge(
+                      state: isRecordLocked ? RecordLockState.verified : RecordLockState.unverified,
+                    ),
                 ],
               ),
               content: SingleChildScrollView(
@@ -1805,10 +1821,10 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                       },
                     ),
                   ],
-                  if (Provider.of<CompanyProvider>(context, listen: false).isCompanyAdmin ||
+                  if (_isAttendanceVerificationEnabled && (Provider.of<CompanyProvider>(context, listen: false).isCompanyAdmin ||
                       Provider.of<CompanyProvider>(context, listen: false).hasPermission('hr', 'manage') ||
                       Provider.of<CompanyProvider>(context, listen: false).hasPermission('hr.attendance', 'verify') ||
-                      Provider.of<CompanyProvider>(context, listen: false).hasPermission('hr.attendance', 'mark')) ...[
+                      Provider.of<CompanyProvider>(context, listen: false).hasPermission('hr.attendance', 'mark'))) ...[
                     const SizedBox(width: 8),
                     OutlinedButton.icon(
                       style: OutlinedButton.styleFrom(
@@ -1966,6 +1982,7 @@ class JobWorkTab extends StatefulWidget {
 class _JobWorkTabState extends State<JobWorkTab> {
   List<dynamic> _entries = [];
   bool _isLoading = true;
+  bool _isJobWorkVerificationEnabled = false;
   final GovernanceService _governanceService = GovernanceService(ApiService());
 
   Future<void> _verifySingleJobWork(int id) async {
@@ -2061,10 +2078,12 @@ class _JobWorkTabState extends State<JobWorkTab> {
 
   Future<void> _loadData() async {
     final api = Provider.of<ApiService>(context, listen: false);
+    final isReq = await _governanceService.isVerificationRequired('wage_records', sectionName: 'Job Work');
     final data = await api.getJobWorkEntries();
     if (mounted) {
       setState(() {
         _entries = data;
+        _isJobWorkVerificationEnabled = isReq;
         _isLoading = false;
       });
     }
@@ -2346,7 +2365,7 @@ class _JobWorkTabState extends State<JobWorkTab> {
                 label: const Text('Add Job Work Entry'),
               ),
               const SizedBox(width: 8),
-              if (canVerify)
+              if (_isJobWorkVerificationEnabled && canVerify)
                 OutlinedButton.icon(
                   onPressed: _verifyAllJobWork,
                   icon: const Icon(Icons.verified_user, color: Colors.indigo),
@@ -2391,8 +2410,10 @@ class _JobWorkTabState extends State<JobWorkTab> {
                                       item['job_type'] ?? '',
                                       style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
                                     ),
-                                    const SizedBox(width: 8),
-                                    GovernanceStatusBadge(state: lockState),
+                                    if (_isJobWorkVerificationEnabled) ...[
+                                      const SizedBox(width: 8),
+                                      GovernanceStatusBadge(state: lockState),
+                                    ],
                                   ],
                                 ),
                                 Row(
@@ -2402,7 +2423,7 @@ class _JobWorkTabState extends State<JobWorkTab> {
                                       '₹${total.toStringAsFixed(2)}',
                                       style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: Colors.blue.shade800),
                                     ),
-                                    if (canVerify && !isVerified) ...[
+                                    if (_isJobWorkVerificationEnabled && canVerify && !isVerified) ...[
                                       const SizedBox(width: 4),
                                       IconButton(
                                         icon: const Icon(Icons.check_circle_outline, color: Colors.indigo, size: 20),

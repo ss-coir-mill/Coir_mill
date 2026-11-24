@@ -44,6 +44,7 @@ class EmployeesTab extends StatefulWidget {
 
 class _EmployeesTabState extends State<EmployeesTab> {
   final GovernanceService _governanceService = GovernanceService(ApiService());
+  bool _isVerificationEnabled = false;
   List<dynamic> _employees = [];
   bool _isLoading = true;
   VoidCallback? _syncListener;
@@ -165,9 +166,14 @@ class _EmployeesTabState extends State<EmployeesTab> {
     try {
       final api = Provider.of<ApiService>(context, listen: false);
       final emps = await api.getEmployees();
+      bool verifReq = false;
+      try {
+        verifReq = await _governanceService.isVerificationRequired('employees', sectionName: 'Employees', processCode: 'hr.employees.create');
+      } catch (_) {}
       if (mounted) {
         setState(() {
           _employees = emps;
+          _isVerificationEnabled = verifReq;
         });
       }
     } catch (_) {
@@ -545,17 +551,19 @@ class _EmployeesTabState extends State<EmployeesTab> {
                         icon: const Icon(Icons.person_add),
                         label: const Text('Add Employee'),
                       ),
-                    const SizedBox(width: 8),
-                    if (companyProvider.isCompanyAdmin ||
-                        companyProvider.hasPermission('hr', 'manage') ||
-                        companyProvider.hasPermission('hr.employees', 'edit') ||
-                        companyProvider.hasPermission('hr.employees', 'verify') ||
-                        companyProvider.hasPermission('hr', 'verify'))
+                    if (_isVerificationEnabled &&
+                        (companyProvider.isCompanyAdmin ||
+                         companyProvider.hasPermission('hr', 'manage') ||
+                         companyProvider.hasPermission('hr.employees', 'edit') ||
+                         companyProvider.hasPermission('hr.employees', 'verify') ||
+                         companyProvider.hasPermission('hr', 'verify'))) ...[
+                      const SizedBox(width: 8),
                       OutlinedButton.icon(
                         onPressed: _verifyAllEmployees,
                         icon: const Icon(Icons.verified_user, color: Colors.indigo),
                         label: const Text('Verify All Employees'),
                       ),
+                    ],
                   ],
                 ),
               ),
@@ -611,13 +619,14 @@ class _EmployeesTabState extends State<EmployeesTab> {
                                       ),
                                     ),
                                   ),
-                                  GovernanceStatusBadge(
-                                    state: emp['is_unlocked'] == true
-                                        ? RecordLockState.unlocked
-                                        : (emp['is_verified'] == true || emp['is_locked'] == true
-                                            ? RecordLockState.verified
-                                            : RecordLockState.unverified),
-                                  ),
+                                  if (_isVerificationEnabled)
+                                    GovernanceStatusBadge(
+                                      state: emp['is_unlocked'] == true
+                                          ? RecordLockState.unlocked
+                                          : (emp['is_verified'] == true || emp['is_locked'] == true
+                                              ? RecordLockState.verified
+                                              : RecordLockState.unverified),
+                                    ),
                                 ],
                               ),
                               subtitle: Column(
@@ -669,7 +678,8 @@ class _EmployeesTabState extends State<EmployeesTab> {
                               trailing: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  if ((emp['is_verified'] != true && emp['is_locked'] != true) &&
+                                  if (_isVerificationEnabled &&
+                                      (emp['is_verified'] != true && emp['is_locked'] != true) &&
                                       (companyProvider.isCompanyAdmin ||
                                        companyProvider.hasPermission('hr', 'manage') ||
                                        companyProvider.hasPermission('hr.employees', 'edit') ||
@@ -1664,6 +1674,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
     final companyProvider = Provider.of<CompanyProvider>(context, listen: false);
     final isVerified = _empData['is_verified'] == true || _empData['is_locked'] == true;
     final isHigherLevel = companyProvider.isCompanyAdmin || companyProvider.hasPermission('hr', 'manage');
+    final isVerifReq = _governanceService.isVerificationRequiredSync('employees', sectionName: 'Employees', processCode: 'hr.employees.edit');
 
     return DefaultTabController(
       length: 3,
@@ -1674,15 +1685,16 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
               Expanded(
                 child: Text(_empData['name']?.toString().isNotEmpty == true ? _empData['name'].toString() : 'Employee'),
               ),
-              GovernanceStatusBadge(
-                state: _empData['is_unlocked'] == true
-                    ? RecordLockState.unlocked
-                    : (isVerified ? RecordLockState.verified : RecordLockState.unverified),
-              ),
+              if (isVerifReq)
+                GovernanceStatusBadge(
+                  state: _empData['is_unlocked'] == true
+                      ? RecordLockState.unlocked
+                      : (isVerified ? RecordLockState.verified : RecordLockState.unverified),
+                ),
             ],
           ),
           actions: [
-            if (!isVerified && (isHigherLevel || companyProvider.hasPermission('hr.employees', 'edit')))
+            if (isVerifReq && !isVerified && (isHigherLevel || companyProvider.hasPermission('hr.employees', 'edit') || companyProvider.hasPermission('governance.verification.action', 'verify')))
               IconButton(
                 icon: const Icon(Icons.check_circle_outline, color: Colors.indigo),
                 tooltip: 'Verify & Seal Employee Profile',

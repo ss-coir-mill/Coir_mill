@@ -1096,6 +1096,7 @@ class _VerificationManagementScreenState
         endDateTime: _globalEndDateTime,
         isInfinite: _globalEndDateTime == null,
       );
+      _governanceService.invalidatePolicyCache();
       _showMessage('Global verification policy saved successfully!');
       _loadAllData();
     } catch (e) {
@@ -1319,6 +1320,7 @@ class _VerificationManagementScreenState
         endDateTime: endDt,
         isInfinite: isInf,
       );
+      _governanceService.invalidatePolicyCache();
       _showMessage('Section policy for "$secName" saved successfully!');
       _loadAllData();
     } catch (e) {
@@ -1466,6 +1468,7 @@ class _VerificationManagementScreenState
         endDateTime: endDt,
         isInfinite: isInf,
       );
+      _governanceService.invalidatePolicyCache();
       _showMessage('Action policy for "$procCode" saved successfully!');
       _loadAllData();
     } catch (e) {

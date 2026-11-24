@@ -100,8 +100,12 @@ class DashboardScreen extends StatelessWidget {
                     }
 
                     final isSuper = company.isSuperAdmin;
-                    final isOrg = company.isOrgAdmin;
-                    if (company.hasPermission('governance.verification.view', 'view') || company.isCompanyAdmin || isSuper || isOrg || company.hasPermission('ledger', 'read') || company.hasModuleAccess('ledger')) {
+                    final hasGovPerm = isSuper ||
+                        company.hasPermission('governance.verification.view', 'view') ||
+                        company.hasPermission('governance.verification', 'view') ||
+                        company.hasPermission('governance', 'view') ||
+                        company.permissions.contains('governance.verification.view');
+                    if (hasGovPerm) {
                       permittedCards.add(_buildCard(
                         context,
                         "Governance & Verification",

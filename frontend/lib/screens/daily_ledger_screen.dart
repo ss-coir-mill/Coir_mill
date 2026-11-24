@@ -22,6 +22,7 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
   final TransactionService _txnService = TransactionService();
   final AssetMaintenanceService _assetMaintService = AssetMaintenanceService();
   final GovernanceService _governanceService = GovernanceService(ApiService());
+  bool _isVerificationEnabled = false;
   List<Map<String, dynamic>> _transactions = [];
   Map<String, dynamic> _reportData = {};
   List<Map<String, dynamic>> _paymentAccounts = [];
@@ -161,12 +162,18 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
         fromDate: fromStr,
         toDate: toStr,
       );
+
+      bool verifReq = false;
+      try {
+        verifReq = await _governanceService.isVerificationRequired('transactions', processCode: 'ledger.daily.view');
+      } catch (_) {}
       
       if (mounted) {
         setState(() {
           _transactions = txns;
           _reportData = rData;
           _employeeNames = newEmpNames;
+          _isVerificationEnabled = verifReq;
           _isLoading = false;
         });
       }
@@ -228,9 +235,11 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
           title: const Text('Daily Ledger & Reports'),
           actions: [
             _buildTopRightPaymentAccountSelector(),
-            if (companyProvider.isCompanyAdmin ||
-                companyProvider.hasPermission('ledger', 'manage') ||
-                companyProvider.hasPermission('ledger', 'update'))
+            if (_isVerificationEnabled &&
+                (companyProvider.isCompanyAdmin ||
+                 companyProvider.hasPermission('ledger', 'manage') ||
+                 companyProvider.hasPermission('ledger', 'update') ||
+                 companyProvider.hasPermission('governance.verification.action', 'verify')))
               IconButton(
                 icon: const Icon(Icons.verified_user),
                 tooltip: 'Verify & Seal All Visible Records',
@@ -870,15 +879,17 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                       ),
                     ),
                   ),
-                  const SizedBox(width: 6),
-                  // Phase 2 Governance & Lock Seal Badge
-                  GovernanceStatusBadge(
-                    state: txn['is_unlocked'] == true
-                        ? RecordLockState.unlocked
-                        : (txn['is_verified'] == true || txn['is_locked'] == true
-                            ? RecordLockState.verified
-                            : RecordLockState.unverified),
-                  ),
+                  if (_isVerificationEnabled) ...[
+                    const SizedBox(width: 6),
+                    // Phase 2 Governance & Lock Seal Badge
+                    GovernanceStatusBadge(
+                      state: txn['is_unlocked'] == true
+                          ? RecordLockState.unlocked
+                          : (txn['is_verified'] == true || txn['is_locked'] == true
+                              ? RecordLockState.verified
+                              : RecordLockState.unverified),
+                    ),
+                  ],
                   const SizedBox(width: 8),
                   // Debit/Credit Indicator
                   Text(
@@ -898,10 +909,12 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                     onPressed: () => TransactionSourceRegistry.navigateToSourceRecord(context, txn, onRefresh: _loadData),
                   ),
                   // One-by-one Verify Action for Higher-Level Users
-                  if ((txn['is_verified'] != true && txn['is_locked'] != true) &&
+                  if (_isVerificationEnabled &&
+                      (txn['is_verified'] != true && txn['is_locked'] != true) &&
                       (companyProvider.isCompanyAdmin ||
                        companyProvider.hasPermission('ledger', 'manage') ||
-                       companyProvider.hasPermission('ledger', 'update'))) ...[
+                       companyProvider.hasPermission('ledger', 'update') ||
+                       companyProvider.hasPermission('governance.verification.action', 'verify'))) ...[
                     const SizedBox(width: 4),
                     IconButton(
                       icon: const Icon(Icons.check_circle_outline, size: 18, color: Colors.indigo),

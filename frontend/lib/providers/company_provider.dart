@@ -259,6 +259,11 @@ class CompanyProvider extends ChangeNotifier {
     final aLower = action.toLowerCase().trim();
     final isOrgModule = (mLower == 'organisation' || mLower == 'organization' || mLower == 'org');
 
+    // Direct exact matches against permission set
+    if (_permissions.contains(module) || _permissions.contains(mLower)) return true;
+    if (_permissions.contains('$mLower.$aLower') || _permissions.contains('$mLower:$aLower')) return true;
+    if (_permissions.contains('$module.$action') || _permissions.contains('$module:$action')) return true;
+
     // Wildcards are strictly restricted for organization module (only verified system SuperAdmin can bypass)
     if (!isOrgModule) {
       if (_permissions.contains('*') || _permissions.contains('*:*')) return true;
@@ -290,6 +295,10 @@ class CompanyProvider extends ChangeNotifier {
       moduleAliases.addAll(['lookups', 'lookup', 'settings.lookups', 'settings']);
     } else if (mLower == 'audit' || mLower == 'system.audit') {
       moduleAliases.addAll(['audit', 'system.audit', 'system']);
+    } else if (mLower == 'governance' || mLower.startsWith('governance.')) {
+      moduleAliases.addAll(['governance', 'governance.verification', 'governance.requests']);
+    } else if (mLower == 'verification' || mLower.startsWith('system.verification')) {
+      moduleAliases.addAll(['system.verification', 'verification']);
     } else if (isOrgModule) {
       moduleAliases.addAll(['organisation', 'organization', 'org', 'settings.organisation', 'settings.organization', 'settings']);
     }
@@ -299,7 +308,8 @@ class CompanyProvider extends ChangeNotifier {
       if (!isOrgModule && (pLower == '*:*' || pLower == '*')) return true;
 
       for (final mod in moduleAliases) {
-        if (pLower == '$mod:$aLower' ||
+        if (pLower == mod ||
+            pLower == '$mod:$aLower' ||
             pLower == '$mod.$aLower' ||
             pLower == '$mod:*' ||
             pLower == '$mod.*') {

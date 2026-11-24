@@ -360,6 +360,9 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
       );
 
       if (success && mounted) {
+        final companyProvider = Provider.of<CompanyProvider>(context, listen: false);
+        await companyProvider.fetchCompanyInfo(_api);
+
         setState(() {
           _initialPermissionIds.clear();
           _initialPermissionIds.addAll(_selectedPermissionIds);

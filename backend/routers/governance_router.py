@@ -1047,14 +1047,14 @@ def resolve_effective_policy_endpoint(
     if not pol:
         return {
             "has_policy": False,
-            "verification_required": True,  # Fallback standard requirement
-            "effective_scope": "default",
+            "verification_required": False,  # If not turned on in Verification Management, verification is NOT required
+            "effective_scope": "none",
             "approval_condition": "any_one",
-            "min_approvals": 1,
+            "min_approvals": 0,
             "assigned_verifiers": [],
             "current_approvals": [],
             "is_fully_verified": False,
-            "can_current_user_verify": True
+            "can_current_user_verify": False
         }
 
     # Fetch assigned verifiers

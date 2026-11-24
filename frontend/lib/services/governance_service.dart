@@ -367,6 +367,50 @@ class GovernanceService {
     }
   }
 
+  static final Map<String, bool> _verificationRequirementCache = {};
+
+  /// Asynchronously checks if verification is required for a section or action.
+  Future<bool> isVerificationRequired(
+    String entityType, {
+    String? processCode,
+    String? sectionName,
+  }) async {
+    final key = '$entityType:${processCode ?? ''}:${sectionName ?? ''}';
+    if (_verificationRequirementCache.containsKey(key)) {
+      return _verificationRequirementCache[key]!;
+    }
+    try {
+      final res = await resolveEffectivePolicy(entityType, processCode: processCode);
+      final req = res['verification_required'] == true;
+      _verificationRequirementCache[key] = req;
+      return req;
+    } catch (_) {
+      // Default to false if not configured or offline
+      return false;
+    }
+  }
+
+  /// Synchronous cached check if verification is required.
+  /// If not yet cached, triggers background fetch and returns false until resolved.
+  bool isVerificationRequiredSync(
+    String entityType, {
+    String? processCode,
+    String? sectionName,
+  }) {
+    final key = '$entityType:${processCode ?? ''}:${sectionName ?? ''}';
+    if (_verificationRequirementCache.containsKey(key)) {
+      return _verificationRequirementCache[key]!;
+    }
+    // Background fetch
+    isVerificationRequired(entityType, processCode: processCode, sectionName: sectionName);
+    return false;
+  }
+
+  /// Invalidate cache when policies are updated in Verification Management
+  void invalidatePolicyCache() {
+    _verificationRequirementCache.clear();
+  }
+
   /// Resolves the effective verification policy for a given entity or process
   Future<Map<String, dynamic>> resolveEffectivePolicy(
     String entityType, {
