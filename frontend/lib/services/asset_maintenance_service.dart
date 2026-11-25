@@ -10,22 +10,17 @@ class AssetMaintenanceService {
 
   Future<void> _initBaseUrl() async {
     const envApiUrl = String.fromEnvironment('API_URL');
-    if (kIsWeb) {
-      final host = Uri.base.host;
-      if (host == 'localhost' || host == '127.0.0.1') {
-        _baseUrl = envApiUrl.isNotEmpty ? envApiUrl : 'http://127.0.0.1:8000';
-        return;
-      }
-    }
     final prefs = await SharedPreferences.getInstance();
     final stored = prefs.getString('custom_base_url');
     if (stored != null &&
         stored.trim().isNotEmpty &&
         !stored.contains('veininfotech.com') &&
-        (kIsWeb || (!stored.contains('127.0.0.1') && !stored.contains('localhost')))) {
+        !stored.contains('127.0.0.1') &&
+        !stored.contains('localhost')) {
       _baseUrl = stored.trim();
     } else {
       _baseUrl = envApiUrl.isNotEmpty ? envApiUrl : 'https://coir-mill.onrender.com';
+      await prefs.setString('custom_base_url', _baseUrl);
     }
   }
 

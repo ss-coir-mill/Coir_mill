@@ -291,21 +291,48 @@ class CloudDatabaseExecutor {
 
   Future<String> _getBaseUrl() async {
     const envApiUrl = String.fromEnvironment('API_URL');
-    if (kIsWeb) {
-      final host = Uri.base.host;
-      if (host == 'localhost' || host == '127.0.0.1') {
-        return envApiUrl.isNotEmpty ? envApiUrl : 'http://127.0.0.1:8000';
-      }
-    }
     final prefs = await SharedPreferences.getInstance();
     final url = prefs.getString('custom_base_url');
     if (url != null &&
         url.isNotEmpty &&
         !url.contains('veininfotech.com') &&
-        (kIsWeb || (!url.contains('127.0.0.1') && !url.contains('localhost')))) {
+        !url.contains('127.0.0.1') &&
+        !url.contains('localhost')) {
       return url.trim().replaceAll(RegExp(r'/+$'), '');
     }
-    return envApiUrl.isNotEmpty ? envApiUrl : 'https://coir-mill.onrender.com';
+    final defaultUrl = envApiUrl.isNotEmpty ? envApiUrl : 'https://coir-mill.onrender.com';
+    if (url != null && (url.contains('127.0.0.1') || url.contains('localhost') || url.contains('veininfotech.com'))) {
+      await prefs.setString('custom_base_url', defaultUrl);
+    }
+    return defaultUrl;
+  }
+
+  Future<bool> _trySilentReauth(String baseUrl) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final username = prefs.getString('saved_username');
+      final password = prefs.getString('saved_password');
+      if (username == null || password == null || username.isEmpty || password.isEmpty) {
+        return false;
+      }
+      final resp = await http.post(
+        Uri.parse('$baseUrl/auth/token'),
+        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+        body: {'username': username, 'password': password},
+      ).timeout(const Duration(seconds: 15));
+      if (resp.statusCode == 200) {
+        final data = jsonDecode(resp.body);
+        final newToken = data['access_token'];
+        if (newToken != null) {
+          await prefs.setString('jwt_token', newToken.toString());
+          debugPrint('[CloudDatabaseExecutor] Silent re-authentication successful');
+          return true;
+        }
+      }
+    } catch (e) {
+      debugPrint('[CloudDatabaseExecutor] Silent re-authentication error: $e');
+    }
+    return false;
   }
 
   Future<Map<String, String>> _getHeaders() async {
@@ -334,7 +361,7 @@ class CloudDatabaseExecutor {
     int? offset,
   }) async {
     final baseUrl = await _getBaseUrl();
-    final headers = await _getHeaders();
+    var headers = await _getHeaders();
 
     final body = {
       'table': table,
@@ -348,16 +375,28 @@ class CloudDatabaseExecutor {
     };
 
     try {
-      final resp = await http.post(
+      var resp = await http.post(
         Uri.parse('$baseUrl/sync/query'),
         headers: headers,
         body: jsonEncode(body),
       );
+      if (resp.statusCode == 401) {
+        if (await _trySilentReauth(baseUrl)) {
+          headers = await _getHeaders();
+          resp = await http.post(
+            Uri.parse('$baseUrl/sync/query'),
+            headers: headers,
+            body: jsonEncode(body),
+          );
+        }
+      }
       if (resp.statusCode == 200) {
         final data = jsonDecode(resp.body);
         if (data is List) {
           return data.map((e) => Map<String, dynamic>.from(e as Map)).toList();
         }
+      } else {
+        debugPrint('[CloudDatabaseExecutor] query ($table) HTTP ${resp.statusCode}: ${resp.body}');
       }
     } catch (e) {
       debugPrint('[CloudDatabaseExecutor] query error: $e');
@@ -516,7 +555,7 @@ class CloudDatabaseExecutor {
     List<Object?>? arguments,
   ]) async {
     final baseUrl = await _getBaseUrl();
-    final headers = await _getHeaders();
+    var headers = await _getHeaders();
 
     final body = {
       'sql': sql,
@@ -524,11 +563,21 @@ class CloudDatabaseExecutor {
     };
 
     try {
-      final resp = await http.post(
+      var resp = await http.post(
         Uri.parse('$baseUrl/sync/raw-query'),
         headers: headers,
         body: jsonEncode(body),
       );
+      if (resp.statusCode == 401) {
+        if (await _trySilentReauth(baseUrl)) {
+          headers = await _getHeaders();
+          resp = await http.post(
+            Uri.parse('$baseUrl/sync/raw-query'),
+            headers: headers,
+            body: jsonEncode(body),
+          );
+        }
+      }
       if (resp.statusCode == 200) {
         final data = jsonDecode(resp.body);
         if (data is List) {

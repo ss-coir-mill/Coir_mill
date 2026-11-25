@@ -38,14 +38,6 @@ class ApiService {
 
   Future<void> initBaseUrl() async {
     const envApiUrl = String.fromEnvironment('API_URL');
-    if (kIsWeb) {
-      final host = Uri.base.host;
-      if (host == 'localhost' || host == '127.0.0.1') {
-        _baseUrl = envApiUrl.isNotEmpty ? envApiUrl : 'http://127.0.0.1:8000';
-        return;
-      }
-    }
-
     final prefs = await SharedPreferences.getInstance();
     String? stored = prefs.getString('custom_base_url');
 
@@ -54,7 +46,8 @@ class ApiService {
     if (stored == null || 
         stored.isEmpty || 
         stored.contains('veininfotech.com') ||
-        (!kIsWeb && (stored.contains('127.0.0.1') || stored.contains('localhost')))) {
+        stored.contains('127.0.0.1') ||
+        stored.contains('localhost')) {
       stored = defaultHost;
       await prefs.setString('custom_base_url', defaultHost);
     }
