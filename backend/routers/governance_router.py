@@ -13,7 +13,7 @@ from typing import Optional, Dict, Any, List
 from fastapi import APIRouter, Depends, HTTPException, status, Header
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
-from sqlalchemy import text
+from sqlalchemy import text, inspect
 from datetime import datetime, timedelta
 
 import models
@@ -172,6 +172,175 @@ def _check_verification_permission(user: models.User, company_id: int, entity_ty
                 RBACService.has_permission(reg_db, user, company_id, fallback_mod, "edit") or
                 RBACService.has_permission(reg_db, user, company_id, mod, "edit")):
             raise HTTPException(status_code=403, detail=f"Permission denied: Missing verification permission for '{entity_type}'.")
+
+
+def check_user_has_operation_permission(
+    reg_db: Session,
+    user: models.User,
+    company_id: int,
+    target_table: str,
+    operation: str  # "EDIT" or "DELETE"
+) -> bool:
+    """
+    Evaluates whether the user possesses active canonical Edit or Delete permissions
+    for the specified entity under the RBAC hierarchy.
+    """
+    if not user or not getattr(user, "is_active", True) or getattr(user, "status", "Active") != "Active":
+        return False
+    if RBACService.is_system_admin_user(reg_db, user):
+        return True
+
+    op = operation.upper().strip()
+    tbl = target_table.lower().strip()
+
+    perms_by_table = {
+        "employees": {
+            "EDIT": [("hr.employees", "edit"), ("hr", "edit"), ("hr", "update"), ("hr", "manage")],
+            "DELETE": [("hr.employees", "delete"), ("hr", "delete"), ("hr", "manage")]
+        },
+        "employee": {
+            "EDIT": [("hr.employees", "edit"), ("hr", "edit"), ("hr", "update"), ("hr", "manage")],
+            "DELETE": [("hr.employees", "delete"), ("hr", "delete"), ("hr", "manage")]
+        },
+        "attendances": {
+            "EDIT": [("hr.attendance", "mark"), ("hr.attendance", "edit"), ("hr", "edit"), ("hr", "update"), ("hr", "manage")],
+            "DELETE": [("hr.attendance", "delete"), ("hr", "delete"), ("hr", "manage")]
+        },
+        "attendance": {
+            "EDIT": [("hr.attendance", "mark"), ("hr.attendance", "edit"), ("hr", "edit"), ("hr", "update"), ("hr", "manage")],
+            "DELETE": [("hr.attendance", "delete"), ("hr", "delete"), ("hr", "manage")]
+        },
+        "wage_records": {
+            "EDIT": [("hr.job_work", "edit"), ("hr.payroll", "calculate"), ("hr", "edit"), ("hr", "update"), ("hr", "manage")],
+            "DELETE": [("hr.job_work", "delete"), ("hr.payroll", "delete"), ("hr", "delete"), ("hr", "manage")]
+        },
+        "wage_record": {
+            "EDIT": [("hr.job_work", "edit"), ("hr.payroll", "calculate"), ("hr", "edit"), ("hr", "update"), ("hr", "manage")],
+            "DELETE": [("hr.job_work", "delete"), ("hr.payroll", "delete"), ("hr", "delete"), ("hr", "manage")]
+        },
+        "job_work_entries": {
+            "EDIT": [("hr.job_work", "edit"), ("hr", "edit"), ("hr", "update"), ("hr", "manage")],
+            "DELETE": [("hr.job_work", "delete"), ("hr", "delete"), ("hr", "manage")]
+        },
+        "job_work": {
+            "EDIT": [("hr.job_work", "edit"), ("hr", "edit"), ("hr", "update"), ("hr", "manage")],
+            "DELETE": [("hr.job_work", "delete"), ("hr", "delete"), ("hr", "manage")]
+        },
+        "payrolls": {
+            "EDIT": [("hr.payroll", "calculate"), ("hr.payroll", "edit"), ("hr.payroll", "update"), ("hr", "edit"), ("hr", "update"), ("hr", "manage")],
+            "DELETE": [("hr.payroll", "delete"), ("hr", "delete"), ("hr", "manage")]
+        },
+        "payroll": {
+            "EDIT": [("hr.payroll", "calculate"), ("hr.payroll", "edit"), ("hr.payroll", "update"), ("hr", "edit"), ("hr", "update"), ("hr", "manage")],
+            "DELETE": [("hr.payroll", "delete"), ("hr", "delete"), ("hr", "manage")]
+        },
+        "payroll_batches": {
+            "EDIT": [("hr.payroll", "calculate"), ("hr.payroll", "edit"), ("hr.payroll", "update"), ("hr", "edit"), ("hr", "update"), ("hr", "manage")],
+            "DELETE": [("hr.payroll", "delete"), ("hr", "delete"), ("hr", "manage")]
+        },
+        "vendors": {
+            "EDIT": [("purchases.vendors", "edit"), ("purchases", "edit"), ("purchases", "update"), ("purchases", "manage")],
+            "DELETE": [("purchases.vendors", "delete"), ("purchases", "delete"), ("purchases", "manage")]
+        },
+        "vendor": {
+            "EDIT": [("purchases.vendors", "edit"), ("purchases", "edit"), ("purchases", "update"), ("purchases", "manage")],
+            "DELETE": [("purchases.vendors", "delete"), ("purchases", "delete"), ("purchases", "manage")]
+        },
+        "raw_material_purchases": {
+            "EDIT": [("purchases.orders", "edit"), ("purchases", "edit"), ("purchases", "update"), ("purchases", "manage")],
+            "DELETE": [("purchases.orders", "cancel"), ("purchases", "delete"), ("purchases", "manage")]
+        },
+        "purchases": {
+            "EDIT": [("purchases.orders", "edit"), ("purchases", "edit"), ("purchases", "update"), ("purchases", "manage")],
+            "DELETE": [("purchases.orders", "cancel"), ("purchases", "delete"), ("purchases", "manage")]
+        },
+        "purchase": {
+            "EDIT": [("purchases.orders", "edit"), ("purchases", "edit"), ("purchases", "update"), ("purchases", "manage")],
+            "DELETE": [("purchases.orders", "cancel"), ("purchases", "delete"), ("purchases", "manage")]
+        },
+        "customers": {
+            "EDIT": [("sales.customers", "edit"), ("sales", "edit"), ("sales", "update"), ("sales", "manage")],
+            "DELETE": [("sales.customers", "delete"), ("sales", "delete"), ("sales", "manage")]
+        },
+        "customer": {
+            "EDIT": [("sales.customers", "edit"), ("sales", "edit"), ("sales", "update"), ("sales", "manage")],
+            "DELETE": [("sales.customers", "delete"), ("sales", "delete"), ("sales", "manage")]
+        },
+        "invoices": {
+            "EDIT": [("sales.invoices", "edit"), ("sales", "edit"), ("sales", "update"), ("sales", "manage")],
+            "DELETE": [("sales.invoices", "cancel"), ("sales", "delete"), ("sales", "manage")]
+        },
+        "invoice": {
+            "EDIT": [("sales.invoices", "edit"), ("sales", "edit"), ("sales", "update"), ("sales", "manage")],
+            "DELETE": [("sales.invoices", "cancel"), ("sales", "delete"), ("sales", "manage")]
+        },
+        "gst_invoices": {
+            "EDIT": [("sales.invoices", "edit"), ("sales", "edit"), ("sales", "update"), ("sales", "manage")],
+            "DELETE": [("sales.invoices", "cancel"), ("sales", "delete"), ("sales", "manage")]
+        },
+        "gst_invoice": {
+            "EDIT": [("sales.invoices", "edit"), ("sales", "edit"), ("sales", "update"), ("sales", "manage")],
+            "DELETE": [("sales.invoices", "cancel"), ("sales", "delete"), ("sales", "manage")]
+        },
+        "assets": {
+            "EDIT": [("assets.registry", "edit"), ("assets", "edit"), ("assets", "update"), ("assets", "manage")],
+            "DELETE": [("assets.registry", "delete"), ("assets", "delete"), ("assets", "manage")]
+        },
+        "asset": {
+            "EDIT": [("assets.registry", "edit"), ("assets", "edit"), ("assets", "update"), ("assets", "manage")],
+            "DELETE": [("assets.registry", "delete"), ("assets", "delete"), ("assets", "manage")]
+        },
+        "universal_assets": {
+            "EDIT": [("assets.registry", "edit"), ("assets", "edit"), ("assets", "update"), ("assets", "manage")],
+            "DELETE": [("assets.registry", "delete"), ("assets", "delete"), ("assets", "manage")]
+        },
+        "asset_maintenances": {
+            "EDIT": [("assets.maintenance", "edit"), ("assets", "edit"), ("assets", "update"), ("assets", "manage")],
+            "DELETE": [("assets.maintenance", "delete"), ("assets", "delete"), ("assets", "manage")]
+        },
+        "asset_maintenance_records": {
+            "EDIT": [("assets.maintenance", "edit"), ("assets", "edit"), ("assets", "update"), ("assets", "manage")],
+            "DELETE": [("assets.maintenance", "delete"), ("assets", "delete"), ("assets", "manage")]
+        },
+        "transactions": {
+            "EDIT": [("ledger.vouchers", "edit"), ("ledger.daily_ledger", "edit"), ("ledger", "edit"), ("ledger", "update"), ("ledger", "manage")],
+            "DELETE": [("ledger.vouchers", "reverse"), ("ledger.daily_ledger", "delete"), ("ledger", "delete"), ("ledger", "manage")]
+        },
+        "transaction": {
+            "EDIT": [("ledger.vouchers", "edit"), ("ledger.daily_ledger", "edit"), ("ledger", "edit"), ("ledger", "update"), ("ledger", "manage")],
+            "DELETE": [("ledger.vouchers", "reverse"), ("ledger.daily_ledger", "delete"), ("ledger", "delete"), ("ledger", "manage")]
+        },
+        "daily_ledger": {
+            "EDIT": [("ledger.vouchers", "edit"), ("ledger.daily_ledger", "edit"), ("ledger", "edit"), ("ledger", "update"), ("ledger", "manage")],
+            "DELETE": [("ledger.vouchers", "reverse"), ("ledger.daily_ledger", "delete"), ("ledger", "delete"), ("ledger", "manage")]
+        },
+        "vouchers": {
+            "EDIT": [("ledger.vouchers", "edit"), ("ledger.daily_ledger", "edit"), ("ledger", "edit"), ("ledger", "update"), ("ledger", "manage")],
+            "DELETE": [("ledger.vouchers", "reverse"), ("ledger.daily_ledger", "delete"), ("ledger", "delete"), ("ledger", "manage")]
+        },
+        "accounts": {
+            "EDIT": [("ledger.accounts", "edit"), ("ledger.accounts", "manage"), ("ledger", "edit"), ("ledger", "update"), ("ledger", "manage")],
+            "DELETE": [("ledger.accounts", "delete"), ("ledger.accounts", "manage"), ("ledger", "delete"), ("ledger", "manage")]
+        },
+        "account": {
+            "EDIT": [("ledger.accounts", "edit"), ("ledger.accounts", "manage"), ("ledger", "edit"), ("ledger", "update"), ("ledger", "manage")],
+            "DELETE": [("ledger.accounts", "delete"), ("ledger.accounts", "manage"), ("ledger", "delete"), ("ledger", "manage")]
+        },
+    }
+
+    req_perms = perms_by_table.get(tbl, {}).get(op, [])
+    if not req_perms:
+        from services.policy_resolver import TABLE_MAPPINGS
+        mapping = TABLE_MAPPINGS.get(tbl)
+        if mapping:
+            mod = mapping.get("module", tbl)
+            act = "edit" if op == "EDIT" else "delete"
+            req_perms = [(mod, act), (mod, "update" if op == "EDIT" else "delete"), (mod, "manage")]
+
+    for mod, act in req_perms:
+        if RBACService.has_permission(reg_db, user, company_id, mod, act):
+            return True
+    return False
 
 
 # --- Verification Endpoints ---
@@ -349,6 +518,10 @@ def verify_records_bulk(
     }
 
 
+class RejectRecordRequest(BaseModel):
+    reason: str = Field(min_length=1)
+
+
 @router.post("/verify/{entity_type}/{entity_id}")
 def verify_record(
     entity_type: str,
@@ -360,17 +533,30 @@ def verify_record(
 ):
     """
     Transitions an unverified record into VERIFIED and SEALED state.
-    Locked records can no longer be edited without an approved unlock grant.
-    Enforces module permissions, Separation of Duties (anti-self verification), and database persistence.
+    Enforces assigned verifier authorization, Separation of Duties (anti-self verification), and database persistence.
     """
-    _check_verification_permission(current_user, company_id, entity_type, reg_db)
+    from services.verification_access_service import VerificationAccessService
+    access_info = VerificationAccessService.require_governance_verification_access(
+        db=db,
+        reg_db=reg_db,
+        current_user=current_user,
+        company_id=company_id
+    )
+    if not VerificationAccessService.can_user_act_on_table(access_info, entity_type):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Verification denied: You are not assigned to verify or reject records for table '{entity_type}'."
+        )
 
-    # Separation of Duties check
-    creator_id = _get_entity_creator_id(db, entity_type, entity_id)
-    if creator_id and creator_id == current_user.id:
-        role_name = getattr(current_user, "role", "").lower()
-        if not (role_name in ("super_admin", "superadmin", "owner", "ceo", "admin", "org_admin", "orgadmin") or getattr(current_user, "is_superadmin", False)):
-            raise SoDViolationException(f"Separation of Duties violation: Originator cannot verify their own record #{entity_id}.")
+    can_v, reason, vids, pol = VerificationPolicyResolver.can_verify_record(
+        db=db,
+        current_user=current_user,
+        company_id=company_id,
+        entity_type=entity_type,
+        entity_id=entity_id
+    )
+    if not can_v:
+        raise HTTPException(status_code=403, detail=f"Verification denied: {reason}")
 
     st = governance_registry.get_or_create_state(entity_type, entity_id)
     if st.verification_status == VerificationStatus.VERIFIED and st.lock_status == LockStatus.SEALED:
@@ -398,29 +584,39 @@ def verify_record(
     st.verification_status = v
     st.lock_status = l
 
-    # Database persistence
+    now = datetime.utcnow()
+    policy_id = pol.id if pol else None
+
+    # Database persistence into record_verifications
+    rv = db.query(models.RecordVerification).filter(
+        models.RecordVerification.target_table == entity_type,
+        models.RecordVerification.target_record_id == entity_id
+    ).first()
+    if rv:
+        rv.verified_by = current_user.id
+        rv.verifier_role = getattr(current_user, "role", "admin")
+        rv.verified_at = now
+        rv.is_active = 1
+        rv.verification_metadata = {"status": "VERIFIED", "policy_id": policy_id}
+        rv.verification_notes = "Verified via Governance API"
+    else:
+        db.add(models.RecordVerification(
+            organisation_id=getattr(current_user, "organization_id", 1) or 1,
+            company_id=company_id,
+            target_table=entity_type,
+            target_record_id=entity_id,
+            risk_tier="TIER_1",
+            verified_by=current_user.id,
+            verifier_role=getattr(current_user, "role", "admin"),
+            verification_notes="Verified via Governance API",
+            verification_metadata={"status": "VERIFIED", "policy_id": policy_id},
+            is_active=1,
+            verified_at=now
+        ))
+
+    # Synchronize business table columns if present
     try:
-        rv = db.query(models.RecordVerification).filter(
-            models.RecordVerification.target_table == entity_type,
-            models.RecordVerification.target_record_id == entity_id,
-            models.RecordVerification.is_active == 1
-        ).first()
-        if rv:
-            rv.verified_by = current_user.id
-            rv.verifier_role = getattr(current_user, "role", "admin")
-            rv.verified_at = datetime.utcnow()
-        else:
-            db.add(models.RecordVerification(
-                organisation_id=getattr(current_user, "organization_id", 1) or 1,
-                company_id=company_id,
-                target_table=entity_type,
-                target_record_id=entity_id,
-                risk_tier="TIER_1",
-                verified_by=current_user.id,
-                verifier_role=getattr(current_user, "role", "admin"),
-                verification_notes="Verified via Governance API",
-                is_active=1
-            ))
+        db.execute(text(f"UPDATE `{entity_type}` SET is_verified = 1, is_locked = 1 WHERE id = :id"), {"id": entity_id})
     except Exception:
         pass
 
@@ -433,7 +629,7 @@ def verify_record(
         entity_id=entity_id,
         company_id=company_id,
         organisation_id=getattr(current_user, "organization_id", None),
-        after_state={"verification_status": v.value, "lock_status": l.value}
+        after_state={"verification_status": v.value, "lock_status": l.value, "policy_id": policy_id}
     )
     db.commit()
 
@@ -442,7 +638,194 @@ def verify_record(
         "entity_type": entity_type,
         "entity_id": entity_id,
         "verification_status": v.value,
-        "lock_status": l.value
+        "lock_status": l.value,
+        "verified_by": current_user.id,
+        "verified_at": now.isoformat()
+    }
+
+
+@router.post("/reject/{entity_type}/{entity_id}")
+def reject_record(
+    entity_type: str,
+    entity_id: int,
+    req: RejectRecordRequest,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db),
+    db: Session = Depends(get_tenant_db)
+):
+    """
+    Rejects a pending record with mandatory reason.
+    Enforces assigned verifier authorization, Separation of Duties, and database persistence.
+    """
+    from services.verification_access_service import VerificationAccessService
+    access_info = VerificationAccessService.require_governance_verification_access(
+        db=db,
+        reg_db=reg_db,
+        current_user=current_user,
+        company_id=company_id
+    )
+    if not VerificationAccessService.can_user_act_on_table(access_info, entity_type):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Verification denied: You are not assigned to verify or reject records for table '{entity_type}'."
+        )
+
+    can_v, reason, vids, pol = VerificationPolicyResolver.can_verify_record(
+        db=db,
+        current_user=current_user,
+        company_id=company_id,
+        entity_type=entity_type,
+        entity_id=entity_id
+    )
+    if not can_v:
+        raise HTTPException(status_code=403, detail=f"Rejection denied: {reason}")
+
+    st = governance_registry.get_or_create_state(entity_type, entity_id)
+    st.verification_status = VerificationStatus.REJECTED
+    st.lock_status = LockStatus.UNLOCKED
+
+    now = datetime.utcnow()
+    policy_id = pol.id if pol else None
+
+    rv = db.query(models.RecordVerification).filter(
+        models.RecordVerification.target_table == entity_type,
+        models.RecordVerification.target_record_id == entity_id
+    ).first()
+
+    if rv:
+        rv.verified_by = current_user.id
+        rv.verifier_role = getattr(current_user, "role", "admin")
+        rv.verification_notes = req.reason
+        rv.verification_metadata = {"status": "REJECTED", "policy_id": policy_id}
+        rv.verified_at = now
+        rv.is_active = 0
+    else:
+        rv = models.RecordVerification(
+            organisation_id=getattr(current_user, "organization_id", 1) or 1,
+            company_id=company_id,
+            target_table=entity_type,
+            target_record_id=entity_id,
+            risk_tier="STANDARD",
+            verified_by=current_user.id,
+            verifier_role=getattr(current_user, "role", "admin"),
+            verification_notes=req.reason,
+            verification_metadata={"status": "REJECTED", "policy_id": policy_id},
+            verified_at=now,
+            is_active=0
+        )
+        db.add(rv)
+
+    # Synchronize business table columns if present
+    try:
+        db.execute(text(f"UPDATE `{entity_type}` SET is_verified = 0, is_locked = 0 WHERE id = :id"), {"id": entity_id})
+    except Exception:
+        pass
+
+    GovernanceAuditHook.record_audit(
+        db=db,
+        actor=current_user,
+        action="RECORD_REJECTED",
+        entity_type=entity_type,
+        entity_id=entity_id,
+        company_id=company_id,
+        organisation_id=getattr(current_user, "organization_id", None),
+        after_state={"verification_status": "REJECTED", "rejection_reason": req.reason, "policy_id": policy_id}
+    )
+    db.commit()
+
+    return {
+        "status": "success",
+        "entity_type": entity_type,
+        "entity_id": entity_id,
+        "verification_status": "REJECTED",
+        "lock_status": "UNLOCKED",
+        "rejection_reason": req.reason,
+        "rejected_by": current_user.id,
+        "rejected_at": now.isoformat()
+    }
+
+
+@router.get("/eligibility/{entity_type}/{entity_id}")
+def check_record_eligibility(
+    entity_type: str,
+    entity_id: int,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db),
+    db: Session = Depends(get_tenant_db)
+):
+    """
+    Authoritative server-side check returning whether current_user can see and execute
+    verification or rejection on this record, as well as domain edit/delete permissions
+    and status-based request eligibility.
+    """
+    from services.verification_access_service import VerificationAccessService
+    access_info = VerificationAccessService.require_governance_verification_access(
+        db=db,
+        reg_db=reg_db,
+        current_user=current_user,
+        company_id=company_id
+    )
+    if not VerificationAccessService.can_user_act_on_table(access_info, entity_type):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Verification denied: You are not assigned to verify or reject records for table '{entity_type}'."
+        )
+
+    can_v, reason, vids, pol = VerificationPolicyResolver.can_verify_record(
+        db=db,
+        current_user=current_user,
+        company_id=company_id,
+        entity_type=entity_type,
+        entity_id=entity_id
+    )
+
+    from services.policy_resolver import get_table_aliases
+    aliases = get_table_aliases(entity_type)
+    rv = db.query(models.RecordVerification).filter(
+        models.RecordVerification.target_table.in_(aliases),
+        models.RecordVerification.target_record_id == entity_id,
+        models.RecordVerification.is_active == 1
+    ).first()
+
+    rej_rv = db.query(models.RecordVerification).filter(
+        models.RecordVerification.target_table.in_(aliases),
+        models.RecordVerification.target_record_id == entity_id,
+        models.RecordVerification.is_active == 0
+    ).order_by(models.RecordVerification.id.desc()).first()
+
+    st = governance_registry.get_or_create_state(entity_type, entity_id)
+
+    if rv or st.verification_status in (VerificationStatus.VERIFIED, VerificationStatus.LEGACY_SEALED) or st.lock_status == LockStatus.SEALED:
+        rec_status = "VERIFIED"
+        rej_reason = None
+    elif rej_rv and rej_rv.verification_metadata and rej_rv.verification_metadata.get("status") == "REJECTED":
+        rec_status = "REJECTED"
+        rej_reason = rej_rv.verification_notes
+    elif st.verification_status == VerificationStatus.REJECTED:
+        rec_status = "REJECTED"
+        rej_reason = "Record rejected by verifier."
+    else:
+        rec_status = "UNVERIFIED"
+        rej_reason = None
+
+    can_edit = check_user_has_operation_permission(reg_db, current_user, company_id, entity_type, "EDIT")
+    can_delete = check_user_has_operation_permission(reg_db, current_user, company_id, entity_type, "DELETE")
+
+    return {
+        "can_verify": bool(can_v and rec_status == "UNVERIFIED"),
+        "can_reject": bool(can_v and rec_status == "UNVERIFIED"),
+        "can_edit": can_edit,
+        "can_delete": can_delete,
+        "can_request_edit": bool(rec_status == "VERIFIED" and can_edit),
+        "can_request_delete": bool(rec_status == "VERIFIED" and can_delete),
+        "reason": reason,
+        "assigned_verifier_ids": vids,
+        "status": rec_status,
+        "rejection_reason": rej_reason,
+        "verified_by": rv.verified_by if rv else None,
+        "verified_at": rv.verified_at.isoformat() if rv and rv.verified_at else None
     }
 
 
@@ -880,26 +1263,69 @@ class RecordRejectActionSchema(BaseModel):
 
 
 
-def _check_policy_admin(user: models.User, company_id: Optional[int] = None, reg_db: Optional[Session] = None) -> bool:
-    role_str = str(getattr(user, "role", "")).lower() if getattr(user, "role", None) else ""
-    admin_roles = {"superadmin", "super_admin", "orgadmin", "org_admin", "owner", "ceo", "manager", "admin"}
-    if getattr(user, "is_superadmin", False) or getattr(user, "role_id", None) == 1 or any(r in role_str for r in admin_roles):
+def _check_policy_admin(
+    user: models.User,
+    company_id: Optional[int] = None,
+    reg_db: Optional[Session] = None,
+    db: Optional[Session] = None
+) -> bool:
+    """
+    Authoritative Verification Management Access Guard (Section 2 & Section 3 & Section 5).
+    - System-level user: Default access.
+    - Organisation-level user: Requires System-granted Role Permission (system.verification.manage).
+    - Company-level / Other / Verifier: Strictly DENIED access to Verification Management.
+    """
+    from services.verification_access_service import VerificationAccessService
+    close_reg = False
+    close_db = False
+    if not reg_db:
+        from database import SessionLocal
+        reg_db = SessionLocal()
+        close_reg = True
+    if not db:
+        from database import SessionLocal
+        db = SessionLocal()
+        close_db = True
+
+    try:
+        access = VerificationAccessService.resolve_verification_module_access(
+            db=db,
+            reg_db=reg_db,
+            current_user=user,
+            company_id=company_id
+        )
+        if not access.get("can_access_verification_management"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: Verification Management requires System-level authority or a System-granted Role Permission."
+            )
         return True
-    if reg_db and company_id:
-        try:
-            if (RBACService.has_permission(reg_db, user, company_id, "system.verification.manage", "manage") or
-                RBACService.has_permission(reg_db, user, company_id, "system.verification", "manage") or
-                RBACService.has_permission(reg_db, user, company_id, "system", "manage") or
-                RBACService.has_permission(reg_db, user, company_id, "governance.verification.view", "view") or
-                RBACService.has_permission(reg_db, user, company_id, "governance", "manage") or
-                RBACService.has_permission(reg_db, user, company_id, "settings.companies.manage", "manage") or
-                RBACService.has_permission(reg_db, user, company_id, "settings.roles.manage", "manage")):
-                return True
-        except Exception:
-            pass
-    raise HTTPException(
-        status_code=status.HTTP_403_FORBIDDEN,
-        detail="Administrative authority required to configure verification policies."
+    finally:
+        if close_reg:
+            reg_db.close()
+        if close_db:
+            db.close()
+
+
+@router.get("/module-access")
+def get_verification_module_access(
+    company_id: Optional[int] = None,
+    current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db),
+    db: Session = Depends(get_tenant_db)
+):
+    """
+    Authoritative Central Endpoint (Section 7)
+    Returns exact verification module access rights, access tier, and assigned process scopes.
+    Frontend navigation and views consume this authoritative state directly.
+    """
+    from services.verification_access_service import VerificationAccessService
+    effective_comp_id = company_id or getattr(current_user, "company_id", None)
+    return VerificationAccessService.resolve_verification_module_access(
+        db=db,
+        reg_db=reg_db,
+        current_user=current_user,
+        company_id=effective_comp_id
     )
 
 
@@ -950,9 +1376,11 @@ def get_eligible_verifiers(
 def get_policies_overview(
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db),
     db: Session = Depends(get_tenant_db)
 ):
     """Returns overview KPI metrics for the Verification Overview card section."""
+    _check_policy_admin(current_user, company_id, reg_db, db)
     policies = db.query(models.VerificationPolicy).filter(
         models.VerificationPolicy.company_id == company_id
     ).all()
@@ -992,9 +1420,11 @@ def list_verification_policies(
     search: Optional[str] = None,
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db),
     db: Session = Depends(get_tenant_db)
 ):
     """Lists verification policies with assigned verifier summary and filters."""
+    _check_policy_admin(current_user, company_id, reg_db, db)
     query = db.query(models.VerificationPolicy).filter(
         models.VerificationPolicy.company_id == company_id
     )
@@ -1049,12 +1479,14 @@ def list_verification_policies(
 def get_hierarchy_config(
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db),
     db: Session = Depends(get_tenant_db)
 ):
     """
     Returns full hierarchy with configured Global, Section, and Process policies
     so the Verification Management screen can bind all states in one single call.
     """
+    _check_policy_admin(current_user, company_id, reg_db, db)
     policies = db.query(models.VerificationPolicy).filter(
         models.VerificationPolicy.company_id == company_id
     ).all()
@@ -1169,17 +1601,22 @@ def resolve_effective_policy_endpoint(
                 "approved_at": a.approved_at.isoformat() if a.approved_at else None
             })
 
-    # Check Anti-Self Verification (Creator SoD)
-    creator_id = _get_entity_creator_id(db, entity_type, entity_id) if entity_id else None
-    role_name = getattr(current_user, "role", "").lower()
-    is_admin_or_super = role_name in ("super_admin", "superadmin", "owner", "ceo", "admin", "org_admin", "orgadmin") or getattr(current_user, "is_superadmin", False)
-    is_creator = bool(creator_id and creator_id == current_user.id and not is_admin_or_super)
+    # Authoritative verification eligibility check without administrator bypass
+    can_verify, can_verify_reason, eligible_vids, _ = VerificationPolicyResolver.can_verify_record(
+        db=db,
+        current_user=current_user,
+        company_id=company_id,
+        entity_type=entity_type,
+        entity_id=entity_id,
+        process_code=process_code
+    )
+    # If already verified or user already approved, cannot re-verify
+    if can_verify and any(a["verifier_id"] == current_user.id for a in current_approvals):
+        can_verify = False
+        can_verify_reason = "User has already submitted an approval for this record"
 
-    # Can current user verify:
-    # 1. Not creator (or is admin/superadmin exempted)
-    # 2. Must be in assigned verifiers (if assigned verifiers are configured)
-    is_assigned = (not assigned_vids) or (current_user.id in assigned_vids) or is_admin_or_super
-    can_verify = (not is_creator) and is_assigned and not any(a["verifier_id"] == current_user.id for a in current_approvals)
+    creator_id = _get_entity_creator_id(db, entity_type, entity_id) if entity_id else None
+    is_creator = bool(creator_id and creator_id == current_user.id)
 
     return {
         "has_policy": True,
@@ -1193,8 +1630,58 @@ def resolve_effective_policy_endpoint(
         "current_approvals": current_approvals,
         "is_fully_verified": is_fully_verified,
         "can_current_user_verify": can_verify,
+        "can_verify_reason": can_verify_reason,
         "is_creator": is_creator
     }
+
+
+@router.get("/policies/history")
+def get_all_policy_history(
+    policy_id: Optional[int] = None,
+    limit: int = 50,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db),
+    db: Session = Depends(get_tenant_db)
+):
+    """Returns company-wide policy version history across global, section, and process policies."""
+    _check_policy_admin(current_user, company_id, reg_db, db)
+    query = db.query(models.VerificationPolicyHistory).join(
+        models.VerificationPolicy,
+        models.VerificationPolicyHistory.policy_id == models.VerificationPolicy.id
+    ).filter(models.VerificationPolicy.company_id == company_id)
+
+    if policy_id:
+        query = query.filter(models.VerificationPolicyHistory.policy_id == policy_id)
+
+    histories = query.order_by(models.VerificationPolicyHistory.id.desc()).limit(limit).all()
+    all_users = {u.id: (getattr(u, "display_name", None) or u.username) for u in db.query(models.User).all()}
+
+    results = []
+    for h in histories:
+        pol = h.policy
+        changer_name = all_users.get(h.changed_by, f"User#{h.changed_by}")
+        snap = json.loads(h.snapshot_data or "{}") if isinstance(h.snapshot_data, str) else (h.snapshot_data or {})
+        results.append({
+            "id": h.id,
+            "policy_id": h.policy_id,
+            "policy_rule_name": pol.rule_name if pol else f"Policy #{h.policy_id}",
+            "policy_name": pol.rule_name if pol else f"Policy #{h.policy_id}",
+            "target": pol.rule_name if pol else f"Policy #{h.policy_id}",
+            "scope": pol.scope_level if pol else snap.get("scope_level", "GLOBAL"),
+            "scope_level": pol.scope_level if pol else snap.get("scope_level", "GLOBAL"),
+            "target_module": getattr(pol, "target_module", None) or snap.get("target_module"),
+            "policy_version": h.policy_version,
+            "version_number": h.policy_version,
+            "change_type": h.change_type,
+            "changed_by": h.changed_by,
+            "changer_name": changer_name,
+            "changed_by_name": changer_name,
+            "changed_at": h.changed_at.isoformat() if h.changed_at else None,
+            "snapshot_data": snap
+        })
+
+    return {"history": results, "total": len(results)}
 
 
 @router.get("/policies/{policy_id}")
@@ -1969,48 +2456,69 @@ def save_process_policy(
 def get_governance_dashboard_metrics(
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db),
     db: Session = Depends(get_tenant_db)
 ):
     """
-    Returns live metrics for Governance & Verification Dashboard:
-    - pending_verification
-    - awaiting_assignment
-    - verified
-    - rejected
-    - edit_requests
-    - delete_requests
-    - unlock_approved
-    - correction_pending_reverification
-    - completed
+    Returns live metrics for Governance & Verification Dashboard.
+    Scoping: Enforces backend access authorization and filters data strictly to assigned scope.
     """
-    edit_requests = db.query(models.RecordEditDeleteRequest).filter(
+    from services.verification_access_service import VerificationAccessService
+    from services.policy_resolver import get_table_aliases
+    access_info = VerificationAccessService.require_governance_verification_access(
+        db=db,
+        reg_db=reg_db,
+        current_user=current_user,
+        company_id=company_id
+    )
+    is_scoped = access_info.get("is_assignment_derived", False)
+    assigned_tables = set(access_info.get("assigned_tables", [])) if is_scoped else set()
+
+    edit_q = db.query(models.RecordEditDeleteRequest).filter(
         models.RecordEditDeleteRequest.company_id == company_id,
         models.RecordEditDeleteRequest.request_type == "EDIT",
         models.RecordEditDeleteRequest.status.in_(["PENDING", "AWAITING_ASSIGNMENT"])
-    ).count()
+    )
+    if is_scoped:
+        edit_q = edit_q.filter(models.RecordEditDeleteRequest.target_table.in_(assigned_tables))
+    edit_requests = edit_q.count()
 
-    delete_requests = db.query(models.RecordEditDeleteRequest).filter(
+    delete_q = db.query(models.RecordEditDeleteRequest).filter(
         models.RecordEditDeleteRequest.company_id == company_id,
         models.RecordEditDeleteRequest.request_type == "DELETE",
         models.RecordEditDeleteRequest.status.in_(["PENDING", "AWAITING_ASSIGNMENT"])
-    ).count()
+    )
+    if is_scoped:
+        delete_q = delete_q.filter(models.RecordEditDeleteRequest.target_table.in_(assigned_tables))
+    delete_requests = delete_q.count()
 
-    completed = db.query(models.RecordEditDeleteRequest).filter(
+    comp_q = db.query(models.RecordEditDeleteRequest).filter(
         models.RecordEditDeleteRequest.company_id == company_id,
         models.RecordEditDeleteRequest.status == "COMPLETED"
-    ).count()
+    )
+    if is_scoped:
+        comp_q = comp_q.filter(models.RecordEditDeleteRequest.target_table.in_(assigned_tables))
+    completed = comp_q.count()
 
     now = datetime.utcnow()
-    unlock_approved = db.query(models.RecordUnlockGrant).filter(
+    grant_q = db.query(models.RecordUnlockGrant).filter(
         models.RecordUnlockGrant.company_id == company_id,
         models.RecordUnlockGrant.status == "ACTIVE",
         models.RecordUnlockGrant.expires_at > now,
         models.RecordUnlockGrant.revoked_at.is_(None)
-    ).count()
+    )
+    if is_scoped:
+        grant_q = grant_q.filter(models.RecordUnlockGrant.target_table.in_(assigned_tables))
+    unlock_approved = grant_q.count()
 
     verifications = db.query(models.RecordVerification).filter(
         models.RecordVerification.company_id == company_id
     ).all()
+    if is_scoped:
+        verifications = [
+            rv for rv in verifications
+            if any(a in assigned_tables for a in get_table_aliases(rv.target_table))
+        ]
 
     verified_count = 0
     rejected_count = 0
@@ -2023,6 +2531,8 @@ def get_governance_dashboard_metrics(
             verified_count += 1
 
     tracked = ["transactions", "raw_material_purchases", "invoices", "wage_records", "attendances"]
+    if is_scoped:
+        tracked = [t for t in tracked if any(a in assigned_tables for a in get_table_aliases(t))]
     pending_count = 0
     awaiting_assignment_count = 0
     correction_pending = 0
@@ -2071,24 +2581,49 @@ def get_governance_activity(
     offset: int = 0,
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db),
     db: Session = Depends(get_tenant_db)
 ):
     """
-    Returns ledger of recent records with Section, Process, Record ID, Handled By,
-    Created At, Assigned Verifiers, Verified By, Verified At, Status, and Actions.
+    Authoritative Record Verification Ledger reflecting actual persisted verification events.
+    Reads ground-truth state from record_verifications, joined with policies, verifiers and tracked business records.
     """
+    from services.verification_access_service import VerificationAccessService
+    from services.policy_resolver import get_table_aliases
+    access_info = VerificationAccessService.require_governance_verification_access(
+        db=db,
+        reg_db=reg_db,
+        current_user=current_user,
+        company_id=company_id
+    )
+
     all_users = {u.id: (getattr(u, "display_name", None) or u.username) for u in db.query(models.User).all()}
 
     rv_map = {}
     for rv in db.query(models.RecordVerification).filter(
         models.RecordVerification.company_id == company_id
     ).all():
-        rv_map[(rv.target_table, rv.target_record_id)] = rv
+        for alias in get_table_aliases(rv.target_table):
+            rv_map[(alias, rv.target_record_id)] = rv
 
-    tracked_tables = ["transactions", "raw_material_purchases", "invoices", "wage_records", "attendances"]
+    tracked_tables = [
+        "transactions", "job_work_entries", "payrolls", "attendances",
+        "employees", "raw_material_purchases", "invoices", "assets", "accounts"
+    ]
+    if access_info.get("is_assignment_derived"):
+        assigned_tables = set(access_info.get("assigned_tables", []))
+        tracked_tables = [
+            t for t in tracked_tables
+            if any(a in assigned_tables for a in get_table_aliases(t))
+        ]
     records = []
 
+    inspector = inspect(db.bind)
+    existing_table_names = set(inspector.get_table_names())
+
     for tbl in tracked_tables:
+        if tbl not in existing_table_names:
+            continue
         sec_info = TABLE_MAPPINGS.get(tbl, {})
         sec_name = sec_info.get("section", tbl.title())
         proc_code = sec_info.get("default_process", f"{tbl}.create")
@@ -2102,11 +2637,32 @@ def get_governance_activity(
         eligible_vids = VerificationPolicyResolver.get_currently_eligible_verifier_ids(db, pol) if pol else []
         assigned_names = [all_users.get(uid, f"User#{uid}") for uid in eligible_vids]
 
+        valid_cols = {col["name"] for col in inspector.get_columns(tbl)}
+        c_by_col = None
+        for col_name in ["created_by", "user_id", "handled_by_employee_id", "recorded_by"]:
+            if col_name in valid_cols:
+                c_by_col = col_name
+                break
+
+        c_at_col = None
+        for col_name in ["created_at", "create_date", "txn_date", "date", "joining_date", "updated_at"]:
+            if col_name in valid_cols:
+                c_at_col = col_name
+                break
+
+        creator_expr = f"`{c_by_col}`" if c_by_col else "NULL"
+        time_expr = f"`{c_at_col}`" if c_at_col else "NOW()"
+        has_comp = "company_id" in valid_cols
+
+        sql = f"SELECT id, {creator_expr} AS c_by, {time_expr} AS c_at FROM `{tbl}`"
+        params = {}
+        if has_comp:
+            sql += " WHERE company_id = :comp"
+            params["comp"] = company_id
+        sql += " ORDER BY id DESC LIMIT 50"
+
         try:
-            rows = db.execute(
-                text(f"SELECT id, created_by, created_at FROM `{tbl}` WHERE company_id = :comp ORDER BY id DESC LIMIT 20"),
-                {"comp": company_id}
-            ).fetchall()
+            rows = db.execute(text(sql), params).fetchall()
         except Exception:
             continue
 
@@ -2122,9 +2678,11 @@ def get_governance_activity(
 
             if rv:
                 meta = rv.verification_metadata or {}
-                if meta.get("status") == "REJECTED":
+                if meta.get("status") == "REJECTED" or (rv.is_active == 0 and rv.verification_notes):
                     rec_status = "REJECTED"
                     rejection_reason = rv.verification_notes
+                    verified_by_name = all_users.get(rv.verified_by, f"User#{rv.verified_by}")
+                    verified_at_str = rv.verified_at.isoformat() if rv.verified_at else None
                 elif rv.is_active == 1:
                     rec_status = "VERIFIED"
                     verified_by_name = all_users.get(rv.verified_by, f"User#{rv.verified_by}")
@@ -2143,13 +2701,38 @@ def get_governance_activity(
                 continue
 
             handled_by_name = all_users.get(c_by, f"User#{c_by}") if c_by else "System"
+            rec_id_str = f"{tbl[:4].upper()}#{rid}"
+
+            if search:
+                q = search.lower().strip()
+                match = (
+                    q in rec_id_str.lower() or
+                    q in sec_name.lower() or
+                    q in proc_code.lower() or
+                    q in handled_by_name.lower() or
+                    (verified_by_name and q in verified_by_name.lower())
+                )
+                if not match:
+                    continue
+
+            can_v, v_reason, _, _ = VerificationPolicyResolver.can_verify_record(
+                db=db,
+                current_user=current_user,
+                company_id=company_id,
+                entity_type=tbl,
+                entity_id=rid,
+                process_code=proc_code
+            )
+
+            can_edit = check_user_has_operation_permission(reg_db, current_user, company_id, tbl, "EDIT")
+            can_delete = check_user_has_operation_permission(reg_db, current_user, company_id, tbl, "DELETE")
 
             records.append({
                 "id": rid,
                 "target_table": tbl,
                 "section": sec_name,
                 "process": proc_code,
-                "record_identifier": f"{tbl[:4].upper()}#{rid}",
+                "record_identifier": rec_id_str,
                 "handled_by": handled_by_name,
                 "creator_id": c_by,
                 "created_at": c_at.isoformat() if hasattr(c_at, "isoformat") else str(c_at),
@@ -2159,11 +2742,11 @@ def get_governance_activity(
                 "verified_at": verified_at_str,
                 "status": rec_status,
                 "rejection_reason": rejection_reason,
-                "can_current_user_verify": bool(
-                    rec_status in ("PENDING_VERIFICATION", "AWAITING_ASSIGNMENT") and
-                    (not c_by or c_by != current_user.id) and
-                    (not eligible_vids or current_user.id in eligible_vids or getattr(current_user, "is_superadmin", False))
-                )
+                "can_current_user_verify": bool(can_v and rec_status in ("PENDING_VERIFICATION", "AWAITING_ASSIGNMENT")),
+                "can_edit": can_edit,
+                "can_delete": can_delete,
+                "can_request_edit": bool(rec_status == "VERIFIED" and can_edit),
+                "can_request_delete": bool(rec_status == "VERIFIED" and can_delete)
             })
 
     records.sort(key=lambda x: str(x["created_at"]), reverse=True)
@@ -2188,26 +2771,15 @@ def verify_single_record(
     Fixed Rule: ANY ONE ASSIGNED USER CAN APPROVE.
     Anti-Self Verification: Originator cannot verify their own record.
     """
-    creator_id = _get_entity_creator_id(db, req.target_table, req.target_record_id)
-    if creator_id and creator_id == current_user.id:
-        raise HTTPException(
-            status_code=403,
-            detail=f"Separation of Duties violation: The creator of {req.target_table}#{req.target_record_id} cannot verify their own record."
-        )
-
-    pol, source = VerificationPolicyResolver.resolve_effective_policy(
+    can_v, reason, vids, pol = VerificationPolicyResolver.can_verify_record(
         db=db,
+        current_user=current_user,
         company_id=company_id,
-        entity_type=req.target_table
+        entity_type=req.target_table,
+        entity_id=req.target_record_id
     )
-    if pol:
-        vids = VerificationPolicyResolver.get_currently_eligible_verifier_ids(db, pol)
-        is_admin = str(getattr(current_user, "role", "")).lower() in ("super_admin", "admin", "owner", "ceo") or getattr(current_user, "is_superadmin", False)
-        if vids and current_user.id not in vids and not is_admin:
-            raise HTTPException(
-                status_code=403,
-                detail=f"User '{current_user.username}' is not assigned as an authorized verifier for this process."
-            )
+    if not can_v:
+        raise HTTPException(status_code=403, detail=f"Verification denied: {reason}")
 
     rv = db.query(models.RecordVerification).filter(
         models.RecordVerification.target_table == req.target_table,
@@ -2239,6 +2811,11 @@ def verify_single_record(
             is_active=1
         )
         db.add(rv)
+
+    try:
+        db.execute(text(f"UPDATE `{req.target_table}` SET is_verified = 1, is_locked = 1 WHERE id = :id"), {"id": req.target_record_id})
+    except Exception:
+        pass
 
     st = governance_registry.get_or_create_state(req.target_table, req.target_record_id)
     st.verification_status = VerificationStatus.VERIFIED
@@ -2277,26 +2854,15 @@ def reject_single_record(
     if not req.rejection_reason or not req.rejection_reason.strip():
         raise HTTPException(status_code=400, detail="Rejection reason is required.")
 
-    creator_id = _get_entity_creator_id(db, req.target_table, req.target_record_id)
-    if creator_id and creator_id == current_user.id:
-        raise HTTPException(
-            status_code=403,
-            detail=f"Separation of Duties violation: The creator of {req.target_table}#{req.target_record_id} cannot reject their own record."
-        )
-
-    pol, source = VerificationPolicyResolver.resolve_effective_policy(
+    can_v, reason, vids, pol = VerificationPolicyResolver.can_verify_record(
         db=db,
+        current_user=current_user,
         company_id=company_id,
-        entity_type=req.target_table
+        entity_type=req.target_table,
+        entity_id=req.target_record_id
     )
-    if pol:
-        vids = VerificationPolicyResolver.get_currently_eligible_verifier_ids(db, pol)
-        is_admin = str(getattr(current_user, "role", "")).lower() in ("super_admin", "admin", "owner", "ceo") or getattr(current_user, "is_superadmin", False)
-        if vids and current_user.id not in vids and not is_admin:
-            raise HTTPException(
-                status_code=403,
-                detail=f"User '{current_user.username}' is not assigned as an authorized verifier for this process."
-            )
+    if not can_v:
+        raise HTTPException(status_code=403, detail=f"Rejection denied: {reason}")
 
     rv = db.query(models.RecordVerification).filter(
         models.RecordVerification.target_table == req.target_table,
@@ -2329,6 +2895,11 @@ def reject_single_record(
         )
         db.add(rv)
 
+    try:
+        db.execute(text(f"UPDATE `{req.target_table}` SET is_verified = 0, is_locked = 0 WHERE id = :id"), {"id": req.target_record_id})
+    except Exception:
+        pass
+
     st = governance_registry.get_or_create_state(req.target_table, req.target_record_id)
     st.verification_status = VerificationStatus.REJECTED
     st.lock_status = LockStatus.UNLOCKED
@@ -2345,25 +2916,184 @@ def reject_single_record(
     db.commit()
 
     return {
-        "status": "REJECTED",
-        "rejection_reason": req.rejection_reason,
-        "message": "Record rejected."
+        "status": "SUCCESS",
+        "verification_status": "REJECTED",
+        "lock_status": "UNLOCKED",
+        "message": "Record successfully rejected."
     }
+
+
+@router.get("/grants")
+def get_unlock_grants(
+    status: Optional[str] = None,
+    search: Optional[str] = None,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db),
+    db: Session = Depends(get_tenant_db)
+):
+    """
+    Returns real active, expired, revoked, and consumed unlock grants.
+    Scoping: Enforces backend access authorization and filters data strictly to assigned scope.
+    """
+    from services.verification_access_service import VerificationAccessService
+    access_info = VerificationAccessService.require_governance_verification_access(
+        db=db,
+        reg_db=reg_db,
+        current_user=current_user,
+        company_id=company_id
+    )
+
+    now = datetime.utcnow()
+    # Expire overdue grants in DB
+    try:
+        db.execute(text("""
+            UPDATE record_unlock_grants
+            SET status = 'EXPIRED'
+            WHERE company_id = :comp AND status = 'ACTIVE' AND expires_at < :now
+        """), {"comp": company_id, "now": now})
+        db.commit()
+    except Exception:
+        pass
+
+    query = db.query(models.RecordUnlockGrant).filter(
+        models.RecordUnlockGrant.company_id == company_id
+    )
+    if access_info.get("is_assignment_derived"):
+        query = query.filter(models.RecordUnlockGrant.target_table.in_(access_info.get("assigned_tables", [])))
+    if status and status.upper() != "ALL":
+        query = query.filter(models.RecordUnlockGrant.status == status.upper())
+
+    grants = query.order_by(models.RecordUnlockGrant.id.desc()).all()
+    all_users = {u.id: (getattr(u, "display_name", None) or u.username) for u in db.query(models.User).all()}
+
+    results = []
+    for g in grants:
+        granter_name = all_users.get(g.unlocked_by, f"User#{g.unlocked_by}")
+        rec_id_str = f"{g.target_table}#{g.target_record_id}"
+        if search:
+            q = search.lower().strip()
+            if not (q in rec_id_str.lower() or q in granter_name.lower() or q in (g.reason or '').lower()):
+                continue
+
+        results.append({
+            "id": g.id,
+            "target_table": g.target_table,
+            "target_record_id": g.target_record_id,
+            "unlocked_by": g.unlocked_by,
+            "unlocked_by_name": granter_name,
+            "reason": g.reason,
+            "duration_hours": g.duration_hours,
+            "granted_at": g.granted_at.isoformat() if g.granted_at else None,
+            "expires_at": g.expires_at.isoformat() if g.expires_at else None,
+            "revoked_at": g.revoked_at.isoformat() if g.revoked_at else None,
+            "status": g.status,
+            "is_active": (g.status == "ACTIVE" and g.expires_at > now and g.revoked_at is None)
+        })
+
+    return {"grants": results, "total": len(results)}
+
+
+@router.post("/grants/{grant_id}/revoke")
+def revoke_unlock_grant(
+    grant_id: int,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(get_tenant_db)
+):
+    """Revokes an active unlock grant and immediately re-locks the record."""
+    grant = db.query(models.RecordUnlockGrant).filter(
+        models.RecordUnlockGrant.id == grant_id,
+        models.RecordUnlockGrant.company_id == company_id
+    ).first()
+    if not grant:
+        raise HTTPException(status_code=404, detail="Grant not found.")
+
+    grant.status = "REVOKED"
+    grant.revoked_at = datetime.utcnow()
+    grant.revoked_by = current_user.id
+    db.commit()
+
+    st = governance_registry.get_or_create_state(grant.target_table, grant.target_record_id)
+    st.lock_status = LockStatus.SEALED
+
+    GovernanceAuditHook.record_audit(
+        db=db,
+        actor=current_user,
+        action="UNLOCK_GRANT_REVOKED",
+        entity_type=grant.target_table,
+        entity_id=grant.target_record_id,
+        company_id=company_id,
+        metadata={"grant_id": grant.id}
+    )
+    db.commit()
+    return {"status": "success", "message": f"Grant #{grant_id} revoked."}
 
 
 # --- Edit & Delete Requests Workflow Endpoints (Features D & E) ---
 
+@router.post("/requests")
 @router.post("/requests/submit")
 def submit_edit_delete_request(
     req: EditDeleteRequestSubmitSchema,
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db),
     db: Session = Depends(get_tenant_db)
 ):
     """
     Submits an Edit or Delete request on a verified/locked record.
-    If 0 eligible assigned users exist, saved as AWAITING_ASSIGNMENT.
+    Enforces server-side validations:
+    1. User authentication & active status.
+    2. Company access check.
+    3. Existing Edit/Delete permission validation (HTTP 403 if unauthorized).
+    4. Record verification status validation (record MUST be VERIFIED or LEGACY_SEALED).
+    5. Effective policy validation.
     """
+    user_status = str(getattr(current_user, "status", None) or "Active").upper()
+    if not current_user or not getattr(current_user, "is_active", True) or user_status not in ("ACTIVE", "APPROVED"):
+        raise HTTPException(status_code=403, detail="Active user account required to submit edit or delete requests.")
+
+    # 2. Validate company access
+    if not RBACService.is_system_admin_user(reg_db, current_user):
+        user_comp = getattr(current_user, "company_id", None)
+        active_ur = reg_db.query(models.UserRole).filter(
+            models.UserRole.user_id == current_user.id,
+            models.UserRole.company_id == company_id,
+            (models.UserRole.is_active == True) | (models.UserRole.is_active.is_(None)) | (models.UserRole.status == "Active")
+        ).first()
+        if not active_ur and user_comp != company_id:
+            raise HTTPException(status_code=403, detail="Access denied: User does not have access to this company.")
+
+    req_type = req.request_type.upper().strip()
+    if req_type not in ("EDIT", "DELETE"):
+        raise HTTPException(status_code=400, detail="Invalid request_type. Must be EDIT or DELETE.")
+
+    # 3. Existing Edit or Delete permission for requested operation
+    has_perm = check_user_has_operation_permission(reg_db, current_user, company_id, req.target_table, req_type)
+    if not has_perm:
+        raise HTTPException(
+            status_code=403,
+            detail=f"Permission denied: User lacks existing {req_type} permission for '{req.target_table}'. Unauthorized to request unlock."
+        )
+
+    # 4. Record verification status check: MUST be VERIFIED or LEGACY_SEALED
+    from services.policy_resolver import get_table_aliases
+    aliases = get_table_aliases(req.target_table)
+    rv = db.query(models.RecordVerification).filter(
+        models.RecordVerification.target_table.in_(aliases),
+        models.RecordVerification.target_record_id == req.target_record_id,
+        models.RecordVerification.is_active == 1
+    ).first()
+
+    st = governance_registry.get_or_create_state(req.target_table, req.target_record_id)
+    is_verified_or_sealed = (rv is not None) or (st.verification_status in (VerificationStatus.VERIFIED, VerificationStatus.LEGACY_SEALED)) or (st.lock_status == LockStatus.SEALED)
+    if not is_verified_or_sealed:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unlock request rejected: Record '{req.target_table}#{req.target_record_id}' is not in VERIFIED status (current: {st.verification_status.value}). Unlock requests only apply to verified records."
+        )
+
     org_id = getattr(current_user, "organization_id", None) or company_id
 
     pol, source = VerificationPolicyResolver.resolve_effective_policy(
@@ -2382,7 +3112,7 @@ def submit_edit_delete_request(
         company_id=company_id,
         target_table=req.target_table,
         target_record_id=req.target_record_id,
-        request_type=req.request_type,
+        request_type=req_type,
         reason=req.reason,
         requested_by=current_user.id,
         status=initial_status,
@@ -2395,7 +3125,7 @@ def submit_edit_delete_request(
     GovernanceAuditHook.record_audit(
         db=db,
         actor=current_user,
-        action=f"RECORD_{req.request_type}_REQUESTED",
+        action=f"RECORD_{req_type}_REQUESTED",
         entity_type=req.target_table,
         entity_id=req.target_record_id,
         company_id=company_id,
@@ -2408,7 +3138,7 @@ def submit_edit_delete_request(
         "request_id": req_obj.id,
         "request_type": req_obj.request_type,
         "request_status": req_obj.status,
-        "message": f"{req.request_type} request submitted successfully."
+        "message": f"{req_type} request submitted successfully."
     }
 
 
@@ -2418,14 +3148,26 @@ def list_edit_delete_requests(
     request_type: Optional[str] = None,
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db),
     db: Session = Depends(get_tenant_db)
 ):
     """
     Lists Edit and Delete requests with requester/reviewer details and decision authorization.
+    Scoping: Enforces backend access authorization and filters data strictly to assigned scope.
     """
+    from services.verification_access_service import VerificationAccessService
+    access_info = VerificationAccessService.require_governance_verification_access(
+        db=db,
+        reg_db=reg_db,
+        current_user=current_user,
+        company_id=company_id
+    )
+
     query = db.query(models.RecordEditDeleteRequest).filter(
         models.RecordEditDeleteRequest.company_id == company_id
     )
+    if access_info.get("is_assignment_derived"):
+        query = query.filter(models.RecordEditDeleteRequest.target_table.in_(access_info.get("assigned_tables", [])))
     if status:
         query = query.filter(models.RecordEditDeleteRequest.status == status)
     if request_type:
@@ -2436,6 +3178,17 @@ def list_edit_delete_requests(
 
     results = []
     for r in reqs:
+        can_decide = False
+        if r.status in ("PENDING", "AWAITING_ASSIGNMENT") and r.requested_by != current_user.id:
+            can_v, _, _, _ = VerificationPolicyResolver.can_verify_record(
+                db=db,
+                current_user=current_user,
+                company_id=company_id,
+                entity_type=r.target_table,
+                entity_id=r.target_record_id
+            )
+            can_decide = can_v
+
         results.append({
             "id": r.id,
             "target_table": r.target_table,
@@ -2452,10 +3205,7 @@ def list_edit_delete_requests(
             "rejection_reason": r.rejection_reason,
             "unlock_grant_id": r.unlock_grant_id,
             "policy_version": r.policy_version,
-            "can_current_user_decide": bool(
-                r.status in ("PENDING", "AWAITING_ASSIGNMENT") and
-                r.requested_by != current_user.id
-            )
+            "can_current_user_decide": can_decide
         })
 
     return {"requests": results}
@@ -2492,16 +3242,15 @@ def decide_edit_delete_request(
             detail="Separation of Duties violation: Originator cannot approve or reject their own edit/delete request."
         )
 
-    pol, source = VerificationPolicyResolver.resolve_effective_policy(
+    can_v, reason, vids, pol = VerificationPolicyResolver.can_verify_record(
         db=db,
+        current_user=current_user,
         company_id=company_id,
-        entity_type=req_obj.target_table
+        entity_type=req_obj.target_table,
+        entity_id=req_obj.target_record_id
     )
-    if pol:
-        vids = VerificationPolicyResolver.get_currently_eligible_verifier_ids(db, pol)
-        is_admin = str(getattr(current_user, "role", "")).lower() in ("super_admin", "admin", "owner", "ceo") or getattr(current_user, "is_superadmin", False)
-        if vids and current_user.id not in vids and not is_admin:
-            raise HTTPException(status_code=403, detail="You are not an authorized verifier for this process.")
+    if not can_v:
+        raise HTTPException(status_code=403, detail=f"Decision denied: {reason}")
 
     if req.decision == "ALLOW":
         grant = governance_registry.create_unlock_grant(

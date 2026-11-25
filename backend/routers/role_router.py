@@ -876,7 +876,48 @@ def update_role_permissions(
     tier, _ = _get_user_role_permission_tier(current_user, reg_db)
     valid_perms = reg_db.query(models.Permission).filter(models.Permission.id.in_(data.permission_ids)).all()
 
+    # Protected Verification & Governance Permissions (Section 3 & Section 6)
+    # Only System-level users can grant or revoke these permissions for Organisation-level roles.
+    # Organisation-level and Company-level users cannot modify or self-assign these permissions.
+    PROTECTED_VERIF_PERMS = {
+        "system.verification.manage",
+        "governance.verification.view",
+        "governance.verification.action",
+        "governance.requests.decide",
+        "verification_management.view",
+        "governance_verification.view"
+    }
+
     if tier != "system":
+        # 1. Block non-system users from granting any protected verification/governance permissions
+        attempted_verif_perms = [
+            p for p in valid_perms
+            if p.permission_code in PROTECTED_VERIF_PERMS or
+               p.module == "system" and p.action in ("manage", "verify") and "verification" in (p.name or "").lower()
+        ]
+        if attempted_verif_perms:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only System-level administrators can configure Verification Management and Governance & Verification permissions."
+            )
+
+        # 2. Block non-system users from revoking existing protected permissions assigned by System-level admins
+        existing_protected_rp = reg_db.query(models.RolePermission).join(
+            models.Permission, models.Permission.id == models.RolePermission.permission_id
+        ).filter(
+            models.RolePermission.role_id == role.id,
+            models.Permission.permission_code.in_(PROTECTED_VERIF_PERMS)
+        ).all()
+        if existing_protected_rp:
+            # Check if any existing protected permission is being removed in data.permission_ids
+            existing_protected_ids = {rp.permission_id for rp in existing_protected_rp}
+            requested_perm_ids = set(data.permission_ids)
+            if not existing_protected_ids.issubset(requested_perm_ids):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Organization administrators cannot revoke System-granted Verification Management or Governance & Verification permissions."
+                )
+
         sys_perms = [p for p in valid_perms if p.scope == "system"]
         if sys_perms:
             raise HTTPException(

@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 import '../services/api_service.dart';
+import '../providers/company_provider.dart';
 import '../widgets/custom_scaffold.dart';
 import '../widgets/request_edit_delete_dialog.dart';
 
@@ -68,54 +70,104 @@ class _AttendanceViewScreenState extends State<AttendanceViewScreen> {
                             DataCell(Text(record['status'] ?? '')),
                             DataCell(Text(record['hours_worked']?.toString() ?? '')),
                             DataCell(Text(record['notes'] ?? '')),
-                            DataCell(
-                              PopupMenuButton<String>(
-                                icon: const Icon(Icons.more_vert, size: 20, color: Colors.grey),
-                                tooltip: 'Record Actions',
-                                onSelected: (val) {
-                                  final recId = int.tryParse(record['id']?.toString() ?? '') ?? 0;
-                                  if (val == 'request_edit') {
-                                    showRequestEditDeleteDialog(
-                                      context: context,
-                                      targetTable: 'attendances',
-                                      targetRecordId: recId,
-                                      requestType: 'EDIT',
-                                      onSubmitted: _fetchAttendance,
-                                    );
-                                  } else if (val == 'request_delete') {
-                                    showRequestEditDeleteDialog(
-                                      context: context,
-                                      targetTable: 'attendances',
-                                      targetRecordId: recId,
-                                      requestType: 'DELETE',
-                                      onSubmitted: _fetchAttendance,
-                                    );
-                                  }
-                                },
-                                itemBuilder: (ctx) => const [
-                                  PopupMenuItem(
-                                    value: 'request_edit',
-                                    child: Row(
-                                      children: [
-                                        Icon(Icons.edit_note, color: Colors.orange, size: 18),
-                                        SizedBox(width: 8),
-                                        Text('Request Edit'),
-                                      ],
+                            DataCell(() {
+                              final companyProvider = Provider.of<CompanyProvider>(context, listen: false);
+                              final canEdit = companyProvider.hasPermission('hr.attendance', 'mark') ||
+                                  companyProvider.hasPermission('hr.attendance', 'edit') ||
+                                  companyProvider.hasPermission('hr', 'edit') ||
+                                  companyProvider.hasPermission('hr', 'manage');
+                              final canDelete = companyProvider.hasPermission('hr.attendance', 'delete') ||
+                                  companyProvider.hasPermission('hr', 'delete') ||
+                                  companyProvider.hasPermission('hr', 'manage');
+
+                              final isVerified = record['is_verified'] == true || record['is_verified'] == 1 || record['is_locked'] == true;
+                              final isRejected = record['is_rejected'] == true || record['is_rejected'] == 1;
+
+                              // Verified Record: Only show Request Edit/Delete according to actual permission
+                              if (isVerified) {
+                                if (!canEdit && !canDelete) {
+                                  return const SizedBox.shrink();
+                                }
+                                return PopupMenuButton<String>(
+                                  icon: const Icon(Icons.more_vert, size: 20, color: Colors.grey),
+                                  tooltip: 'Record Actions',
+                                  onSelected: (val) {
+                                    final recId = int.tryParse(record['id']?.toString() ?? '') ?? 0;
+                                    if (val == 'request_edit') {
+                                      showRequestEditDeleteDialog(
+                                        context: context,
+                                        targetTable: 'attendances',
+                                        targetRecordId: recId,
+                                        requestType: 'EDIT',
+                                        onSubmitted: _fetchAttendance,
+                                      );
+                                    } else if (val == 'request_delete') {
+                                      showRequestEditDeleteDialog(
+                                        context: context,
+                                        targetTable: 'attendances',
+                                        targetRecordId: recId,
+                                        requestType: 'DELETE',
+                                        onSubmitted: _fetchAttendance,
+                                      );
+                                    }
+                                  },
+                                  itemBuilder: (ctx) => [
+                                    if (canEdit)
+                                      const PopupMenuItem(
+                                        value: 'request_edit',
+                                        child: Row(
+                                          children: [
+                                            Icon(Icons.edit_note, color: Colors.orange, size: 18),
+                                            SizedBox(width: 8),
+                                            Text('Request Edit'),
+                                          ],
+                                        ),
+                                      ),
+                                    if (canDelete)
+                                      const PopupMenuItem(
+                                        value: 'request_delete',
+                                        child: Row(
+                                          children: [
+                                            Icon(Icons.delete_outline, color: Colors.red, size: 18),
+                                            SizedBox(width: 8),
+                                            Text('Request Delete'),
+                                          ],
+                                        ),
+                                      ),
+                                  ],
+                                );
+                              }
+
+                              // Rejected or Draft record: direct edit / delete per permissions without unlock request
+                              if (!canEdit && !canDelete) {
+                                return const SizedBox.shrink();
+                              }
+
+                              return Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (isRejected)
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                      margin: const EdgeInsets.only(right: 6),
+                                      decoration: BoxDecoration(
+                                        color: Colors.red.shade50,
+                                        borderRadius: BorderRadius.circular(4),
+                                        border: Border.all(color: Colors.red.shade200),
+                                      ),
+                                      child: const Text('REJECTED', style: TextStyle(fontSize: 10, color: Colors.red, fontWeight: FontWeight.bold)),
                                     ),
-                                  ),
-                                  PopupMenuItem(
-                                    value: 'request_delete',
-                                    child: Row(
-                                      children: [
-                                        Icon(Icons.delete_outline, color: Colors.red, size: 18),
-                                        SizedBox(width: 8),
-                                        Text('Request Delete'),
-                                      ],
+                                  if (canEdit)
+                                    IconButton(
+                                      icon: Icon(Icons.edit, size: 18, color: isRejected ? Colors.orange : Colors.grey),
+                                      tooltip: isRejected ? 'Edit Rejected Attendance' : 'Edit Attendance',
+                                      onPressed: () {
+                                        // Edit attendance logic
+                                      },
                                     ),
-                                  ),
                                 ],
-                              ),
-                            ),
+                              );
+                            }()),
                           ],
                         );
                       }).toList(),

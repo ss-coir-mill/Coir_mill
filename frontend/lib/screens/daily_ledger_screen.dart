@@ -10,6 +10,7 @@ import 'transaction_module_selection_screen.dart';
 import '../services/transaction_source_registry.dart';
 import '../widgets/governance_badge.dart';
 import '../services/governance_service.dart';
+import '../widgets/request_edit_delete_dialog.dart';
 
 class DailyLedgerScreen extends StatefulWidget {
   const DailyLedgerScreen({super.key});
@@ -23,6 +24,9 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
   final AssetMaintenanceService _assetMaintService = AssetMaintenanceService();
   final GovernanceService _governanceService = GovernanceService(ApiService());
   bool _isVerificationEnabled = false;
+  bool _canCurrentUserVerify = false;
+
+  bool _isTrue(dynamic val) => val == true || val == 1 || val == '1' || val == 'true';
   List<Map<String, dynamic>> _transactions = [];
   Map<String, dynamic> _reportData = {};
   List<Map<String, dynamic>> _paymentAccounts = [];
@@ -56,9 +60,84 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
     }
   }
 
+  Future<void> _rejectSingleTransaction(dynamic txnId) async {
+    final id = int.tryParse(txnId.toString());
+    if (id == null) return;
+    final reason = await showGovernanceRejectDialog(
+      context: context,
+      entityType: 'transaction',
+      entityId: id,
+      recordTitle: 'Transaction #$id',
+    );
+    if (reason == null || !mounted) return;
+    try {
+      await _governanceService.rejectRecord('transaction', id, reason);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Transaction #$id rejected successfully.'),
+            backgroundColor: Colors.orange.shade700,
+          ),
+        );
+      }
+      _loadData();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Rejection failed: $e'),
+            backgroundColor: Colors.red.shade700,
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _deleteTransaction(dynamic txnId) async {
+    final id = int.tryParse(txnId.toString());
+    if (id == null) return;
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete Transaction'),
+        content: Text('Are you sure you want to delete transaction #$id?'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true || !mounted) return;
+    try {
+      await _txnService.deleteTransaction(id);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Transaction #$id deleted successfully.'),
+            backgroundColor: Colors.green.shade700,
+          ),
+        );
+      }
+      _loadData();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Delete failed: $e'),
+            backgroundColor: Colors.red.shade700,
+          ),
+        );
+      }
+    }
+  }
+
   Future<void> _verifyAllVisibleTransactions() async {
     final unverifiedIds = _transactions
-        .where((t) => t['is_verified'] != true && t['is_locked'] != true)
+        .where((t) => !_isTrue(t['is_verified']) && !_isTrue(t['is_locked']))
         .map((t) => int.tryParse(t['id'].toString()))
         .whereType<int>()
         .toList();
@@ -164,8 +243,11 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
       );
 
       bool verifReq = false;
+      bool canVerify = false;
       try {
-        verifReq = await _governanceService.isVerificationRequired('transactions', processCode: 'ledger.daily.view');
+        final pol = await _governanceService.resolveEffectivePolicy('transactions', processCode: 'ledger.daily_ledger.create');
+        verifReq = pol['verification_required'] == true;
+        canVerify = pol['can_current_user_verify'] == true;
       } catch (_) {}
       
       if (mounted) {
@@ -174,6 +256,7 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
           _reportData = rData;
           _employeeNames = newEmpNames;
           _isVerificationEnabled = verifReq;
+          _canCurrentUserVerify = canVerify;
           _isLoading = false;
         });
       }
@@ -235,11 +318,7 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
           title: const Text('Daily Ledger & Reports'),
           actions: [
             _buildTopRightPaymentAccountSelector(),
-            if (_isVerificationEnabled &&
-                (companyProvider.isCompanyAdmin ||
-                 companyProvider.hasPermission('ledger', 'manage') ||
-                 companyProvider.hasPermission('ledger', 'update') ||
-                 companyProvider.hasPermission('governance.verification.action', 'verify')))
+            if (_isVerificationEnabled && _canCurrentUserVerify)
               IconButton(
                 icon: const Icon(Icons.verified_user),
                 tooltip: 'Verify & Seal All Visible Records',
@@ -883,11 +962,13 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                     const SizedBox(width: 6),
                     // Phase 2 Governance & Lock Seal Badge
                     GovernanceStatusBadge(
-                      state: txn['is_unlocked'] == true
+                      state: _isTrue(txn['is_unlocked'])
                           ? RecordLockState.unlocked
-                          : (txn['is_verified'] == true || txn['is_locked'] == true
-                              ? RecordLockState.verified
-                              : RecordLockState.unverified),
+                          : (_isTrue(txn['is_rejected'])
+                              ? RecordLockState.rejected
+                              : (_isTrue(txn['is_verified']) || _isTrue(txn['is_locked'])
+                                  ? RecordLockState.verified
+                                  : RecordLockState.unverified)),
                     ),
                   ],
                   const SizedBox(width: 8),
@@ -908,13 +989,12 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                     constraints: const BoxConstraints(),
                     onPressed: () => TransactionSourceRegistry.navigateToSourceRecord(context, txn, onRefresh: _loadData),
                   ),
-                  // One-by-one Verify Action for Higher-Level Users
+                  // One-by-one Verify & Reject Actions for Verifiers
                   if (_isVerificationEnabled &&
-                      (txn['is_verified'] != true && txn['is_locked'] != true) &&
-                      (companyProvider.isCompanyAdmin ||
-                       companyProvider.hasPermission('ledger', 'manage') ||
-                       companyProvider.hasPermission('ledger', 'update') ||
-                       companyProvider.hasPermission('governance.verification.action', 'verify'))) ...[
+                      _canCurrentUserVerify &&
+                      !_isTrue(txn['is_verified']) &&
+                      !_isTrue(txn['is_locked']) &&
+                      !_isTrue(txn['is_rejected'])) ...[
                     const SizedBox(width: 4),
                     IconButton(
                       icon: const Icon(Icons.check_circle_outline, size: 18, color: Colors.indigo),
@@ -923,47 +1003,148 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                       constraints: const BoxConstraints(),
                       onPressed: () => _verifySingleTransaction(txn['id']),
                     ),
+                    const SizedBox(width: 4),
+                    IconButton(
+                      icon: const Icon(Icons.cancel_outlined, size: 18, color: Colors.red),
+                      tooltip: 'Reject Transaction #${txn['id']}',
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(),
+                      onPressed: () => _rejectSingleTransaction(txn['id']),
+                    ),
                   ],
-                  // Edit Action with Role-based Lock Enforcement
-                  if (txn['is_verified'] == true || txn['is_locked'] == true) ...[
-                    if (!companyProvider.isCompanyAdmin && !companyProvider.hasPermission('ledger', 'manage')) ...[
+                  // Status-based Edit & Delete Action Handling (Rule A & Rule B)
+                  if (_isTrue(txn['is_verified']) || _isTrue(txn['is_locked'])) ...[
+                    if (companyProvider.hasPermission('ledger.vouchers', 'edit') ||
+                        companyProvider.hasPermission('ledger.daily_ledger', 'edit') ||
+                        companyProvider.hasPermission('ledger', 'edit') ||
+                        companyProvider.hasPermission('ledger', 'update') ||
+                        companyProvider.hasPermission('ledger', 'manage') ||
+                        companyProvider.hasPermission('ledger.vouchers', 'reverse') ||
+                        companyProvider.hasPermission('ledger.daily_ledger', 'delete') ||
+                        companyProvider.hasPermission('ledger', 'delete')) ...[
                       const SizedBox(width: 4),
-                      IconButton(
-                        icon: const Icon(Icons.lock, size: 18, color: Colors.blueGrey),
-                        tooltip: 'Sealed by Admin: Locked for lower-level users',
+                      PopupMenuButton<String>(
+                        icon: const Icon(Icons.more_vert, size: 18, color: Colors.blueGrey),
+                        tooltip: 'Request Actions',
                         padding: EdgeInsets.zero,
                         constraints: const BoxConstraints(),
-                        onPressed: () {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text('This record has been verified & sealed by an admin. Lower-level users cannot edit or delete it.'),
-                              backgroundColor: Colors.orange,
-                            ),
-                          );
+                        onSelected: (val) {
+                          final recId = int.tryParse(txn['id']?.toString() ?? '') ?? 0;
+                          if (val == 'request_edit') {
+                            showRequestEditDeleteDialog(
+                              context: context,
+                              targetTable: 'transactions',
+                              targetRecordId: recId,
+                              requestType: 'EDIT',
+                              onSubmitted: _loadData,
+                            );
+                          } else if (val == 'request_delete') {
+                            showRequestEditDeleteDialog(
+                              context: context,
+                              targetTable: 'transactions',
+                              targetRecordId: recId,
+                              requestType: 'DELETE',
+                              onSubmitted: _loadData,
+                            );
+                          }
+                        },
+                        itemBuilder: (ctx) {
+                          final canEdit = companyProvider.hasPermission('ledger.vouchers', 'edit') ||
+                              companyProvider.hasPermission('ledger.daily_ledger', 'edit') ||
+                              companyProvider.hasPermission('ledger', 'edit') ||
+                              companyProvider.hasPermission('ledger', 'update') ||
+                              companyProvider.hasPermission('ledger', 'manage');
+                          final canDelete = companyProvider.hasPermission('ledger.vouchers', 'reverse') ||
+                              companyProvider.hasPermission('ledger.daily_ledger', 'delete') ||
+                              companyProvider.hasPermission('ledger', 'delete') ||
+                              companyProvider.hasPermission('ledger', 'manage');
+                          return [
+                            if (canEdit)
+                              const PopupMenuItem(
+                                value: 'request_edit',
+                                child: Row(
+                                  children: [
+                                    Icon(Icons.edit_note, color: Colors.orange, size: 18),
+                                    SizedBox(width: 8),
+                                    Text('Request Edit'),
+                                  ],
+                                ),
+                              ),
+                            if (canDelete)
+                              const PopupMenuItem(
+                                value: 'request_delete',
+                                child: Row(
+                                  children: [
+                                    Icon(Icons.delete_outline, color: Colors.red, size: 18),
+                                    SizedBox(width: 8),
+                                    Text('Request Delete'),
+                                  ],
+                                ),
+                              ),
+                          ];
                         },
                       ),
-                    ] else ...[
+                    ],
+                  ] else if (_isTrue(txn['is_rejected'])) ...[
+                    // Rule B: Direct Edit and Direct Delete on rejected records without unlock request
+                    if (companyProvider.hasPermission('ledger.vouchers', 'edit') ||
+                        companyProvider.hasPermission('ledger.daily_ledger', 'edit') ||
+                        companyProvider.hasPermission('ledger', 'edit') ||
+                        companyProvider.hasPermission('ledger', 'update') ||
+                        companyProvider.hasPermission('ledger', 'manage')) ...[
                       const SizedBox(width: 4),
                       IconButton(
-                        icon: const Icon(Icons.lock_open, size: 18, color: Colors.amber),
-                        tooltip: 'Admin Edit / Unlock Sealed Transaction',
+                        icon: const Icon(Icons.edit, size: 18, color: Colors.orange),
+                        tooltip: 'Edit Rejected Transaction #${txn['id']}',
                         padding: EdgeInsets.zero,
                         constraints: const BoxConstraints(),
                         onPressed: () => _showEditTransactionDialog(txn),
                       ),
                     ],
-                  ] else if (companyProvider.hasPermission('ledger', 'update') ||
-                      companyProvider.hasPermission('ledger', 'manage')) ...[
-                    const SizedBox(width: 6),
-                    IconButton(
-                      icon: const Icon(Icons.edit, size: 18, color: Colors.grey),
-                      tooltip: sourceDef.moduleKey != 'GENERAL'
-                          ? 'Edit in ${sourceDef.displayName}'
-                          : 'Edit General Transaction',
-                      padding: EdgeInsets.zero,
-                      constraints: const BoxConstraints(),
-                      onPressed: () => _showEditTransactionDialog(txn),
-                    ),
+                    if (companyProvider.hasPermission('ledger.vouchers', 'reverse') ||
+                        companyProvider.hasPermission('ledger.daily_ledger', 'delete') ||
+                        companyProvider.hasPermission('ledger', 'delete') ||
+                        companyProvider.hasPermission('ledger', 'manage')) ...[
+                      const SizedBox(width: 4),
+                      IconButton(
+                        icon: const Icon(Icons.delete_outline, size: 18, color: Colors.red),
+                        tooltip: 'Delete Rejected Transaction #${txn['id']}',
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(),
+                        onPressed: () => _deleteTransaction(txn['id']),
+                      ),
+                    ],
+                  ] else ...[
+                    // Draft / Pending Unverified: Direct Edit & Delete
+                    if (companyProvider.hasPermission('ledger.vouchers', 'edit') ||
+                        companyProvider.hasPermission('ledger.daily_ledger', 'edit') ||
+                        companyProvider.hasPermission('ledger', 'edit') ||
+                        companyProvider.hasPermission('ledger', 'update') ||
+                        companyProvider.hasPermission('ledger', 'manage')) ...[
+                      const SizedBox(width: 4),
+                      IconButton(
+                        icon: const Icon(Icons.edit, size: 18, color: Colors.grey),
+                        tooltip: sourceDef.moduleKey != 'GENERAL'
+                            ? 'Edit in ${sourceDef.displayName}'
+                            : 'Edit General Transaction',
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(),
+                        onPressed: () => _showEditTransactionDialog(txn),
+                      ),
+                    ],
+                    if (companyProvider.hasPermission('ledger.vouchers', 'reverse') ||
+                        companyProvider.hasPermission('ledger.daily_ledger', 'delete') ||
+                        companyProvider.hasPermission('ledger', 'delete') ||
+                        companyProvider.hasPermission('ledger', 'manage')) ...[
+                      const SizedBox(width: 4),
+                      IconButton(
+                        icon: const Icon(Icons.delete_outline, size: 18, color: Colors.grey),
+                        tooltip: 'Delete Transaction',
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(),
+                        onPressed: () => _deleteTransaction(txn['id']),
+                      ),
+                    ],
                   ],
                 ],
               ),

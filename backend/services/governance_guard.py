@@ -428,11 +428,13 @@ class VerificationLockGuard:
     ) -> RecordGovernanceState:
         st = governance_registry.get_or_create_state(entity_type, entity_id)
 
-        # Database fallback check for persistent verification / legacy seal
+        # Database fallback check for persistent verification / legacy seal / rejection
         if db is not None and st.verification_status == VerificationStatus.UNVERIFIED:
             try:
+                from services.policy_resolver import get_table_aliases
+                aliases = get_table_aliases(entity_type)
                 rv = db.query(models.RecordVerification).filter(
-                    models.RecordVerification.target_table == entity_type,
+                    models.RecordVerification.target_table.in_(aliases),
                     models.RecordVerification.target_record_id == entity_id,
                     models.RecordVerification.is_active == 1
                 ).first()
@@ -440,6 +442,15 @@ class VerificationLockGuard:
                     v_stat = VerificationStatus.LEGACY_SEALED if (rv.risk_tier == "LEGACY" or (rv.verification_metadata and rv.verification_metadata.get("status") == "LEGACY_SEALED")) else VerificationStatus.VERIFIED
                     st.verification_status = v_stat
                     st.lock_status = LockStatus.SEALED
+                else:
+                    rej_rv = db.query(models.RecordVerification).filter(
+                        models.RecordVerification.target_table.in_(aliases),
+                        models.RecordVerification.target_record_id == entity_id,
+                        models.RecordVerification.is_active == 0
+                    ).order_by(models.RecordVerification.id.desc()).first()
+                    if rej_rv and rej_rv.verification_metadata and rej_rv.verification_metadata.get("status") == "REJECTED":
+                        st.verification_status = VerificationStatus.REJECTED
+                        st.lock_status = LockStatus.UNLOCKED
             except Exception:
                 pass
 
@@ -536,7 +547,10 @@ class VerificationLockGuard:
         cls,
         entity_type: str,
         entity_id: int,
-        is_delete: bool = False
+        is_delete: bool = False,
+        db: Optional[Session] = None,
+        actor: Optional[Any] = None,
+        company_id: Optional[int] = None
     ) -> Tuple[VerificationStatus, LockStatus]:
         st = governance_registry.get_or_create_state(entity_type, entity_id)
 
@@ -561,6 +575,56 @@ class VerificationLockGuard:
             st.lock_status = l
             governance_registry.consume_active_grant(entity_type, entity_id)
             return v, l
+
+        # If previously rejected and edited by authorized user, transition back to UNVERIFIED (Pending Re-verification)
+        is_rejected_in_mem = (st.verification_status == VerificationStatus.REJECTED)
+        rej_rv = None
+        if db is not None:
+            try:
+                from services.policy_resolver import get_table_aliases
+                aliases = get_table_aliases(entity_type)
+                rej_rv = db.query(models.RecordVerification).filter(
+                    models.RecordVerification.target_table.in_(aliases),
+                    models.RecordVerification.target_record_id == entity_id,
+                    models.RecordVerification.is_active == 0
+                ).order_by(models.RecordVerification.id.desc()).first()
+            except Exception:
+                pass
+
+        if is_rejected_in_mem or (rej_rv and rej_rv.verification_metadata and rej_rv.verification_metadata.get("status") == "REJECTED"):
+            st.verification_status = VerificationStatus.UNVERIFIED
+            st.lock_status = LockStatus.UNLOCKED
+
+            if rej_rv and rej_rv.verification_metadata and rej_rv.verification_metadata.get("status") == "REJECTED":
+                now_utc = datetime.datetime.utcnow()
+                meta = dict(rej_rv.verification_metadata)
+                meta["status"] = "CORRECTED"
+                meta["corrected_at"] = now_utc.isoformat()
+                if actor:
+                    meta["corrected_by"] = getattr(actor, "id", None)
+                from sqlalchemy.orm.attributes import flag_modified
+                rej_rv.verification_metadata = meta
+                flag_modified(rej_rv, "verification_metadata")
+                if db is not None:
+                    try:
+                        db.commit()
+                    except Exception:
+                        pass
+
+                if db is not None and actor is not None:
+                    try:
+                        GovernanceAuditHook.record_audit(
+                            db=db,
+                            actor=actor,
+                            action="RECORD_CORRECTED_POST_REJECTION",
+                            entity_type=entity_type,
+                            entity_id=entity_id,
+                            company_id=company_id or getattr(actor, "company_id", None),
+                            metadata={"prior_rejection_reason": rej_rv.verification_notes, "rejection_id": rej_rv.id}
+                        )
+                    except Exception:
+                        pass
+            return st.verification_status, st.lock_status
 
         return st.verification_status, st.lock_status
 

@@ -1,3 +1,5 @@
+import re
+from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Body
 from sqlalchemy.orm import Session
 from sqlalchemy import text, inspect
@@ -722,6 +724,100 @@ def _convert_positional_to_named(where_sql: str, args: list) -> tuple[str, dict]
     return converted, params
 
 
+def _inject_governance_states(db: Session, company_id: int, table_name: str, rows: List[dict]) -> List[dict]:
+    """
+    Seamlessly projects centralized RecordVerification and RecordUnlockGrant states
+    onto queried business entities (transactions, job_work_entries, employees, etc.).
+    Guarantees that Flutter screens receive ground-truth is_verified, is_locked, and is_unlocked.
+    """
+    if not rows or not table_name:
+        return rows
+
+    from services.policy_resolver import TABLE_ALIASES_MAP
+    tbl = table_name.lower().strip()
+    aliases = TABLE_ALIASES_MAP.get(tbl)
+    if not aliases:
+        return rows
+
+    record_ids = [r['id'] for r in rows if isinstance(r, dict) and r.get('id') is not None]
+    if not record_ids:
+        return rows
+
+    try:
+        # 1. Active Verifications
+        verif_rows = db.execute(text("""
+            SELECT target_record_id, verified_by, verified_at, verification_metadata
+            FROM record_verifications
+            WHERE company_id = :comp
+              AND target_table IN :aliases
+              AND is_active = 1
+              AND target_record_id IN :rids
+        """), {"comp": company_id, "aliases": tuple(aliases), "rids": tuple(record_ids)}).fetchall()
+        verif_map = {v[0]: {"verified_by": v[1], "verified_at": v[2], "meta": v[3]} for v in verif_rows}
+
+        # 2. Active Unlock Grants
+        now = datetime.utcnow()
+        grant_rows = db.execute(text("""
+            SELECT target_record_id, id, expires_at
+            FROM record_unlock_grants
+            WHERE company_id = :comp
+              AND target_table IN :aliases
+              AND status = 'ACTIVE'
+              AND expires_at > :now
+              AND target_record_id IN :rids
+        """), {"comp": company_id, "aliases": tuple(aliases), "rids": tuple(record_ids), "now": now}).fetchall()
+        grant_map = {g[0]: {"grant_id": g[1], "expires_at": g[2]} for g in grant_rows}
+
+        # 3. Rejected Records (excluding those already corrected by authorized user)
+        reject_rows = db.execute(text("""
+            SELECT target_record_id, verified_by, verified_at, verification_notes, verification_metadata
+            FROM record_verifications
+            WHERE company_id = :comp
+              AND target_table IN :aliases
+              AND is_active = 0
+              AND target_record_id IN :rids
+        """), {"comp": company_id, "aliases": tuple(aliases), "rids": tuple(record_ids)}).fetchall()
+        reject_map = {}
+        for rej in reject_rows:
+            meta = rej[4] if len(rej) > 4 else None
+            if isinstance(meta, str):
+                import json
+                try:
+                    meta = json.loads(meta)
+                except Exception:
+                    meta = {}
+            # If status is CORRECTED, it has been edited and returned to UNVERIFIED (Pending Re-verification)
+            if meta and meta.get("status") == "CORRECTED":
+                continue
+            if rej[0] not in verif_map:
+                reject_map[rej[0]] = {"rejected_by": rej[1], "rejected_at": rej[2], "reason": rej[3]}
+
+        for r in rows:
+            rid = r.get('id')
+            if rid in verif_map:
+                r['is_verified'] = True
+                r['is_locked'] = False if rid in grant_map else True
+                r['is_unlocked'] = True if rid in grant_map else False
+                r['is_rejected'] = False
+                r['verified_by'] = verif_map[rid]['verified_by']
+                r['verified_at'] = verif_map[rid]['verified_at'].isoformat() if hasattr(verif_map[rid]['verified_at'], 'isoformat') else str(verif_map[rid]['verified_at'])
+            elif rid in reject_map:
+                r['is_verified'] = False
+                r['is_locked'] = False
+                r['is_unlocked'] = False
+                r['is_rejected'] = True
+                r['rejection_reason'] = reject_map[rid]['reason']
+            else:
+                r['is_verified'] = False
+                r['is_locked'] = False
+                r['is_unlocked'] = False
+                r['is_rejected'] = False
+    except Exception as ex:
+        pass
+
+    return rows
+
+
 @router.post("/query")
 def db_query(
     payload: dict = Body(...),
@@ -769,6 +865,7 @@ def db_query(
                 if hasattr(v, "isoformat"):
                     d[k] = v.isoformat()
             result.append(d)
+        result = _inject_governance_states(db, company_id, table, result)
         return result
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Query failed: {str(e)}")
@@ -801,6 +898,13 @@ def db_raw_query(
                 if hasattr(v, "isoformat"):
                     d[k] = v.isoformat()
             result.append(d)
+
+        # Detect primary table from SQL statement
+        match = re.search(r'\bFROM\s+[`"]?([a-zA-Z0-9_]+)[`"]?', sql, re.IGNORECASE)
+        if match:
+            detected_table = match.group(1).lower()
+            result = _inject_governance_states(db, company_id, detected_table, result)
+
         return result
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Raw query failed: {str(e)}")
@@ -1076,6 +1180,23 @@ def db_update(
 
     try:
         res = db.execute(text(sql), params)
+
+        # Apply post-mutation transitions (e.g., transition rejected record to unverified, consume unlock grants)
+        if where:
+            try:
+                for r in id_rows:
+                    if r[0]:
+                        VerificationLockGuard.apply_post_mutation_transition(
+                            entity_type=table,
+                            entity_id=int(r[0]),
+                            is_delete=False,
+                            db=db,
+                            actor=current_user,
+                            company_id=company_id
+                        )
+            except Exception:
+                pass
+
         db.commit()
 
         # Recalculate balances for old accounts and new account
@@ -1151,6 +1272,23 @@ def db_delete(
 
     try:
         res = db.execute(text(sql), params)
+
+        # Apply post-mutation transitions (e.g., tombstone soft-delete, consume unlock grants)
+        if where:
+            try:
+                for r in id_rows:
+                    if r[0]:
+                        VerificationLockGuard.apply_post_mutation_transition(
+                            entity_type=table,
+                            entity_id=int(r[0]),
+                            is_delete=True,
+                            db=db,
+                            actor=current_user,
+                            company_id=company_id
+                        )
+            except Exception:
+                pass
+
         db.commit()
 
         # Recalculate balances after transaction deletion

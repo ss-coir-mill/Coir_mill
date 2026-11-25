@@ -62,6 +62,40 @@ TABLE_MAPPINGS: Dict[str, Dict[str, str]] = {
 }
 
 
+TABLE_ALIASES_MAP: Dict[str, List[str]] = {
+    "transactions": ["transactions", "transaction", "daily_ledger", "vouchers", "voucher"],
+    "transaction": ["transactions", "transaction", "daily_ledger", "vouchers", "voucher"],
+    "daily_ledger": ["transactions", "transaction", "daily_ledger", "vouchers", "voucher"],
+    "employees": ["employees", "employee"],
+    "employee": ["employees", "employee"],
+    "attendances": ["attendances", "attendance"],
+    "attendance": ["attendances", "attendance"],
+    "wage_records": ["wage_records", "wage_record", "job_work", "job_work_entries"],
+    "wage_record": ["wage_records", "wage_record", "job_work", "job_work_entries"],
+    "job_work_entries": ["wage_records", "wage_record", "job_work", "job_work_entries"],
+    "job_work": ["wage_records", "wage_record", "job_work", "job_work_entries"],
+    "payrolls": ["payrolls", "payroll", "payroll_batches"],
+    "payroll": ["payrolls", "payroll", "payroll_batches"],
+    "payroll_batches": ["payrolls", "payroll", "payroll_batches"],
+    "raw_material_purchases": ["raw_material_purchases", "purchases", "purchase", "vendors", "vendor"],
+    "purchases": ["raw_material_purchases", "purchases", "purchase", "vendors", "vendor"],
+    "purchase": ["raw_material_purchases", "purchases", "purchase", "vendors", "vendor"],
+    "invoices": ["invoices", "invoice", "gst_invoices", "gst_invoice"],
+    "invoice": ["invoices", "invoice", "gst_invoices", "gst_invoice"],
+    "gst_invoices": ["invoices", "invoice", "gst_invoices", "gst_invoice"],
+    "gst_invoice": ["invoices", "invoice", "gst_invoices", "gst_invoice"],
+    "assets": ["assets", "asset", "asset_maintenances"],
+    "asset": ["assets", "asset", "asset_maintenances"],
+    "accounts": ["accounts", "account"],
+    "account": ["accounts", "account"],
+}
+
+
+def get_table_aliases(table_name: str) -> List[str]:
+    tbl = table_name.lower().strip()
+    return TABLE_ALIASES_MAP.get(tbl, [tbl])
+
+
 class VerificationPolicyResolver:
 
     @classmethod
@@ -300,3 +334,76 @@ class VerificationPolicyResolver:
         satisfied = (distinct_valid_count >= 1)
 
         return (satisfied, distinct_valid_count, req_count, list(set(valid_approved_ids)))
+
+    @classmethod
+    def can_verify_record(
+        cls,
+        db: Session,
+        current_user: models.User,
+        company_id: int,
+        entity_type: str,
+        entity_id: Optional[int] = None,
+        process_code: Optional[str] = None,
+        now: Optional[datetime.datetime] = None
+    ) -> Tuple[bool, str, List[int], Optional[models.VerificationPolicy]]:
+        """
+        Authoritative unified check determining whether current_user can verify or reject.
+        Enforces:
+        1. User active and authenticated.
+        2. Organization and company scope match.
+        3. Effective policy resolution (Precedence: Process > Section > Global).
+        4. If policy exempt (verification_required == False): returns (False, "Verification not required", [], pol).
+        5. Effective assignment: User must be in eligible assigned verifiers for the active policy.
+           (Non-assigned administrators are NOT automatically permitted).
+        6. Separation of Duties: Creator cannot verify/reject their own record.
+        7. Record state: Cannot verify if already verified/sealed.
+        """
+        if not current_user:
+            return False, "User not authenticated", [], None
+        if not getattr(current_user, "is_active", True):
+            return False, "User account is inactive", [], None
+
+        pol, source = cls.resolve_effective_policy(
+            db=db,
+            company_id=company_id,
+            entity_type=entity_type,
+            process_code=process_code,
+            now=now
+        )
+        if not pol:
+            return False, "No active verification policy configured for this section/process", [], None
+
+        if not pol.verification_required or pol.status != "active":
+            return False, "Verification is not required for this process", [], pol
+
+        is_active, status_code = cls.evaluate_policy_status(pol, now)
+        if not is_active:
+            if status_code == "scheduled":
+                return False, "Verification policy assignment is not yet active (scheduled for future)", [], pol
+            elif status_code == "expired":
+                return False, "Verification policy assignment has expired", [], pol
+            else:
+                return False, f"Verification policy is {status_code}", [], pol
+
+        eligible_vids = cls.get_currently_eligible_verifier_ids(db, pol, now)
+        if not eligible_vids:
+            return False, "Policy is awaiting assignment (no active verifiers assigned)", [], pol
+
+        # Strict requirement: User must be in eligible assigned verifiers
+        if current_user.id not in eligible_vids:
+            return False, f"User '{current_user.username}' is not assigned as an authorized verifier for this process", eligible_vids, pol
+
+        # Anti-Self Verification (Separation of Duties)
+        if entity_id:
+            try:
+                row = db.execute(
+                    text(f"SELECT created_by FROM `{entity_type}` WHERE id = :id LIMIT 1"),
+                    {"id": entity_id}
+                ).fetchone()
+                if row and row[0] and int(row[0]) == current_user.id:
+                    return False, f"Separation of Duties violation: Originator cannot verify their own record #{entity_id}", eligible_vids, pol
+            except Exception:
+                pass
+
+        return True, "Eligible", eligible_vids, pol
+

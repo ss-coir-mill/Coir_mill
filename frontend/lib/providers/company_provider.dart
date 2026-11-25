@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../services/api_service.dart';
+import '../services/governance_service.dart';
 
 class CompanyProvider extends ChangeNotifier {
   int? currentCompanyId;
@@ -20,6 +21,19 @@ class CompanyProvider extends ChangeNotifier {
   List<Map<String, dynamic>> availableCompanies = [];
   List<Map<String, dynamic>> availableOrganisations = [];
   bool isInitialized = false;
+
+  // Authoritative Verification Access State (Section 7)
+  bool _canAccessVerificationManagement = false;
+  bool _canAccessGovernanceVerification = false;
+  String _verificationAccessTier = 'none';
+  List<String> _verificationAssignedSections = [];
+  List<String> _verificationAssignedTables = [];
+
+  bool get canAccessVerificationManagement => _canAccessVerificationManagement;
+  bool get canAccessGovernanceVerification => _canAccessGovernanceVerification;
+  String get verificationAccessTier => _verificationAccessTier;
+  List<String> get verificationAssignedSections => List.unmodifiable(_verificationAssignedSections);
+  List<String> get verificationAssignedTables => List.unmodifiable(_verificationAssignedTables);
 
   Set<String> get permissions => Set.unmodifiable(_permissions);
 
@@ -795,7 +809,24 @@ class CompanyProvider extends ChangeNotifier {
         currentOrgId = rawId is int ? rawId : int.tryParse(rawId?.toString() ?? '');
         currentOrgName = orgs.first['name']?.toString() ?? orgs.first['org_name']?.toString();
       }
+      await refreshVerificationModuleAccess(api);
       notifyListeners();
+    }
+  }
+
+  /// Fetches authoritative verification module access and sets navigation flags (Section 7)
+  Future<void> refreshVerificationModuleAccess(ApiService api) async {
+    try {
+      final gov = GovernanceService(api);
+      final res = await gov.getModuleAccess(companyId: currentCompanyId);
+      _canAccessVerificationManagement = res['can_access_verification_management'] == true;
+      _canAccessGovernanceVerification = res['can_access_governance_verification'] == true;
+      _verificationAccessTier = res['access_tier']?.toString() ?? 'none';
+      _verificationAssignedSections = (res['assigned_sections'] as List<dynamic>? ?? []).map((e) => e.toString()).toList();
+      _verificationAssignedTables = (res['assigned_tables'] as List<dynamic>? ?? []).map((e) => e.toString()).toList();
+      notifyListeners();
+    } catch (e) {
+      debugPrint('[CompanyProvider] refreshVerificationModuleAccess error: $e');
     }
   }
 }

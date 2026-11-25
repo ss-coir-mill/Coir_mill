@@ -190,11 +190,7 @@ class ConfigScreen extends StatelessWidget {
             MaterialPageRoute(builder: (_) => const AuditLogScreen()),
           ),
         ),
-      if (isSys ||
-          company.hasPermission('system.verification.manage', 'manage') ||
-          company.hasPermission('system.verification', 'manage') ||
-          company.hasPermission('system', 'manage') ||
-          company.permissions.contains('system.verification.manage'))
+      if (company.canAccessVerificationManagement)
         _buildConfigItem(
           'Verification Management',
           Icons.verified_user,

@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import '../../providers/company_provider.dart';
 import '../../services/api_service.dart';
 import '../../services/governance_service.dart';
 import '../../widgets/custom_scaffold.dart';
@@ -90,6 +92,11 @@ class _VerificationManagementScreenState
   List<Map<String, dynamic>> _editDeleteRequests = [];
   String _requestStatusFilter = 'all';
 
+  // Grants & Policy History State
+  List<Map<String, dynamic>> _grants = [];
+  List<Map<String, dynamic>> _policyHistory = [];
+  String _grantsFilter = 'ALL';
+
   @override
   void initState() {
     super.initState();
@@ -116,18 +123,20 @@ class _VerificationManagementScreenState
     Map<String, dynamic> activityData = {};
     List<Map<String, dynamic>> requestsData = [];
 
-    // 1. Fetch Hierarchy Config
-    try {
-      hierData = await _governanceService.getHierarchyConfig();
-    } catch (e) {
-      debugPrint('[VerificationScreen] getHierarchyConfig error: $e');
-    }
+    // 1. Fetch Hierarchy Config (Only for policy admin modes)
+    if (widget.mode != VerificationScreenMode.dailyGovernance) {
+      try {
+        hierData = await _governanceService.getHierarchyConfig();
+      } catch (e) {
+        debugPrint('[VerificationScreen] getHierarchyConfig error: $e');
+      }
 
-    // 2. Fetch Eligible Verifiers (with fallback to ApiService.getUsers)
-    try {
-      verifiersData = await _governanceService.getEligibleVerifiers();
-    } catch (e) {
-      debugPrint('[VerificationScreen] getEligibleVerifiers error: $e');
+      // 2. Fetch Eligible Verifiers
+      try {
+        verifiersData = await _governanceService.getEligibleVerifiers();
+      } catch (e) {
+        debugPrint('[VerificationScreen] getEligibleVerifiers error: $e');
+      }
     }
 
     if (verifiersData.isEmpty) {
@@ -172,6 +181,24 @@ class _VerificationManagementScreenState
       );
     } catch (e) {
       debugPrint('[VerificationScreen] getEditDeleteRequests error: $e');
+    }
+
+    // 6. Fetch Unlock Grants
+    List<Map<String, dynamic>> grantsData = [];
+    try {
+      grantsData = await _governanceService.getGrants(
+        status: _grantsFilter == 'ALL' ? null : _grantsFilter,
+      );
+    } catch (e) {
+      debugPrint('[VerificationScreen] getGrants error: $e');
+    }
+
+    // 7. Fetch Policy Version History
+    List<Map<String, dynamic>> historyData = [];
+    try {
+      historyData = await _governanceService.getPolicyHistory(limit: 50);
+    } catch (e) {
+      debugPrint('[VerificationScreen] getPolicyHistory error: $e');
     }
 
     final gp = hierData['global_policy'] as Map<String, dynamic>?;
@@ -225,6 +252,8 @@ class _VerificationManagementScreenState
           .map((e) => Map<String, dynamic>.from(e as Map))
           .toList();
       _editDeleteRequests = requestsData;
+      _grants = grantsData;
+      _policyHistory = historyData;
       _isLoading = false;
     });
   }
@@ -493,8 +522,66 @@ class _VerificationManagementScreenState
   // ===========================================================================
   @override
   Widget build(BuildContext context) {
+    final company = Provider.of<CompanyProvider>(context);
     final isAdminConfig = widget.mode == VerificationScreenMode.adminConfig;
     final isDailyGov = widget.mode == VerificationScreenMode.dailyGovernance;
+
+    // Authoritative Access Guards
+    if (isAdminConfig && !company.canAccessVerificationManagement) {
+      return CustomScaffold(
+        title: 'Verification Management',
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24.0),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.gpp_bad_outlined, size: 64, color: Colors.redAccent),
+                const SizedBox(height: 16),
+                const Text(
+                  'Access Denied',
+                  style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  'You do not have authorization to access Verification Management.\nContact a System-level administrator.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: Colors.grey.shade700),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    if (isDailyGov && !company.canAccessGovernanceVerification) {
+      return CustomScaffold(
+        title: 'Governance & Verification',
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24.0),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.shield_outlined, size: 64, color: Colors.orangeAccent),
+                const SizedBox(height: 16),
+                const Text(
+                  'Access Denied',
+                  style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  'You do not have an active verification assignment or role permission\nto access Governance & Verification.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: Colors.grey.shade700),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
 
     final String screenTitle = isDailyGov
         ? 'Governance & Verification'
@@ -1704,6 +1791,58 @@ class _VerificationManagementScreenState
                       onChanged: (_) => _loadAllData(),
                     ),
                   ),
+                  Builder(
+                    builder: (ctx) {
+                      final comp = Provider.of<CompanyProvider>(ctx, listen: false);
+                      final List<String> availableSections = ['all'];
+                      if (comp.verificationAccessTier == 'assignment_derived' &&
+                          comp.verificationAssignedSections.isNotEmpty) {
+                        availableSections.addAll(comp.verificationAssignedSections);
+                      } else {
+                        availableSections.addAll([
+                          'Employees',
+                          'Payroll',
+                          'Attendance',
+                          'Advances',
+                          'Job Work',
+                          'Adjustments',
+                          'Items Catalog',
+                          'Stock Transfers',
+                          'Production Entries',
+                          'Fibre Processing',
+                          'Curled Rope',
+                          'Sales Orders',
+                          'Invoices',
+                          'Dispatches',
+                          'Purchase Orders',
+                          'Inward Goods',
+                          'Bills',
+                          'Payments & Receipts',
+                          'Bank Reconciliation',
+                          'Ledgers',
+                          'Vehicles',
+                          'Fuel Logs',
+                          'Maintenance Records',
+                        ]);
+                      }
+                      if (!availableSections.contains(_selectedSectionFilter)) {
+                        _selectedSectionFilter = 'all';
+                      }
+                      return DropdownButton<String>(
+                        value: _selectedSectionFilter,
+                        items: availableSections.map((sec) => DropdownMenuItem(
+                          value: sec,
+                          child: Text(sec == 'all' ? 'All Sections' : sec),
+                        )).toList(),
+                        onChanged: (val) {
+                          if (val != null) {
+                            setState(() => _selectedSectionFilter = val);
+                            _loadAllData();
+                          }
+                        },
+                      );
+                    },
+                  ),
                   DropdownButton<String>(
                     value: _selectedStatusFilter,
                     items: const [
@@ -1884,33 +2023,30 @@ class _VerificationManagementScreenState
                 ),
               ],
               if (status == 'VERIFIED') ...[
-                IconButton(
-                  icon: const Icon(Icons.lock_open, color: Colors.blueGrey, size: 20),
-                  tooltip: 'Rollback Verified (Unlock for correction)',
-                  onPressed: () => _openRollbackUnlockDialog(r['target_table'], (r['id'] as num).toInt()),
-                ),
-                IconButton(
-                  icon: const Icon(Icons.edit_note, color: Colors.orange, size: 20),
-                  tooltip: 'Request Edit',
-                  onPressed: () => showRequestEditDeleteDialog(
-                    context: context,
-                    targetTable: r['target_table'],
-                    targetRecordId: (r['id'] as num).toInt(),
-                    requestType: 'EDIT',
-                    onSubmitted: _loadAllData,
+                if (r['can_request_edit'] == true)
+                  IconButton(
+                    icon: const Icon(Icons.edit_note, color: Colors.orange, size: 20),
+                    tooltip: 'Request Edit',
+                    onPressed: () => showRequestEditDeleteDialog(
+                      context: context,
+                      targetTable: r['target_table'],
+                      targetRecordId: (r['id'] as num).toInt(),
+                      requestType: 'EDIT',
+                      onSubmitted: _loadAllData,
+                    ),
                   ),
-                ),
-                IconButton(
-                  icon: const Icon(Icons.delete_outline, color: Colors.red, size: 20),
-                  tooltip: 'Request Deletion',
-                  onPressed: () => showRequestEditDeleteDialog(
-                    context: context,
-                    targetTable: r['target_table'],
-                    targetRecordId: (r['id'] as num).toInt(),
-                    requestType: 'DELETE',
-                    onSubmitted: _loadAllData,
+                if (r['can_request_delete'] == true)
+                  IconButton(
+                    icon: const Icon(Icons.delete_outline, color: Colors.red, size: 20),
+                    tooltip: 'Request Deletion',
+                    onPressed: () => showRequestEditDeleteDialog(
+                      context: context,
+                      targetTable: r['target_table'],
+                      targetRecordId: (r['id'] as num).toInt(),
+                      requestType: 'DELETE',
+                      onSubmitted: _loadAllData,
+                    ),
                   ),
-                ),
               ],
             ],
           ),
@@ -2298,45 +2434,392 @@ class _VerificationManagementScreenState
     );
   }
 
+  Future<void> _revokeGrant(int grantId) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Revoke Unlock Grant'),
+        content: const Text(
+          'Are you sure you want to revoke this unlock grant immediately? The target record will be locked again.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.red.shade700),
+            child: const Text('Revoke', style: TextStyle(color: Colors.white)),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true) return;
+
+    setState(() => _isLoading = true);
+    try {
+      await _governanceService.revokeGrant(grantId);
+      _showMessage('Unlock grant #$grantId revoked successfully.');
+      _loadAllData();
+    } catch (e) {
+      setState(() => _isLoading = false);
+      _showMessage('Failed to revoke grant: $e', isError: true);
+    }
+  }
+
   // ===========================================================================
   // TAB 4: ACTIVE GRANTS & POLICY AUDIT HISTORY
   // ===========================================================================
   Widget _buildGrantsAndHistoryTab() {
-    return ListView(
-      padding: const EdgeInsets.all(16.0),
-      children: [
-        Card(
-          elevation: 2,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-          child: const Padding(
-            padding: EdgeInsets.all(16.0),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('Active Unlock Grants', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-                SizedBox(height: 12),
-                Text('Real-time temporary unlock grants permitting record edits prior to re-sealing.'),
-              ],
+    final filteredGrants = _grants.where((g) {
+      if (_grantsFilter == 'ALL') return true;
+      final status = (g['status'] ?? 'ACTIVE').toString().toUpperCase();
+      return status == _grantsFilter;
+    }).toList();
+
+    return RefreshIndicator(
+      onRefresh: _loadAllData,
+      child: ListView(
+        padding: const EdgeInsets.all(16.0),
+        children: [
+          // Section 1: Temporary Unlock Grants Header & Filter
+          Card(
+            elevation: 2,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            child: Padding(
+              padding: const EdgeInsets.all(16.0),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          color: Colors.amber.shade100,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Icon(Icons.lock_open, color: Colors.amber.shade900, size: 22),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Temporary Unlock Grants (${_grants.length})',
+                              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              'Authorized temporary unlock windows for corrections before re-sealing.',
+                              style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  // Filter Chips
+                  Wrap(
+                    spacing: 8,
+                    children: ['ALL', 'ACTIVE', 'EXPIRED', 'REVOKED'].map((filter) {
+                      final isSelected = _grantsFilter == filter;
+                      return ChoiceChip(
+                        label: Text(filter, style: TextStyle(fontSize: 12, fontWeight: isSelected ? FontWeight.bold : FontWeight.normal)),
+                        selected: isSelected,
+                        selectedColor: Theme.of(context).primaryColor.withOpacity(0.2),
+                        onSelected: (val) {
+                          if (val) {
+                            setState(() => _grantsFilter = filter);
+                          }
+                        },
+                      );
+                    }).toList(),
+                  ),
+                ],
+              ),
             ),
           ),
-        ),
-        const SizedBox(height: 16),
-        Card(
-          elevation: 2,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-          child: const Padding(
-            padding: EdgeInsets.all(16.0),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('Verification Policy Version History', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-                SizedBox(height: 12),
-                Text('Complete immutable audit log of administrative configuration updates and policy versions.'),
-              ],
+          const SizedBox(height: 12),
+
+          // Grants list items
+          if (filteredGrants.isEmpty)
+            Card(
+              elevation: 1,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              child: Padding(
+                padding: const EdgeInsets.all(24.0),
+                child: Center(
+                  child: Column(
+                    children: [
+                      Icon(Icons.lock_clock, size: 40, color: Colors.grey.shade400),
+                      const SizedBox(height: 8),
+                      Text(
+                        'No unlock grants found for status "$_grantsFilter"',
+                        style: TextStyle(color: Colors.grey.shade600, fontSize: 14),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            )
+          else
+            ...filteredGrants.map((grant) {
+              final status = (grant['status'] ?? 'ACTIVE').toString().toUpperCase();
+              final isGrantActive = status == 'ACTIVE';
+              Color statusColor = Colors.green;
+              if (status == 'EXPIRED') statusColor = Colors.grey;
+              if (status == 'REVOKED') statusColor = Colors.red;
+
+              final expiresAtStr = grant['expires_at']?.toString();
+              DateTime? expiresAt = expiresAtStr != null ? DateTime.tryParse(expiresAtStr) : null;
+              final isPast = expiresAt != null && expiresAt.isBefore(DateTime.now());
+
+              return Card(
+                elevation: 1.5,
+                margin: const EdgeInsets.only(bottom: 10),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  side: BorderSide(
+                    color: isGrantActive && !isPast ? Colors.green.shade300 : Colors.grey.shade300,
+                  ),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(12.0),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          color: statusColor.withOpacity(0.12),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Icon(
+                          isGrantActive && !isPast ? Icons.lock_open : Icons.lock,
+                          color: statusColor,
+                          size: 20,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    '${grant['target_table']} #${grant['target_record_id']}',
+                                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                                  ),
+                                ),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    color: (isPast ? Colors.grey : statusColor).withOpacity(0.15),
+                                    borderRadius: BorderRadius.circular(12),
+                                    border: Border.all(color: isPast ? Colors.grey : statusColor, width: 0.8),
+                                  ),
+                                  child: Text(
+                                    isPast && isGrantActive ? 'EXPIRED' : status,
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.bold,
+                                      color: isPast ? Colors.grey.shade700 : statusColor,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              'Reason: ${grant['reason'] ?? 'Not specified'}',
+                              style: const TextStyle(fontSize: 13, color: Colors.black87),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              'Granted to: ${grant['user_name'] ?? 'User #${grant['user_id']}'}  •  By: ${grant['granted_by_name'] ?? 'Admin'}',
+                              style: TextStyle(fontSize: 11, color: Colors.grey.shade600),
+                            ),
+                            if (expiresAt != null) ...[
+                              const SizedBox(height: 2),
+                              Text(
+                                'Expires: ${_formatDateTime(expiresAt)}',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: isPast ? Colors.red.shade400 : Colors.indigo.shade600,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                      if (isGrantActive && !isPast && grant['id'] != null)
+                        IconButton(
+                          icon: const Icon(Icons.block, color: Colors.red, size: 20),
+                          tooltip: 'Revoke Unlock Grant',
+                          onPressed: () => _revokeGrant(grant['id']),
+                        ),
+                    ],
+                  ),
+                ),
+              );
+            }),
+
+          const SizedBox(height: 20),
+
+          // Section 2: Policy Version History Header
+          Card(
+            elevation: 2,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            child: Padding(
+              padding: const EdgeInsets.all(16.0),
+              child: Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: Colors.blue.shade100,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Icon(Icons.history, color: Colors.blue.shade900, size: 22),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Verification Policy Version History (${_policyHistory.length})',
+                          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          'Immutable audit log of administrative configuration updates and policy versions.',
+                          style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
-        ),
-      ],
+          const SizedBox(height: 12),
+
+          // Policy History Items
+          if (_policyHistory.isEmpty)
+            Card(
+              elevation: 1,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              child: Padding(
+                padding: const EdgeInsets.all(24.0),
+                child: Center(
+                  child: Column(
+                    children: [
+                      Icon(Icons.rule_folder_outlined, size: 40, color: Colors.grey.shade400),
+                      const SizedBox(height: 8),
+                      Text(
+                        'No policy changes recorded yet.',
+                        style: TextStyle(color: Colors.grey.shade600, fontSize: 14),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            )
+          else
+            ..._policyHistory.map((item) {
+              final changeType = (item['change_type'] ?? 'UPDATED').toString().toUpperCase();
+              final vNum = item['version_number'] ?? 1;
+              final changedAtStr = item['changed_at']?.toString();
+              DateTime? changedAt = changedAtStr != null ? DateTime.tryParse(changedAtStr) : null;
+              final changedBy = item['changed_by_name'] ?? 'Admin';
+              final scope = item['scope'] ?? 'POLICY';
+              final target = item['target'] ?? item['policy_name'] ?? '';
+
+              return Card(
+                elevation: 1.5,
+                margin: const EdgeInsets.only(bottom: 10),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                child: Padding(
+                  padding: const EdgeInsets.all(12.0),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: Theme.of(context).primaryColor.withOpacity(0.12),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          'v$vNum',
+                          style: TextStyle(
+                            fontWeight: FontWeight.bold,
+                            color: Theme.of(context).primaryColor,
+                            fontSize: 13,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    '$scope: $target',
+                                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                                  ),
+                                ),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    color: Colors.blueGrey.shade100,
+                                    borderRadius: BorderRadius.circular(4),
+                                  ),
+                                  child: Text(
+                                    changeType,
+                                    style: TextStyle(
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.bold,
+                                      color: Colors.blueGrey.shade800,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            if (item['reason'] != null && item['reason'].toString().isNotEmpty) ...[
+                              const SizedBox(height: 4),
+                              Text(
+                                'Note: ${item['reason']}',
+                                style: const TextStyle(fontSize: 12, color: Colors.black87),
+                              ),
+                            ],
+                            const SizedBox(height: 4),
+                            Text(
+                              'By: $changedBy  •  ${changedAt != null ? _formatDateTime(changedAt) : (changedAtStr ?? '')}',
+                              style: TextStyle(fontSize: 11, color: Colors.grey.shade600),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }),
+          const SizedBox(height: 30),
+        ],
+      ),
     );
   }
 }

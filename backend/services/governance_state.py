@@ -73,7 +73,8 @@ def is_record_editable(
     if not has_domain_edit_perm:
         return False
 
-    if verification_status == VerificationStatus.UNVERIFIED and lock_status == LockStatus.UNLOCKED:
+    # Unverified draft or rejected record awaiting correction
+    if verification_status in (VerificationStatus.UNVERIFIED, VerificationStatus.REJECTED) and lock_status == LockStatus.UNLOCKED:
         return True
 
     if lock_status == LockStatus.UNLOCKED and has_active_grant:
@@ -97,7 +98,7 @@ def validate_and_apply_transition(
         raise StateTransitionError("Tombstoned records are terminal and immutable.")
 
     if action == GovernanceAction.VERIFY:
-        if current_verif != VerificationStatus.UNVERIFIED:
+        if current_verif not in (VerificationStatus.UNVERIFIED, VerificationStatus.REJECTED):
             raise StateTransitionError(f"Cannot verify record in state {current_verif}.")
         return (VerificationStatus.VERIFIED, LockStatus.SEALED, current_reconc, current_lifec)
 

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'api_service.dart';
@@ -411,6 +412,34 @@ class GovernanceService {
     _verificationRequirementCache.clear();
   }
 
+  /// Fetches authoritative verification module access control rights from backend (Section 7)
+  Future<Map<String, dynamic>> getModuleAccess({int? companyId}) async {
+    final baseUrl = _apiService.baseUrl;
+    final headers = await _getHeaders();
+    final uri = Uri.parse('$baseUrl/governance/module-access').replace(
+      queryParameters: companyId != null ? {'company_id': companyId.toString()} : null,
+    );
+    try {
+      final response = await http.get(uri, headers: headers);
+      if (response.statusCode == 200) {
+        return jsonDecode(response.body) as Map<String, dynamic>;
+      }
+    } catch (e) {
+      debugPrint('[GovernanceService] getModuleAccess error: $e');
+    }
+    return {
+      'can_access_verification_management': false,
+      'can_access_governance_verification': false,
+      'access_tier': 'none',
+      'is_system_level': false,
+      'is_organisation_level': false,
+      'is_assignment_derived': false,
+      'assigned_sections': <String>[],
+      'assigned_processes': <String>[],
+      'assigned_tables': <String>[],
+    };
+  }
+
   /// Resolves the effective verification policy for a given entity or process
   Future<Map<String, dynamic>> resolveEffectivePolicy(
     String entityType, {
@@ -759,6 +788,90 @@ class GovernanceService {
       return jsonDecode(response.body) as Map<String, dynamic>;
     } else {
       throw Exception('Complete request failed: ${response.body}');
+    }
+  }
+
+  /// Rejects a pending record with mandatory reason
+  Future<Map<String, dynamic>> rejectRecord(String entityType, int entityId, String reason) async {
+    final baseUrl = _apiService.baseUrl;
+    final headers = await _getHeaders();
+    final response = await http.post(
+      Uri.parse('$baseUrl/governance/reject/$entityType/$entityId'),
+      headers: headers,
+      body: jsonEncode({'reason': reason}),
+    );
+    if (response.statusCode == 200) {
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    } else {
+      final err = jsonDecode(response.body);
+      throw Exception(err['detail'] ?? 'Rejection failed');
+    }
+  }
+
+  /// Checks server-authoritative eligibility for verification and rejection
+  Future<Map<String, dynamic>> checkEligibility(String entityType, int entityId) async {
+    final baseUrl = _apiService.baseUrl;
+    final headers = await _getHeaders();
+    final response = await http.get(
+      Uri.parse('$baseUrl/governance/eligibility/$entityType/$entityId'),
+      headers: headers,
+    );
+    if (response.statusCode == 200) {
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    } else {
+      return {'can_verify': false, 'can_reject': false, 'status': 'UNVERIFIED'};
+    }
+  }
+
+  /// Fetches real active, expired, and revoked unlock grants
+  Future<List<Map<String, dynamic>>> getGrants({String? status, String? search}) async {
+    final baseUrl = _apiService.baseUrl;
+    final headers = await _getHeaders();
+    final params = <String, String>{};
+    if (status != null && status.isNotEmpty) params['status'] = status;
+    if (search != null && search.isNotEmpty) params['search'] = search;
+
+    final uri = Uri.parse('$baseUrl/governance/grants').replace(queryParameters: params.isEmpty ? null : params);
+    final response = await http.get(uri, headers: headers);
+    if (response.statusCode == 200) {
+      final data = jsonDecode(response.body) as Map<String, dynamic>;
+      final list = data['grants'] as List<dynamic>? ?? [];
+      return list.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    } else {
+      throw Exception('Failed to load grants: ${response.body}');
+    }
+  }
+
+  /// Revokes an active unlock grant
+  Future<Map<String, dynamic>> revokeGrant(int grantId) async {
+    final baseUrl = _apiService.baseUrl;
+    final headers = await _getHeaders();
+    final response = await http.post(
+      Uri.parse('$baseUrl/governance/grants/$grantId/revoke'),
+      headers: headers,
+    );
+    if (response.statusCode == 200) {
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    } else {
+      throw Exception('Failed to revoke grant: ${response.body}');
+    }
+  }
+
+  /// Fetches company-wide policy version history
+  Future<List<Map<String, dynamic>>> getPolicyHistory({int? policyId, int limit = 50}) async {
+    final baseUrl = _apiService.baseUrl;
+    final headers = await _getHeaders();
+    final params = <String, String>{'limit': limit.toString()};
+    if (policyId != null) params['policy_id'] = policyId.toString();
+
+    final uri = Uri.parse('$baseUrl/governance/policies/history').replace(queryParameters: params);
+    final response = await http.get(uri, headers: headers);
+    if (response.statusCode == 200) {
+      final data = jsonDecode(response.body) as Map<String, dynamic>;
+      final list = data['history'] as List<dynamic>? ?? [];
+      return list.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    } else {
+      throw Exception('Failed to load policy history: ${response.body}');
     }
   }
 }

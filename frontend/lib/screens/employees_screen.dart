@@ -9,6 +9,7 @@ import '../providers/company_provider.dart';
 import '../widgets/contextual_lookup_dropdown.dart';
 import '../widgets/governance_badge.dart';
 import '../services/governance_service.dart';
+import '../widgets/request_edit_delete_dialog.dart';
 
 String getWageRateUnit(String wageType) {
   switch (wageType) {
@@ -45,9 +46,45 @@ class EmployeesTab extends StatefulWidget {
 class _EmployeesTabState extends State<EmployeesTab> {
   final GovernanceService _governanceService = GovernanceService(ApiService());
   bool _isVerificationEnabled = false;
+  bool _canCurrentUserVerify = false;
+
+  bool _isTrue(dynamic val) => val == true || val == 1 || val == '1' || val == 'true';
   List<dynamic> _employees = [];
   bool _isLoading = true;
   VoidCallback? _syncListener;
+
+  Future<void> _rejectSingleEmployee(dynamic empId) async {
+    final id = int.tryParse(empId.toString());
+    if (id == null) return;
+    final reason = await showGovernanceRejectDialog(
+      context: context,
+      entityType: 'employee',
+      entityId: id,
+      recordTitle: 'Employee #$id',
+    );
+    if (reason == null || !mounted) return;
+    try {
+      await _governanceService.rejectRecord('employee', id, reason);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Employee #$id rejected successfully.'),
+            backgroundColor: Colors.orange.shade700,
+          ),
+        );
+      }
+      _loadEmployees();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Rejection failed: $e'),
+            backgroundColor: Colors.red.shade700,
+          ),
+        );
+      }
+    }
+  }
 
   Future<void> _verifySingleEmployee(dynamic empId) async {
     final id = int.tryParse(empId.toString());
@@ -77,7 +114,7 @@ class _EmployeesTabState extends State<EmployeesTab> {
 
   Future<void> _verifyAllEmployees() async {
     final unverifiedIds = _employees
-        .where((e) => e['is_verified'] != true && e['is_locked'] != true)
+        .where((e) => !_isTrue(e['is_verified']) && !_isTrue(e['is_locked']))
         .map((e) => int.tryParse(e['id'].toString()))
         .whereType<int>()
         .toList();
@@ -167,13 +204,17 @@ class _EmployeesTabState extends State<EmployeesTab> {
       final api = Provider.of<ApiService>(context, listen: false);
       final emps = await api.getEmployees();
       bool verifReq = false;
+      bool canVerify = false;
       try {
-        verifReq = await _governanceService.isVerificationRequired('employees', sectionName: 'Employees', processCode: 'hr.employees.create');
+        final pol = await _governanceService.resolveEffectivePolicy('employees', processCode: 'hr.employees.create');
+        verifReq = pol['verification_required'] == true;
+        canVerify = pol['can_current_user_verify'] == true;
       } catch (_) {}
       if (mounted) {
         setState(() {
           _employees = emps;
           _isVerificationEnabled = verifReq;
+          _canCurrentUserVerify = canVerify;
         });
       }
     } catch (_) {
@@ -551,12 +592,7 @@ class _EmployeesTabState extends State<EmployeesTab> {
                         icon: const Icon(Icons.person_add),
                         label: const Text('Add Employee'),
                       ),
-                    if (_isVerificationEnabled &&
-                        (companyProvider.isCompanyAdmin ||
-                         companyProvider.hasPermission('hr', 'manage') ||
-                         companyProvider.hasPermission('hr.employees', 'edit') ||
-                         companyProvider.hasPermission('hr.employees', 'verify') ||
-                         companyProvider.hasPermission('hr', 'verify'))) ...[
+                    if (_isVerificationEnabled && _canCurrentUserVerify) ...[
                       const SizedBox(width: 8),
                       OutlinedButton.icon(
                         onPressed: _verifyAllEmployees,
@@ -621,11 +657,13 @@ class _EmployeesTabState extends State<EmployeesTab> {
                                   ),
                                   if (_isVerificationEnabled)
                                     GovernanceStatusBadge(
-                                      state: emp['is_unlocked'] == true
+                                      state: _isTrue(emp['is_unlocked'])
                                           ? RecordLockState.unlocked
-                                          : (emp['is_verified'] == true || emp['is_locked'] == true
-                                              ? RecordLockState.verified
-                                              : RecordLockState.unverified),
+                                          : (_isTrue(emp['is_rejected'])
+                                              ? RecordLockState.rejected
+                                              : (_isTrue(emp['is_verified']) || _isTrue(emp['is_locked'])
+                                                  ? RecordLockState.verified
+                                                  : RecordLockState.unverified)),
                                     ),
                                 ],
                               ),
@@ -679,17 +717,21 @@ class _EmployeesTabState extends State<EmployeesTab> {
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
                                   if (_isVerificationEnabled &&
-                                      (emp['is_verified'] != true && emp['is_locked'] != true) &&
-                                      (companyProvider.isCompanyAdmin ||
-                                       companyProvider.hasPermission('hr', 'manage') ||
-                                       companyProvider.hasPermission('hr.employees', 'edit') ||
-                                       companyProvider.hasPermission('hr.employees', 'verify') ||
-                                       companyProvider.hasPermission('hr', 'verify')))
+                                      _canCurrentUserVerify &&
+                                      !_isTrue(emp['is_verified']) &&
+                                      !_isTrue(emp['is_locked']) &&
+                                      !_isTrue(emp['is_rejected'])) ...[
                                     IconButton(
                                       icon: const Icon(Icons.check_circle_outline, color: Colors.indigo, size: 20),
                                       tooltip: 'Verify & Seal Employee Record',
                                       onPressed: () => _verifySingleEmployee(emp['id']),
                                     ),
+                                    IconButton(
+                                      icon: const Icon(Icons.cancel_outlined, color: Colors.red, size: 20),
+                                      tooltip: 'Reject Employee Record',
+                                      onPressed: () => _rejectSingleEmployee(emp['id']),
+                                    ),
+                                  ],
                                   IconButton(
                                     icon: const Icon(
                                       Icons.arrow_forward_ios,
@@ -1669,6 +1711,80 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
     }
   }
 
+  Future<void> _rejectCurrentEmployee() async {
+    final empId = int.tryParse(_empData['id'].toString()) ?? _empData['id'] as int;
+    final reasonController = TextEditingController();
+    final shouldReject = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Reject Employee Record'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('Enter reason for rejecting this employee record:'),
+            const SizedBox(height: 12),
+            TextField(
+              controller: reasonController,
+              decoration: const InputDecoration(
+                border: OutlineInputBorder(),
+                hintText: 'e.g. Incomplete documentation or incorrect wage',
+              ),
+              maxLines: 2,
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () {
+              if (reasonController.text.trim().isEmpty) return;
+              Navigator.pop(ctx, true);
+            },
+            child: const Text('Reject'),
+          ),
+        ],
+      ),
+    );
+
+    if (shouldReject == true) {
+      try {
+        await _governanceService.rejectRecord(
+          'employee',
+          empId,
+          reasonController.text.trim(),
+        );
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Employee record rejected successfully.'),
+              backgroundColor: Colors.orange,
+            ),
+          );
+          setState(() {
+            _empData['is_rejected'] = true;
+            _empData['is_verified'] = false;
+            _empData['is_locked'] = false;
+          });
+        }
+        widget.onEmployeeUpdated();
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Rejection failed: $e'),
+              backgroundColor: Colors.red,
+            ),
+          );
+        }
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final companyProvider = Provider.of<CompanyProvider>(context, listen: false);
@@ -1694,31 +1810,56 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
             ],
           ),
           actions: [
-            if (isVerifReq && !isVerified && (isHigherLevel || companyProvider.hasPermission('hr.employees', 'edit') || companyProvider.hasPermission('governance.verification.action', 'verify')))
+            if (isVerifReq && !isVerified && (isHigherLevel || companyProvider.hasPermission('hr.employees', 'edit') || companyProvider.hasPermission('governance.verification.action', 'verify'))) ...[
               IconButton(
                 icon: const Icon(Icons.check_circle_outline, color: Colors.indigo),
                 tooltip: 'Verify & Seal Employee Profile',
                 onPressed: _verifyCurrentEmployee,
               ),
-            if (isVerified && !isHigherLevel)
               IconButton(
-                icon: const Icon(Icons.lock, color: Colors.blueGrey),
-                tooltip: 'Employee profile is verified and sealed by Admin: Locked',
-                onPressed: () {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text('This employee record has been verified and sealed. Lower-level users cannot delete or edit it.'),
-                      backgroundColor: Colors.orange,
-                    ),
-                  );
-                },
-              )
-            else if (companyProvider.hasPermission('hr', 'delete') || companyProvider.hasPermission('hr', 'manage'))
-              IconButton(
-                icon: const Icon(Icons.delete_outline, color: Colors.red),
-                tooltip: 'Remove Employee',
-                onPressed: _deleteEmployee,
+                icon: const Icon(Icons.cancel_outlined, color: Colors.red),
+                tooltip: 'Reject Employee Profile',
+                onPressed: _rejectCurrentEmployee,
               ),
+            ],
+            if (isVerified) ...[
+              if (companyProvider.hasPermission('hr.employees', 'edit') || companyProvider.hasPermission('hr', 'edit') || companyProvider.hasPermission('hr', 'manage'))
+                IconButton(
+                  icon: const Icon(Icons.edit_note, color: Colors.orange),
+                  tooltip: 'Request Edit',
+                  onPressed: () => showRequestEditDeleteDialog(
+                    context: context,
+                    targetTable: 'employees',
+                    targetRecordId: int.tryParse(_empData['id'].toString()) ?? _empData['id'] as int,
+                    requestType: 'EDIT',
+                    onSubmitted: () {
+                      widget.onEmployeeUpdated();
+                    },
+                  ),
+                ),
+              if (companyProvider.hasPermission('hr.employees', 'delete') || companyProvider.hasPermission('hr', 'delete') || companyProvider.hasPermission('hr', 'manage'))
+                IconButton(
+                  icon: const Icon(Icons.delete_outline, color: Colors.red),
+                  tooltip: 'Request Delete',
+                  onPressed: () => showRequestEditDeleteDialog(
+                    context: context,
+                    targetTable: 'employees',
+                    targetRecordId: int.tryParse(_empData['id'].toString()) ?? _empData['id'] as int,
+                    requestType: 'DELETE',
+                    onSubmitted: () {
+                      widget.onEmployeeUpdated();
+                      if (mounted) Navigator.pop(context);
+                    },
+                  ),
+                ),
+            ] else ...[
+              if (companyProvider.hasPermission('hr.employees', 'delete') || companyProvider.hasPermission('hr', 'delete') || companyProvider.hasPermission('hr', 'manage'))
+                IconButton(
+                  icon: const Icon(Icons.delete_outline, color: Colors.red),
+                  tooltip: 'Remove Employee',
+                  onPressed: _deleteEmployee,
+                ),
+            ],
           ],
           bottom: const TabBar(
             tabs: [

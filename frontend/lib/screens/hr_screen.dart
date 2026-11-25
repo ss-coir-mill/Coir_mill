@@ -383,6 +383,8 @@ class WagesTab extends StatefulWidget {
 class _WagesTabState extends State<WagesTab> {
   final GovernanceService _governanceService = GovernanceService(ApiService());
   bool _isPayrollVerificationEnabled = false;
+  bool _canCurrentUserVerifyPayroll = false;
+  bool _isTrue(dynamic val) => val == true || val == 1 || val == '1' || val == 'true';
   List<Map<String, dynamic>> _payrollHistory = [];
   bool _isLoading = true;
 
@@ -424,9 +426,44 @@ class _WagesTabState extends State<WagesTab> {
     }
   }
 
+  Future<void> _rejectSinglePayroll(Map<String, dynamic> batch) async {
+    final batchId = _getBatchId(batch);
+    final reason = await showGovernanceRejectDialog(
+      context: context,
+      entityType: 'payroll',
+      entityId: batchId,
+      recordTitle: 'Payroll (${batch['from_date']} → ${batch['to_date']})',
+    );
+    if (reason == null || !mounted) return;
+    try {
+      await _governanceService.rejectRecord('payroll', batchId, reason);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Payroll batch rejected.'),
+            backgroundColor: Colors.orange.shade700,
+          ),
+        );
+        setState(() {
+          batch['is_rejected'] = true;
+        });
+      }
+      _loadPayrollHistory();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Rejection failed: $e'),
+            backgroundColor: Colors.red.shade700,
+          ),
+        );
+      }
+    }
+  }
+
   Future<void> _verifyAllVisiblePayrolls() async {
     final unverified = _payrollHistory
-        .where((b) => b['is_verified'] != true && b['is_locked'] != true)
+        .where((b) => !_isTrue(b['is_verified']) && !_isTrue(b['is_locked']))
         .toList();
 
     if (unverified.isEmpty) {
@@ -506,13 +543,17 @@ class _WagesTabState extends State<WagesTab> {
     final api = Provider.of<ApiService>(context, listen: false);
     final data = await api.getPayrollHistory();
     bool verifReq = false;
+    bool canVerify = false;
     try {
-      verifReq = await _governanceService.isVerificationRequired('payrolls', sectionName: 'Payroll');
+      final pol = await _governanceService.resolveEffectivePolicy('payrolls', processCode: 'hr.payroll.create');
+      verifReq = pol['verification_required'] == true;
+      canVerify = pol['can_current_user_verify'] == true;
     } catch (_) {}
     if (!mounted) return;
     setState(() {
       _payrollHistory = data;
       _isPayrollVerificationEnabled = verifReq;
+      _canCurrentUserVerifyPayroll = canVerify;
       _isLoading = false;
     });
   }
@@ -734,11 +775,7 @@ class _WagesTabState extends State<WagesTab> {
                 icon: const Icon(Icons.add, size: 18),
                 label: const Text('Create Payroll'),
               ),
-              if (_isPayrollVerificationEnabled &&
-                  (Provider.of<CompanyProvider>(context, listen: false).isCompanyAdmin ||
-                   Provider.of<CompanyProvider>(context, listen: false).hasPermission('hr', 'manage') ||
-                   Provider.of<CompanyProvider>(context, listen: false).hasPermission('hr.payroll', 'verify') ||
-                   Provider.of<CompanyProvider>(context, listen: false).hasPermission('governance.verification.action', 'verify'))) ...[
+              if (_isPayrollVerificationEnabled && _canCurrentUserVerifyPayroll) ...[
                 const SizedBox(width: 8),
                 OutlinedButton.icon(
                   onPressed: _verifyAllVisiblePayrolls,
@@ -805,32 +842,84 @@ class _WagesTabState extends State<WagesTab> {
                                               : RecordLockState.unverified),
                                     ),
                                     const SizedBox(width: 4),
-                                    if ((batch['is_verified'] != true && batch['is_locked'] != true) &&
-                                        (Provider.of<CompanyProvider>(context, listen: false).isCompanyAdmin ||
-                                         Provider.of<CompanyProvider>(context, listen: false).hasPermission('hr', 'manage') ||
-                                         Provider.of<CompanyProvider>(context, listen: false).hasPermission('hr.payroll', 'verify')))
+                                    if (!_isTrue(batch['is_verified']) && !_isTrue(batch['is_locked']) && !_isTrue(batch['is_rejected']) && _canCurrentUserVerifyPayroll) ...[
                                       IconButton(
                                         icon: const Icon(Icons.check_circle_outline, color: Colors.indigo, size: 20),
                                         tooltip: 'Verify & Seal This Payroll Batch',
                                         onPressed: () => _verifySinglePayroll(batch),
                                       ),
+                                      IconButton(
+                                        icon: const Icon(Icons.cancel_outlined, color: Colors.red, size: 20),
+                                        tooltip: 'Reject This Payroll Batch',
+                                        onPressed: () => _rejectSinglePayroll(batch),
+                                      ),
+                                    ],
                                   ],
-                                  if ((batch['is_verified'] == true || batch['is_locked'] == true) &&
-                                      !Provider.of<CompanyProvider>(context, listen: false).isCompanyAdmin &&
-                                      !Provider.of<CompanyProvider>(context, listen: false).hasPermission('hr', 'manage'))
-                                    IconButton(
-                                      icon: const Icon(Icons.lock, color: Colors.blueGrey, size: 20),
-                                      tooltip: 'Payroll is verified & sealed by Admin: Deletion Locked',
-                                      onPressed: () {
-                                        ScaffoldMessenger.of(context).showSnackBar(
-                                          const SnackBar(
-                                            content: Text('This payroll batch has been verified and sealed. Lower-level users cannot delete it.'),
-                                            backgroundColor: Colors.orange,
-                                          ),
+                                  if (batch['is_verified'] == true || batch['is_locked'] == true) ...[
+                                    Builder(
+                                      builder: (context) {
+                                        final companyProvider = Provider.of<CompanyProvider>(context, listen: false);
+                                        final canEdit = companyProvider.hasPermission('hr.payroll', 'calculate') ||
+                                            companyProvider.hasPermission('hr.payroll', 'edit') ||
+                                            companyProvider.hasPermission('hr', 'edit') ||
+                                            companyProvider.hasPermission('hr', 'manage');
+                                        final canDelete = companyProvider.hasPermission('hr.payroll', 'delete') ||
+                                            companyProvider.hasPermission('hr', 'delete') ||
+                                            companyProvider.hasPermission('hr', 'manage');
+
+                                        if (!canEdit && !canDelete) return const SizedBox.shrink();
+
+                                        return PopupMenuButton<String>(
+                                          icon: const Icon(Icons.more_vert, size: 20, color: Colors.blueGrey),
+                                          tooltip: 'Request Actions',
+                                          onSelected: (val) {
+                                            final batchId = _getBatchId(batch);
+                                            if (val == 'request_edit') {
+                                              showRequestEditDeleteDialog(
+                                                context: context,
+                                                targetTable: 'payrolls',
+                                                targetRecordId: batchId,
+                                                requestType: 'EDIT',
+                                                onSubmitted: _loadPayrollHistory,
+                                              );
+                                            } else if (val == 'request_delete') {
+                                              showRequestEditDeleteDialog(
+                                                context: context,
+                                                targetTable: 'payrolls',
+                                                targetRecordId: batchId,
+                                                requestType: 'DELETE',
+                                                onSubmitted: _loadPayrollHistory,
+                                              );
+                                            }
+                                          },
+                                          itemBuilder: (ctx) => [
+                                            if (canEdit)
+                                              const PopupMenuItem(
+                                                value: 'request_edit',
+                                                child: Row(
+                                                  children: [
+                                                    Icon(Icons.edit_note, color: Colors.orange, size: 18),
+                                                    SizedBox(width: 8),
+                                                    Text('Request Edit'),
+                                                  ],
+                                                ),
+                                              ),
+                                            if (canDelete)
+                                              const PopupMenuItem(
+                                                value: 'request_delete',
+                                                child: Row(
+                                                  children: [
+                                                    Icon(Icons.delete_outline, color: Colors.red, size: 18),
+                                                    SizedBox(width: 8),
+                                                    Text('Request Delete'),
+                                                  ],
+                                                ),
+                                              ),
+                                          ],
                                         );
                                       },
-                                    )
-                                  else
+                                    ),
+                                  ] else
                                     IconButton(
                                       icon: const Icon(Icons.delete_outline, color: Colors.red, size: 20),
                                       tooltip: 'Delete this payroll',
@@ -1983,7 +2072,34 @@ class _JobWorkTabState extends State<JobWorkTab> {
   List<dynamic> _entries = [];
   bool _isLoading = true;
   bool _isJobWorkVerificationEnabled = false;
+  bool _canCurrentUserVerifyJobWork = false;
+  bool _isTrue(dynamic val) => val == true || val == 1 || val == '1' || val == 'true';
   final GovernanceService _governanceService = GovernanceService(ApiService());
+
+  Future<void> _rejectSingleJobWork(int id, String title) async {
+    final reason = await showGovernanceRejectDialog(
+      context: context,
+      entityType: 'job_work_entries',
+      entityId: id,
+      recordTitle: title,
+    );
+    if (reason == null || !mounted) return;
+    try {
+      await _governanceService.rejectRecord('job_work_entries', id, reason);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Job Work entry rejected.'), backgroundColor: Colors.orange),
+        );
+        _loadData();
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Rejection failed: $e'), backgroundColor: Colors.red),
+        );
+      }
+    }
+  }
 
   Future<void> _verifySingleJobWork(int id) async {
     try {
@@ -2078,12 +2194,19 @@ class _JobWorkTabState extends State<JobWorkTab> {
 
   Future<void> _loadData() async {
     final api = Provider.of<ApiService>(context, listen: false);
-    final isReq = await _governanceService.isVerificationRequired('wage_records', sectionName: 'Job Work');
+    bool isReq = false;
+    bool canVerify = false;
+    try {
+      final pol = await _governanceService.resolveEffectivePolicy('wage_records', processCode: 'hr.job_work.create');
+      isReq = pol['verification_required'] == true;
+      canVerify = pol['can_current_user_verify'] == true;
+    } catch (_) {}
     final data = await api.getJobWorkEntries();
     if (mounted) {
       setState(() {
         _entries = data;
         _isJobWorkVerificationEnabled = isReq;
+        _canCurrentUserVerifyJobWork = canVerify;
         _isLoading = false;
       });
     }
@@ -2346,13 +2469,6 @@ class _JobWorkTabState extends State<JobWorkTab> {
   Widget build(BuildContext context) {
     if (_isLoading) return const Center(child: CircularProgressIndicator());
 
-    final companyProvider = Provider.of<CompanyProvider>(context, listen: false);
-    final canVerify = companyProvider.isCompanyAdmin ||
-        companyProvider.hasPermission('hr', 'manage') ||
-        companyProvider.hasPermission('hr.job_work', 'verify') ||
-        companyProvider.hasPermission('hr.job_work', 'create') ||
-        companyProvider.hasPermission('hr.job_work', 'edit');
-
     return Column(
       children: [
         Padding(
@@ -2365,7 +2481,7 @@ class _JobWorkTabState extends State<JobWorkTab> {
                 label: const Text('Add Job Work Entry'),
               ),
               const SizedBox(width: 8),
-              if (_isJobWorkVerificationEnabled && canVerify)
+              if (_isJobWorkVerificationEnabled && _canCurrentUserVerifyJobWork)
                 OutlinedButton.icon(
                   onPressed: _verifyAllJobWork,
                   icon: const Icon(Icons.verified_user, color: Colors.indigo),
@@ -2390,9 +2506,12 @@ class _JobWorkTabState extends State<JobWorkTab> {
                     final bool isVerified = item['is_verified'] == true || item['is_verified'] == 1 ||
                         item['is_locked'] == true || item['is_locked'] == 1;
                     final bool isUnlocked = item['is_unlocked'] == true || item['is_unlocked'] == 1;
+                    final bool isRejected = item['is_rejected'] == true || item['is_rejected'] == 1;
                     final lockState = isUnlocked
                         ? RecordLockState.unlocked
-                        : (isVerified ? RecordLockState.verified : RecordLockState.unverified);
+                        : (isRejected
+                            ? RecordLockState.rejected
+                            : (isVerified ? RecordLockState.verified : RecordLockState.unverified));
 
                     return Card(
                       margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -2423,61 +2542,83 @@ class _JobWorkTabState extends State<JobWorkTab> {
                                       '₹${total.toStringAsFixed(2)}',
                                       style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: Colors.blue.shade800),
                                     ),
-                                    if (_isJobWorkVerificationEnabled && canVerify && !isVerified) ...[
+                                    if (_isJobWorkVerificationEnabled && _canCurrentUserVerifyJobWork && !isVerified && !isRejected) ...[
                                       const SizedBox(width: 4),
                                       IconButton(
                                         icon: const Icon(Icons.check_circle_outline, color: Colors.indigo, size: 20),
                                         tooltip: 'Verify & Seal Job Work Entry',
                                         onPressed: () => _verifySingleJobWork(int.tryParse(item['id'].toString()) ?? 0),
                                       ),
+                                      IconButton(
+                                        icon: const Icon(Icons.cancel_outlined, color: Colors.red, size: 20),
+                                        tooltip: 'Reject Job Work Entry',
+                                        onPressed: () => _rejectSingleJobWork(int.tryParse(item['id'].toString()) ?? 0, 'Job Work #' + item['id'].toString()),
+                                      ),
                                     ],
                                     if (isVerified && !isUnlocked) ...[
-                                      const SizedBox(width: 4),
-                                      PopupMenuButton<String>(
-                                        icon: const Icon(Icons.more_vert, size: 20, color: Colors.grey),
-                                        tooltip: 'Record Actions',
-                                        onSelected: (val) {
-                                          final recId = int.tryParse(item['id'].toString()) ?? 0;
-                                          if (val == 'request_edit') {
-                                            showRequestEditDeleteDialog(
-                                              context: context,
-                                              targetTable: 'wage_records',
-                                              targetRecordId: recId,
-                                              requestType: 'EDIT',
-                                              onSubmitted: _loadData,
-                                            );
-                                          } else if (val == 'request_delete') {
-                                            showRequestEditDeleteDialog(
-                                              context: context,
-                                              targetTable: 'wage_records',
-                                              targetRecordId: recId,
-                                              requestType: 'DELETE',
-                                              onSubmitted: _loadData,
-                                            );
-                                          }
+                                      Builder(
+                                        builder: (context) {
+                                          final companyProvider = Provider.of<CompanyProvider>(context, listen: false);
+                                          final canEdit = companyProvider.hasPermission('hr.job_work', 'edit') ||
+                                              companyProvider.hasPermission('hr.payroll', 'calculate') ||
+                                              companyProvider.hasPermission('hr', 'edit') ||
+                                              companyProvider.hasPermission('hr', 'manage');
+                                          final canDelete = companyProvider.hasPermission('hr.job_work', 'delete') ||
+                                              companyProvider.hasPermission('hr.payroll', 'delete') ||
+                                              companyProvider.hasPermission('hr', 'delete') ||
+                                              companyProvider.hasPermission('hr', 'manage');
+
+                                          if (!canEdit && !canDelete) return const SizedBox.shrink();
+
+                                          return PopupMenuButton<String>(
+                                            icon: const Icon(Icons.more_vert, size: 20, color: Colors.grey),
+                                            tooltip: 'Record Actions',
+                                            onSelected: (val) {
+                                              final recId = int.tryParse(item['id'].toString()) ?? 0;
+                                              if (val == 'request_edit') {
+                                                showRequestEditDeleteDialog(
+                                                  context: context,
+                                                  targetTable: 'wage_records',
+                                                  targetRecordId: recId,
+                                                  requestType: 'EDIT',
+                                                  onSubmitted: _loadData,
+                                                );
+                                              } else if (val == 'request_delete') {
+                                                showRequestEditDeleteDialog(
+                                                  context: context,
+                                                  targetTable: 'wage_records',
+                                                  targetRecordId: recId,
+                                                  requestType: 'DELETE',
+                                                  onSubmitted: _loadData,
+                                                );
+                                              }
+                                            },
+                                            itemBuilder: (ctx) => [
+                                              if (canEdit)
+                                                const PopupMenuItem(
+                                                  value: 'request_edit',
+                                                  child: Row(
+                                                    children: [
+                                                      Icon(Icons.edit_note, color: Colors.orange, size: 18),
+                                                      SizedBox(width: 8),
+                                                      Text('Request Edit'),
+                                                    ],
+                                                  ),
+                                                ),
+                                              if (canDelete)
+                                                const PopupMenuItem(
+                                                  value: 'request_delete',
+                                                  child: Row(
+                                                    children: [
+                                                      Icon(Icons.delete_outline, color: Colors.red, size: 18),
+                                                      SizedBox(width: 8),
+                                                      Text('Request Delete'),
+                                                    ],
+                                                  ),
+                                                ),
+                                            ],
+                                          );
                                         },
-                                        itemBuilder: (ctx) => const [
-                                          PopupMenuItem(
-                                            value: 'request_edit',
-                                            child: Row(
-                                              children: [
-                                                Icon(Icons.edit_note, color: Colors.orange, size: 18),
-                                                SizedBox(width: 8),
-                                                Text('Request Edit'),
-                                              ],
-                                            ),
-                                          ),
-                                          PopupMenuItem(
-                                            value: 'request_delete',
-                                            child: Row(
-                                              children: [
-                                                Icon(Icons.delete_outline, color: Colors.red, size: 18),
-                                                SizedBox(width: 8),
-                                                Text('Request Delete'),
-                                              ],
-                                            ),
-                                          ),
-                                        ],
                                       ),
                                     ],
                                   ],
