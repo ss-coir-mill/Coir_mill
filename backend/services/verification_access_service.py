@@ -314,6 +314,11 @@ class VerificationAccessService:
 
         # Check if user also has active verification assignments in policies
         assignments = cls.get_user_active_verification_assignments(db, current_user, effective_company_id)
+        if assignments:
+            # User is assigned to verification authority: automatically ensure Role Permissions are ON in DB
+            cls.auto_enable_verifier_role_permissions(db, reg_db, [current_user.id], effective_company_id)
+            can_gov = True
+
         assigned_sections = set()
         assigned_processes = set()
         assigned_tables = set()
@@ -438,3 +443,110 @@ class VerificationAccessService:
         assigned_tables = set(access_info.get("assigned_tables", []))
         aliases = get_table_aliases(target_table)
         return any(a in assigned_tables for a in aliases)
+
+    @classmethod
+    def auto_enable_verifier_role_permissions(
+        cls,
+        db: Session,
+        reg_db: Optional[Session],
+        user_ids: List[int],
+        company_id: Optional[int] = None
+    ) -> None:
+        """
+        When a user is assigned to verification authority, automatically turn ON
+        the Role Permission for that user in Governance & Verification:
+        - governance.verification.view
+        - governance.verification.action
+        This persists into the database (role_permissions table) so that in RolePermissionScreen
+        and everywhere else, the permissions are visibly and authoritatively active.
+        """
+        if not user_ids:
+            return
+
+        sessions = [db]
+        if reg_db and reg_db is not db:
+            sessions.append(reg_db)
+
+        target_perm_codes = [
+            "governance.verification.view",
+            "governance.verification.action",
+            "governance.verification"
+        ]
+
+        for s in sessions:
+            try:
+                # Find the permission objects
+                perms = s.query(models.Permission).filter(
+                    models.Permission.permission_code.in_(target_perm_codes)
+                ).all()
+                if not perms:
+                    perms = s.query(models.Permission).filter(
+                        models.Permission.module == "system",
+                        models.Permission.action.in_(["view", "verify"]),
+                        models.Permission.name.ilike("%verification%")
+                    ).all()
+
+                if not perms:
+                    continue
+
+                for uid in user_ids:
+                    u = s.query(models.User).filter(models.User.id == uid).first()
+                    if not u:
+                        continue
+
+                    # Collect roles for this user
+                    role_ids = set()
+                    user_roles = s.query(models.UserRole).filter(models.UserRole.user_id == uid).all()
+                    for ur in user_roles:
+                        if ur.role_id:
+                            role_ids.add(ur.role_id)
+
+                    # Also check by user.role name/code
+                    if getattr(u, "role", None):
+                        matching_roles = s.query(models.Role).filter(
+                            (models.Role.name.ilike(u.role)) | (models.Role.code.ilike(u.role))
+                        ).all()
+                        for r in matching_roles:
+                            role_ids.add(r.id)
+
+                    # If still no roles found, try to map to standard role or default role
+                    if not role_ids:
+                        default_role = s.query(models.Role).filter(
+                            models.Role.name.ilike(u.role or "User")
+                        ).first()
+                        if default_role:
+                            role_ids.add(default_role.id)
+
+                    # For each role, ensure role_permissions has the governance verification permissions
+                    for rid in role_ids:
+                        role_obj = s.query(models.Role).filter(models.Role.id == rid).first()
+                        role_name_val = role_obj.name if role_obj else getattr(u, "role", "Custom")
+
+                        for p in perms:
+                            existing_rp = s.query(models.RolePermission).filter(
+                                models.RolePermission.role_id == rid,
+                                models.RolePermission.permission_id == p.id
+                            ).first()
+                            if not existing_rp:
+                                new_rp = models.RolePermission(
+                                    role_id=rid,
+                                    role_name=role_name_val,
+                                    permission_id=p.id
+                                )
+                                s.add(new_rp)
+
+                s.commit()
+            except Exception:
+                try:
+                    s.rollback()
+                except Exception:
+                    pass
+
+        # Invalidate RBAC cache so effective permissions update instantly
+        try:
+            from rbac import _PERMISSIONS_CACHE, _CACHE_LOCK
+            with _CACHE_LOCK:
+                _PERMISSIONS_CACHE.clear()
+        except Exception:
+            pass
+

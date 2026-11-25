@@ -207,6 +207,21 @@ class RBACService:
                 effective_set.add(f"{p.module.lower()}.{clean_page}:{p.action.lower()}")
                 effective_set.add(f"{p.module.lower()}.{clean_page}.{p.action.lower()}")
 
+        # If user has active verification authority assignments, ensure governance verification permissions are present
+        try:
+            from services.verification_access_service import VerificationAccessService
+            assignments = VerificationAccessService.get_user_active_verification_assignments(registry_db, user, company_id)
+            if assignments:
+                effective_set.add("governance.verification.view")
+                effective_set.add("governance.verification:view")
+                effective_set.add("governance.verification.action")
+                effective_set.add("governance.verification:action")
+                effective_set.add("governance.verification")
+                effective_set.add("governance:view")
+                effective_set.add("governance:verify")
+        except Exception:
+            pass
+
         with _CACHE_LOCK:
             _PERMISSIONS_CACHE[cache_key] = (effective_set, now_ts + _CACHE_TTL_SECONDS)
 

@@ -1819,6 +1819,7 @@ def create_verification_policy(
     for uid in set(req.assigned_verifier_ids):
         v = models.VerificationPolicyVerifier(policy_id=policy.id, user_id=uid)
         db.add(v)
+    VerificationAccessService.auto_enable_verifier_role_permissions(db, None, req.assigned_verifier_ids, company_id=company_id)
 
     # Create history snapshot
     snapshot = {
@@ -1906,6 +1907,7 @@ def update_verification_policy(
         ).delete()
         for uid in set(req.assigned_verifier_ids):
             db.add(models.VerificationPolicyVerifier(policy_id=policy.id, user_id=uid))
+        VerificationAccessService.auto_enable_verifier_role_permissions(db, None, req.assigned_verifier_ids, company_id=policy.company_id)
 
     policy.policy_version += 1
     policy.updated_at = datetime.utcnow()
@@ -2231,6 +2233,7 @@ def save_global_policy(
         change_type=change_type,
         snapshot_data=json.dumps(snapshot)
     ))
+    VerificationAccessService.auto_enable_verifier_role_permissions(db, reg_db, req.assigned_verifier_ids, company_id=company_id)
     db.commit()
 
     return {"status": "SUCCESS", "policy_id": pol.id, "message": "Global verification policy saved successfully."}
@@ -2328,6 +2331,7 @@ def save_section_policy(
         change_type=change_type,
         snapshot_data=json.dumps(snapshot)
     ))
+    VerificationAccessService.auto_enable_verifier_role_permissions(db, reg_db, req.assigned_verifier_ids, company_id=company_id)
     db.commit()
 
     return {"status": "SUCCESS", "policy_id": pol.id, "message": f"Section verification policy for '{req.section_name}' saved successfully."}
@@ -2445,6 +2449,7 @@ def save_process_policy(
         change_type=change_type,
         snapshot_data=json.dumps(snapshot)
     ))
+    VerificationAccessService.auto_enable_verifier_role_permissions(db, reg_db, req.assigned_verifier_ids, company_id=company_id)
     db.commit()
 
     return {"status": "SUCCESS", "policy_id": pol.id, "message": f"Process verification policy for '{req.process_code}' saved successfully."}
