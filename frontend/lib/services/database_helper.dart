@@ -301,7 +301,8 @@ class CloudDatabaseExecutor {
     final url = prefs.getString('custom_base_url');
     if (url != null &&
         url.isNotEmpty &&
-        !url.contains('veininfotech.com')) {
+        !url.contains('veininfotech.com') &&
+        (kIsWeb || (!url.contains('127.0.0.1') && !url.contains('localhost')))) {
       return url.trim().replaceAll(RegExp(r'/+$'), '');
     }
     return envApiUrl.isNotEmpty ? envApiUrl : 'https://coir-mill.onrender.com';

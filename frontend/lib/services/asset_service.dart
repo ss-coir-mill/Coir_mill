@@ -19,7 +19,10 @@ class AssetService {
     }
     final prefs = await SharedPreferences.getInstance();
     String? stored = prefs.getString('custom_base_url');
-    if (stored != null && stored.trim().isNotEmpty && !stored.contains('veininfotech.com')) {
+    if (stored != null &&
+        stored.trim().isNotEmpty &&
+        !stored.contains('veininfotech.com') &&
+        (kIsWeb || (!stored.contains('127.0.0.1') && !stored.contains('localhost')))) {
       _baseUrl = stored.trim();
     } else {
       _baseUrl = envApiUrl.isNotEmpty ? envApiUrl : "https://coir-mill.onrender.com";

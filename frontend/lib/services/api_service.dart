@@ -53,7 +53,8 @@ class ApiService {
 
     if (stored == null || 
         stored.isEmpty || 
-        stored.contains('veininfotech.com')) {
+        stored.contains('veininfotech.com') ||
+        (!kIsWeb && (stored.contains('127.0.0.1') || stored.contains('localhost')))) {
       stored = defaultHost;
       await prefs.setString('custom_base_url', defaultHost);
     }
