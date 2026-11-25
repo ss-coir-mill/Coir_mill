@@ -358,6 +358,12 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
                 case 'notifications':
                   Navigator.push(context, MaterialPageRoute(builder: (_) => const NotificationProviderDashboardScreen()));
                   break;
+                case 'verification_mgmt':
+                  Navigator.push(context, MaterialPageRoute(builder: (_) => const VerificationManagementScreen(mode: VerificationScreenMode.adminConfig)));
+                  break;
+                case 'governance':
+                  Navigator.push(context, MaterialPageRoute(builder: (_) => const GovernanceVerificationScreen()));
+                  break;
               }
             },
             itemBuilder: (_) => [
@@ -428,6 +434,26 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
                     Icon(Icons.notifications_active_outlined, color: Colors.teal, size: 18),
                     SizedBox(width: 8),
                     Text('Notification Providers'),
+                  ],
+                ),
+              ),
+              const PopupMenuItem(
+                value: 'verification_mgmt',
+                child: Row(
+                  children: [
+                    Icon(Icons.rule_folder_outlined, color: Colors.teal, size: 18),
+                    SizedBox(width: 8),
+                    Text('Verification Management'),
+                  ],
+                ),
+              ),
+              const PopupMenuItem(
+                value: 'governance',
+                child: Row(
+                  children: [
+                    Icon(Icons.verified_user_outlined, color: Colors.cyan, size: 18),
+                    SizedBox(width: 8),
+                    Text('Governance & Verification'),
                   ],
                 ),
               ),
@@ -864,14 +890,26 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
                   },
                 ),
                 _buildToolCard(
-                  title: 'Governance & Verification',
-                  subtitle: 'Manage seals, unlock grants & financial amendments',
-                  icon: Icons.verified_user_outlined,
-                  color: Colors.teal.shade700,
+                  title: 'Verification Management',
+                  subtitle: 'Configure rules, policies & assign authorized verifiers',
+                  icon: Icons.rule_folder_outlined,
+                  color: Colors.teal.shade800,
                   onTap: () {
                     Navigator.push(
                       context,
-                      MaterialPageRoute(builder: (_) => const VerificationManagementScreen()),
+                      MaterialPageRoute(builder: (_) => const VerificationManagementScreen(mode: VerificationScreenMode.adminConfig)),
+                    );
+                  },
+                ),
+                _buildToolCard(
+                  title: 'Governance & Verification',
+                  subtitle: 'Manage seals, unlock grants & record verifications',
+                  icon: Icons.verified_user_outlined,
+                  color: Colors.cyan.shade800,
+                  onTap: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const GovernanceVerificationScreen()),
                     );
                   },
                 ),

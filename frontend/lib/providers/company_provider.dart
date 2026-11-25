@@ -29,8 +29,27 @@ class CompanyProvider extends ChangeNotifier {
   List<String> _verificationAssignedSections = [];
   List<String> _verificationAssignedTables = [];
 
-  bool get canAccessVerificationManagement => _canAccessVerificationManagement;
-  bool get canAccessGovernanceVerification => _canAccessGovernanceVerification;
+  bool get canAccessVerificationManagement {
+    if (isSuperAdmin || isSystemLevelScope || isGlobalAdmin || (currentUsername != null && currentUsername!.toLowerCase() == 'admin')) {
+      return true;
+    }
+    if (_canAccessVerificationManagement) return true;
+    return hasPermission('system.verification', 'manage') ||
+        _permissions.contains('system.verification.manage') ||
+        _permissions.contains('*') ||
+        _permissions.contains('*:*');
+  }
+
+  bool get canAccessGovernanceVerification {
+    if (isSuperAdmin || isSystemLevelScope || isGlobalAdmin || (currentUsername != null && currentUsername!.toLowerCase() == 'admin')) {
+      return true;
+    }
+    if (_canAccessGovernanceVerification) return true;
+    return hasPermission('governance.verification', 'view') ||
+        _permissions.contains('governance.verification.view') ||
+        _permissions.contains('*') ||
+        _permissions.contains('*:*');
+  }
   String get verificationAccessTier => _verificationAccessTier;
   List<String> get verificationAssignedSections => List.unmodifiable(_verificationAssignedSections);
   List<String> get verificationAssignedTables => List.unmodifiable(_verificationAssignedTables);

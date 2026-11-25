@@ -99,6 +99,17 @@ class DashboardScreen extends StatelessWidget {
                       ));
                     }
 
+                    if (company.canAccessVerificationManagement) {
+                      permittedCards.add(_buildCard(
+                        context,
+                        "Verification Management",
+                        Icons.rule_folder_outlined,
+                        const VerificationManagementScreen(mode: VerificationScreenMode.adminConfig),
+                        subtitle: "Policy rules & verifier assignments",
+                        requiredModule: null,
+                      ));
+                    }
+
                     if (company.canAccessGovernanceVerification) {
                       permittedCards.add(_buildCard(
                         context,

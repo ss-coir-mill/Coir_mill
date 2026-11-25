@@ -167,7 +167,7 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
   String? _effError;
 
   // Group Definitions (Canonical 9 Groups)
-  // Group Definitions (Canonical 6 Top-Level Modules)
+  // Group Definitions (Canonical Top-Level Modules)
   final List<Map<String, dynamic>> _groupMetadata = [
     {'key': 'all', 'title': 'All Modules', 'icon': Icons.apps_outlined, 'color': Colors.blueGrey},
     {'key': 'hr', 'title': 'HR & Employee', 'icon': Icons.people_alt_outlined, 'color': Colors.blue},
@@ -176,6 +176,7 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
     {'key': 'assets', 'title': 'Asset Management', 'icon': Icons.business_center_outlined, 'color': Colors.purple},
     {'key': 'ledger', 'title': 'Daily Ledger', 'icon': Icons.account_balance_wallet_outlined, 'color': Colors.green},
     {'key': 'settings', 'title': 'Settings & config', 'icon': Icons.tune_outlined, 'color': Colors.cyan},
+    {'key': 'governance', 'title': 'Governance & Verification', 'icon': Icons.verified_user_outlined, 'color': Colors.teal.shade800},
   ];
 
   @override
@@ -1052,8 +1053,9 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                           : _allPermissions.where((p) {
                               final pMod = (p['module'] ?? '').toString().toLowerCase();
                               if (key == 'billing') return pMod == 'purchases' || pMod == 'sales' || pMod == 'production';
-                              if (key == 'settings') return pMod == 'settings' || pMod == 'system' || pMod == 'config';
+                              if (key == 'settings') return pMod == 'settings' || pMod == 'config';
                               if (key == 'ledger') return pMod == 'ledger' || pMod == 'treasury';
+                              if (key == 'governance') return pMod == 'governance' || pMod == 'verification' || pMod == 'system';
                               return pMod == key;
                             }).length;
 
@@ -1226,6 +1228,9 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
       case 'settings':
       case 'system':
         return rootNode.key == 'mod_settings';
+      case 'governance':
+      case 'verification':
+        return rootNode.key == 'mod_governance_verification';
       default:
         return true;
     }
@@ -2221,28 +2226,6 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                   leaf('system.database.backup', key: 'set_cloud_sync_all', customTitle: 'Sync All Data', risk: 'critical', sensitive: true),
                 ],
               ),
-              branch(
-                'set_verification_mgmt_branch',
-                'Verification Management - Configure & Assign -',
-                permissionCode: 'system.verification.manage',
-                children: [
-                  leaf('system.verification.manage', key: 'set_verif_mgmt_config', customTitle: 'Configure Verification Policies (Global, Section, Action)', risk: 'config'),
-                  leaf('system.verification.manage', key: 'set_verif_mgmt_assign', customTitle: 'Assign Verifiers & Validity Dates', risk: 'config'),
-                  leaf('system.verification.manage', key: 'set_verif_mgmt_history', customTitle: 'View Grants & Policy Version History', risk: 'standard'),
-                ],
-              ),
-              branch(
-                'set_governance_branch',
-                'Governance & Verification - Ledger & Actions -',
-                permissionCode: 'governance.verification.view',
-                children: [
-                  leaf('governance.verification.view', key: 'set_gov_view_ledger', customTitle: 'View Record Verification Ledger'),
-                  leaf('governance.verification.action', key: 'set_gov_verify_records', customTitle: 'Verify and Seal Operational Records', risk: 'operational'),
-                  leaf('governance.verification.action', key: 'set_gov_reject_records', customTitle: 'Reject Unapproved Records with Reason', risk: 'operational'),
-                  leaf('governance.verification.action', key: 'set_gov_unlock_records', customTitle: 'Rollback Verified (Unlock for Correction)', risk: 'critical', sensitive: true),
-                  leaf('governance.requests.decide', key: 'set_gov_decide_requests', customTitle: 'Approve / Reject Edit & Deletion Requests', risk: 'critical'),
-                ],
-              ),
             ],
           ),
           branch(
@@ -2428,6 +2411,40 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                   leaf('settings.lookups.manage', key: 'set_wtype_delete', customTitle: 'Delete Wage Type', risk: 'config'),
                 ],
               ),
+            ],
+          ),
+        ],
+      ),
+
+      // 7. Governance & Verification - View & Access -
+      branch(
+        'mod_governance_verification',
+        'Governance & Verification - View & Access -',
+        permissionCode: 'governance.verification.view',
+        icon: Icons.verified_user_outlined,
+        color: Colors.teal.shade800,
+        children: [
+          branch(
+            'set_verification_mgmt_branch',
+            'Verification Management — View & Access',
+            permissionCode: 'system.verification.manage',
+            children: [
+              leaf('system.verification.manage', key: 'set_verif_mgmt_view', customTitle: 'View & Access Verification Management', risk: 'config'),
+              leaf('system.verification.manage', key: 'set_verif_mgmt_config', customTitle: 'Configure Verification Policies (Global, Section, Action)', risk: 'config'),
+              leaf('system.verification.manage', key: 'set_verif_mgmt_assign', customTitle: 'Assign Verifiers & Validity Dates', risk: 'config'),
+              leaf('system.verification.manage', key: 'set_verif_mgmt_history', customTitle: 'View Grants & Policy Version History', risk: 'standard'),
+            ],
+          ),
+          branch(
+            'set_governance_branch',
+            'Governance & Verification — View & Access',
+            permissionCode: 'governance.verification.view',
+            children: [
+              leaf('governance.verification.view', key: 'set_gov_view_ledger', customTitle: 'View & Access Record Verification Ledger'),
+              leaf('governance.verification.action', key: 'set_gov_verify_records', customTitle: 'Verify and Seal Operational Records', risk: 'operational'),
+              leaf('governance.verification.action', key: 'set_gov_reject_records', customTitle: 'Reject Unapproved Records with Reason', risk: 'operational'),
+              leaf('governance.verification.action', key: 'set_gov_unlock_records', customTitle: 'Rollback Verified (Unlock for Correction)', risk: 'critical', sensitive: true),
+              leaf('governance.requests.decide', key: 'set_gov_decide_requests', customTitle: 'Approve / Reject Edit & Deletion Requests', risk: 'critical'),
             ],
           ),
         ],
