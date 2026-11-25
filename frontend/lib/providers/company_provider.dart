@@ -35,7 +35,12 @@ class CompanyProvider extends ChangeNotifier {
     }
     if (_canAccessVerificationManagement) return true;
     return hasPermission('system.verification', 'manage') ||
+        hasPermission('system.verification.manage', 'manage') ||
+        hasPermission('system', 'manage') ||
+        hasPermission('settings', 'manage') ||
         _permissions.contains('system.verification.manage') ||
+        _permissions.contains('system.verification:manage') ||
+        _permissions.contains('system.verification') ||
         _permissions.contains('*') ||
         _permissions.contains('*:*');
   }
@@ -46,7 +51,14 @@ class CompanyProvider extends ChangeNotifier {
     }
     if (_canAccessGovernanceVerification) return true;
     return hasPermission('governance.verification', 'view') ||
+        hasPermission('governance.verification.view', 'view') ||
+        hasPermission('governance.verification.action', 'verify') ||
+        hasPermission('governance', 'view') ||
         _permissions.contains('governance.verification.view') ||
+        _permissions.contains('governance.verification:view') ||
+        _permissions.contains('governance.verification.action') ||
+        _permissions.contains('governance.verification') ||
+        _permissions.contains('governance') ||
         _permissions.contains('*') ||
         _permissions.contains('*:*');
   }

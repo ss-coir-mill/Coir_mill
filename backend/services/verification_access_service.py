@@ -291,127 +291,67 @@ class VerificationAccessService:
                 "available_actions": ["configure_policy", "verify", "reject", "request_unlock", "approve_unlock", "seal_legacy"]
             }
 
-        # 3. Check Organisation-Level Authority
+        # 3. Check Role-Based and Organisation/Company Permissions
         is_org, org_ids = cls.is_user_organisation_level(reg_db, current_user)
-        if is_org:
-            can_manage = cls.has_system_granted_role_permission(
-                reg_db, current_user, effective_company_id, cls.PERM_VERIFICATION_MANAGE_ALIASES
-            )
-            can_gov = cls.has_system_granted_role_permission(
-                reg_db, current_user, effective_company_id, cls.PERM_GOVERNANCE_VIEW_ALIASES
-            )
 
-            # Check if organisation user also has verification assignments
-            assignments = cls.get_user_active_verification_assignments(db, current_user, effective_company_id)
-            assigned_sections = set()
-            assigned_processes = set()
-            assigned_tables = set()
+        # Check role permission for Verification Management
+        can_manage = (
+            cls.has_system_granted_role_permission(reg_db, current_user, effective_company_id, cls.PERM_VERIFICATION_MANAGE_ALIASES) or
+            RBACService.has_permission(reg_db, current_user, effective_company_id, "system.verification.manage", "manage") or
+            RBACService.has_permission(reg_db, current_user, effective_company_id, "system.verification", "manage") or
+            RBACService.has_permission(reg_db, current_user, effective_company_id, "system", "manage") or
+            RBACService.has_permission(reg_db, current_user, effective_company_id, "settings", "manage")
+        )
 
-            for a in assignments:
-                assigned_sections.update(a["target_sections"])
-                assigned_processes.update(a["target_processes"])
+        # Check role permission for Governance & Verification
+        can_gov = (
+            cls.has_system_granted_role_permission(reg_db, current_user, effective_company_id, cls.PERM_GOVERNANCE_VIEW_ALIASES) or
+            RBACService.has_permission(reg_db, current_user, effective_company_id, "governance.verification.view", "view") or
+            RBACService.has_permission(reg_db, current_user, effective_company_id, "governance.verification", "view") or
+            RBACService.has_permission(reg_db, current_user, effective_company_id, "governance.verification.action", "verify") or
+            RBACService.has_permission(reg_db, current_user, effective_company_id, "governance", "view")
+        )
 
-            # Map sections and processes to database tables
-            for tbl, info in TABLE_MAPPINGS.items():
-                if info.get("section") in assigned_sections or info.get("default_process") in assigned_processes:
-                    assigned_tables.add(tbl)
-                    for alias in TABLE_ALIASES_MAP.get(tbl, []):
-                        assigned_tables.add(alias)
-
-            # If organisation user has System-granted permission, they have access to all tables in their scope
-            if can_gov:
-                for tbl in TABLE_MAPPINGS.keys():
-                    assigned_tables.add(tbl)
-
-            # If no role permission for gov but has assignments, can access gov via assignment
-            if not can_gov and len(assignments) > 0:
-                can_gov = True
-                is_assignment_derived = True
-            else:
-                is_assignment_derived = False
-
-            tier = "organisation" if (can_manage or can_gov) else "none"
-
-            return {
-                "can_access_verification_management": can_manage,
-                "can_access_governance_verification": can_gov,
-                "access_tier": tier,
-                "is_system_level": False,
-                "is_organisation_level": True,
-                "is_assignment_derived": is_assignment_derived,
-                "accessible_organization_ids": list(org_ids),
-                "accessible_company_ids": [effective_company_id] if effective_company_id else [],
-                "assigned_sections": sorted(list(assigned_sections)),
-                "assigned_processes": sorted(list(assigned_processes)),
-                "assigned_tables": sorted(list(assigned_tables)),
-                "available_actions": ["configure_policy"] if can_manage else (["verify", "reject"] if can_gov else [])
-            }
-
-        # 4. Company-Level and Other Users (Assignment-Derived Access)
-        # Verification Management is ALWAYS DENIED for Company-level and other users
-        can_manage = False
-
+        # Check if user also has active verification assignments in policies
         assignments = cls.get_user_active_verification_assignments(db, current_user, effective_company_id)
-        if not assignments:
-            # No active verification assignments -> Denied both
-            return {
-                "can_access_verification_management": False,
-                "can_access_governance_verification": False,
-                "access_tier": "none",
-                "is_system_level": False,
-                "is_organisation_level": False,
-                "is_assignment_derived": False,
-                "accessible_organization_ids": [],
-                "accessible_company_ids": [effective_company_id] if effective_company_id else [],
-                "assigned_sections": [],
-                "assigned_processes": [],
-                "assigned_tables": [],
-                "available_actions": []
-            }
-
-        # User is an authorized verifier with active assignment(s)!
         assigned_sections = set()
         assigned_processes = set()
         assigned_tables = set()
-        assigned_company_ids = set()
 
         for a in assignments:
-            if a["company_id"]:
-                assigned_company_ids.add(a["company_id"])
-            if a["scope_level"] == "global":
-                # Global assignment gives all sections and processes for that company
-                for tbl, info in TABLE_MAPPINGS.items():
-                    assigned_tables.add(tbl)
-                    assigned_sections.add(info.get("section", ""))
-                    assigned_processes.add(info.get("default_process", ""))
-            else:
-                for sec in a["target_sections"]:
-                    if sec:
-                        assigned_sections.add(sec)
-                for proc in a["target_processes"]:
-                    if proc:
-                        assigned_processes.add(proc)
+            assigned_sections.update(a.get("target_sections", []))
+            assigned_processes.update(a.get("target_processes", []))
 
-        # Map to database tables
+        # Map sections and processes to database tables
         for tbl, info in TABLE_MAPPINGS.items():
             if info.get("section") in assigned_sections or info.get("default_process") in assigned_processes:
                 assigned_tables.add(tbl)
                 for alias in TABLE_ALIASES_MAP.get(tbl, []):
                     assigned_tables.add(alias)
 
+        # If user has role permission for governance, grant access to all tables in their scope
+        if can_gov:
+            for tbl in TABLE_MAPPINGS.keys():
+                assigned_tables.add(tbl)
+        elif len(assignments) > 0:
+            # Derived via assignment
+            can_gov = True
+
+        tier = "organisation" if is_org else ("company" if (can_manage or can_gov) else "none")
+
         return {
-            "can_access_verification_management": False,
-            "can_access_governance_verification": True,
-            "access_tier": "assignment_derived",
+            "can_access_verification_management": can_manage,
+            "can_access_governance_verification": can_gov,
+            "access_tier": tier,
             "is_system_level": False,
-            "is_organisation_level": False,
-            "is_assignment_derived": True,
-            "accessible_organization_ids": [],
-            "accessible_company_ids": list(assigned_company_ids) if assigned_company_ids else ([effective_company_id] if effective_company_id else []),
+            "is_organisation_level": is_org,
+            "is_assignment_derived": (not can_gov and len(assignments) > 0),
+            "accessible_organization_ids": list(org_ids) if is_org else [],
+            "accessible_company_ids": [effective_company_id] if effective_company_id else [],
             "assigned_sections": sorted(list(assigned_sections)),
             "assigned_processes": sorted(list(assigned_processes)),
             "assigned_tables": sorted(list(assigned_tables)),
-            "available_actions": ["verify", "reject"]
+            "available_actions": (["configure_policy"] if can_manage else []) + (["verify", "reject"] if can_gov else [])
         }
 
     @classmethod
@@ -467,7 +407,7 @@ class VerificationAccessService:
         Filters ledger, requests, grants, or metrics to only include items within the user's assigned scope.
         If system level or full organisation scope, returns all items.
         """
-        if access_info.get("access_tier") in ("system", "organisation") and not access_info.get("is_assignment_derived"):
+        if access_info.get("access_tier") in ("system", "organisation", "company") and not access_info.get("is_assignment_derived"):
             return items
 
         assigned_tables = set(access_info.get("assigned_tables", []))
