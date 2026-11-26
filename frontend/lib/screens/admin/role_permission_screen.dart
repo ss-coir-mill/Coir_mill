@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../providers/company_provider.dart';
 import '../../services/api_service.dart';
+import '../../services/governance_service.dart';
 import '../../widgets/custom_scaffold.dart';
 
 class RolePermissionScreen extends StatefulWidget {
@@ -132,6 +133,7 @@ class PermissionTreeNode {
 class _RolePermissionScreenState extends State<RolePermissionScreen>
     with SingleTickerProviderStateMixin {
   final ApiService _api = ApiService();
+  late final GovernanceService _governanceService = GovernanceService(_api);
   late TabController _tabController;
 
   bool _isLoading = true;
@@ -143,6 +145,7 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
   List<Map<String, dynamic>> _allPermissions = [];
   List<Map<String, dynamic>> _companies = [];
   List<dynamic> _users = [];
+  Set<int> _authorizedVerifierUserIds = {};
 
   // Selected Role & User State
   String _selectorMode = 'user'; // 'user' (User with Role) or 'role' (Role only)
@@ -260,17 +263,17 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
     });
 
     try {
-      final results = await Future.wait([
-        _api.fetchRoles(),
-        _api.fetchSystemPermissions(),
-        _api.fetchCompanies().catchError((_) => <Map<String, dynamic>>[]),
-        _api.getUsers().catchError((_) => <dynamic>[]),
-      ]);
+      final rolesFuture = _api.fetchRoles();
+      final permsFuture = _api.fetchSystemPermissions();
+      final compFuture = _api.fetchCompanies().catchError((_) => <Map<String, dynamic>>[]);
+      final usersFuture = _api.getUsers().catchError((_) => <dynamic>[]);
+      final verifiersFuture = _governanceService.getAuthorizedVerifierUserIds().catchError((_) => <int>{});
 
-      _roles = List<Map<String, dynamic>>.from(results[0]);
-      _allPermissions = List<Map<String, dynamic>>.from(results[1]);
-      _companies = List<Map<String, dynamic>>.from(results[2]);
-      _users = List<dynamic>.from(results[3]);
+      _roles = List<Map<String, dynamic>>.from(await rolesFuture);
+      _allPermissions = List<Map<String, dynamic>>.from(await permsFuture);
+      _companies = List<Map<String, dynamic>>.from(await compFuture);
+      _users = List<dynamic>.from(await usersFuture);
+      _authorizedVerifierUserIds = await verifiersFuture;
 
       // Select initial user with role, or fallback to initial role
       if (_users.isNotEmpty) {
@@ -306,6 +309,11 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
     }
   }
 
+  bool _isUserAuthorizedVerifier(int? userId) {
+    if (userId == null) return false;
+    return _authorizedVerifierUserIds.contains(userId);
+  }
+
   bool _isSystemRole(Map<String, dynamic>? role) {
     if (role == null) return false;
     final scope = (role['scope'] ?? '').toString().toLowerCase();
@@ -335,6 +343,32 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
     return _isSystemRole(matchedRole);
   }
 
+  bool _isSystemContext(Map<String, dynamic>? role, Map<String, dynamic>? user) {
+    return _isSystemRole(role) || _isSystemUser(user);
+  }
+
+  bool _isOrgContext(Map<String, dynamic>? role, Map<String, dynamic>? user) {
+    if (_isSystemContext(role, user)) return false;
+    if (user != null) {
+      final uRole = _findRoleForUser(user);
+      final uScope = (uRole?['scope'] ?? '').toString().toLowerCase();
+      final uRoleName = (user['role'] ?? '').toString().toLowerCase();
+      if (uScope == 'organisation' || uRoleName.contains('org') || uRoleName == 'owner' || uRoleName == 'ceo') {
+        return true;
+      }
+    }
+    if (role != null) {
+      final scope = (role['scope'] ?? '').toString().toLowerCase();
+      if (scope == 'organisation') return true;
+    }
+    return false;
+  }
+
+  bool _isCompanyContext(Map<String, dynamic>? role, Map<String, dynamic>? user) {
+    if (_isSystemContext(role, user) || _isOrgContext(role, user)) return false;
+    return true;
+  }
+
   Future<void> _selectRole(int roleId) async {
     if (_hasUnsavedChanges) {
       final discard = await _showDiscardChangesDialog();
@@ -342,7 +376,10 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
     }
 
     final role = _roles.firstWhere((r) => r['id'] == roleId, orElse: () => <String, dynamic>{});
-    final isSystemLevel = _isSystemRole(role) || _isSystemUser(_selectedUser);
+    final isSystemLevel = _isSystemContext(role, _selectedUser);
+    final isOrgLevel = _isOrgContext(role, _selectedUser);
+    final isCompanyLevel = _isCompanyContext(role, _selectedUser);
+    final isVerifier = _isUserAuthorizedVerifier(_selectedUserId);
 
     setState(() {
       _selectedRoleId = roleId;
@@ -367,8 +404,52 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
             final allPermIds = _allPermissions.map<int>((p) => p['id'] as int).toSet();
             _selectedPermissionIds.addAll(allPermIds);
             _initialPermissionIds.addAll(allPermIds);
-          } else {
+          } else if (isCompanyLevel) {
+            // Company Level User:
+            // 1. Verification Management is ALWAYS OFF
+            final verifMgmtIds = _allPermissions
+                .where((p) => (p['permission_code'] ?? '').toString().toLowerCase() == 'system.verification.manage')
+                .map<int>((p) => p['id'] as int)
+                .toSet();
+
+            // 2. Governance & Verification:
+            // Automatically ON if designated as authorized person in verification management, otherwise OFF
+            final govVerifIds = _allPermissions
+                .where((p) {
+                  final code = (p['permission_code'] ?? '').toString().toLowerCase();
+                  return code.startsWith('governance.verification') || code.startsWith('governance.requests');
+                })
+                .map<int>((p) => p['id'] as int)
+                .toSet();
+
+            final resolvedIds = grantedIds.toSet();
+            // Verification Management is always OFF for company level
+            resolvedIds.removeAll(verifMgmtIds);
+
+            if (isVerifier) {
+              // Automatically turn on Governance & Verification view & access
+              resolvedIds.addAll(govVerifIds);
+            } else {
+              // Otherwise turn OFF Governance & Verification
+              resolvedIds.removeAll(govVerifIds);
+            }
+
+            _selectedPermissionIds.clear();
+            _selectedPermissionIds.addAll(resolvedIds);
+            _initialPermissionIds.clear();
+            _initialPermissionIds.addAll(resolvedIds);
+          } else if (isOrgLevel) {
+            // Organization Level User:
+            // Configurable by System Admin as set in role permissions
+            _selectedPermissionIds.clear();
             _selectedPermissionIds.addAll(grantedIds);
+            _initialPermissionIds.clear();
+            _initialPermissionIds.addAll(grantedIds);
+          } else {
+            // Fallback for custom or unassigned roles
+            _selectedPermissionIds.clear();
+            _selectedPermissionIds.addAll(grantedIds);
+            _initialPermissionIds.clear();
             _initialPermissionIds.addAll(grantedIds);
           }
         });
@@ -468,10 +549,38 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
       _isSaving = true;
     });
 
+    final isComp = _isCompanyContext(_selectedRole, _selectedUser);
+    final isVerifier = _isUserAuthorizedVerifier(_selectedUserId);
+
+    final Set<int> toPersist = Set<int>.from(_selectedPermissionIds);
+    if (isComp) {
+      final verifMgmtIds = _allPermissions
+          .where((p) => (p['permission_code'] ?? '').toString().toLowerCase() == 'system.verification.manage')
+          .map<int>((p) => p['id'] as int)
+          .toSet();
+      toPersist.removeAll(verifMgmtIds);
+
+      final govVerifIds = _allPermissions
+          .where((p) {
+            final code = (p['permission_code'] ?? '').toString().toLowerCase();
+            return code.startsWith('governance.verification') || code.startsWith('governance.requests');
+          })
+          .map<int>((p) => p['id'] as int)
+          .toSet();
+
+      if (isVerifier) {
+        toPersist.addAll(govVerifIds);
+      } else {
+        toPersist.removeAll(govVerifIds);
+      }
+      _selectedPermissionIds.clear();
+      _selectedPermissionIds.addAll(toPersist);
+    }
+
     try {
       final success = await _api.updateRolePermissions(
         _selectedRoleId!,
-        _selectedPermissionIds.toList(),
+        toPersist.toList(),
       );
 
       if (success && mounted) {
@@ -751,10 +860,13 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
               final matchedRole = _findRoleForUser(u);
               final scope = (matchedRole?['scope'] ?? 'company').toString().toUpperCase();
 
+              final isVerif = _isUserAuthorizedVerifier(uid);
+              final verifTag = isVerif ? ' [VERIFIER • GOV ON]' : '';
+
               return DropdownMenuItem<int>(
                 value: uid,
                 child: Text(
-                  '$displayName (@$uUsername) — $roleStr ($scope)',
+                  '$displayName (@$uUsername) — $roleStr ($scope)$verifTag',
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
                 ),
@@ -1058,6 +1170,27 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                                         style: TextStyle(fontSize: 8, fontWeight: FontWeight.bold, color: Colors.purple.shade900),
                                       ),
                                     ),
+                                  ] else if (_isUserAuthorizedVerifier(uid)) ...[
+                                    const SizedBox(width: 6),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                                      decoration: BoxDecoration(
+                                        color: Colors.teal.shade50,
+                                        borderRadius: BorderRadius.circular(4),
+                                        border: Border.all(color: Colors.teal.shade400),
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(Icons.verified, size: 9, color: Colors.teal.shade800),
+                                          const SizedBox(width: 2),
+                                          Text(
+                                            'VERIFIER (GOV ON)',
+                                            style: TextStyle(fontSize: 8, fontWeight: FontWeight.bold, color: Colors.teal.shade900),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
                                   ],
                                 ],
                               ),
@@ -1294,10 +1427,45 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
 
   Widget _buildRoleHeaderControls(Map<String, dynamic> role) {
     final hasSelectedUser = _selectedUser != null;
-    final isSystemLevel = _isSystemRole(role) || _isSystemUser(_selectedUser);
+    final isSystemLevel = _isSystemContext(role, _selectedUser);
+    final isOrgLevel = _isOrgContext(role, _selectedUser);
+    final isCompanyLevel = _isCompanyContext(role, _selectedUser);
+    final isVerifier = _isUserAuthorizedVerifier(_selectedUserId);
     final uName = (_selectedUser?['name'] ?? _selectedUser?['full_name'] ?? '').toString().trim();
     final uUsername = (_selectedUser?['username'] ?? '').toString().trim();
     final userDisplayName = uName.isNotEmpty ? uName : (uUsername.isNotEmpty ? uUsername : 'User ${_selectedUser?['id']}');
+
+    Color badgeBgColor;
+    Color badgeBorderColor;
+    Color badgeTextColor;
+    String badgeText;
+    String explanationText;
+
+    if (isSystemLevel) {
+      badgeBgColor = Colors.purple.shade50;
+      badgeBorderColor = Colors.purple.shade300;
+      badgeTextColor = Colors.purple.shade900;
+      badgeText = 'SYSTEM LEVEL • ALL PERMISSIONS';
+      explanationText = 'System Level User has universal full access granted across all modules, Verification Management, and Governance.';
+    } else if (isOrgLevel) {
+      badgeBgColor = Colors.indigo.shade50;
+      badgeBorderColor = Colors.indigo.shade300;
+      badgeTextColor = Colors.indigo.shade900;
+      badgeText = 'ORGANIZATION LEVEL • CONFIGURABLE';
+      explanationText = 'Organization Level role. Verification Management and Governance & Verification are independently configurable by System Admin.';
+    } else if (isCompanyLevel && isVerifier) {
+      badgeBgColor = Colors.teal.shade50;
+      badgeBorderColor = Colors.teal.shade300;
+      badgeTextColor = Colors.teal.shade900;
+      badgeText = 'COMPANY LEVEL • AUTHORIZED VERIFIER (GOVERNANCE AUTO-ON)';
+      explanationText = 'Assigned as an Authorized Verifier in Verification Management. Governance & Verification view & access is automatically turned ON. Verification Management remains disabled.';
+    } else {
+      badgeBgColor = Colors.blueGrey.shade50;
+      badgeBorderColor = Colors.blueGrey.shade300;
+      badgeTextColor = Colors.blueGrey.shade900;
+      badgeText = 'COMPANY LEVEL USER (OFF)';
+      explanationText = 'Company Level User. Verification Management and Governance & Verification are turned OFF. (Governance & Verification is automatically turned ON when assigned as an authorized person in Verification Management.)';
+    }
 
     return Container(
       padding: const EdgeInsets.all(16.0),
@@ -1305,93 +1473,97 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (hasSelectedUser || isSystemLevel)
-            Container(
-              margin: const EdgeInsets.only(bottom: 14),
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-              decoration: BoxDecoration(
-                color: isSystemLevel ? Colors.purple.shade50 : Colors.blue.shade50,
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: isSystemLevel ? Colors.purple.shade300 : Colors.blue.shade300, width: 1.2),
-              ),
-              child: Row(
-                children: [
-                  CircleAvatar(
-                    radius: 18,
-                    backgroundColor: isSystemLevel ? Colors.purple.shade700 : Colors.blue.shade700,
-                    child: isSystemLevel
-                        ? const Icon(Icons.shield, color: Colors.white, size: 20)
-                        : Text(
-                            (userDisplayName.isNotEmpty ? userDisplayName[0] : 'U').toUpperCase(),
-                            style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16),
+          Container(
+            margin: const EdgeInsets.only(bottom: 14),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            decoration: BoxDecoration(
+              color: badgeBgColor,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: badgeBorderColor, width: 1.2),
+            ),
+            child: Row(
+              children: [
+                CircleAvatar(
+                  radius: 18,
+                  backgroundColor: isSystemLevel
+                      ? Colors.purple.shade700
+                      : (isVerifier
+                          ? Colors.teal.shade700
+                          : (isOrgLevel ? Colors.indigo.shade700 : Colors.blue.shade700)),
+                  child: isSystemLevel
+                      ? const Icon(Icons.shield, color: Colors.white, size: 20)
+                      : (isVerifier
+                          ? const Icon(Icons.verified, color: Colors.white, size: 20)
+                          : Text(
+                              (userDisplayName.isNotEmpty ? userDisplayName[0] : 'U').toUpperCase(),
+                              style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16),
+                            )),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Text(
+                            hasSelectedUser ? userDisplayName : (role['name'] ?? 'Role Permissions'),
+                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
                           ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            Text(
-                              hasSelectedUser ? userDisplayName : (role['name'] ?? 'System Level User'),
-                              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
-                            ),
-                            if (hasSelectedUser && uUsername.isNotEmpty) ...[
-                              const SizedBox(width: 8),
-                              Text(
-                                '@$uUsername',
-                                style: TextStyle(color: Colors.grey.shade700, fontSize: 13, fontWeight: FontWeight.w500),
-                              ),
-                            ],
+                          if (hasSelectedUser && uUsername.isNotEmpty) ...[
                             const SizedBox(width: 8),
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                              decoration: BoxDecoration(
-                                color: isSystemLevel ? Colors.purple.shade100 : Colors.blue.shade100,
-                                borderRadius: BorderRadius.circular(4),
-                              ),
-                              child: Text(
-                                isSystemLevel ? 'SYSTEM LEVEL • ALL PERMISSIONS' : 'Active User',
-                                style: TextStyle(
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.bold,
-                                  color: isSystemLevel ? Colors.purple.shade900 : Colors.blue.shade900,
-                                ),
-                              ),
+                            Text(
+                              '@$uUsername',
+                              style: TextStyle(color: Colors.grey.shade700, fontSize: 13, fontWeight: FontWeight.w500),
                             ),
                           ],
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          isSystemLevel
-                              ? 'System Level User has all permissions granted by default across all modules, Verification Management, and Governance.'
-                              : 'Configuring Role Permissions for User: Role "${role['name']}" (${(role['scope'] ?? 'company').toString().toUpperCase()} scope)',
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: isSystemLevel ? Colors.purple.shade900 : Colors.blue.shade900,
-                            fontWeight: FontWeight.w600,
+                          const SizedBox(width: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: badgeBgColor,
+                              borderRadius: BorderRadius.circular(4),
+                              border: Border.all(color: badgeBorderColor),
+                            ),
+                            child: Text(
+                              badgeText,
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.bold,
+                                color: badgeTextColor,
+                              ),
+                            ),
                           ),
+                        ],
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        explanationText,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: badgeTextColor,
+                          fontWeight: FontWeight.w600,
                         ),
-                      ],
+                      ),
+                    ],
+                  ),
+                ),
+                if (hasSelectedUser)
+                  Tooltip(
+                    message: 'Clear User Selection (Switch to Role View)',
+                    child: IconButton(
+                      icon: const Icon(Icons.close, size: 20),
+                      onPressed: () {
+                        setState(() {
+                          _selectedUserId = null;
+                          _selectedUser = null;
+                        });
+                      },
                     ),
                   ),
-                  if (hasSelectedUser)
-                    Tooltip(
-                      message: 'Clear User Selection (Switch to Role View)',
-                      child: IconButton(
-                        icon: const Icon(Icons.close, size: 20),
-                        onPressed: () {
-                          setState(() {
-                            _selectedUserId = null;
-                            _selectedUser = null;
-                          });
-                        },
-                      ),
-                    ),
-                ],
-              ),
+              ],
             ),
+          ),
 
           // Role Title + Preset Loader & Save Action
           LayoutBuilder(builder: (context, box) {
@@ -1850,6 +2022,55 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
   }
 
   void _onToggleNode(PermissionTreeNode node, bool enable) {
+    final isCompany = _isCompanyContext(_selectedRole, _selectedUser);
+
+    if (isCompany && enable) {
+      // 1. Verification Management is ALWAYS restricted/off for Company Level
+      if (node.key == 'set_verification_mgmt_branch' ||
+          node.permissionCode == 'system.verification.manage') {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            backgroundColor: Colors.orange,
+            content: Text('Verification Management is restricted to System & Organization Level administrators.'),
+          ),
+        );
+        return;
+      }
+
+      // 2. Governance & Verification requires being an authorized verifier
+      if (node.key == 'mod_governance_verification' ||
+          node.key == 'set_governance_branch' ||
+          (node.permissionCode != null && node.permissionCode!.startsWith('governance.'))) {
+        final isVerifier = _isUserAuthorizedVerifier(_selectedUserId);
+        if (!isVerifier) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              backgroundColor: Colors.orange,
+              content: Text('Governance & Verification is automatically turned ON only when the user is designated as an authorized person in Verification Management.'),
+            ),
+          );
+          return;
+        }
+      }
+    }
+
+    if (isCompany && !enable) {
+      if (node.key == 'mod_governance_verification' ||
+          node.key == 'set_governance_branch' ||
+          (node.permissionCode != null && node.permissionCode!.startsWith('governance.verification'))) {
+        final isVerifier = _isUserAuthorizedVerifier(_selectedUserId);
+        if (isVerifier) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              backgroundColor: Colors.teal,
+              content: Text('Governance & Verification remains active because this user is designated as an Authorized Verifier in Verification Management.'),
+            ),
+          );
+          return;
+        }
+      }
+    }
+
     setState(() {
       if (!enable) {
         // Cascading disable: turn off this node and ALL descendant permissions
@@ -1886,7 +2107,17 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
   }
 
   void _enableSafeChildViewPermissions(PermissionTreeNode parent) {
+    final isCompany = _isCompanyContext(_selectedRole, _selectedUser);
     for (final child in parent.children) {
+      if (isCompany && (child.key == 'set_verification_mgmt_branch' || child.permissionCode == 'system.verification.manage')) {
+        continue;
+      }
+      if (isCompany && (child.key == 'mod_governance_verification' || child.key == 'set_governance_branch' || (child.permissionCode != null && child.permissionCode!.startsWith('governance.')))) {
+        final isVerifier = _isUserAuthorizedVerifier(_selectedUserId);
+        if (!isVerifier) {
+          continue;
+        }
+      }
       if (!child.isSensitive && child.riskLevel != 'critical') {
         if (child.permissionId != null) {
           _selectedPermissionIds.add(child.permissionId!);
@@ -1896,6 +2127,22 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
         }
       }
     }
+  }
+
+  bool _canToggleNode(PermissionTreeNode node) {
+    if (!_canEditCurrentRole) return false;
+    final isCompany = _isCompanyContext(_selectedRole, _selectedUser);
+    if (isCompany) {
+      if (node.key == 'set_verification_mgmt_branch' || node.permissionCode == 'system.verification.manage') {
+        return false;
+      }
+      if (node.key == 'mod_governance_verification' ||
+          node.key == 'set_governance_branch' ||
+          (node.permissionCode != null && node.permissionCode!.startsWith('governance.'))) {
+        return false;
+      }
+    }
+    return true;
   }
 
   Widget _buildTreeNodeWidget(PermissionTreeNode node, int level) {
@@ -2006,7 +2253,7 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                   Switch.adaptive(
                     value: isGranted,
                     activeThumbColor: rootColor,
-                    onChanged: _canEditCurrentRole ? (val) => _onToggleNode(node, val) : null,
+                    onChanged: _canToggleNode(node) ? (val) => _onToggleNode(node, val) : null,
                   ),
                 ],
               ),
@@ -2081,7 +2328,7 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                   Switch.adaptive(
                     value: isGranted,
                     activeThumbColor: Theme.of(context).primaryColor,
-                    onChanged: _canEditCurrentRole ? (val) => _onToggleNode(node, val) : null,
+                    onChanged: _canToggleNode(node) ? (val) => _onToggleNode(node, val) : null,
                   ),
                 ],
               ),
@@ -2134,7 +2381,7 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                   Switch.adaptive(
                     value: isGranted,
                     activeThumbColor: Theme.of(context).primaryColor,
-                    onChanged: _canEditCurrentRole ? (val) => _onToggleNode(node, val) : null,
+                    onChanged: _canToggleNode(node) ? (val) => _onToggleNode(node, val) : null,
                   ),
                 ],
               ),
@@ -2247,7 +2494,7 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
           Switch.adaptive(
             value: isGranted,
             activeThumbColor: Theme.of(context).primaryColor,
-            onChanged: _canEditCurrentRole ? (val) => _onToggleNode(node, val) : null,
+            onChanged: _canToggleNode(node) ? (val) => _onToggleNode(node, val) : null,
           ),
         ],
       ),

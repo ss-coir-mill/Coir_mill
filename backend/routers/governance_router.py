@@ -1329,6 +1329,43 @@ def get_verification_module_access(
     )
 
 
+@router.get("/policies/authorized-verifier-user-ids")
+def get_authorized_verifier_user_ids(
+    company_id: Optional[int] = None,
+    current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db),
+    db: Session = Depends(get_tenant_db)
+):
+    """
+    Returns list of all user IDs who are actively assigned as authorized persons / verifiers
+    across global, section, and process verification policies.
+    """
+    effective_comp_id = company_id or getattr(current_user, "company_id", None)
+
+    # Query all verifiers in active policies with verification_required=True
+    pol_query = db.query(models.VerificationPolicy.id).filter(
+        models.VerificationPolicy.verification_required == True,
+        models.VerificationPolicy.status == "active"
+    )
+    if effective_comp_id:
+        pol_query = pol_query.filter(
+            (models.VerificationPolicy.company_id == effective_comp_id) |
+            (models.VerificationPolicy.company_id.is_(None))
+        )
+    active_pol_ids = [row[0] for row in pol_query.all()]
+
+    verifier_uids = set()
+    if active_pol_ids:
+        rows = db.query(models.VerificationPolicyVerifier.user_id).filter(
+            models.VerificationPolicyVerifier.policy_id.in_(active_pol_ids)
+        ).all()
+        for r in rows:
+            if r[0]:
+                verifier_uids.add(r[0])
+
+    return {"authorized_verifier_user_ids": sorted(list(verifier_uids))}
+
+
 @router.get("/policies/sections-and-processes")
 def get_sections_and_processes(
     current_user: models.User = Depends(auth.get_current_user)

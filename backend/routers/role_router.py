@@ -623,6 +623,9 @@ def get_role_permissions(
             .filter(models.RolePermission.role_id == role.id)
             .all()
         )
+        if (getattr(role, "scope", "") or "").lower() == "company":
+            # Verification Management is strictly OFF for Company Level roles
+            r_perms = [p for p in r_perms if (p.permission_code or "").lower() != "system.verification.manage"]
     return [schemas.PermissionOut.model_validate(p) for p in r_perms]
 
 @router.get("/{role_id}", response_model=schemas.RoleOut)
@@ -897,6 +900,13 @@ def update_role_permissions(
     # Protected Verification & Governance Permissions (Section 3 & Section 6)
     # Only System-level users can grant or revoke these permissions for Organisation-level roles.
     # Organisation-level and Company-level users cannot modify or self-assign these permissions.
+    # For Company Level roles, Verification Management is ALWAYS forbidden and omitted.
+    if (role.scope or "").lower() == "company":
+        valid_perms = [
+            p for p in valid_perms
+            if (p.permission_code or "").lower() not in ("system.verification.manage", "verification_management.view")
+        ]
+
     PROTECTED_VERIF_PERMS = {
         "system.verification.manage",
         "governance.verification.view",

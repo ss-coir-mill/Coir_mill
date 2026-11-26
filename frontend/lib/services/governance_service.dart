@@ -440,6 +440,26 @@ class GovernanceService {
     };
   }
 
+  /// Fetches the set of user IDs actively assigned as authorized verifiers across verification policies
+  Future<Set<int>> getAuthorizedVerifierUserIds({int? companyId}) async {
+    final baseUrl = _apiService.baseUrl;
+    final headers = await _getHeaders();
+    final uri = Uri.parse('$baseUrl/governance/policies/authorized-verifier-user-ids').replace(
+      queryParameters: companyId != null ? {'company_id': companyId.toString()} : null,
+    );
+    try {
+      final response = await http.get(uri, headers: headers);
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body) as Map<String, dynamic>;
+        final list = data['authorized_verifier_user_ids'] as List<dynamic>? ?? [];
+        return list.map((e) => (e as num).toInt()).toSet();
+      }
+    } catch (e) {
+      debugPrint('[GovernanceService] getAuthorizedVerifierUserIds error: $e');
+    }
+    return <int>{};
+  }
+
   /// Resolves the effective verification policy for a given entity or process
   Future<Map<String, dynamic>> resolveEffectivePolicy(
     String entityType, {
