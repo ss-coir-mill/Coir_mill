@@ -195,6 +195,15 @@ class RBACService:
         if not role_perms:
             return set()
 
+        # Scope boundary filtering: Organization roles cannot have System perms, Company roles cannot have System/Org perms
+        if assigned_role_scope in ("organisation", "organization"):
+            role_perms = [p for p in role_perms if (getattr(p, "scope", "") or "").lower() != "system"]
+        elif assigned_role_scope == "company":
+            role_perms = [
+                p for p in role_perms
+                if (getattr(p, "scope", "") or "").lower() not in ("system", "organisation", "organization")
+            ]
+
         effective_set = set()
         for p in role_perms:
             effective_set.add(f"{p.module.lower()}:{p.action.lower()}")

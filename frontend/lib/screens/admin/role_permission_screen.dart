@@ -425,17 +425,59 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
           if (isSystemLevel) {
             // Guarantee all permissions remain enabled by default for System-level user
             final allPermIds = _allPermissions.map<int>((p) => p['id'] as int).toSet();
+            _selectedPermissionIds.clear();
             _selectedPermissionIds.addAll(allPermIds);
+            _initialPermissionIds.clear();
             _initialPermissionIds.addAll(allPermIds);
+          } else if (isOrgLevel) {
+            // Organization Level User:
+            // 1. System-level permissions are strictly excluded
+            final sysPermIds = _allPermissions
+                .where((p) => (p['scope'] ?? '').toString().toLowerCase() == 'system')
+                .map<int>((p) => p['id'] as int)
+                .toSet();
+
+            Set<int> resolvedIds = grantedIds.toSet();
+            // If role has no permissions configured yet, default based on organization level
+            if (resolvedIds.isEmpty) {
+              final defaultOrgPerms = _allPermissions
+                  .where((p) {
+                    final sc = (p['scope'] ?? '').toString().toLowerCase();
+                    if (sc == 'system') return false;
+                    if (sc == 'organisation' || sc == 'organization') return true;
+                    final act = (p['action'] ?? '').toString().toLowerCase();
+                    return act == 'view' || act == 'read' || act == 'list' || act == 'manage' || act == 'export';
+                  })
+                  .map<int>((p) => p['id'] as int)
+                  .toSet();
+              resolvedIds.addAll(defaultOrgPerms);
+            } else {
+              resolvedIds.removeAll(sysPermIds);
+            }
+
+            _selectedPermissionIds.clear();
+            _selectedPermissionIds.addAll(resolvedIds);
+            _initialPermissionIds.clear();
+            _initialPermissionIds.addAll(resolvedIds);
           } else if (isCompanyLevel) {
             // Company Level User:
-            // 1. Verification Management is ALWAYS OFF
+            // 1. System permissions are strictly excluded
+            // 2. Organisation permissions are strictly excluded
+            final nonCompanyPermIds = _allPermissions
+                .where((p) {
+                  final sc = (p['scope'] ?? '').toString().toLowerCase();
+                  return sc == 'system' || sc == 'organisation' || sc == 'organization';
+                })
+                .map<int>((p) => p['id'] as int)
+                .toSet();
+
+            // 3. Verification Management is ALWAYS OFF for company level
             final verifMgmtIds = _allPermissions
                 .where((p) => (p['permission_code'] ?? '').toString().toLowerCase() == 'system.verification.manage')
                 .map<int>((p) => p['id'] as int)
                 .toSet();
 
-            // 2. Governance & Verification:
+            // 4. Governance & Verification:
             // Automatically ON if designated as authorized person in verification management, otherwise OFF
             final govVerifIds = _allPermissions
                 .where((p) {
@@ -445,8 +487,34 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                 .map<int>((p) => p['id'] as int)
                 .toSet();
 
-            final resolvedIds = grantedIds.toSet();
-            // Verification Management is always OFF for company level
+            Set<int> resolvedIds = grantedIds.toSet();
+            // If company role has no permissions configured yet, default based on company level
+            if (resolvedIds.isEmpty) {
+              final roleNameLower = (role['name'] ?? '').toString().toLowerCase();
+              final isSupervisor = roleNameLower.contains('supervisor');
+              final isManager = roleNameLower.contains('manager');
+
+              final defaultCoPerms = _allPermissions
+                  .where((p) {
+                    final sc = (p['scope'] ?? '').toString().toLowerCase();
+                    if (sc != 'company') return false;
+                    final code = (p['permission_code'] ?? '').toString().toLowerCase();
+                    if (code == 'system.verification.manage' || code.startsWith('governance.')) return false;
+                    final act = (p['action'] ?? '').toString().toLowerCase();
+                    if (isManager) {
+                      return act == 'view' || act == 'read' || act == 'create' || act == 'edit' || act == 'mark';
+                    } else if (isSupervisor) {
+                      return act == 'view' || act == 'read' || act == 'create' || act == 'mark';
+                    } else {
+                      return act == 'view' || act == 'read' || act == 'list';
+                    }
+                  })
+                  .map<int>((p) => p['id'] as int)
+                  .toSet();
+              resolvedIds.addAll(defaultCoPerms);
+            }
+
+            resolvedIds.removeAll(nonCompanyPermIds);
             resolvedIds.removeAll(verifMgmtIds);
 
             if (isVerifier) {
@@ -461,13 +529,6 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
             _selectedPermissionIds.addAll(resolvedIds);
             _initialPermissionIds.clear();
             _initialPermissionIds.addAll(resolvedIds);
-          } else if (isOrgLevel) {
-            // Organization Level User:
-            // Configurable by System Admin as set in role permissions
-            _selectedPermissionIds.clear();
-            _selectedPermissionIds.addAll(grantedIds);
-            _initialPermissionIds.clear();
-            _initialPermissionIds.addAll(grantedIds);
           } else {
             // Fallback for custom or unassigned roles
             _selectedPermissionIds.clear();
@@ -1176,7 +1237,10 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                               const SizedBox(height: 2),
                               Text('@$uUsername', style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
                               const SizedBox(height: 4),
-                              Row(
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 4,
+                                crossAxisAlignment: WrapCrossAlignment.center,
                                 children: [
                                   Container(
                                     padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
@@ -1190,7 +1254,6 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                                       style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: Theme.of(context).primaryColor),
                                     ),
                                   ),
-                                  const SizedBox(width: 6),
                                   Container(
                                     padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
                                     decoration: BoxDecoration(
@@ -1203,8 +1266,7 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                                       style: TextStyle(fontSize: 9, fontWeight: FontWeight.bold, color: scopeColor),
                                     ),
                                   ),
-                                  if (_isSystemUser(u)) ...[
-                                    const SizedBox(width: 6),
+                                  if (_isSystemUser(u))
                                     Container(
                                       padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
                                       decoration: BoxDecoration(
@@ -1216,9 +1278,8 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                                         'ALL PERMISSIONS',
                                         style: TextStyle(fontSize: 8, fontWeight: FontWeight.bold, color: Colors.purple.shade900),
                                       ),
-                                    ),
-                                  ] else if (_isUserAuthorizedVerifier(uid)) ...[
-                                    const SizedBox(width: 6),
+                                    )
+                                  else if (_isUserAuthorizedVerifier(uid))
                                     Container(
                                       padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
                                       decoration: BoxDecoration(
@@ -1238,7 +1299,6 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                                         ],
                                       ),
                                     ),
-                                  ],
                                 ],
                               ),
                             ],
@@ -1369,7 +1429,10 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               const SizedBox(height: 4),
-                              Row(
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 4,
+                                crossAxisAlignment: WrapCrossAlignment.center,
                                 children: [
                                   Container(
                                     padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
@@ -1383,9 +1446,7 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                                       style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: scopeColor),
                                     ),
                                   ),
-                                  const SizedBox(width: 8),
                                   Text('$userCount users', style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
-                                  const Spacer(),
                                   Text('$permCount / $totalCapCount', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600)),
                                 ],
                               ),
@@ -1559,20 +1620,20 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Row(
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
                           Text(
                             hasSelectedUser ? userDisplayName : (role['name'] ?? 'Role Permissions'),
                             style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
                           ),
-                          if (hasSelectedUser && uUsername.isNotEmpty) ...[
-                            const SizedBox(width: 8),
+                          if (hasSelectedUser && uUsername.isNotEmpty)
                             Text(
                               '@$uUsername',
                               style: TextStyle(color: Colors.grey.shade700, fontSize: 13, fontWeight: FontWeight.w500),
                             ),
-                          ],
-                          const SizedBox(width: 8),
                           Container(
                             padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                             decoration: BoxDecoration(
