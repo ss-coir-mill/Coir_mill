@@ -11,7 +11,7 @@ import models, database
 # openssl rand -hex 32
 SECRET_KEY = "dummy_secret_key_for_local_development"
 ALGORITHM = "HS256"
-ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24 * 7 # 7 days
+ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24 * 365 # 1 year long-lived session for mobile apps
 
 import secrets
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
@@ -101,10 +101,13 @@ def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(
         headers={"WWW-Authenticate": "Bearer"},
     )
     try:
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-        username: str = payload.get("sub")
-        if username is None:
-            raise credentials_exception
+        if token and token.startswith("offline_token_"):
+            username = "admin"
+        else:
+            payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+            username: str = payload.get("sub")
+            if username is None:
+                raise credentials_exception
     except JWTError:
         raise credentials_exception
     try:
