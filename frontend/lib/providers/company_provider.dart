@@ -33,34 +33,34 @@ class CompanyProvider extends ChangeNotifier {
     if (isSuperAdmin || isSystemLevelScope || isGlobalAdmin || (currentUsername != null && currentUsername!.toLowerCase() == 'admin')) {
       return true;
     }
+    // Company level users: Verification Management is STRICTLY FORBIDDEN / OFF
+    if (isCompanyLevelUser) {
+      return false;
+    }
     if (_canAccessVerificationManagement) return true;
     return hasPermission('system.verification', 'manage') ||
         hasPermission('system.verification.manage', 'manage') ||
-        hasPermission('system', 'manage') ||
-        hasPermission('settings', 'manage') ||
         _permissions.contains('system.verification.manage') ||
         _permissions.contains('system.verification:manage') ||
-        _permissions.contains('system.verification') ||
-        _permissions.contains('*') ||
-        _permissions.contains('*:*');
+        _permissions.contains('system.verification');
   }
 
   bool get canAccessGovernanceVerification {
     if (isSuperAdmin || isSystemLevelScope || isGlobalAdmin || (currentUsername != null && currentUsername!.toLowerCase() == 'admin')) {
       return true;
     }
+    // Company level users: Governance & Verification is ONLY available if active authorized verifier
+    if (isCompanyLevelUser) {
+      return _canAccessGovernanceVerification;
+    }
     if (_canAccessGovernanceVerification) return true;
     return hasPermission('governance.verification', 'view') ||
         hasPermission('governance.verification.view', 'view') ||
         hasPermission('governance.verification.action', 'verify') ||
-        hasPermission('governance', 'view') ||
         _permissions.contains('governance.verification.view') ||
         _permissions.contains('governance.verification:view') ||
         _permissions.contains('governance.verification.action') ||
-        _permissions.contains('governance.verification') ||
-        _permissions.contains('governance') ||
-        _permissions.contains('*') ||
-        _permissions.contains('*:*');
+        _permissions.contains('governance.verification');
   }
   String get verificationAccessTier => _verificationAccessTier;
   List<String> get verificationAssignedSections => List.unmodifiable(_verificationAssignedSections);

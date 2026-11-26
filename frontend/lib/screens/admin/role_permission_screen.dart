@@ -253,6 +253,27 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
       if (normMatch.isNotEmpty) return normMatch;
     }
 
+    // 4. Scope-based fallbacks for common user designations
+    final normUserRole = userRoleName.toLowerCase();
+    if (normUserRole == 'user' || normUserRole.contains('staff') || normUserRole.contains('operator') || normUserRole.contains('worker')) {
+      final compRole = _roles.firstWhere(
+        (r) => (r['name'] ?? '').toString().toLowerCase() == 'user' ||
+               (r['name'] ?? '').toString().toLowerCase() == 'staff' ||
+               (r['scope'] ?? '').toString().toLowerCase() == 'company',
+        orElse: () => <String, dynamic>{},
+      );
+      if (compRole.isNotEmpty) return compRole;
+    }
+
+    if (normUserRole.contains('admin') && !normUserRole.contains('super')) {
+      final orgRole = _roles.firstWhere(
+        (r) => (r['scope'] ?? '').toString().toLowerCase() == 'organisation' ||
+               (r['scope'] ?? '').toString().toLowerCase() == 'organization',
+        orElse: () => <String, dynamic>{},
+      );
+      if (orgRole.isNotEmpty) return orgRole;
+    }
+
     return null;
   }
 
@@ -344,24 +365,26 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
   }
 
   bool _isSystemContext(Map<String, dynamic>? role, Map<String, dynamic>? user) {
-    return _isSystemRole(role) || _isSystemUser(user);
+    if (_selectorMode == 'role' || user == null) {
+      return _isSystemRole(role);
+    }
+    return _isSystemUser(user);
   }
 
   bool _isOrgContext(Map<String, dynamic>? role, Map<String, dynamic>? user) {
     if (_isSystemContext(role, user)) return false;
-    if (user != null) {
-      final uRole = _findRoleForUser(user);
-      final uScope = (uRole?['scope'] ?? '').toString().toLowerCase();
-      final uRoleName = (user['role'] ?? '').toString().toLowerCase();
-      if (uScope == 'organisation' || uRoleName.contains('org') || uRoleName == 'owner' || uRoleName == 'ceo') {
-        return true;
-      }
+    if (_selectorMode == 'role' || user == null) {
+      final scope = (role?['scope'] ?? '').toString().toLowerCase();
+      return scope == 'organisation' || scope == 'organization';
     }
-    if (role != null) {
-      final scope = (role['scope'] ?? '').toString().toLowerCase();
-      if (scope == 'organisation') return true;
+    final uRole = _findRoleForUser(user);
+    final uScope = (uRole?['scope'] ?? '').toString().toLowerCase();
+    final uRoleName = (user['role'] ?? '').toString().toLowerCase();
+    if (uScope == 'organisation' || uScope == 'organization' || uRoleName.contains('org') || uRoleName == 'owner' || uRoleName == 'ceo') {
+      return true;
     }
-    return false;
+    final scope = (role?['scope'] ?? '').toString().toLowerCase();
+    return scope == 'organisation' || scope == 'organization';
   }
 
   bool _isCompanyContext(Map<String, dynamic>? role, Map<String, dynamic>? user) {
@@ -550,7 +573,6 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
     });
 
     final isComp = _isCompanyContext(_selectedRole, _selectedUser);
-    final isVerifier = _isUserAuthorizedVerifier(_selectedUserId);
 
     final Set<int> toPersist = Set<int>.from(_selectedPermissionIds);
     if (isComp) {
@@ -568,11 +590,8 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
           .map<int>((p) => p['id'] as int)
           .toSet();
 
-      if (isVerifier) {
-        toPersist.addAll(govVerifIds);
-      } else {
-        toPersist.removeAll(govVerifIds);
-      }
+      // Company-level roles in the database must never have Verification Management or Governance persisted in role_permissions
+      toPersist.removeAll(govVerifIds);
       _selectedPermissionIds.clear();
       _selectedPermissionIds.addAll(toPersist);
     }
@@ -829,7 +848,17 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                 ],
                 selected: {_selectorMode},
                 onSelectionChanged: (Set<String> newSelection) {
-                  setState(() => _selectorMode = newSelection.first);
+                  final newMode = newSelection.first;
+                  setState(() {
+                    _selectorMode = newMode;
+                    if (newMode == 'role') {
+                      _selectedUserId = null;
+                      _selectedUser = null;
+                    }
+                  });
+                  if (_selectedRoleId != null) {
+                    _selectRole(_selectedRoleId!);
+                  }
                 },
                 style: const ButtonStyle(
                   visualDensity: VisualDensity.compact,
@@ -887,6 +916,14 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                     });
                     _selectRole(matchedRole['id'] as int);
                   } else {
+                    setState(() {
+                      _selectedUserId = val;
+                      _selectedUser = Map<String, dynamic>.from(targetUser);
+                      _selectedRoleId = null;
+                      _selectedRole = null;
+                      _selectedPermissionIds.clear();
+                      _initialPermissionIds.clear();
+                    });
                     ScaffoldMessenger.of(context).showSnackBar(
                       SnackBar(content: Text('No role definition found for: ${targetUser['role']}')),
                     );
@@ -1023,7 +1060,17 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                 ],
                 selected: {_selectorMode},
                 onSelectionChanged: (Set<String> newSelection) {
-                  setState(() => _selectorMode = newSelection.first);
+                  final newMode = newSelection.first;
+                  setState(() {
+                    _selectorMode = newMode;
+                    if (newMode == 'role') {
+                      _selectedUserId = null;
+                      _selectedUser = null;
+                    }
+                  });
+                  if (_selectedRoleId != null) {
+                    _selectRole(_selectedRoleId!);
+                  }
                 },
                 style: const ButtonStyle(
                   visualDensity: VisualDensity.compact,
@@ -1204,6 +1251,14 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                               });
                               _selectRole(matchedRole['id'] as int);
                             } else {
+                              setState(() {
+                                _selectedUserId = uid;
+                                _selectedUser = Map<String, dynamic>.from(u);
+                                _selectedRoleId = null;
+                                _selectedRole = null;
+                                _selectedPermissionIds.clear();
+                                _initialPermissionIds.clear();
+                              });
                               ScaffoldMessenger.of(context).showSnackBar(
                                 SnackBar(content: Text('No role definition found in registry for role: $roleStr')),
                               );
