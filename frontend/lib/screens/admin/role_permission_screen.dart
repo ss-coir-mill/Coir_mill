@@ -2145,6 +2145,43 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
     return true;
   }
 
+  String? _getToggleTooltip(PermissionTreeNode node) {
+    final isCompany = _isCompanyContext(_selectedRole, _selectedUser);
+    if (isCompany) {
+      if (node.key == 'set_verification_mgmt_branch' || node.permissionCode == 'system.verification.manage') {
+        return 'Verification Management is restricted to System & Organization Level administrators.';
+      }
+      if (node.key == 'mod_governance_verification' ||
+          node.key == 'set_governance_branch' ||
+          (node.permissionCode != null && node.permissionCode!.startsWith('governance.'))) {
+        final isVerifier = _isUserAuthorizedVerifier(_selectedUserId);
+        return isVerifier
+            ? 'Assignment-Derived Access: Automatically enabled because this user is designated as an Authorized Verifier in Verification Management.'
+            : 'Governance & Verification is OFF by default. It is automatically enabled once this user is designated as an Authorized Verifier in Verification Management.';
+      }
+    }
+    return null;
+  }
+
+  Widget _buildNodeSwitch(PermissionTreeNode node, bool isGranted, Color activeColor) {
+    final canToggle = _canToggleNode(node);
+    final tooltip = _getToggleTooltip(node);
+
+    final switchWidget = Switch.adaptive(
+      value: isGranted,
+      activeThumbColor: activeColor,
+      onChanged: canToggle ? (val) => _onToggleNode(node, val) : null,
+    );
+
+    if (tooltip != null) {
+      return Tooltip(
+        message: tooltip,
+        child: switchWidget,
+      );
+    }
+    return switchWidget;
+  }
+
   Widget _buildTreeNodeWidget(PermissionTreeNode node, int level) {
     final isExpanded = _expandedNodeStates[node.key] ?? true;
     final isGranted = node.isGranted(_selectedPermissionIds);
@@ -2250,11 +2287,7 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                       ),
                     ),
                   ),
-                  Switch.adaptive(
-                    value: isGranted,
-                    activeThumbColor: rootColor,
-                    onChanged: _canToggleNode(node) ? (val) => _onToggleNode(node, val) : null,
-                  ),
+                  _buildNodeSwitch(node, isGranted, rootColor),
                 ],
               ),
             ),
@@ -2325,11 +2358,7 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                       ),
                     ),
                   ),
-                  Switch.adaptive(
-                    value: isGranted,
-                    activeThumbColor: Theme.of(context).primaryColor,
-                    onChanged: _canToggleNode(node) ? (val) => _onToggleNode(node, val) : null,
-                  ),
+                  _buildNodeSwitch(node, isGranted, Theme.of(context).primaryColor),
                 ],
               ),
             ),
@@ -2378,11 +2407,7 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                       style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
                     ),
                   ),
-                  Switch.adaptive(
-                    value: isGranted,
-                    activeThumbColor: Theme.of(context).primaryColor,
-                    onChanged: _canToggleNode(node) ? (val) => _onToggleNode(node, val) : null,
-                  ),
+                  _buildNodeSwitch(node, isGranted, Theme.of(context).primaryColor),
                 ],
               ),
             ),
@@ -2491,11 +2516,7 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
             ),
           ),
           const SizedBox(width: 4),
-          Switch.adaptive(
-            value: isGranted,
-            activeThumbColor: Theme.of(context).primaryColor,
-            onChanged: _canToggleNode(node) ? (val) => _onToggleNode(node, val) : null,
-          ),
+          _buildNodeSwitch(node, isGranted, Theme.of(context).primaryColor),
         ],
       ),
     );

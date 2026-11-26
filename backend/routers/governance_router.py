@@ -1342,8 +1342,9 @@ def get_authorized_verifier_user_ids(
     """
     effective_comp_id = company_id or getattr(current_user, "company_id", None)
 
-    # Query all verifiers in active policies with verification_required=True
-    pol_query = db.query(models.VerificationPolicy.id).filter(
+    # Query all verifiers in active policies with verification_required=True and valid period
+    cur_time = datetime.utcnow()
+    pol_query = db.query(models.VerificationPolicy).filter(
         models.VerificationPolicy.verification_required == True,
         models.VerificationPolicy.status == "active"
     )
@@ -1352,7 +1353,12 @@ def get_authorized_verifier_user_ids(
             (models.VerificationPolicy.company_id == effective_comp_id) |
             (models.VerificationPolicy.company_id.is_(None))
         )
-    active_pol_ids = [row[0] for row in pol_query.all()]
+    policies = pol_query.all()
+    active_pol_ids = []
+    for pol in policies:
+        is_valid, _ = VerificationPolicyResolver.evaluate_policy_status(pol, cur_time)
+        if is_valid:
+            active_pol_ids.append(pol.id)
 
     verifier_uids = set()
     if active_pol_ids:
@@ -2037,6 +2043,12 @@ def toggle_policy_status(
         metadata={"rule_name": policy.rule_name, "new_status": new_status}
     )
     db.commit()
+
+    try:
+        from rbac import invalidate_permissions_cache
+        invalidate_permissions_cache()
+    except Exception:
+        pass
 
     return {"status": "SUCCESS", "new_status": new_status}
 

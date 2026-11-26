@@ -207,6 +207,20 @@ class RBACService:
                 effective_set.add(f"{p.module.lower()}.{clean_page}:{p.action.lower()}")
                 effective_set.add(f"{p.module.lower()}.{clean_page}.{p.action.lower()}")
 
+        # For Company-level roles: Verification Management is strictly FORBIDDEN / OFF,
+        # and Governance & Verification is default OFF (granted ONLY via active verification assignment)
+        if assigned_role_scope == "company":
+            effective_set = {
+                p for p in effective_set
+                if not (
+                    p in ("system.verification.manage", "system.verification:manage", "verification_management.view", "system:manage") or
+                    p.startswith("system.verification") or
+                    p in ("governance.verification.view", "governance.verification:view", "governance.verification.action", "governance.verification:action", "governance.verification", "governance:view", "governance:verify") or
+                    p.startswith("governance.verification") or
+                    p.startswith("governance.requests")
+                )
+            }
+
         # If user has active verification authority assignments, ensure governance verification permissions are present
         try:
             from services.verification_access_service import VerificationAccessService

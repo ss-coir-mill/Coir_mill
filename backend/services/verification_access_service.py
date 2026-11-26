@@ -90,19 +90,31 @@ class VerificationAccessService:
         if not cls.is_user_active(user):
             return False, set()
 
+        # If user is system level, they are not strictly organisation tier
+        if cls.is_user_system_level(reg_db, user):
+            return False, set()
+
         org_ids: Set[int] = set()
         user_org = getattr(user, "organization_id", None) or getattr(user, "organisation_id", None)
         if user_org:
             org_ids.add(user_org)
 
+        # 1. Check if user's role name or code indicates Org Admin / Owner / CEO / OrgManager
+        user_role_str = (getattr(user, "role", "") or "").lower().replace("_", "").replace(" ", "")
+        if any(keyword in user_role_str for keyword in ("orgadmin", "organisationadmin", "organizationadmin", "owner", "ceo", "orgmanager")):
+            return True, org_ids
+
+        # 2. Check active UserRoles for an explicit organisation-scoped role
         try:
             active_urs = reg_db.query(models.UserRole).filter(
                 models.UserRole.user_id == user.id,
                 (models.UserRole.is_active == True) | (models.UserRole.is_active.is_(None)) | (models.UserRole.status == "Active")
             ).all()
             for ur in active_urs:
-                if ur.organization_id:
-                    org_ids.add(ur.organization_id)
+                if getattr(ur, "is_org_admin", False):
+                    if ur.organization_id:
+                        org_ids.add(ur.organization_id)
+                    return True, org_ids
                 if ur.role_id:
                     r = reg_db.query(models.Role).filter(models.Role.id == ur.role_id).first()
                     if r and (getattr(r, "scope", "") or "").lower().strip() in ("organisation", "organization"):
@@ -113,7 +125,8 @@ class VerificationAccessService:
         except Exception:
             pass
 
-        return (len(org_ids) > 0, org_ids)
+        # If user's role is company-scoped or User/Staff/Supervisor, they are NOT organisation level
+        return False, org_ids
 
     @classmethod
     def has_system_granted_role_permission(
@@ -195,7 +208,10 @@ class VerificationAccessService:
         )
 
         if target_company_id:
-            query = query.filter(models.VerificationPolicy.company_id == target_company_id)
+            query = query.filter(
+                (models.VerificationPolicy.company_id == target_company_id) |
+                (models.VerificationPolicy.company_id.is_(None))
+            )
 
         policies = query.all()
         valid_assignments = []
@@ -294,30 +310,35 @@ class VerificationAccessService:
         # 3. Check Role-Based and Organisation/Company Permissions
         is_org, org_ids = cls.is_user_organisation_level(reg_db, current_user)
 
-        # Check role permission for Verification Management
-        can_manage = (
-            cls.has_system_granted_role_permission(reg_db, current_user, effective_company_id, cls.PERM_VERIFICATION_MANAGE_ALIASES) or
-            RBACService.has_permission(reg_db, current_user, effective_company_id, "system.verification.manage", "manage") or
-            RBACService.has_permission(reg_db, current_user, effective_company_id, "system.verification", "manage") or
-            RBACService.has_permission(reg_db, current_user, effective_company_id, "system", "manage") or
-            RBACService.has_permission(reg_db, current_user, effective_company_id, "settings", "manage")
-        )
-
-        # Check role permission for Governance & Verification
-        can_gov = (
-            cls.has_system_granted_role_permission(reg_db, current_user, effective_company_id, cls.PERM_GOVERNANCE_VIEW_ALIASES) or
-            RBACService.has_permission(reg_db, current_user, effective_company_id, "governance.verification.view", "view") or
-            RBACService.has_permission(reg_db, current_user, effective_company_id, "governance.verification", "view") or
-            RBACService.has_permission(reg_db, current_user, effective_company_id, "governance.verification.action", "verify") or
-            RBACService.has_permission(reg_db, current_user, effective_company_id, "governance", "view")
-        )
-
-        # Check if user also has active verification assignments in policies
+        # Retrieve active verification assignments in policies (Assignment-derived access)
         assignments = cls.get_user_active_verification_assignments(db, current_user, effective_company_id)
-        if assignments:
-            # User is assigned to verification authority: automatically ensure Role Permissions are ON in DB
-            cls.auto_enable_verifier_role_permissions(db, reg_db, [current_user.id], effective_company_id)
-            can_gov = True
+        has_active_assignments = len(assignments) > 0
+
+        can_manage = False
+        can_gov = False
+        is_assignment_derived = False
+
+        if is_org:
+            # Organisation Level: independently controlled by System-granted Role Permission
+            can_manage = (
+                cls.has_system_granted_role_permission(reg_db, current_user, effective_company_id, cls.PERM_VERIFICATION_MANAGE_ALIASES) or
+                RBACService.has_permission(reg_db, current_user, effective_company_id, "system.verification.manage", "manage") or
+                RBACService.has_permission(reg_db, current_user, effective_company_id, "system.verification", "manage")
+            )
+            can_gov_role = (
+                cls.has_system_granted_role_permission(reg_db, current_user, effective_company_id, cls.PERM_GOVERNANCE_VIEW_ALIASES) or
+                RBACService.has_permission(reg_db, current_user, effective_company_id, "governance.verification.view", "view") or
+                RBACService.has_permission(reg_db, current_user, effective_company_id, "governance.verification", "view")
+            )
+            can_gov = can_gov_role or has_active_assignments
+            is_assignment_derived = not can_gov_role and has_active_assignments
+        else:
+            # Company Level:
+            # Verification Management = STRICTLY FORBIDDEN / OFF
+            can_manage = False
+            # Governance & Verification = ON if active verifier assignment exists, else OFF
+            can_gov = has_active_assignments
+            is_assignment_derived = has_active_assignments
 
         assigned_sections = set()
         assigned_processes = set()
@@ -328,19 +349,22 @@ class VerificationAccessService:
             assigned_processes.update(a.get("target_processes", []))
 
         # Map sections and processes to database tables
+        norm_sections = {str(s).lower().strip() for s in assigned_sections}
+        norm_processes = {str(p).lower().strip() for p in assigned_processes}
+
         for tbl, info in TABLE_MAPPINGS.items():
-            if info.get("section") in assigned_sections or info.get("default_process") in assigned_processes:
+            sec = str(info.get("section") or "").lower().strip()
+            proc = str(info.get("default_process") or "").lower().strip()
+            mod = str(info.get("module") or "").lower().strip()
+            if sec in norm_sections or mod in norm_sections or proc in norm_processes or any(p in proc for p in norm_processes if p):
                 assigned_tables.add(tbl)
                 for alias in TABLE_ALIASES_MAP.get(tbl, []):
                     assigned_tables.add(alias)
 
-        # If user has role permission for governance, grant access to all tables in their scope
-        if can_gov:
+        # If user has explicit role permission for governance (Org level with granted permission), grant all tables
+        if can_gov and not is_assignment_derived:
             for tbl in TABLE_MAPPINGS.keys():
                 assigned_tables.add(tbl)
-        elif len(assignments) > 0:
-            # Derived via assignment
-            can_gov = True
 
         tier = "organisation" if is_org else ("company" if (can_manage or can_gov) else "none")
 
@@ -350,7 +374,7 @@ class VerificationAccessService:
             "access_tier": tier,
             "is_system_level": False,
             "is_organisation_level": is_org,
-            "is_assignment_derived": (not can_gov and len(assignments) > 0),
+            "is_assignment_derived": is_assignment_derived,
             "accessible_organization_ids": list(org_ids) if is_org else [],
             "accessible_company_ids": [effective_company_id] if effective_company_id else [],
             "assigned_sections": sorted(list(assigned_sections)),
@@ -453,100 +477,13 @@ class VerificationAccessService:
         company_id: Optional[int] = None
     ) -> None:
         """
-        When a user is assigned to verification authority, automatically turn ON
-        the Role Permission for that user in Governance & Verification:
-        - governance.verification.view
-        - governance.verification.action
-        This persists into the database (role_permissions table) so that in RolePermissionScreen
-        and everywhere else, the permissions are visibly and authoritatively active.
+        Invalidates the RBAC permissions cache so that all affected users'
+        effective permissions immediately reflect their active verification assignments.
+        Preserves role definitions cleanly without polluting role_permissions table with user-specific assignments.
         """
-        if not user_ids:
-            return
-
-        sessions = [db]
-        if reg_db and reg_db is not db:
-            sessions.append(reg_db)
-
-        target_perm_codes = [
-            "governance.verification.view",
-            "governance.verification.action",
-            "governance.verification"
-        ]
-
-        for s in sessions:
-            try:
-                # Find the permission objects
-                perms = s.query(models.Permission).filter(
-                    models.Permission.permission_code.in_(target_perm_codes)
-                ).all()
-                if not perms:
-                    perms = s.query(models.Permission).filter(
-                        models.Permission.module == "system",
-                        models.Permission.action.in_(["view", "verify"]),
-                        models.Permission.name.ilike("%verification%")
-                    ).all()
-
-                if not perms:
-                    continue
-
-                for uid in user_ids:
-                    u = s.query(models.User).filter(models.User.id == uid).first()
-                    if not u:
-                        continue
-
-                    # Collect roles for this user
-                    role_ids = set()
-                    user_roles = s.query(models.UserRole).filter(models.UserRole.user_id == uid).all()
-                    for ur in user_roles:
-                        if ur.role_id:
-                            role_ids.add(ur.role_id)
-
-                    # Also check by user.role name/code
-                    if getattr(u, "role", None):
-                        matching_roles = s.query(models.Role).filter(
-                            (models.Role.name.ilike(u.role)) | (models.Role.code.ilike(u.role))
-                        ).all()
-                        for r in matching_roles:
-                            role_ids.add(r.id)
-
-                    # If still no roles found, try to map to standard role or default role
-                    if not role_ids:
-                        default_role = s.query(models.Role).filter(
-                            models.Role.name.ilike(u.role or "User")
-                        ).first()
-                        if default_role:
-                            role_ids.add(default_role.id)
-
-                    # For each role, ensure role_permissions has the governance verification permissions
-                    for rid in role_ids:
-                        role_obj = s.query(models.Role).filter(models.Role.id == rid).first()
-                        role_name_val = role_obj.name if role_obj else getattr(u, "role", "Custom")
-
-                        for p in perms:
-                            existing_rp = s.query(models.RolePermission).filter(
-                                models.RolePermission.role_id == rid,
-                                models.RolePermission.permission_id == p.id
-                            ).first()
-                            if not existing_rp:
-                                new_rp = models.RolePermission(
-                                    role_id=rid,
-                                    role_name=role_name_val,
-                                    permission_id=p.id
-                                )
-                                s.add(new_rp)
-
-                s.commit()
-            except Exception:
-                try:
-                    s.rollback()
-                except Exception:
-                    pass
-
-        # Invalidate RBAC cache so effective permissions update instantly
         try:
-            from rbac import _PERMISSIONS_CACHE, _CACHE_LOCK
-            with _CACHE_LOCK:
-                _PERMISSIONS_CACHE.clear()
+            from rbac import invalidate_permissions_cache
+            invalidate_permissions_cache()
         except Exception:
             pass
 
