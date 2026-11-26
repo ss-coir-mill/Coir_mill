@@ -515,13 +515,18 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
             }
 
             resolvedIds.removeAll(nonCompanyPermIds);
-            resolvedIds.removeAll(verifMgmtIds);
+
+            // By default Verification Management is NOT ALLOWED (OFF) until allowed by an authorized user
+            if (!grantedIds.any((id) => verifMgmtIds.contains(id))) {
+              resolvedIds.removeAll(verifMgmtIds);
+            }
 
             if (isVerifier) {
-              // Automatically turn on Governance & Verification view & access
+              // When user is set as authorized person for verification configuration in verification management,
+              // automatically set Governance & Verification to ALLOW to access and view
               resolvedIds.addAll(govVerifIds);
-            } else {
-              // Otherwise turn OFF Governance & Verification
+            } else if (!grantedIds.any((id) => govVerifIds.contains(id))) {
+              // Otherwise, Governance & Verification is NOT ALLOWED (OFF) until allowed by an authorized user
               resolvedIds.removeAll(govVerifIds);
             }
 
@@ -637,12 +642,7 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
 
     final Set<int> toPersist = Set<int>.from(_selectedPermissionIds);
     if (isComp) {
-      final verifMgmtIds = _allPermissions
-          .where((p) => (p['permission_code'] ?? '').toString().toLowerCase() == 'system.verification.manage')
-          .map<int>((p) => p['id'] as int)
-          .toSet();
-      toPersist.removeAll(verifMgmtIds);
-
+      final isVerifier = _isUserAuthorizedVerifier(_selectedUserId);
       final govVerifIds = _allPermissions
           .where((p) {
             final code = (p['permission_code'] ?? '').toString().toLowerCase();
@@ -651,10 +651,11 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
           .map<int>((p) => p['id'] as int)
           .toSet();
 
-      // Company-level roles in the database must never have Verification Management or Governance persisted in role_permissions
-      toPersist.removeAll(govVerifIds);
-      _selectedPermissionIds.clear();
-      _selectedPermissionIds.addAll(toPersist);
+      // If user is a verifier in "User with Role" mode, do not pollute the generic company role in DB
+      // unless explicitly configured in role mode.
+      if (isVerifier && _selectorMode == 'user') {
+        toPersist.removeAll(govVerifIds);
+      }
     }
 
     try {
@@ -1573,14 +1574,14 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
       badgeBgColor = Colors.teal.shade50;
       badgeBorderColor = Colors.teal.shade300;
       badgeTextColor = Colors.teal.shade900;
-      badgeText = 'COMPANY LEVEL • AUTHORIZED VERIFIER (GOVERNANCE AUTO-ON)';
-      explanationText = 'Assigned as an Authorized Verifier in Verification Management. Governance & Verification view & access is automatically turned ON. Verification Management remains disabled.';
+      badgeText = 'COMPANY LEVEL • AUTHORIZED VERIFIER (GOVERNANCE AUTO-ALLOWED)';
+      explanationText = 'Designated as an Authorized Verifier in Verification Management. Governance & Verification view & access is automatically set to ALLOW. Verification Management is not allowed by default.';
     } else {
       badgeBgColor = Colors.blueGrey.shade50;
       badgeBorderColor = Colors.blueGrey.shade300;
       badgeTextColor = Colors.blueGrey.shade900;
-      badgeText = 'COMPANY LEVEL USER (OFF)';
-      explanationText = 'Company Level User. Verification Management and Governance & Verification are turned OFF. (Governance & Verification is automatically turned ON when assigned as an authorized person in Verification Management.)';
+      badgeText = 'COMPANY LEVEL USER (DEFAULT NOT ALLOWED)';
+      explanationText = 'Company Level: Verification Management and Governance & Verification are set as not allowed (OFF) by default until allowed by an authorized administrator. When assigned as an authorized person in Verification Management, Governance & Verification is automatically turned ON.';
     }
 
     return Container(
@@ -2140,36 +2141,6 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
   void _onToggleNode(PermissionTreeNode node, bool enable) {
     final isCompany = _isCompanyContext(_selectedRole, _selectedUser);
 
-    if (isCompany && enable) {
-      // 1. Verification Management is ALWAYS restricted/off for Company Level
-      if (node.key == 'set_verification_mgmt_branch' ||
-          node.permissionCode == 'system.verification.manage') {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            backgroundColor: Colors.orange,
-            content: Text('Verification Management is restricted to System & Organization Level administrators.'),
-          ),
-        );
-        return;
-      }
-
-      // 2. Governance & Verification requires being an authorized verifier
-      if (node.key == 'mod_governance_verification' ||
-          node.key == 'set_governance_branch' ||
-          (node.permissionCode != null && node.permissionCode!.startsWith('governance.'))) {
-        final isVerifier = _isUserAuthorizedVerifier(_selectedUserId);
-        if (!isVerifier) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              backgroundColor: Colors.orange,
-              content: Text('Governance & Verification is automatically turned ON only when the user is designated as an authorized person in Verification Management.'),
-            ),
-          );
-          return;
-        }
-      }
-    }
-
     if (isCompany && !enable) {
       if (node.key == 'mod_governance_verification' ||
           node.key == 'set_governance_branch' ||
@@ -2247,17 +2218,6 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
 
   bool _canToggleNode(PermissionTreeNode node) {
     if (!_canEditCurrentRole) return false;
-    final isCompany = _isCompanyContext(_selectedRole, _selectedUser);
-    if (isCompany) {
-      if (node.key == 'set_verification_mgmt_branch' || node.permissionCode == 'system.verification.manage') {
-        return false;
-      }
-      if (node.key == 'mod_governance_verification' ||
-          node.key == 'set_governance_branch' ||
-          (node.permissionCode != null && node.permissionCode!.startsWith('governance.'))) {
-        return false;
-      }
-    }
     return true;
   }
 
@@ -2265,7 +2225,7 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
     final isCompany = _isCompanyContext(_selectedRole, _selectedUser);
     if (isCompany) {
       if (node.key == 'set_verification_mgmt_branch' || node.permissionCode == 'system.verification.manage') {
-        return 'Verification Management is restricted to System & Organization Level administrators.';
+        return 'Verification Management is not allowed (OFF) by default for Company Level until allowed by an authorized administrator.';
       }
       if (node.key == 'mod_governance_verification' ||
           node.key == 'set_governance_branch' ||
@@ -2273,7 +2233,7 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
         final isVerifier = _isUserAuthorizedVerifier(_selectedUserId);
         return isVerifier
             ? 'Assignment-Derived Access: Automatically enabled because this user is designated as an Authorized Verifier in Verification Management.'
-            : 'Governance & Verification is OFF by default. It is automatically enabled once this user is designated as an Authorized Verifier in Verification Management.';
+            : 'Governance & Verification is not allowed (OFF) by default. It is automatically enabled when this user is designated as an Authorized Verifier in Verification Management, or when allowed by an authorized administrator.';
       }
     }
     return null;
@@ -2465,6 +2425,25 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                               style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
                             ),
                           ),
+                          if (node.key == 'set_governance_branch' && _isUserAuthorizedVerifier(_selectedUserId)) ...[
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+                              decoration: BoxDecoration(
+                                color: Colors.teal.shade50,
+                                borderRadius: BorderRadius.circular(4),
+                                border: Border.all(color: Colors.teal.shade400, width: 0.8),
+                              ),
+                              child: Text(
+                                'AUTO-ALLOWED',
+                                style: TextStyle(
+                                  fontSize: 9,
+                                  fontWeight: FontWeight.bold,
+                                  color: Colors.teal.shade800,
+                                ),
+                              ),
+                            ),
+                          ],
                           const SizedBox(width: 8),
                           Text(
                             '($granted / $total)',

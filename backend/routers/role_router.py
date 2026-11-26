@@ -634,25 +634,8 @@ def get_role_permissions(
             .filter(models.RolePermission.role_id == role.id)
             .all()
         )
-        if (getattr(role, "scope", "") or "").lower() == "company":
-            r_perms = [
-                p for p in r_perms
-                if not (
-                    (p.permission_code or "").lower() in ("system.verification.manage", "verification_management.view") or
-                    (p.permission_code or "").lower().startswith("governance.verification") or
-                    (p.permission_code or "").lower().startswith("governance.requests")
-                )
-            ]
-        if (getattr(role, "scope", "") or "").lower() == "company":
-            # Verification Management and Governance & Verification are strictly OFF for Company Level roles by default
-            r_perms = [
-                p for p in r_perms
-                if not (
-                    (p.permission_code or "").lower() in ("system.verification.manage", "verification_management.view") or
-                    (p.permission_code or "").lower().startswith("governance.verification") or
-                    (p.permission_code or "").lower().startswith("governance.requests")
-                )
-            ]
+        # Default permissions for company roles exclude verification unless explicitly granted by authorized administrator
+        pass
     return [schemas.PermissionOut.model_validate(p) for p in r_perms]
 
 @router.get("/{role_id}", response_model=schemas.RoleOut)
@@ -944,11 +927,9 @@ def update_role_permissions(
     tier, _ = _get_user_role_permission_tier(current_user, reg_db)
     valid_perms = reg_db.query(models.Permission).filter(models.Permission.id.in_(data.permission_ids)).all()
 
-    # Protected Verification & Governance Permissions (Section 3 & Section 6)
-    # Only System-level users can grant or revoke these permissions for Organisation-level roles.
-    # Organisation-level and Company-level users cannot modify or self-assign these permissions.
-    # For Company Level roles, Verification Management and Governance & Verification are default OFF and forbidden on role-level
-    if (role.scope or "").lower() == "company":
+    # Protected Verification & Governance Permissions
+    # By default, Verification Management and Governance & Verification are OFF for Company Level roles until allowed by an authorized administrator
+    if (role.scope or "").lower() == "company" and tier not in ("system", "organisation"):
         valid_perms = [
             p for p in valid_perms
             if not (

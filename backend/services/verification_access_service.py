@@ -143,13 +143,6 @@ class VerificationAccessService:
         if not cls.is_user_active(user):
             return False
 
-        # If company_id is provided, check effective permissions through RBACService
-        if target_company_id:
-            effective = RBACService.get_user_effective_permissions(reg_db, user.id, target_company_id)
-            for alias in permission_aliases:
-                if alias.lower() in effective or alias.replace('.', ':').lower() in effective:
-                    return True
-
         # Query all active UserRoles for this user
         active_urs = reg_db.query(models.UserRole).filter(
             models.UserRole.user_id == user.id,
@@ -334,11 +327,17 @@ class VerificationAccessService:
             is_assignment_derived = not can_gov_role and has_active_assignments
         else:
             # Company Level:
-            # Verification Management = STRICTLY FORBIDDEN / OFF
-            can_manage = False
-            # Governance & Verification = ON if active verifier assignment exists, else OFF
-            can_gov = has_active_assignments
-            is_assignment_derived = has_active_assignments
+            # Verification Management: OFF by default, unless explicitly granted in role_permissions by an authorized admin.
+            can_manage = cls.has_system_granted_role_permission(
+                reg_db, current_user, effective_company_id, cls.PERM_VERIFICATION_MANAGE_ALIASES
+            )
+            # Governance & Verification: OFF by default. If assigned in Verification Management, access is assignment-derived.
+            # Can also be granted via explicit role_permission by an authorized admin.
+            can_gov_role = cls.has_system_granted_role_permission(
+                reg_db, current_user, effective_company_id, cls.PERM_GOVERNANCE_VIEW_ALIASES
+            )
+            can_gov = can_gov_role or has_active_assignments
+            is_assignment_derived = not can_gov_role and has_active_assignments
 
         assigned_sections = set()
         assigned_processes = set()
