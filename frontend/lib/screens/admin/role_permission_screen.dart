@@ -144,7 +144,10 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
   List<Map<String, dynamic>> _companies = [];
   List<dynamic> _users = [];
 
-  // Selected Role State
+  // Selected Role & User State
+  String _selectorMode = 'user'; // 'user' (User with Role) or 'role' (Role only)
+  int? _selectedUserId;
+  Map<String, dynamic>? _selectedUser;
   int? _selectedRoleId;
   Map<String, dynamic>? _selectedRole;
   final Set<int> _selectedPermissionIds = {};
@@ -154,6 +157,8 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
   // Filtering & Search
   String _roleSearchQuery = '';
   String _roleScopeFilter = 'all'; // 'all', 'system', 'organisation', 'company', 'read_only'
+  String _userSearchQuery = '';
+  String _userScopeFilter = 'all'; // 'all', 'system', 'organisation', 'company'
   String _permissionSearchQuery = '';
   String _selectedGroupFilter = 'all'; // 'all' or module group key
   String _selectedRiskFilter = 'all'; // 'all', 'critical', 'operational', 'standard', 'config'
@@ -201,6 +206,53 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
     return !_selectedPermissionIds.containsAll(_initialPermissionIds);
   }
 
+  Map<String, dynamic>? _findRoleForUser(dynamic user) {
+    if (user == null || _roles.isEmpty || user is! Map) return null;
+
+    // 1. Direct role_id match
+    final rawRoleId = user['role_id'];
+    if (rawRoleId != null) {
+      final parsedId = (rawRoleId is int) ? rawRoleId : int.tryParse(rawRoleId.toString());
+      if (parsedId != null) {
+        final match = _roles.firstWhere(
+          (r) => r['id'] == parsedId,
+          orElse: () => <String, dynamic>{},
+        );
+        if (match.isNotEmpty) return match;
+      }
+    }
+
+    // 2. Exact role name or code match
+    final userRoleName = (user['role'] ?? '').toString().trim();
+    if (userRoleName.isNotEmpty) {
+      final nameMatch = _roles.firstWhere(
+        (r) => (r['name'] ?? '').toString().trim().toLowerCase() == userRoleName.toLowerCase(),
+        orElse: () => <String, dynamic>{},
+      );
+      if (nameMatch.isNotEmpty) return nameMatch;
+
+      final codeMatch = _roles.firstWhere(
+        (r) => (r['code'] ?? '').toString().trim().toLowerCase() == userRoleName.toLowerCase(),
+        orElse: () => <String, dynamic>{},
+      );
+      if (codeMatch.isNotEmpty) return codeMatch;
+
+      // 3. Normalized match (ignoring spaces, underscores, dashes)
+      final normRole = userRoleName.replaceAll(RegExp(r'[\s_\-]+'), '').toLowerCase();
+      final normMatch = _roles.firstWhere(
+        (r) {
+          final rName = (r['name'] ?? '').toString().replaceAll(RegExp(r'[\s_\-]+'), '').toLowerCase();
+          final rCode = (r['code'] ?? '').toString().replaceAll(RegExp(r'[\s_\-]+'), '').toLowerCase();
+          return rName == normRole || rCode == normRole;
+        },
+        orElse: () => <String, dynamic>{},
+      );
+      if (normMatch.isNotEmpty) return normMatch;
+    }
+
+    return null;
+  }
+
   Future<void> _loadInitialData() async {
     setState(() {
       _isLoading = true;
@@ -220,8 +272,25 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
       _companies = List<Map<String, dynamic>>.from(results[2]);
       _users = List<dynamic>.from(results[3]);
 
-      // Select initial role
-      if (_roles.isNotEmpty) {
+      // Select initial user with role, or fallback to initial role
+      if (_users.isNotEmpty) {
+        final firstValidUser = _users.firstWhere(
+          (u) => _findRoleForUser(u) != null,
+          orElse: () => null,
+        );
+        if (firstValidUser != null) {
+          final matched = _findRoleForUser(firstValidUser);
+          if (matched != null) {
+            _selectedUserId = (firstValidUser['id'] is int)
+                ? firstValidUser['id'] as int
+                : int.tryParse(firstValidUser['id'].toString());
+            _selectedUser = Map<String, dynamic>.from(firstValidUser);
+            await _selectRole(matched['id'] as int);
+          }
+        }
+      }
+
+      if (_selectedRoleId == null && _roles.isNotEmpty) {
         int targetId = widget.initialRoleId ?? _roles.first['id'] as int;
         final match = _roles.firstWhere((r) => r['id'] == targetId, orElse: () => _roles.first);
         await _selectRole(match['id'] as int);
@@ -372,12 +441,18 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
           }
         });
 
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            backgroundColor: Colors.green.shade700,
-            content: Text('Successfully updated permissions (${_selectedPermissionIds.length} granted) for ${_selectedRole?['name'] ?? 'role'}.'),
-          ),
-        );
+        final userContextMsg = _selectedUser != null
+            ? ' for ${_selectedUser!['name'] ?? _selectedUser!['username']} (${_selectedRole?['name'] ?? 'role'})'
+            : ' for ${_selectedRole?['name'] ?? 'role'}';
+
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              backgroundColor: Colors.green.shade700,
+              content: Text('Successfully updated permissions (${_selectedPermissionIds.length} granted)$userContextMsg.'),
+            ),
+          );
+        }
       } else {
         throw Exception('Failed to persist permissions.');
       }
@@ -539,7 +614,7 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         SizedBox(
-                          width: 320,
+                          width: 350,
                           child: _buildRoleDirectorySidebar(),
                         ),
                         const VerticalDivider(width: 1),
@@ -558,26 +633,141 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
   }
 
   Widget _buildRoleDropdownSelector() {
-    return DropdownButtonFormField<int>(
-      initialValue: _selectedRoleId,
-      isExpanded: true,
-      decoration: InputDecoration(
-        labelText: 'Select Role to Configure',
-        prefixIcon: const Icon(Icons.shield_outlined),
-        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      ),
-      items: _roles.map((r) {
-        final name = r['name'] ?? 'Role ${r['id']}';
-        final scope = (r['scope'] ?? 'company').toString().toUpperCase();
-        return DropdownMenuItem<int>(
-          value: r['id'] as int,
-          child: Text('$name ($scope)', overflow: TextOverflow.ellipsis),
-        );
-      }).toList(),
-      onChanged: (val) {
-        if (val != null) _selectRole(val);
-      },
+    final cp = Provider.of<CompanyProvider>(context, listen: false);
+    final isSuper = cp.isSuperAdmin;
+    final userOrgId = cp.currentOrgId;
+
+    // Filter available users based on scope/permissions
+    final availableUsers = _users.where((u) {
+      if (u is! Map) return false;
+      final roleStr = (u['role'] ?? '').toString().toLowerCase();
+      final uOrgId = u['organization_id'] ?? u['organisation_id'];
+
+      // Non-superadmin cannot view or configure system/superadmin users
+      if (!isSuper && (roleStr == 'superadmin' || roleStr == 'super_admin')) {
+        return false;
+      }
+      if (!isSuper && userOrgId != null && uOrgId != null && uOrgId != userOrgId) {
+        return false;
+      }
+      return true;
+    }).toList();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: SegmentedButton<String>(
+                segments: const [
+                  ButtonSegment<String>(
+                    value: 'user',
+                    icon: Icon(Icons.person, size: 16),
+                    label: Text('User with Role', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                  ),
+                  ButtonSegment<String>(
+                    value: 'role',
+                    icon: Icon(Icons.shield_outlined, size: 16),
+                    label: Text('Role Only', style: TextStyle(fontSize: 13)),
+                  ),
+                ],
+                selected: {_selectorMode},
+                onSelectionChanged: (Set<String> newSelection) {
+                  setState(() => _selectorMode = newSelection.first);
+                },
+                style: const ButtonStyle(
+                  visualDensity: VisualDensity.compact,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        if (_selectorMode == 'user') ...[
+          DropdownButtonFormField<int>(
+            initialValue: _selectedUserId,
+            isExpanded: true,
+            decoration: InputDecoration(
+              labelText: 'User with Role',
+              hintText: 'Select Specific User with Role',
+              prefixIcon: const Icon(Icons.person_search_outlined),
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+              contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            ),
+            items: availableUsers.map<DropdownMenuItem<int>>((u) {
+              final uid = (u['id'] is int) ? u['id'] as int : (int.tryParse(u['id'].toString()) ?? 0);
+              final uName = (u['name'] ?? u['full_name'] ?? '').toString().trim();
+              final uUsername = (u['username'] ?? '').toString().trim();
+              final displayName = uName.isNotEmpty ? uName : (uUsername.isNotEmpty ? uUsername : 'User $uid');
+              final roleStr = (u['role'] ?? 'No role').toString();
+              final matchedRole = _findRoleForUser(u);
+              final scope = (matchedRole?['scope'] ?? 'company').toString().toUpperCase();
+
+              return DropdownMenuItem<int>(
+                value: uid,
+                child: Text(
+                  '$displayName (@$uUsername) — $roleStr ($scope)',
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+                ),
+              );
+            }).toList(),
+            onChanged: (val) {
+              if (val != null) {
+                final targetUser = availableUsers.firstWhere(
+                  (u) => ((u['id'] is int) ? u['id'] : int.tryParse(u['id'].toString())) == val,
+                  orElse: () => null,
+                );
+                if (targetUser != null) {
+                  final matchedRole = _findRoleForUser(targetUser);
+                  if (matchedRole != null) {
+                    setState(() {
+                      _selectedUserId = val;
+                      _selectedUser = Map<String, dynamic>.from(targetUser);
+                    });
+                    _selectRole(matchedRole['id'] as int);
+                  } else {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text('No role definition found for: ${targetUser['role']}')),
+                    );
+                  }
+                }
+              }
+            },
+          ),
+        ] else ...[
+          DropdownButtonFormField<int>(
+            initialValue: _selectedRoleId,
+            isExpanded: true,
+            decoration: InputDecoration(
+              labelText: 'Select Role to Configure',
+              prefixIcon: const Icon(Icons.shield_outlined),
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+              contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            ),
+            items: _roles.map((r) {
+              final name = r['name'] ?? 'Role ${r['id']}';
+              final scope = (r['scope'] ?? 'company').toString().toUpperCase();
+              return DropdownMenuItem<int>(
+                value: r['id'] as int,
+                child: Text('$name ($scope)', overflow: TextOverflow.ellipsis),
+              );
+            }).toList(),
+            onChanged: (val) {
+              if (val != null) {
+                setState(() {
+                  _selectedUserId = null;
+                  _selectedUser = null;
+                });
+                _selectRole(val);
+              }
+            },
+          ),
+        ],
+      ],
     );
   }
 
@@ -615,137 +805,367 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
       return matchesQuery && matchesScope;
     }).toList();
 
+    final filteredUsers = _users.where((u) {
+      if (u is! Map) return false;
+      final roleStr = (u['role'] ?? '').toString().toLowerCase();
+      final uName = (u['name'] ?? u['full_name'] ?? '').toString().toLowerCase();
+      final uUsername = (u['username'] ?? '').toString().toLowerCase();
+      final uOrgId = u['organization_id'] ?? u['organisation_id'];
+
+      // Non-superadmin cannot view or modify system-scoped users
+      if (!isSuper && (roleStr == 'superadmin' || roleStr == 'super_admin')) {
+        return false;
+      }
+
+      // Non-superadmin cannot view or modify users of other organisations
+      if (!isSuper && userOrgId != null && uOrgId != null && uOrgId != userOrgId) {
+        return false;
+      }
+
+      final matchesQuery = _userSearchQuery.isEmpty ||
+          uName.contains(_userSearchQuery.toLowerCase()) ||
+          uUsername.contains(_userSearchQuery.toLowerCase()) ||
+          roleStr.contains(_userSearchQuery.toLowerCase());
+
+      if (!matchesQuery) return false;
+
+      if (_userScopeFilter != 'all') {
+        final matchedRole = _findRoleForUser(u);
+        final scope = (matchedRole?['scope'] ?? 'company').toString().toLowerCase();
+        if (_userScopeFilter == 'organisation') {
+          if (scope != 'organisation' && scope != 'organization') return false;
+        } else if (scope != _userScopeFilter.toLowerCase()) {
+          return false;
+        }
+      }
+
+      return true;
+    }).toList();
+
     return Container(
       color: Theme.of(context).cardColor,
       child: Column(
         children: [
+          // Top Mode Switcher: User with Role vs All Roles
           Padding(
-            padding: const EdgeInsets.all(12.0),
-            child: Column(
-              children: [
-                TextField(
-                  decoration: InputDecoration(
-                    prefixIcon: const Icon(Icons.search, size: 20),
-                    hintText: 'Search roles...',
-                    isDense: true,
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+            padding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+            child: SizedBox(
+              width: double.infinity,
+              child: SegmentedButton<String>(
+                segments: const [
+                  ButtonSegment<String>(
+                    value: 'user',
+                    icon: Icon(Icons.person, size: 15),
+                    label: Text('User with Role', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
                   ),
-                  onChanged: (v) => setState(() => _roleSearchQuery = v),
-                ),
-                const SizedBox(height: 8),
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: [
-                      _buildScopeFilterChip('all', 'All'),
-                      const SizedBox(width: 4),
-                      _buildScopeFilterChip('system', 'System'),
-                      const SizedBox(width: 4),
-                      _buildScopeFilterChip('organisation', 'Org'),
-                      const SizedBox(width: 4),
-                      _buildScopeFilterChip('company', 'Company'),
-                      const SizedBox(width: 4),
-                      _buildScopeFilterChip('read_only', 'Read Only'),
-                    ],
+                  ButtonSegment<String>(
+                    value: 'role',
+                    icon: Icon(Icons.shield_outlined, size: 15),
+                    label: Text('All Roles', style: TextStyle(fontSize: 12)),
                   ),
+                ],
+                selected: {_selectorMode},
+                onSelectionChanged: (Set<String> newSelection) {
+                  setState(() => _selectorMode = newSelection.first);
+                },
+                style: const ButtonStyle(
+                  visualDensity: VisualDensity.compact,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 ),
-              ],
+              ),
             ),
           ),
-          const Divider(height: 1),
-          Expanded(
-            child: filteredRoles.isEmpty
-                ? const Center(child: Text('No roles found.'))
-                : ListView.separated(
-                    itemCount: filteredRoles.length,
-                    separatorBuilder: (_, _) => const Divider(height: 1),
-                    itemBuilder: (ctx, idx) {
-                      final r = filteredRoles[idx];
-                      final isSelected = r['id'] == _selectedRoleId;
-                      final scope = (r['scope'] ?? 'company').toString().toLowerCase();
-                      final userCount = r['assigned_users_count'] ?? 0;
-                      final permCount = r['permissions_count'] ?? (isSelected ? _selectedPermissionIds.length : 0);
 
-                      Color scopeColor = Colors.green;
-                      if (scope == 'system') scopeColor = Colors.purple;
-                      if (scope == 'organisation' || scope == 'organization') scopeColor = Colors.blue;
-                      if (scope == 'read_only' || scope == 'readonly') scopeColor = Colors.teal;
-
-                      final isSelfRole = !isSuper && (
-                        (r['name'] ?? '').toString().toLowerCase() == (currentRole ?? '').toLowerCase() ||
-                        (r['name'] ?? '').toString().toLowerCase() == (userGlobalRole ?? '').toLowerCase()
-                      );
-
-                      return ListTile(
-                        selected: isSelected,
-                        selectedTileColor: Theme.of(context).primaryColor.withValues(alpha: 0.08),
-                        title: Row(
-                          children: [
-                            Expanded(
-                              child: Text(
-                                r['name'] ?? 'Unnamed',
-                                style: TextStyle(
-                                  fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
-                                  color: isSelected ? Theme.of(context).primaryColor : null,
-                                ),
-                              ),
-                            ),
-                            if (isSelfRole)
-                              Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-                                decoration: BoxDecoration(
-                                  color: Colors.amber.shade100,
-                                  borderRadius: BorderRadius.circular(4),
-                                  border: Border.all(color: Colors.amber.shade400),
-                                ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(Icons.lock, size: 10, color: Colors.amber.shade900),
-                                    const SizedBox(width: 3),
-                                    Text(
-                                      'YOUR ROLE',
-                                      style: TextStyle(fontSize: 9, fontWeight: FontWeight.bold, color: Colors.amber.shade900),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                          ],
-                        ),
-                        subtitle: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const SizedBox(height: 4),
-                            Row(
-                              children: [
-                                Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                  decoration: BoxDecoration(
-                                    color: scopeColor.withValues(alpha: 0.12),
-                                    borderRadius: BorderRadius.circular(4),
-                                    border: Border.all(color: scopeColor.withValues(alpha: 0.4)),
-                                  ),
-                                  child: Text(
-                                    scope.toUpperCase(),
-                                    style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: scopeColor),
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                Text('$userCount users', style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
-                                const Spacer(),
-                                Text('$permCount / 88', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600)),
-                              ],
-                            ),
-                          ],
-                        ),
-                        onTap: () => _selectRole(r['id'] as int),
-                      );
-                    },
+          if (_selectorMode == 'user') ...[
+            Padding(
+              padding: const EdgeInsets.all(12.0),
+              child: Column(
+                children: [
+                  TextField(
+                    decoration: InputDecoration(
+                      prefixIcon: const Icon(Icons.search, size: 20),
+                      hintText: 'Search user name, role...',
+                      isDense: true,
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                    ),
+                    onChanged: (v) => setState(() => _userSearchQuery = v),
                   ),
-          ),
+                  const SizedBox(height: 8),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        _buildUserScopeFilterChip('all', 'All'),
+                        const SizedBox(width: 4),
+                        _buildUserScopeFilterChip('system', 'System'),
+                        const SizedBox(width: 4),
+                        _buildUserScopeFilterChip('organisation', 'Org'),
+                        const SizedBox(width: 4),
+                        _buildUserScopeFilterChip('company', 'Company'),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const Divider(height: 1),
+            Expanded(
+              child: filteredUsers.isEmpty
+                  ? const Center(child: Text('No users found.'))
+                  : ListView.separated(
+                      itemCount: filteredUsers.length,
+                      separatorBuilder: (_, _) => const Divider(height: 1),
+                      itemBuilder: (ctx, idx) {
+                        final u = filteredUsers[idx];
+                        final uid = (u['id'] is int) ? u['id'] as int : (int.tryParse(u['id'].toString()) ?? 0);
+                        final isSelected = uid == _selectedUserId;
+                        final uName = (u['name'] ?? u['full_name'] ?? '').toString().trim();
+                        final uUsername = (u['username'] ?? '').toString().trim();
+                        final displayName = uName.isNotEmpty ? uName : (uUsername.isNotEmpty ? uUsername : 'User $uid');
+                        final roleStr = (u['role'] ?? 'No role').toString();
+                        final matchedRole = _findRoleForUser(u);
+                        final scope = (matchedRole?['scope'] ?? 'company').toString().toLowerCase();
+
+                        Color scopeColor = Colors.green;
+                        if (scope == 'system') scopeColor = Colors.purple;
+                        if (scope == 'organisation' || scope == 'organization') scopeColor = Colors.blue;
+                        if (scope == 'read_only' || scope == 'readonly') scopeColor = Colors.teal;
+
+                        return ListTile(
+                          selected: isSelected,
+                          selectedTileColor: Theme.of(context).primaryColor.withValues(alpha: 0.08),
+                          leading: CircleAvatar(
+                            radius: 16,
+                            backgroundColor: isSelected
+                                ? Theme.of(context).primaryColor
+                                : Theme.of(context).primaryColor.withValues(alpha: 0.15),
+                            child: Text(
+                              (displayName.isNotEmpty ? displayName[0] : 'U').toUpperCase(),
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.bold,
+                                color: isSelected ? Colors.white : Theme.of(context).primaryColor,
+                              ),
+                            ),
+                          ),
+                          title: Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  displayName,
+                                  style: TextStyle(
+                                    fontWeight: isSelected ? FontWeight.bold : FontWeight.w600,
+                                    fontSize: 13,
+                                    color: isSelected ? Theme.of(context).primaryColor : null,
+                                  ),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              if (isSelected)
+                                Icon(Icons.check_circle, size: 16, color: Theme.of(context).primaryColor),
+                            ],
+                          ),
+                          subtitle: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const SizedBox(height: 2),
+                              Text('@$uUsername', style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
+                              const SizedBox(height: 4),
+                              Row(
+                                children: [
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                    decoration: BoxDecoration(
+                                      color: Theme.of(context).primaryColor.withValues(alpha: 0.08),
+                                      borderRadius: BorderRadius.circular(4),
+                                      border: Border.all(color: Theme.of(context).primaryColor.withValues(alpha: 0.2)),
+                                    ),
+                                    child: Text(
+                                      roleStr,
+                                      style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: Theme.of(context).primaryColor),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                                    decoration: BoxDecoration(
+                                      color: scopeColor.withValues(alpha: 0.12),
+                                      borderRadius: BorderRadius.circular(4),
+                                      border: Border.all(color: scopeColor.withValues(alpha: 0.4)),
+                                    ),
+                                    child: Text(
+                                      scope.toUpperCase(),
+                                      style: TextStyle(fontSize: 9, fontWeight: FontWeight.bold, color: scopeColor),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                          onTap: () {
+                            if (matchedRole != null) {
+                              setState(() {
+                                _selectedUserId = uid;
+                                _selectedUser = Map<String, dynamic>.from(u);
+                              });
+                              _selectRole(matchedRole['id'] as int);
+                            } else {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(content: Text('No role definition found in registry for role: $roleStr')),
+                              );
+                            }
+                          },
+                        );
+                      },
+                    ),
+            ),
+          ] else ...[
+            Padding(
+              padding: const EdgeInsets.all(12.0),
+              child: Column(
+                children: [
+                  TextField(
+                    decoration: InputDecoration(
+                      prefixIcon: const Icon(Icons.search, size: 20),
+                      hintText: 'Search roles...',
+                      isDense: true,
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                    ),
+                    onChanged: (v) => setState(() => _roleSearchQuery = v),
+                  ),
+                  const SizedBox(height: 8),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        _buildScopeFilterChip('all', 'All'),
+                        const SizedBox(width: 4),
+                        _buildScopeFilterChip('system', 'System'),
+                        const SizedBox(width: 4),
+                        _buildScopeFilterChip('organisation', 'Org'),
+                        const SizedBox(width: 4),
+                        _buildScopeFilterChip('company', 'Company'),
+                        const SizedBox(width: 4),
+                        _buildScopeFilterChip('read_only', 'Read Only'),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const Divider(height: 1),
+            Expanded(
+              child: filteredRoles.isEmpty
+                  ? const Center(child: Text('No roles found.'))
+                  : ListView.separated(
+                      itemCount: filteredRoles.length,
+                      separatorBuilder: (_, _) => const Divider(height: 1),
+                      itemBuilder: (ctx, idx) {
+                        final r = filteredRoles[idx];
+                        final isSelected = r['id'] == _selectedRoleId && _selectedUserId == null;
+                        final scope = (r['scope'] ?? 'company').toString().toLowerCase();
+                        final userCount = r['assigned_users_count'] ?? 0;
+                        final permCount = r['permissions_count'] ?? (isSelected ? _selectedPermissionIds.length : 0);
+
+                        Color scopeColor = Colors.green;
+                        if (scope == 'system') scopeColor = Colors.purple;
+                        if (scope == 'organisation' || scope == 'organization') scopeColor = Colors.blue;
+                        if (scope == 'read_only' || scope == 'readonly') scopeColor = Colors.teal;
+
+                        final isSelfRole = !isSuper && (
+                          (r['name'] ?? '').toString().toLowerCase() == (currentRole ?? '').toLowerCase() ||
+                          (r['name'] ?? '').toString().toLowerCase() == (userGlobalRole ?? '').toLowerCase()
+                        );
+
+                        return ListTile(
+                          selected: isSelected,
+                          selectedTileColor: Theme.of(context).primaryColor.withValues(alpha: 0.08),
+                          title: Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  r['name'] ?? 'Unnamed',
+                                  style: TextStyle(
+                                    fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
+                                    color: isSelected ? Theme.of(context).primaryColor : null,
+                                  ),
+                                ),
+                              ),
+                              if (isSelfRole)
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    color: Colors.amber.shade100,
+                                    borderRadius: BorderRadius.circular(4),
+                                    border: Border.all(color: Colors.amber.shade400),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(Icons.lock, size: 10, color: Colors.amber.shade900),
+                                      const SizedBox(width: 3),
+                                      Text(
+                                        'YOUR ROLE',
+                                        style: TextStyle(fontSize: 9, fontWeight: FontWeight.bold, color: Colors.amber.shade900),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                            ],
+                          ),
+                          subtitle: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const SizedBox(height: 4),
+                              Row(
+                                children: [
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                    decoration: BoxDecoration(
+                                      color: scopeColor.withValues(alpha: 0.12),
+                                      borderRadius: BorderRadius.circular(4),
+                                      border: Border.all(color: scopeColor.withValues(alpha: 0.4)),
+                                    ),
+                                    child: Text(
+                                      scope.toUpperCase(),
+                                      style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: scopeColor),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Text('$userCount users', style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
+                                  const Spacer(),
+                                  Text('$permCount / 88', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600)),
+                                ],
+                              ),
+                            ],
+                          ),
+                          onTap: () {
+                            setState(() {
+                              _selectedUserId = null;
+                              _selectedUser = null;
+                            });
+                            _selectRole(r['id'] as int);
+                          },
+                        );
+                      },
+                    ),
+            ),
+          ],
         ],
       ),
+    );
+  }
+
+  Widget _buildUserScopeFilterChip(String scopeKey, String label) {
+    final isSelected = _userScopeFilter == scopeKey;
+    return ChoiceChip(
+      label: Text(label, style: TextStyle(fontSize: 11, color: isSelected ? Colors.white : null)),
+      selected: isSelected,
+      onSelected: (val) {
+        if (val) setState(() => _userScopeFilter = scopeKey);
+      },
     );
   }
 
@@ -811,12 +1231,78 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
   }
 
   Widget _buildRoleHeaderControls(Map<String, dynamic> role) {
+    final hasSelectedUser = _selectedUser != null;
+    final uName = (_selectedUser?['name'] ?? _selectedUser?['full_name'] ?? '').toString().trim();
+    final uUsername = (_selectedUser?['username'] ?? '').toString().trim();
+    final userDisplayName = uName.isNotEmpty ? uName : (uUsername.isNotEmpty ? uUsername : 'User ${_selectedUser?['id']}');
+
     return Container(
       padding: const EdgeInsets.all(16.0),
       color: Theme.of(context).cardColor,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          if (hasSelectedUser)
+            Container(
+              margin: const EdgeInsets.only(bottom: 14),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              decoration: BoxDecoration(
+                color: Colors.blue.shade50,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: Colors.blue.shade300, width: 1.2),
+              ),
+              child: Row(
+                children: [
+                  CircleAvatar(
+                    radius: 18,
+                    backgroundColor: Colors.blue.shade700,
+                    child: Text(
+                      (userDisplayName.isNotEmpty ? userDisplayName[0] : 'U').toUpperCase(),
+                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Text(
+                              userDisplayName,
+                              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              '@$uUsername',
+                              style: TextStyle(color: Colors.grey.shade700, fontSize: 13, fontWeight: FontWeight.w500),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          'Configuring Role Permissions for User: Role "${role['name']}" (${(role['scope'] ?? 'company').toString().toUpperCase()} scope)',
+                          style: TextStyle(fontSize: 12, color: Colors.blue.shade900, fontWeight: FontWeight.w600),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Tooltip(
+                    message: 'Clear User Selection (Switch to Role View)',
+                    child: IconButton(
+                      icon: const Icon(Icons.close, size: 20),
+                      onPressed: () {
+                        setState(() {
+                          _selectedUserId = null;
+                          _selectedUser = null;
+                        });
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            ),
+
           // Role Title + Preset Loader & Save Action
           LayoutBuilder(builder: (context, box) {
             final isNarrow = box.maxWidth < 720;
@@ -856,7 +1342,7 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    role['name'] ?? 'Role Details',
+                    hasSelectedUser ? '$userDisplayName — ${role['name']}' : (role['name'] ?? 'Role Details'),
                     style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
                   ),
                   const SizedBox(height: 4),
@@ -877,7 +1363,7 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        role['name'] ?? 'Role Details',
+                        hasSelectedUser ? '$userDisplayName — ${role['name']}' : (role['name'] ?? 'Role Details'),
                         style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
                       ),
                       const SizedBox(height: 4),
