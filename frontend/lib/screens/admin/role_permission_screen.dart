@@ -306,6 +306,35 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
     }
   }
 
+  bool _isSystemRole(Map<String, dynamic>? role) {
+    if (role == null) return false;
+    final scope = (role['scope'] ?? '').toString().toLowerCase();
+    final name = (role['name'] ?? '').toString().toLowerCase();
+    final code = (role['code'] ?? '').toString().toLowerCase();
+    final isSys = role['is_system_role'] == true;
+    final rid = role['id'];
+    return scope == 'system' ||
+        isSys ||
+        name == 'superadmin' ||
+        name == 'super_admin' ||
+        code == 'super_admin' ||
+        code == 'superadmin' ||
+        rid == 1;
+  }
+
+  bool _isSystemUser(Map<String, dynamic>? user) {
+    if (user == null) return false;
+    final isGlobalAdmin = user['is_global_admin'] == true;
+    final roleStr = (user['role'] ?? '').toString().toLowerCase();
+    final uname = (user['username'] ?? '').toString().toLowerCase();
+    final uid = user['id'];
+    if (isGlobalAdmin || roleStr == 'superadmin' || roleStr == 'super_admin' || uname == 'admin' || uid == 1 || uid == 16) {
+      return true;
+    }
+    final matchedRole = _findRoleForUser(user);
+    return _isSystemRole(matchedRole);
+  }
+
   Future<void> _selectRole(int roleId) async {
     if (_hasUnsavedChanges) {
       final discard = await _showDiscardChangesDialog();
@@ -313,23 +342,39 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
     }
 
     final role = _roles.firstWhere((r) => r['id'] == roleId, orElse: () => <String, dynamic>{});
+    final isSystemLevel = _isSystemRole(role) || _isSystemUser(_selectedUser);
+
     setState(() {
       _selectedRoleId = roleId;
       _selectedRole = role;
       _selectedPermissionIds.clear();
       _initialPermissionIds.clear();
+
+      // System Level User has ALL permissions by default in Role Permission
+      if (isSystemLevel) {
+        final allPermIds = _allPermissions.map<int>((p) => p['id'] as int).toSet();
+        _selectedPermissionIds.addAll(allPermIds);
+        _initialPermissionIds.addAll(allPermIds);
+      }
     });
 
     try {
       final grantedIds = await _api.fetchRolePermissions(roleId);
       if (mounted) {
         setState(() {
-          _selectedPermissionIds.addAll(grantedIds);
-          _initialPermissionIds.addAll(grantedIds);
+          if (isSystemLevel) {
+            // Guarantee all permissions remain enabled by default for System-level user
+            final allPermIds = _allPermissions.map<int>((p) => p['id'] as int).toSet();
+            _selectedPermissionIds.addAll(allPermIds);
+            _initialPermissionIds.addAll(allPermIds);
+          } else {
+            _selectedPermissionIds.addAll(grantedIds);
+            _initialPermissionIds.addAll(grantedIds);
+          }
         });
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && !isSystemLevel) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Failed to load permissions for role: $e')),
         );
@@ -999,6 +1044,21 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                                       style: TextStyle(fontSize: 9, fontWeight: FontWeight.bold, color: scopeColor),
                                     ),
                                   ),
+                                  if (_isSystemUser(u)) ...[
+                                    const SizedBox(width: 6),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                                      decoration: BoxDecoration(
+                                        color: Colors.purple.shade50,
+                                        borderRadius: BorderRadius.circular(4),
+                                        border: Border.all(color: Colors.purple.shade300),
+                                      ),
+                                      child: Text(
+                                        'ALL PERMISSIONS',
+                                        style: TextStyle(fontSize: 8, fontWeight: FontWeight.bold, color: Colors.purple.shade900),
+                                      ),
+                                    ),
+                                  ],
                                 ],
                               ),
                             ],
@@ -1067,7 +1127,9 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                         final isSelected = r['id'] == _selectedRoleId && _selectedUserId == null;
                         final scope = (r['scope'] ?? 'company').toString().toLowerCase();
                         final userCount = r['assigned_users_count'] ?? 0;
-                        final permCount = r['permissions_count'] ?? (isSelected ? _selectedPermissionIds.length : 0);
+                        final isSys = _isSystemRole(r);
+                        final totalCapCount = _allPermissions.isNotEmpty ? _allPermissions.length : 88;
+                        final permCount = isSys ? totalCapCount : (r['permissions_count'] ?? (isSelected ? _selectedPermissionIds.length : 0));
 
                         Color scopeColor = Colors.green;
                         if (scope == 'system') scopeColor = Colors.purple;
@@ -1136,7 +1198,7 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                                   const SizedBox(width: 8),
                                   Text('$userCount users', style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
                                   const Spacer(),
-                                  Text('$permCount / 88', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600)),
+                                  Text('$permCount / $totalCapCount', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600)),
                                 ],
                               ),
                             ],
@@ -1232,6 +1294,7 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
 
   Widget _buildRoleHeaderControls(Map<String, dynamic> role) {
     final hasSelectedUser = _selectedUser != null;
+    final isSystemLevel = _isSystemRole(role) || _isSystemUser(_selectedUser);
     final uName = (_selectedUser?['name'] ?? _selectedUser?['full_name'] ?? '').toString().trim();
     final uUsername = (_selectedUser?['username'] ?? '').toString().trim();
     final userDisplayName = uName.isNotEmpty ? uName : (uUsername.isNotEmpty ? uUsername : 'User ${_selectedUser?['id']}');
@@ -1242,24 +1305,26 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (hasSelectedUser)
+          if (hasSelectedUser || isSystemLevel)
             Container(
               margin: const EdgeInsets.only(bottom: 14),
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
               decoration: BoxDecoration(
-                color: Colors.blue.shade50,
+                color: isSystemLevel ? Colors.purple.shade50 : Colors.blue.shade50,
                 borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: Colors.blue.shade300, width: 1.2),
+                border: Border.all(color: isSystemLevel ? Colors.purple.shade300 : Colors.blue.shade300, width: 1.2),
               ),
               child: Row(
                 children: [
                   CircleAvatar(
                     radius: 18,
-                    backgroundColor: Colors.blue.shade700,
-                    child: Text(
-                      (userDisplayName.isNotEmpty ? userDisplayName[0] : 'U').toUpperCase(),
-                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16),
-                    ),
+                    backgroundColor: isSystemLevel ? Colors.purple.shade700 : Colors.blue.shade700,
+                    child: isSystemLevel
+                        ? const Icon(Icons.shield, color: Colors.white, size: 20)
+                        : Text(
+                            (userDisplayName.isNotEmpty ? userDisplayName[0] : 'U').toUpperCase(),
+                            style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16),
+                          ),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
@@ -1269,36 +1334,61 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                         Row(
                           children: [
                             Text(
-                              userDisplayName,
+                              hasSelectedUser ? userDisplayName : (role['name'] ?? 'System Level User'),
                               style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
                             ),
+                            if (hasSelectedUser && uUsername.isNotEmpty) ...[
+                              const SizedBox(width: 8),
+                              Text(
+                                '@$uUsername',
+                                style: TextStyle(color: Colors.grey.shade700, fontSize: 13, fontWeight: FontWeight.w500),
+                              ),
+                            ],
                             const SizedBox(width: 8),
-                            Text(
-                              '@$uUsername',
-                              style: TextStyle(color: Colors.grey.shade700, fontSize: 13, fontWeight: FontWeight.w500),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: isSystemLevel ? Colors.purple.shade100 : Colors.blue.shade100,
+                                borderRadius: BorderRadius.circular(4),
+                              ),
+                              child: Text(
+                                isSystemLevel ? 'SYSTEM LEVEL • ALL PERMISSIONS' : 'Active User',
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.bold,
+                                  color: isSystemLevel ? Colors.purple.shade900 : Colors.blue.shade900,
+                                ),
+                              ),
                             ),
                           ],
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          'Configuring Role Permissions for User: Role "${role['name']}" (${(role['scope'] ?? 'company').toString().toUpperCase()} scope)',
-                          style: TextStyle(fontSize: 12, color: Colors.blue.shade900, fontWeight: FontWeight.w600),
+                          isSystemLevel
+                              ? 'System Level User has all permissions granted by default across all modules, Verification Management, and Governance.'
+                              : 'Configuring Role Permissions for User: Role "${role['name']}" (${(role['scope'] ?? 'company').toString().toUpperCase()} scope)',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: isSystemLevel ? Colors.purple.shade900 : Colors.blue.shade900,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
                       ],
                     ),
                   ),
-                  Tooltip(
-                    message: 'Clear User Selection (Switch to Role View)',
-                    child: IconButton(
-                      icon: const Icon(Icons.close, size: 20),
-                      onPressed: () {
-                        setState(() {
-                          _selectedUserId = null;
-                          _selectedUser = null;
-                        });
-                      },
+                  if (hasSelectedUser)
+                    Tooltip(
+                      message: 'Clear User Selection (Switch to Role View)',
+                      child: IconButton(
+                        icon: const Icon(Icons.close, size: 20),
+                        onPressed: () {
+                          setState(() {
+                            _selectedUserId = null;
+                            _selectedUser = null;
+                          });
+                        },
+                      ),
                     ),
-                  ),
                 ],
               ),
             ),

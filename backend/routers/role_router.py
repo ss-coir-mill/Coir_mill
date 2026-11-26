@@ -606,14 +606,23 @@ def get_role_permissions(
     if not role:
         raise HTTPException(status_code=404, detail="Role not found.")
     _check_role_admin_authority(current_user, role, reg_db, "view permissions for")
-    _check_role_admin_authority(current_user, role, reg_db, "view permissions for")
     
-    r_perms = (
-        reg_db.query(models.Permission)
-        .join(models.RolePermission, models.RolePermission.permission_id == models.Permission.id)
-        .filter(models.RolePermission.role_id == role.id)
-        .all()
+    is_system_role = (
+        (getattr(role, "scope", "") or "").lower() == "system" or
+        getattr(role, "is_system_role", False) or
+        (role.name or "").lower() in ("superadmin", "super_admin") or
+        (role.code or "").lower() in ("superadmin", "super_admin") or
+        role.id == 1
     )
+    if is_system_role:
+        r_perms = reg_db.query(models.Permission).all()
+    else:
+        r_perms = (
+            reg_db.query(models.Permission)
+            .join(models.RolePermission, models.RolePermission.permission_id == models.Permission.id)
+            .filter(models.RolePermission.role_id == role.id)
+            .all()
+        )
     return [schemas.PermissionOut.model_validate(p) for p in r_perms]
 
 @router.get("/{role_id}", response_model=schemas.RoleOut)
@@ -626,14 +635,23 @@ def get_role(
     if not role:
         raise HTTPException(status_code=404, detail="Role not found.")
     _check_role_admin_authority(current_user, role, reg_db, "view")
-    _check_role_admin_authority(current_user, role, reg_db, "view")
     
-    r_perms = (
-        reg_db.query(models.Permission)
-        .join(models.RolePermission, models.RolePermission.permission_id == models.Permission.id)
-        .filter(models.RolePermission.role_id == role.id)
-        .all()
+    is_system_role = (
+        (getattr(role, "scope", "") or "").lower() == "system" or
+        getattr(role, "is_system_role", False) or
+        (role.name or "").lower() in ("superadmin", "super_admin") or
+        (role.code or "").lower() in ("superadmin", "super_admin") or
+        role.id == 1
     )
+    if is_system_role:
+        r_perms = reg_db.query(models.Permission).all()
+    else:
+        r_perms = (
+            reg_db.query(models.Permission)
+            .join(models.RolePermission, models.RolePermission.permission_id == models.Permission.id)
+            .filter(models.RolePermission.role_id == role.id)
+            .all()
+        )
     r_comp_ids = []
 
     assigned_count = (
