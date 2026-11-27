@@ -296,6 +296,22 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
       _users = List<dynamic>.from(await usersFuture);
       _authorizedVerifierUserIds = await verifiersFuture;
 
+      // Hierarchical delegation: non-superadmin users can only view and delegate permissions they currently possess
+      if (!mounted) return;
+      final cp = Provider.of<CompanyProvider>(context, listen: false);
+      if (!cp.isSuperAdmin && !cp.isSystemLevelScope && !cp.isGlobalAdmin) {
+        final userPerms = cp.permissions;
+        _allPermissions = _allPermissions.where((p) {
+          final code = (p['permission_code'] ?? '').toString().toLowerCase();
+          final mod = (p['module'] ?? '').toString().toLowerCase();
+          final act = (p['action'] ?? '').toString().toLowerCase();
+          return userPerms.contains(code) ||
+              userPerms.contains(code.replaceAll('.', ':')) ||
+              userPerms.contains('$mod:$act') ||
+              userPerms.contains('$mod.$act');
+        }).toList();
+      }
+
       // Select initial user with role, or fallback to initial role
       if (_users.isNotEmpty) {
         final firstValidUser = _users.firstWhere(
@@ -641,6 +657,13 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
     final isComp = _isCompanyContext(_selectedRole, _selectedUser);
 
     final Set<int> toPersist = Set<int>.from(_selectedPermissionIds);
+    final cp = Provider.of<CompanyProvider>(context, listen: false);
+    if (!cp.isSuperAdmin) {
+      // Hierarchical delegation: only allow persisting permissions within the user's available set
+      final availableIds = _allPermissions.map<int>((p) => p['id'] as int).toSet();
+      toPersist.retainAll(availableIds);
+    }
+
     if (isComp) {
       final isVerifier = _isUserAuthorizedVerifier(_selectedUserId);
       final govVerifIds = _allPermissions
@@ -717,6 +740,13 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
         final List<dynamic> pids = defaults['permission_ids'];
         final Set<int> newSet = pids.map((e) => e as int).toSet();
 
+        if (!mounted) return;
+        final cp = Provider.of<CompanyProvider>(context, listen: false);
+        if (!cp.isSuperAdmin) {
+          final availableIds = _allPermissions.map<int>((p) => p['id'] as int).toSet();
+          newSet.retainAll(availableIds);
+        }
+
         if (mounted) {
           setState(() {
             _selectedPermissionIds.clear();
@@ -791,8 +821,60 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
     }
   }
 
+  bool get _hasRolePermissionAccess {
+    final cp = Provider.of<CompanyProvider>(context, listen: false);
+    if (cp.isSuperAdmin || cp.isSystemLevelScope || cp.isGlobalAdmin) return true;
+    if (cp.currentUsername != null && cp.currentUsername!.toLowerCase() == 'admin') return true;
+    return cp.hasPermission('settings.roles', 'view') ||
+        cp.hasPermission('settings.roles', 'manage') ||
+        cp.hasPermission('roles', 'view') ||
+        cp.hasPermission('roles', 'manage') ||
+        cp.permissions.contains('settings.roles.view') ||
+        cp.permissions.contains('settings.roles.manage') ||
+        cp.permissions.contains('settings.roles:view') ||
+        cp.permissions.contains('settings.roles:manage') ||
+        cp.permissions.contains('roles.manage') ||
+        cp.permissions.contains('roles:manage') ||
+        cp.permissions.contains('roles.view') ||
+        cp.permissions.contains('roles:view');
+  }
+
   @override
   Widget build(BuildContext context) {
+    if (!_hasRolePermissionAccess) {
+      return CustomScaffold(
+        title: 'Access Control Center',
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24.0),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(Icons.gpp_bad_outlined, size: 64, color: Colors.red.shade400),
+                const SizedBox(height: 16),
+                const Text(
+                  'Access Denied',
+                  style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: Colors.red),
+                ),
+                const SizedBox(height: 8),
+                const Text(
+                  'You do not possess permission to access or manage Role Permissions. Please contact your system administrator.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 14, color: Colors.grey),
+                ),
+                const SizedBox(height: 20),
+                ElevatedButton.icon(
+                  icon: const Icon(Icons.arrow_back),
+                  label: const Text('Go Back'),
+                  onPressed: () => Navigator.of(context).maybePop(),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
     return CustomScaffold(
       title: 'Access Control Center',
       bottom: TabBar(
@@ -1924,6 +2006,10 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                               return pMod == key;
                             }).length;
 
+                      if (key != 'all' && count == 0) {
+                        return const SizedBox.shrink();
+                      }
+
                       return Padding(
                         padding: const EdgeInsets.only(right: 6.0),
                         child: FilterChip(
@@ -2218,6 +2304,17 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
 
   bool _canToggleNode(PermissionTreeNode node) {
     if (!_canEditCurrentRole) return false;
+    final cp = Provider.of<CompanyProvider>(context, listen: false);
+    if (!cp.isSuperAdmin) {
+      final availableIds = _allPermissions.map<int>((p) => p['id'] as int).toSet();
+      if (node.permissionId != null && !availableIds.contains(node.permissionId)) {
+        return false;
+      }
+      if (node.children.isNotEmpty) {
+        final hasAny = node.allDescendantPermissionIds.any((id) => availableIds.contains(id));
+        if (!hasAny) return false;
+      }
+    }
     return true;
   }
 
@@ -2676,7 +2773,7 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
       );
     }
 
-    return [
+    final rawTree = [
       // 1. HR & Employee – View & Access if yes -
       branch(
         'mod_hr',
@@ -3389,6 +3486,38 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
         ],
       ),
     ];
+
+    List<PermissionTreeNode> pruneTree(List<PermissionTreeNode> nodes) {
+      final pruned = <PermissionTreeNode>[];
+      for (final n in nodes) {
+        if (n.children.isEmpty) {
+          // Leaf node: keep ONLY if it has an authorized permissionId in _allPermissions
+          if (n.permissionId != null) {
+            pruned.add(n);
+          }
+        } else {
+          // Branch / Module node: keep ONLY if it has valid children remaining
+          final validChildren = pruneTree(n.children);
+          if (validChildren.isNotEmpty) {
+            pruned.add(PermissionTreeNode(
+              key: n.key,
+              title: n.title,
+              subtitle: n.subtitle,
+              permissionCode: n.permissionCode,
+              permissionId: n.permissionId,
+              riskLevel: n.riskLevel,
+              isSensitive: n.isSensitive,
+              icon: n.icon,
+              color: n.color,
+              children: validChildren,
+            ));
+          }
+        }
+      }
+      return pruned;
+    }
+
+    return pruneTree(rawTree);
   }
 
   Widget _buildPresetDropdown() {

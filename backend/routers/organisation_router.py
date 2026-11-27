@@ -2413,33 +2413,41 @@ def remove_user_from_company(
 
 
 @router.get("/permissions", response_model=List[schemas.PermissionOut])
-
 def list_system_permissions(
-
     include_inactive: bool = False,
-
     current_user: models.User = Depends(auth.get_current_user),
-
     reg_db: Session = Depends(get_registry_db)
-
 ):
-
     query = reg_db.query(models.Permission)
-
     if not include_inactive:
-
         query = query.filter(models.Permission.is_active == True)
 
+    is_sys_admin = RBACService.is_system_admin_user(reg_db, current_user)
+    if is_sys_admin:
+        return query.order_by(
+            models.Permission.module.asc(),
+            models.Permission.screen.asc(),
+            models.Permission.tab_name.asc(),
+            models.Permission.name.asc()
+        ).all()
+
+    # Hierarchical Delegation Rule 1 & 5:
+    # A user must have Role Permission permission to view or manage Role Permission for other users.
+    if not RBACService.has_role_permission_access(reg_db, current_user, current_user.company_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access Denied: You do not possess permission to view or manage Role Permissions."
+        )
+
+    # Core Rule: Display ONLY the permissions that the logged-in user currently possesses.
+    grantable_ids = RBACService.get_user_grantable_permission_ids(reg_db, current_user, current_user.company_id)
+    query = query.filter(models.Permission.id.in_(grantable_ids))
+
     return query.order_by(
-
         models.Permission.module.asc(),
-
         models.Permission.screen.asc(),
-
         models.Permission.tab_name.asc(),
-
         models.Permission.name.asc()
-
     ).all()
 
 

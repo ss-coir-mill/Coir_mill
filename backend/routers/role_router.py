@@ -636,6 +636,12 @@ def get_role_permissions(
         )
         # Default permissions for company roles exclude verification unless explicitly granted by authorized administrator
         pass
+
+    # Hierarchical delegation: non-system users can view only permissions they themselves possess
+    if not RBACService.is_system_admin_user(reg_db, current_user):
+        grantable_ids = RBACService.get_user_grantable_permission_ids(reg_db, current_user, current_user.company_id)
+        r_perms = [p for p in r_perms if p.id in grantable_ids]
+
     return [schemas.PermissionOut.model_validate(p) for p in r_perms]
 
 @router.get("/{role_id}", response_model=schemas.RoleOut)
@@ -949,6 +955,13 @@ def update_role_permissions(
     }
 
     if tier != "system":
+        # Hierarchical Delegation Rule 5: User must have Role Permission management permission
+        if not RBACService.has_role_permission_access(reg_db, current_user, current_user.company_id):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access Denied: You do not possess permission to manage Role Permissions."
+            )
+
         sys_perms = [p for p in valid_perms if p.scope == "system"]
         if sys_perms:
             raise HTTPException(
@@ -956,34 +969,18 @@ def update_role_permissions(
                 detail="Organization administrators cannot assign System Level permissions."
             )
 
-        # Enforce Privilege Ceiling (Issue 3 / Scenario 7)
-        # Administrators can only grant permissions they themselves hold
-        caller_role_ids = set()
-        user_roles = reg_db.query(models.UserRole).filter(
-            models.UserRole.user_id == current_user.id,
-            (models.UserRole.is_active == True) | (models.UserRole.is_active.is_(None))
-        ).all()
-        for ur in user_roles:
-            if ur.role_id:
-                caller_role_ids.add(ur.role_id)
-        if not caller_role_ids and current_user.role:
-            r_by_name = reg_db.query(models.Role).filter(models.Role.name == current_user.role).first()
-            if r_by_name:
-                caller_role_ids.add(r_by_name.id)
-
-        caller_perm_ids = set()
-        if caller_role_ids:
-            rp_rows = reg_db.query(models.RolePermission.permission_id).filter(
-                models.RolePermission.role_id.in_(caller_role_ids)
-            ).all()
-            caller_perm_ids = {row[0] for row in rp_rows}
-
-        for p in valid_perms:
-            if p.id not in caller_perm_ids:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail=f"Privilege escalation detected: You cannot grant permission '{p.permission_code or p.name}' because you do not hold this permission yourself."
-                )
+        # Enforce Hierarchical Privilege Ceiling:
+        # A user can view, assign, and delegate ONLY the permissions that are currently available to that user.
+        requested_ids = set(data.permission_ids)
+        grantable_ids = RBACService.get_user_grantable_permission_ids(reg_db, current_user, current_user.company_id)
+        unauthorized_ids = requested_ids - grantable_ids
+        if unauthorized_ids:
+            offending = reg_db.query(models.Permission).filter(models.Permission.id.in_(unauthorized_ids)).all()
+            offending_names = [p.permission_code or p.name for p in offending] or list(unauthorized_ids)
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Privilege escalation detected: You cannot grant permissions {offending_names} because you do not hold these permissions yourself."
+            )
 
     reg_db.query(models.RolePermission).filter(models.RolePermission.role_id == role.id).delete()
     rp_list = []

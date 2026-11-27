@@ -240,6 +240,87 @@ class RBACService:
         return effective_set
 
     @classmethod
+    def has_role_permission_access(
+        cls,
+        registry_db: Session,
+        user: models.User,
+        company_id: Optional[int] = None
+    ) -> bool:
+        """
+        Determines whether the user is authorized to access and manage Role Permissions.
+        A user must have Role Permission permission (or System SuperAdmin authority).
+        """
+        if not user or not getattr(user, "is_active", True) or getattr(user, "status", "Active") != "Active":
+            return False
+        if cls.is_system_admin_user(registry_db, user):
+            return True
+        effective_perms = cls.get_user_effective_permissions(registry_db, user.id, company_id or 0)
+        return any(
+            p in effective_perms for p in (
+                "settings.roles.manage", "settings.roles.view", "settings.roles:manage", "settings.roles:view",
+                "settings.roles", "roles.manage", "roles:manage", "roles.view", "roles:view", "*:*", "*"
+            )
+        )
+
+    @classmethod
+    def get_user_grantable_permission_ids(
+        cls,
+        registry_db: Session,
+        user: models.User,
+        company_id: Optional[int] = None
+    ) -> Set[int]:
+        """
+        Hierarchical Delegation: Calculates the exact set of Permission IDs that this user
+        possesses and is therefore authorized to view and delegate to another user.
+        A user can only grant permissions they themselves hold.
+        """
+        if not user or not getattr(user, "is_active", True) or getattr(user, "status", "Active") != "Active":
+            return set()
+
+        all_active_perms = registry_db.query(models.Permission).filter(models.Permission.is_active == True).all()
+
+        if cls.is_system_admin_user(registry_db, user):
+            return {p.id for p in all_active_perms}
+
+        if not cls.has_role_permission_access(registry_db, user, company_id):
+            return set()
+
+        effective_perms = cls.get_user_effective_permissions(registry_db, user.id, company_id or 0)
+
+        # Retrieve all active assigned roles for this user
+        caller_role_ids = set()
+        user_roles = registry_db.query(models.UserRole).filter(
+            models.UserRole.user_id == user.id,
+            (models.UserRole.is_active == True) | (models.UserRole.is_active.is_(None)) | (models.UserRole.status == "Active")
+        ).all()
+        for ur in user_roles:
+            if ur.role_id:
+                caller_role_ids.add(ur.role_id)
+        if not caller_role_ids and user.role:
+            r_by_name = registry_db.query(models.Role).filter(models.Role.name == user.role).first()
+            if r_by_name:
+                caller_role_ids.add(r_by_name.id)
+
+        caller_direct_perm_ids = set()
+        if caller_role_ids:
+            rp_rows = registry_db.query(models.RolePermission.permission_id).filter(
+                models.RolePermission.role_id.in_(caller_role_ids)
+            ).all()
+            caller_direct_perm_ids = {row[0] for row in rp_rows}
+
+        grantable_ids = set()
+        for p in all_active_perms:
+            p_code = (p.permission_code or "").lower()
+            p_code_colon = p_code.replace('.', ':')
+            if (
+                p.id in caller_direct_perm_ids or
+                (p_code and (p_code in effective_perms or p_code_colon in effective_perms))
+            ):
+                grantable_ids.add(p.id)
+
+        return grantable_ids
+
+    @classmethod
     def is_read_only_user(
         cls,
         registry_db: Session,
