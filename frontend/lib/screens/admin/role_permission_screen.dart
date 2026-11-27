@@ -2000,9 +2000,9 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                           : _allPermissions.where((p) {
                               final pMod = (p['module'] ?? '').toString().toLowerCase();
                               if (key == 'billing') return pMod == 'purchases' || pMod == 'sales' || pMod == 'production';
-                              if (key == 'settings') return pMod == 'settings' || pMod == 'config';
+                              if (key == 'settings') return pMod == 'settings' || pMod == 'config' || pMod == 'system';
                               if (key == 'ledger') return pMod == 'ledger' || pMod == 'treasury';
-                              if (key == 'governance') return pMod == 'governance' || pMod == 'verification' || pMod == 'system';
+                              if (key == 'governance') return pMod == 'governance' || pMod == 'verification';
                               return pMod == key;
                             }).length;
 
@@ -2943,94 +2943,112 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
         ],
       ),
 
-      // 6. Settings & Administration (Own Organization & Operating Companies ONLY)
+      // 6. Settings & Config
       branch(
         'mod_settings',
-        'Settings & Administration',
+        'Settings & Config',
         icon: Icons.tune_outlined,
         color: Colors.cyan.shade800,
         children: [
           branch(
             'set_org_branch',
-            'Own Organization Management',
+            'Organization Management',
             children: [
-              leaf('settings.organisation.view', customTitle: 'View Own Organization Profile'),
-              leaf('settings.organisation.manage', customTitle: 'Manage Own Organization Settings', risk: 'config'),
+              leaf('settings.organisation.view', customTitle: 'View Organization Profile'),
+              leaf('settings.organisation.manage', customTitle: 'Manage Organization Settings & Profile', risk: 'config'),
             ],
           ),
           branch(
             'set_comp_branch',
-            'Own Operating Companies',
+            'Operating Companies Management',
             children: [
-              leaf('settings.companies.view', customTitle: 'View Own Operating Companies & Branches'),
-              leaf('settings.companies.create', customTitle: 'Provision New Company in Own Organization', risk: 'config'),
-              leaf('settings.companies.manage', customTitle: 'Manage Own Company Profile & Details', risk: 'config'),
+              leaf('settings.companies.view', customTitle: 'View Operating Companies & Branches'),
+              leaf('settings.companies.create', customTitle: 'Provision New Operating Company', risk: 'config'),
+              leaf('settings.companies.manage', customTitle: 'Manage Operating Company Profile & Details', risk: 'config'),
             ],
           ),
           branch(
             'set_users_branch',
-            'Own Organization Users',
+            'User Accounts Directory',
             children: [
               leaf('settings.users.view', customTitle: 'View User Accounts Directory'),
               leaf('settings.users.create', customTitle: 'Add New System User', risk: 'config'),
               leaf('settings.users.edit', customTitle: 'Edit User Credentials & Reset Password', risk: 'config'),
-              leaf('settings.users.assign_role', customTitle: 'Assign or Change User Roles', risk: 'critical'),
               leaf('settings.users.delete', customTitle: 'Deactivate / Delete User', risk: 'critical', sensitive: true),
             ],
           ),
           branch(
             'set_roles_branch',
-            'Role Permission Management',
+            'Roles Management',
             children: [
-              leaf('settings.roles.view', customTitle: 'View Roles & Permission Matrix'),
-              leaf('settings.roles.manage', customTitle: 'Manage Roles & Permission Toggles', risk: 'critical', sensitive: true),
+              leaf('settings.roles.view', customTitle: 'View System Roles & Permissions Matrix'),
+              leaf('settings.roles.manage', customTitle: 'Manage Roles & Permission Definitions', risk: 'critical', sensitive: true),
+            ],
+          ),
+          branch(
+            'set_user_roles_branch',
+            'User Role Assignment',
+            children: [
+              leaf('settings.users.assign_role', customTitle: 'Assign or Change User Roles', risk: 'critical'),
+            ],
+          ),
+          branch(
+            'set_audit_branch',
+            'Audit Trail & Security Logs',
+            children: [
+              leaf('system.audit.view', customTitle: 'View System Audit Logs'),
+              leaf('system.audit.export', customTitle: 'Export Security Audit Trail'),
+            ],
+          ),
+          branch(
+            'set_verif_mgmt_branch',
+            'Verification Management',
+            children: [
+              leaf('system.verification.manage', customTitle: 'Configure Verification Rules, Policies & Verifiers', risk: 'critical'),
+            ],
+          ),
+          branch(
+            'set_reports_analytics_branch',
+            'Executive Dashboard & Reports',
+            children: [
+              leaf('system.dashboard.view', customTitle: 'View Executive Dashboard & KPIs'),
+              leaf('system.reports.view', customTitle: 'View Analytical Business Reports'),
+              leaf('system.reports.export', customTitle: 'Export Analytical Business Reports'),
+            ],
+          ),
+          branch(
+            'set_system_health_branch',
+            'Database Backup & Maintenance',
+            children: [
+              leaf('system.database.backup', customTitle: 'Create Database Snapshot Backup', risk: 'critical', sensitive: true),
+              leaf('system.database.restore', customTitle: 'Restore Database Snapshot', risk: 'critical', sensitive: true),
             ],
           ),
           branch(
             'set_lookups_branch',
             'Dropdown Lookups & Master Data',
             children: [
-              leaf('settings.lookups.view', customTitle: 'View Dropdown Lookups & Units'),
-              leaf('settings.lookups.manage', customTitle: 'Manage Dropdowns, Units & Conversion Ratios', risk: 'config'),
+              leaf('settings.lookups.view', customTitle: 'View Dropdown Lookups & Master Units'),
+              leaf('settings.lookups.manage', customTitle: 'Manage Dropdown Lookups, Master Data & Conversion Ratios', risk: 'config'),
             ],
           ),
         ],
       ),
 
-      // 7. Governance, Verification & System Health
+      // 7. Governance & Verification
       branch(
         'mod_governance_verification',
-        'Governance, Verification & System',
+        'Governance & Verification',
         icon: Icons.verified_user_outlined,
         color: Colors.amber.shade900,
         children: [
           branch(
             'set_governance_branch',
-            'Verification Management & Governance',
+            'Governance Ledger & Record Sealing',
             children: [
-              leaf('system.verification.manage', customTitle: 'Configure Verification Management (Rules & Verifiers)', risk: 'critical'),
               leaf('governance.verification.view', customTitle: 'View Governance & Verification Ledger'),
               leaf('governance.verification.action', customTitle: 'Verification Actions (Verify, Reject, Unlock for Correction)', risk: 'critical'),
               leaf('governance.requests.decide', customTitle: 'Review & Decide Edit / Delete Requests', risk: 'critical'),
-            ],
-          ),
-          branch(
-            'sys_reports_branch',
-            'Reports & Analytics',
-            children: [
-              leaf('system.dashboard.view', customTitle: 'View Executive Dashboard & KPIs'),
-              leaf('system.reports.view', customTitle: 'View Analytical Business Reports'),
-              leaf('system.reports.export', customTitle: 'Export Management Reports'),
-            ],
-          ),
-          branch(
-            'sys_audit_backup_branch',
-            'Audit & System Security',
-            children: [
-              leaf('system.audit.view', customTitle: 'View Security Audit Logs'),
-              leaf('system.audit.export', customTitle: 'Export Security Audit Trail'),
-              leaf('system.database.backup', customTitle: 'Create Database Snapshot Backup', risk: 'critical', sensitive: true),
-              leaf('system.database.restore', customTitle: 'Restore Database Snapshot', risk: 'critical', sensitive: true),
             ],
           ),
         ],
