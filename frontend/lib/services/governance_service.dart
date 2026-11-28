@@ -376,19 +376,7 @@ class GovernanceService {
     String? processCode,
     String? sectionName,
   }) async {
-    final key = '$entityType:${processCode ?? ''}:${sectionName ?? ''}';
-    if (_verificationRequirementCache.containsKey(key)) {
-      return _verificationRequirementCache[key]!;
-    }
-    try {
-      final res = await resolveEffectivePolicy(entityType, processCode: processCode);
-      final req = res['verification_required'] == true;
-      _verificationRequirementCache[key] = req;
-      return req;
-    } catch (_) {
-      // Default to false if not configured or offline
-      return false;
-    }
+    return false;
   }
 
   /// Synchronous cached check if verification is required.
@@ -398,12 +386,6 @@ class GovernanceService {
     String? processCode,
     String? sectionName,
   }) {
-    final key = '$entityType:${processCode ?? ''}:${sectionName ?? ''}';
-    if (_verificationRequirementCache.containsKey(key)) {
-      return _verificationRequirementCache[key]!;
-    }
-    // Background fetch
-    isVerificationRequired(entityType, processCode: processCode, sectionName: sectionName);
     return false;
   }
 
@@ -466,19 +448,12 @@ class GovernanceService {
     int? entityId,
     String? processCode,
   }) async {
-    final baseUrl = _apiService.baseUrl;
-    final headers = await _getHeaders();
-    final params = <String, String>{'entity_type': entityType};
-    if (entityId != null) params['entity_id'] = entityId.toString();
-    if (processCode != null) params['process_code'] = processCode;
-
-    final uri = Uri.parse('$baseUrl/governance/policies/resolve').replace(queryParameters: params);
-    final response = await http.get(uri, headers: headers);
-    if (response.statusCode == 200) {
-      return jsonDecode(response.body) as Map<String, dynamic>;
-    } else {
-      throw Exception('Failed to resolve effective policy: ${response.body}');
-    }
+    return {
+      'verification_required': false,
+      'can_current_user_verify': false,
+      'effective_policy': null,
+      'active_verifiers': [],
+    };
   }
 
   /// Submits an individual verifier's approval under centralized verification policy

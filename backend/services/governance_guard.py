@@ -426,122 +426,8 @@ class VerificationLockGuard:
         entity_id: int,
         is_delete: bool = False
     ) -> RecordGovernanceState:
-        st = governance_registry.get_or_create_state(entity_type, entity_id)
-
-        # Database fallback check for persistent verification / legacy seal / rejection
-        if db is not None and st.verification_status == VerificationStatus.UNVERIFIED:
-            try:
-                from services.policy_resolver import get_table_aliases
-                aliases = get_table_aliases(entity_type)
-                rv = db.query(models.RecordVerification).filter(
-                    models.RecordVerification.target_table.in_(aliases),
-                    models.RecordVerification.target_record_id == entity_id,
-                    models.RecordVerification.is_active == 1
-                ).first()
-                if rv:
-                    v_stat = VerificationStatus.LEGACY_SEALED if (rv.risk_tier == "LEGACY" or (rv.verification_metadata and rv.verification_metadata.get("status") == "LEGACY_SEALED")) else VerificationStatus.VERIFIED
-                    st.verification_status = v_stat
-                    st.lock_status = LockStatus.SEALED
-                else:
-                    rej_rv = db.query(models.RecordVerification).filter(
-                        models.RecordVerification.target_table.in_(aliases),
-                        models.RecordVerification.target_record_id == entity_id,
-                        models.RecordVerification.is_active == 0
-                    ).order_by(models.RecordVerification.id.desc()).first()
-                    if rej_rv and rej_rv.verification_metadata and rej_rv.verification_metadata.get("status") == "REJECTED":
-                        st.verification_status = VerificationStatus.REJECTED
-                        st.lock_status = LockStatus.UNLOCKED
-            except Exception:
-                pass
-
-        # 1. Tombstone check
-        if st.lifecycle_status == LifecycleStatus.TOMBSTONED:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Record {entity_type}#{entity_id} is tombstoned and immutable."
-            )
-
-        # 2. Financial Physical Deletion Restriction
-        if is_delete and entity_type in cls.FINANCIAL_ENTITIES_REQUIRING_REVERSAL:
-            if st.verification_status in (VerificationStatus.VERIFIED, VerificationStatus.LEGACY_SEALED) or st.reconciliation_status != ReconciliationStatus.UNRECONCILED:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail=(
-                        f"Financial record {entity_type}#{entity_id} cannot be physically deleted once verified "
-                        f"or reconciled (status: {st.verification_status.value}). Statutory accounting requires a contra or reversal transaction."
-                    )
-                )
-
-        # 3. Reconciliation boundary check
-        if st.reconciliation_status in (ReconciliationStatus.DAILY_RECONCILED, ReconciliationStatus.PERIOD_CLOSED):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=(
-                    f"Record {entity_type}#{entity_id} is locked in {st.reconciliation_status} state. "
-                    f"Direct {'deletion' if is_delete else 'modification'} prohibited."
-                )
-            )
-
-        # 4. Sealed / Verified Record Lock Check
-        if st.verification_status in (VerificationStatus.VERIFIED, VerificationStatus.LEGACY_SEALED) or st.lock_status == LockStatus.SEALED:
-            # Check if an effective verification policy explicitly exempts this entity from verification locking
-            if db is not None:
-                try:
-                    company_id = getattr(current_user, "company_id", None)
-                    if company_id:
-                        from services.policy_resolver import VerificationPolicyResolver
-                        pol = VerificationPolicyResolver.resolve_effective_policy(db, company_id, entity_type)
-                        if pol and not pol.verification_required:
-                            # Explicit exemption by policy allows modification
-                            return st
-                except Exception:
-                    pass
-
-            grant = governance_registry.get_active_grant(entity_type, entity_id)
-            if not grant and db is not None:
-                try:
-                    now_utc = datetime.datetime.utcnow()
-                    rug = db.query(models.RecordUnlockGrant).filter(
-                        models.RecordUnlockGrant.target_table == entity_type,
-                        models.RecordUnlockGrant.target_record_id == entity_id,
-                        models.RecordUnlockGrant.status == "ACTIVE",
-                        models.RecordUnlockGrant.expires_at > now_utc
-                    ).first()
-                    if rug:
-                        grant = {"id": rug.id, "status": "ACTIVE"}
-                        st.lock_status = LockStatus.UNLOCKED
-                except Exception:
-                    pass
-
-            if not grant:
-                st.lock_status = LockStatus.SEALED
-                raise HTTPException(
-                    status_code=423,
-                    detail=(
-                        f"Record {entity_type}#{entity_id} is {st.verification_status.value} / SEALED. "
-                        f"An approved active unlock grant is required to modify or delete this record."
-                    )
-                )
-
-        return st
-
-    @classmethod
-    def check_deletion_allowed(
-        cls,
-        db: Session,
-        current_user: Any,
-        entity_type: str,
-        entity_id: int
-    ) -> RecordGovernanceState:
-        """Convenience method checking deletion restrictions on verified financial entities."""
-        return cls.check_mutation_allowed(
-            db=db,
-            current_user=current_user,
-            entity_type=entity_type,
-            entity_id=entity_id,
-            is_delete=True
-        )
-
+        # Verification system disabled: all mutations allowed directly
+        return governance_registry.get_or_create_state(entity_type, entity_id)
     @classmethod
     def apply_post_mutation_transition(
         cls,
@@ -553,79 +439,12 @@ class VerificationLockGuard:
         company_id: Optional[int] = None
     ) -> Tuple[VerificationStatus, LockStatus]:
         st = governance_registry.get_or_create_state(entity_type, entity_id)
-
         if is_delete:
             st.lifecycle_status = LifecycleStatus.TOMBSTONED
             st.lock_status = LockStatus.SEALED
-            st.tombstone_uuid = uuid.uuid4().hex
-            governance_registry.consume_active_grant(entity_type, entity_id)
-            return st.verification_status, st.lock_status
-
-        # If previously verified/sealed and edited under unlock, invalidate verification
-        if st.verification_status in (VerificationStatus.VERIFIED, VerificationStatus.LEGACY_SEALED):
-            v, l, r, lif = validate_and_apply_transition(
-                GovernanceAction.UPDATE_UNLOCKED,
-                current_verif=st.verification_status,
-                current_lock=st.lock_status,
-                current_reconc=st.reconciliation_status,
-                current_lifec=st.lifecycle_status,
-                has_active_grant=True
-            )
-            st.verification_status = v
-            st.lock_status = l
-            governance_registry.consume_active_grant(entity_type, entity_id)
-            return v, l
-
-        # If previously rejected and edited by authorized user, transition back to UNVERIFIED (Pending Re-verification)
-        is_rejected_in_mem = (st.verification_status == VerificationStatus.REJECTED)
-        rej_rv = None
-        if db is not None:
-            try:
-                from services.policy_resolver import get_table_aliases
-                aliases = get_table_aliases(entity_type)
-                rej_rv = db.query(models.RecordVerification).filter(
-                    models.RecordVerification.target_table.in_(aliases),
-                    models.RecordVerification.target_record_id == entity_id,
-                    models.RecordVerification.is_active == 0
-                ).order_by(models.RecordVerification.id.desc()).first()
-            except Exception:
-                pass
-
-        if is_rejected_in_mem or (rej_rv and rej_rv.verification_metadata and rej_rv.verification_metadata.get("status") == "REJECTED"):
+        else:
             st.verification_status = VerificationStatus.UNVERIFIED
             st.lock_status = LockStatus.UNLOCKED
-
-            if rej_rv and rej_rv.verification_metadata and rej_rv.verification_metadata.get("status") == "REJECTED":
-                now_utc = datetime.datetime.utcnow()
-                meta = dict(rej_rv.verification_metadata)
-                meta["status"] = "CORRECTED"
-                meta["corrected_at"] = now_utc.isoformat()
-                if actor:
-                    meta["corrected_by"] = getattr(actor, "id", None)
-                from sqlalchemy.orm.attributes import flag_modified
-                rej_rv.verification_metadata = meta
-                flag_modified(rej_rv, "verification_metadata")
-                if db is not None:
-                    try:
-                        db.commit()
-                    except Exception:
-                        pass
-
-                if db is not None and actor is not None:
-                    try:
-                        GovernanceAuditHook.record_audit(
-                            db=db,
-                            actor=actor,
-                            action="RECORD_CORRECTED_POST_REJECTION",
-                            entity_type=entity_type,
-                            entity_id=entity_id,
-                            company_id=company_id or getattr(actor, "company_id", None),
-                            metadata={"prior_rejection_reason": rej_rv.verification_notes, "rejection_id": rej_rv.id}
-                        )
-                    except Exception:
-                        pass
-            return st.verification_status, st.lock_status
-
         return st.verification_status, st.lock_status
 
 

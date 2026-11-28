@@ -22,7 +22,6 @@ import 'admin/permission_management_screen.dart';
 import 'admin/user_role_assignment_screen.dart';
 import 'admin/role_permission_screen.dart';
 import 'admin/audit_log_screen.dart';
-import 'admin/verification_management_screen.dart';
 import 'admin/notification_provider_dashboard_screen.dart';
 import 'config/asset_configuration_screen.dart';
 
@@ -190,15 +189,7 @@ class ConfigScreen extends StatelessWidget {
             MaterialPageRoute(builder: (_) => const AuditLogScreen()),
           ),
         ),
-      if (company.canAccessVerificationManagement)
-        _buildConfigItem(
-          'Verification Management',
-          Icons.verified_user,
-          () => Navigator.push(
-            context,
-            MaterialPageRoute(builder: (_) => const VerificationManagementScreen(mode: VerificationScreenMode.adminConfig)),
-          ),
-        ),
+
       if (company.canSwitchCompany || isSys || isOrg)
         _buildConfigItem(
           'Switch Company',

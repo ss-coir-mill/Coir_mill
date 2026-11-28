@@ -184,7 +184,6 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
     {'key': 'assets', 'title': 'Asset Management', 'icon': Icons.business_center_outlined, 'color': Colors.purple},
     {'key': 'ledger', 'title': 'Daily Ledger', 'icon': Icons.account_balance_wallet_outlined, 'color': Colors.green},
     {'key': 'settings', 'title': 'Settings & config', 'icon': Icons.tune_outlined, 'color': Colors.cyan},
-    {'key': 'governance', 'title': 'Governance & Verification', 'icon': Icons.verified_user_outlined, 'color': Colors.teal.shade800},
   ];
 
   @override
@@ -2002,7 +2001,7 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                               if (key == 'billing') return pMod == 'purchases' || pMod == 'sales' || pMod == 'production';
                               if (key == 'settings') return pMod == 'settings' || pMod == 'config' || pMod == 'system';
                               if (key == 'ledger') return pMod == 'ledger' || pMod == 'treasury';
-                              if (key == 'governance') return pMod == 'governance' || pMod == 'verification';
+                              if (key == 'governance') return 0;
                               return pMod == key;
                             }).length;
 
@@ -2179,9 +2178,6 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
       case 'settings':
       case 'system':
         return rootNode.key == 'mod_settings';
-      case 'governance':
-      case 'verification':
-        return rootNode.key == 'mod_governance_verification';
       default:
         return true;
     }
@@ -2225,26 +2221,6 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
   }
 
   void _onToggleNode(PermissionTreeNode node, bool enable) {
-    final isCompany = _isCompanyContext(_selectedRole, _selectedUser);
-
-    if (isCompany && !enable) {
-      if (node.key == 'mod_governance_verification' ||
-          node.key == 'set_governance_branch' ||
-          node.permissionCode == 'system.verification.manage' ||
-          (node.permissionCode != null && node.permissionCode!.startsWith('governance.'))) {
-        final isVerifier = _isUserAuthorizedVerifier(_selectedUserId);
-        if (isVerifier) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              backgroundColor: Colors.teal,
-              content: Text('Governance & Verification remains active because this user is designated as an Authorized Verifier in Verification Management.'),
-            ),
-          );
-          return;
-        }
-      }
-    }
-
     setState(() {
       if (!enable) {
         if (node.children.isEmpty) {
@@ -2298,20 +2274,6 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
   }
 
   String? _getToggleTooltip(PermissionTreeNode node) {
-    final isCompany = _isCompanyContext(_selectedRole, _selectedUser);
-    if (isCompany) {
-      if (node.permissionCode == 'system.verification.manage') {
-        return 'Verification Management is not allowed (OFF) by default for Company Level until allowed by an authorized administrator.';
-      }
-      if (node.key == 'mod_governance_verification' ||
-          node.key == 'set_governance_branch' ||
-          (node.permissionCode != null && node.permissionCode!.startsWith('governance.'))) {
-        final isVerifier = _isUserAuthorizedVerifier(_selectedUserId);
-        return isVerifier
-            ? 'Assignment-Derived Access: Automatically enabled because this user is designated as an Authorized Verifier in Verification Management.'
-            : 'Governance & Verification is not allowed (OFF) by default. It is automatically enabled when this user is designated as an Authorized Verifier in Verification Management, or when allowed by an authorized administrator.';
-      }
-    }
     return null;
   }
 
@@ -2768,7 +2730,6 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
               leaf('hr.employees.create', customTitle: 'Add New Employee'),
               leaf('hr.employees.edit', customTitle: 'Edit Employee Details'),
               leaf('hr.employees.delete', customTitle: 'Deactivate / Delete Employee', risk: 'critical', sensitive: true),
-              leaf('hr.employees.verify', customTitle: 'Verify and Seal Employee Records', risk: 'critical'),
             ],
           ),
           branch(
@@ -3001,13 +2962,6 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
             ],
           ),
           branch(
-            'set_verif_mgmt_branch',
-            'Verification Management',
-            children: [
-              leaf('system.verification.manage', customTitle: 'Configure Verification Rules, Policies & Verifiers', risk: 'critical'),
-            ],
-          ),
-          branch(
             'set_reports_analytics_branch',
             'Executive Dashboard & Reports',
             children: [
@@ -3035,24 +2989,6 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
         ],
       ),
 
-      // 7. Governance & Verification
-      branch(
-        'mod_governance_verification',
-        'Governance & Verification',
-        icon: Icons.verified_user_outlined,
-        color: Colors.amber.shade900,
-        children: [
-          branch(
-            'set_governance_branch',
-            'Governance Ledger & Record Sealing',
-            children: [
-              leaf('governance.verification.view', customTitle: 'View Governance & Verification Ledger'),
-              leaf('governance.verification.action', customTitle: 'Verification Actions (Verify, Reject, Unlock for Correction)', risk: 'critical'),
-              leaf('governance.requests.decide', customTitle: 'Review & Decide Edit / Delete Requests', risk: 'critical'),
-            ],
-          ),
-        ],
-      ),
     ];
 
     List<PermissionTreeNode> pruneTree(List<PermissionTreeNode> nodes) {

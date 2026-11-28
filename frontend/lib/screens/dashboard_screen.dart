@@ -9,7 +9,6 @@ import 'inventory_screen.dart';
 import 'billing_screen.dart';
 import 'assets/universal_asset_home_screen.dart';
 import 'daily_ledger_screen.dart';
-import 'admin/verification_management_screen.dart';
 import '../providers/company_provider.dart';
 
 class DashboardScreen extends StatelessWidget {
@@ -99,27 +98,7 @@ class DashboardScreen extends StatelessWidget {
                       ));
                     }
 
-                    if (company.canAccessVerificationManagement) {
-                      permittedCards.add(_buildCard(
-                        context,
-                        "Verification Management",
-                        Icons.rule_folder_outlined,
-                        const VerificationManagementScreen(mode: VerificationScreenMode.adminConfig),
-                        subtitle: "Policy rules & verifier assignments",
-                        requiredModule: null,
-                      ));
-                    }
 
-                    if (company.canAccessGovernanceVerification) {
-                      permittedCards.add(_buildCard(
-                        context,
-                        "Governance & Verification",
-                        Icons.verified_user_outlined,
-                        const GovernanceVerificationScreen(),
-                        subtitle: "Record sealing, unlocks & approvals",
-                        requiredModule: null,
-                      ));
-                    }
 
                     if (company.canAccessSettings) {
                       permittedCards.add(_buildCard(

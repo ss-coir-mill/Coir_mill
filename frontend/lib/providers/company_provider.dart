@@ -22,46 +22,13 @@ class CompanyProvider extends ChangeNotifier {
   List<Map<String, dynamic>> availableOrganisations = [];
   bool isInitialized = false;
 
-  // Authoritative Verification Access State (Section 7)
-  bool _canAccessVerificationManagement = false;
-  bool _canAccessGovernanceVerification = false;
+  // Verification Access State (Removed/Disabled)
   String _verificationAccessTier = 'none';
   List<String> _verificationAssignedSections = [];
   List<String> _verificationAssignedTables = [];
 
-  bool get canAccessVerificationManagement {
-    if (isSuperAdmin || isSystemLevelScope || isGlobalAdmin || (currentUsername != null && currentUsername!.toLowerCase() == 'admin')) {
-      return true;
-    }
-    // Company level users: Verification Management is STRICTLY FORBIDDEN / OFF
-    if (isCompanyLevelUser) {
-      return false;
-    }
-    if (_canAccessVerificationManagement) return true;
-    return hasPermission('system.verification', 'manage') ||
-        hasPermission('system.verification.manage', 'manage') ||
-        _permissions.contains('system.verification.manage') ||
-        _permissions.contains('system.verification:manage') ||
-        _permissions.contains('system.verification');
-  }
-
-  bool get canAccessGovernanceVerification {
-    if (isSuperAdmin || isSystemLevelScope || isGlobalAdmin || (currentUsername != null && currentUsername!.toLowerCase() == 'admin')) {
-      return true;
-    }
-    // Company level users: Governance & Verification is ONLY available if active authorized verifier
-    if (isCompanyLevelUser) {
-      return _canAccessGovernanceVerification;
-    }
-    if (_canAccessGovernanceVerification) return true;
-    return hasPermission('governance.verification', 'view') ||
-        hasPermission('governance.verification.view', 'view') ||
-        hasPermission('governance.verification.action', 'verify') ||
-        _permissions.contains('governance.verification.view') ||
-        _permissions.contains('governance.verification:view') ||
-        _permissions.contains('governance.verification.action') ||
-        _permissions.contains('governance.verification');
-  }
+  bool get canAccessVerificationManagement => false;
+  bool get canAccessGovernanceVerification => false;
   String get verificationAccessTier => _verificationAccessTier;
   List<String> get verificationAssignedSections => List.unmodifiable(_verificationAssignedSections);
   List<String> get verificationAssignedTables => List.unmodifiable(_verificationAssignedTables);
