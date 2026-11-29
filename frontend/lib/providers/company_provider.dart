@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import '../services/api_service.dart';
-import '../services/governance_service.dart';
 
 class CompanyProvider extends ChangeNotifier {
   int? currentCompanyId;
@@ -812,19 +811,8 @@ class CompanyProvider extends ChangeNotifier {
     }
   }
 
-  /// Fetches authoritative verification module access and sets navigation flags (Section 7)
+  /// Fetches authoritative verification module access (Disabled - verification removed)
   Future<void> refreshVerificationModuleAccess(ApiService api) async {
-    try {
-      final gov = GovernanceService(api);
-      final res = await gov.getModuleAccess(companyId: currentCompanyId);
-      _canAccessVerificationManagement = res['can_access_verification_management'] == true;
-      _canAccessGovernanceVerification = res['can_access_governance_verification'] == true;
-      _verificationAccessTier = res['access_tier']?.toString() ?? 'none';
-      _verificationAssignedSections = (res['assigned_sections'] as List<dynamic>? ?? []).map((e) => e.toString()).toList();
-      _verificationAssignedTables = (res['assigned_tables'] as List<dynamic>? ?? []).map((e) => e.toString()).toList();
-      notifyListeners();
-    } catch (e) {
-      debugPrint('[CompanyProvider] refreshVerificationModuleAccess error: $e');
-    }
+    // Verification module removed
   }
 }

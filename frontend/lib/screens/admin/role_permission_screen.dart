@@ -2001,7 +2001,6 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                               if (key == 'billing') return pMod == 'purchases' || pMod == 'sales' || pMod == 'production';
                               if (key == 'settings') return pMod == 'settings' || pMod == 'config' || pMod == 'system';
                               if (key == 'ledger') return pMod == 'ledger' || pMod == 'treasury';
-                              if (key == 'governance') return 0;
                               return pMod == key;
                             }).length;
 
