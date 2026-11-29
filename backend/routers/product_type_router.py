@@ -115,6 +115,45 @@ def get_product_types(
     all_types = db.query(models.ProductType).filter(
         (models.ProductType.company_id == company_id) | (models.ProductType.company_id.is_(None))
     ).all()
+
+    # Ensure default system product types always exist
+    default_product_types = ["Raw Material", "Finished Good", "By-Product", "Waste"]
+    existing_names = {pt.name.strip().lower() for pt in all_types}
+    seeded_new = False
+    for def_name in default_product_types:
+        norm = def_name.lower()
+        alt_norm = "byproduct" if norm == "by-product" else ("by-product" if norm == "byproduct" else None)
+        if norm not in existing_names and (not alt_norm or alt_norm not in existing_names):
+            new_pt = models.ProductType(company_id=company_id, name=def_name)
+            db.add(new_pt)
+            seeded_new = True
+
+            # Also ensure app_configurations is in sync
+            cfg_item = db.query(models.AppConfiguration).filter(
+                models.AppConfiguration.category == "Product Type",
+                func.lower(models.AppConfiguration.name).in_([norm, alt_norm] if alt_norm else [norm]),
+                (models.AppConfiguration.company_id == company_id) | (models.AppConfiguration.scope == "global")
+            ).first()
+            if not cfg_item:
+                db.add(models.AppConfiguration(
+                    category="Product Type",
+                    name=def_name,
+                    company_id=company_id,
+                    scope="company" if company_id else "global",
+                    status="Active",
+                    sort_order=0,
+                    created_at=datetime.utcnow()
+                ))
+
+    if seeded_new:
+        try:
+            db.commit()
+            all_types = db.query(models.ProductType).filter(
+                (models.ProductType.company_id == company_id) | (models.ProductType.company_id.is_(None))
+            ).all()
+        except Exception:
+            db.rollback()
+
     # Deduplicate by name, preferring company-specific record
     seen = {}
     for pt in all_types:
@@ -182,7 +221,7 @@ def delete_product_type(
     if not db_type:
         raise HTTPException(status_code=404, detail="Product type not found")
     
-    if db_type.name.strip().lower() in ("raw material", "finished good", "byproduct", "waste"):
+    if db_type.name.strip().lower() in ("raw material", "finished good", "finished goods", "by-product", "byproduct", "waste"):
         raise HTTPException(status_code=400, detail="Cannot delete default system product type")
     
     # Check if any products are using this type

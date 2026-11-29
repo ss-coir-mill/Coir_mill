@@ -337,15 +337,31 @@ class DatabaseProvisioningService:
                     )
 
             # 3. Default Product Types
-            for pt in ["Raw Material", "Finished Good", "Byproduct", "Waste"]:
+            for pt in ["Raw Material", "Finished Good", "By-Product", "Waste"]:
+                alt_pt = "byproduct" if pt == "By-Product" else None
                 check = conn.execute(
-                    text("SELECT id FROM product_types WHERE name = :name AND company_id = :comp_id LIMIT 1"),
-                    {"name": pt, "comp_id": company_id}
+                    text("SELECT id FROM product_types WHERE (name = :name OR (:alt IS NOT NULL AND name = :alt)) AND company_id = :comp_id LIMIT 1"),
+                    {"name": pt, "alt": alt_pt, "comp_id": company_id}
                 ).fetchone()
                 if not check:
                     conn.execute(
                         text("INSERT INTO product_types (company_id, name) VALUES (:comp_id, :name)"),
                         {"comp_id": company_id, "name": pt}
+                    )
+                # Also ensure in app_configurations
+                cfg_check = conn.execute(
+                    text("SELECT id FROM app_configurations WHERE category = 'Product Type' AND (name = :name OR (:alt IS NOT NULL AND name = :alt)) AND company_id = :comp_id LIMIT 1"),
+                    {"name": pt, "alt": alt_pt, "comp_id": company_id}
+                ).fetchone()
+                if not cfg_check:
+                    conn.execute(
+                        text("INSERT INTO app_configurations (company_id, category, name, scope, status, sort_order, created_at) "
+                             "VALUES (:comp_id, 'Product Type', :name, 'company', 'Active', 0, :created)"),
+                        {
+                            "comp_id": company_id,
+                            "name": pt,
+                            "created": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+                        }
                     )
 
             # 4. Default Job Types

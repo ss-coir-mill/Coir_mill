@@ -194,7 +194,7 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
   bool _isRawMaterial(dynamic prod) {
     if (prod == null) return false;
     final typeName = (prod['type_name'] ?? prod['product_type']?['name'] ?? '').toString().toLowerCase().trim();
-    if (typeName.contains('finished') || typeName.contains('finish') || typeName.contains('byproduct') || typeName.contains('waste')) {
+    if (typeName.contains('finished') || typeName.contains('finish') || typeName.contains('by-product') || typeName.contains('byproduct') || typeName.contains('waste')) {
       return false;
     }
     if (typeName.contains('raw') || typeName.contains('material') || typeName == 'rm') return true;

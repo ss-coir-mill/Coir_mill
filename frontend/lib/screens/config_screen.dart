@@ -1723,7 +1723,7 @@ class _ProductTypesTabState extends State<ProductTypesTab> {
             itemCount: _types.length,
             itemBuilder: (context, index) {
               final t = _types[index];
-              final isDefault = ['raw material', 'finished good', 'byproduct', 'waste']
+              final isDefault = ['raw material', 'finished good', 'finished goods', 'by-product', 'byproduct', 'waste']
                   .contains((t['name'] ?? '').toString().trim().toLowerCase());
               return ListTile(
                 leading: const Icon(Icons.label),

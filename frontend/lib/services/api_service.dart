@@ -9830,7 +9830,7 @@ class ApiService {
 
       // 3. Default Product Types
 
-      final defaultTypes = ['Raw Material', 'Finished Good', 'Byproduct', 'Waste'];
+      final defaultTypes = ['Raw Material', 'Finished Good', 'By-Product', 'Waste'];
 
       for (final type in defaultTypes) {
 
@@ -10537,13 +10537,16 @@ class ApiService {
     }
 
     // Default required product types
-    final defaultTypes = ['Raw Material', 'Finished Good', 'Byproduct', 'Waste'];
+    final defaultTypes = ['Raw Material', 'Finished Good', 'By-Product', 'Waste'];
     bool insertedAny = false;
 
     for (final defName in defaultTypes) {
-      final exists = types.any((t) =>
-        (t['name'] ?? '').toString().trim().toLowerCase() == defName.toLowerCase()
-      );
+      final exists = types.any((t) {
+        final tName = (t['name'] ?? '').toString().trim().toLowerCase();
+        if (tName == defName.toLowerCase()) return true;
+        if (defName.toLowerCase() == 'by-product' && tName == 'byproduct') return true;
+        return false;
+      });
       if (!exists) {
         final insertData = <String, dynamic>{'name': defName};
         if (compId != null && compId > 0) {
@@ -10673,7 +10676,7 @@ class ApiService {
     final types = await db.query('product_types', where: 'id = ?', whereArgs: [id]);
     if (types.isNotEmpty) {
       final name = (types.first['name'] ?? '').toString().toLowerCase();
-      if (name.contains('raw material') || name.contains('finished good') || name.contains('byproduct') || name.contains('waste')) {
+      if (name.contains('raw material') || name.contains('finished good') || name.contains('finished goods') || name.contains('by-product') || name.contains('byproduct') || name.contains('waste')) {
         return false; // Protect essential system types from deletion
       }
     }

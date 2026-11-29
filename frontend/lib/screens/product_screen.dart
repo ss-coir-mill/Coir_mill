@@ -29,10 +29,24 @@ class _ProductScreenState extends State<ProductScreen> {
     final products = await api.getProducts();
     var types = await api.getProductTypes();
     
-    // Ensure Raw Material and Finished Good types always exist
-    final hasRaw = types.any((t) => (t['name'] ?? '').toString().toLowerCase().contains('raw'));
-    if (!hasRaw) {
-      await api.addProductType({'name': 'Raw Material'});
+    // Ensure default product types (Raw Material, Finished Good, By-Product) always exist
+    final defaultRequired = ['Raw Material', 'Finished Good', 'By-Product'];
+    bool addedAny = false;
+    for (final def in defaultRequired) {
+      final hasType = types.any((t) {
+        final n = (t['name'] ?? '').toString().trim().toLowerCase();
+        if (n == def.toLowerCase()) return true;
+        if (def == 'By-Product' && n == 'byproduct') return true;
+        return false;
+      });
+      if (!hasType) {
+        try {
+          await api.addProductType({'name': def});
+          addedAny = true;
+        } catch (_) {}
+      }
+    }
+    if (addedAny) {
       types = await api.getProductTypes();
     }
 
