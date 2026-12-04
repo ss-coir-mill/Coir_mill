@@ -180,6 +180,7 @@ class _AttendanceTabState extends State<AttendanceTab> {
         'status': status,
         'hours_worked': hours,
         'notes': existing != null ? (existing['notes'] ?? '') : '',
+        'is_closed': existing?['is_closed'] == true,
         'adjusted_by_name': existing?['adjusted_by_name'] ?? existing?['adjusted_by']?.toString(),
         'adjusted_at': existing?['adjusted_at']?.toString(),
       };
@@ -233,11 +234,11 @@ class _AttendanceTabState extends State<AttendanceTab> {
     final messenger = ScaffoldMessenger.of(context);
 
     try {
-      // Validate inputs before submitting any records
+      // Validate unlocked inputs before submitting any records
       for (var emp in _employees) {
         final int empId = emp['id'];
         final data = _attendanceData[empId];
-        if (data == null) continue;
+        if (data == null || data['is_closed'] == true) continue;
         final String empName = emp['name']?.toString() ?? 'Employee';
         final String st = data['status']?.toString() ?? 'Present';
         final bool unworked = st == 'Absent' || st == 'Holiday / Not Worked';
@@ -271,10 +272,16 @@ class _AttendanceTabState extends State<AttendanceTab> {
         }
       }
 
+      int savedCount = 0;
+      int skippedLockedCount = 0;
       for (var emp in _employees) {
         final int empId = emp['id'];
         final data = _attendanceData[empId];
         if (data != null) {
+          if (data['is_closed'] == true) {
+            skippedLockedCount++;
+            continue;
+          }
           final String st = data['status']?.toString() ?? 'Present';
           final bool unworked = st == 'Absent' || st == 'Holiday / Not Worked';
           final String hrsText = _hoursControllers[empId]?.text.trim() ?? '';
@@ -299,13 +306,26 @@ class _AttendanceTabState extends State<AttendanceTab> {
             'adjustment_reason': _adjReasonControllers[empId]?.text.trim(),
             'notes': data['notes'],
           });
+          savedCount++;
         }
       }
       if (mounted) {
         await _loadData();
-        messenger.showSnackBar(
-          const SnackBar(content: Text('Attendance registered successfully!'), backgroundColor: Colors.green),
-        );
+        if (savedCount == 0 && skippedLockedCount > 0) {
+          messenger.showSnackBar(
+            const SnackBar(
+              content: Text('Attendance for all employees on this date is already locked inside a saved payroll batch.'),
+              backgroundColor: Colors.orange,
+            ),
+          );
+        } else {
+          final msg = skippedLockedCount > 0
+              ? 'Updated $savedCount attendance record(s); skipped $skippedLockedCount locked in payroll.'
+              : 'Attendance registered successfully!';
+          messenger.showSnackBar(
+            SnackBar(content: Text(msg), backgroundColor: Colors.green),
+          );
+        }
       }
     } catch (e) {
       if (mounted) {
@@ -433,6 +453,7 @@ class _AttendanceTabState extends State<AttendanceTab> {
                     final double defDailyHrs = _empDailyHours(emp);
                     final data = _attendanceData[empId] ?? {'status': 'Present', 'hours_worked': defDailyHrs};
                     final String st = data['status']?.toString() ?? 'Present';
+                    final bool isClosed = data['is_closed'] == true;
                     final bool unworked = st == 'Absent' || st == 'Holiday / Not Worked';
 
                     final double actualHrs = unworked
@@ -484,7 +505,30 @@ class _AttendanceTabState extends State<AttendanceTab> {
                                   child: Column(
                                     crossAxisAlignment: CrossAxisAlignment.start,
                                     children: [
-                                      Text(emp['name'] ?? '', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                                      Row(
+                                        children: [
+                                          Flexible(child: Text(emp['name'] ?? '', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16))),
+                                          if (isClosed) ...[
+                                            const SizedBox(width: 8),
+                                            Container(
+                                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                              decoration: BoxDecoration(
+                                                color: Colors.amber.shade100,
+                                                borderRadius: BorderRadius.circular(8),
+                                                border: Border.all(color: Colors.amber.shade400),
+                                              ),
+                                              child: Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  Icon(Icons.lock, size: 12, color: Colors.amber.shade900),
+                                                  const SizedBox(width: 3),
+                                                  Text('Locked in Payroll', style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.amber.shade900)),
+                                                ],
+                                              ),
+                                            ),
+                                          ],
+                                        ],
+                                      ),
                                       Text(
                                         '${emp['designation'] ?? ''} • $wageType (₹${wageRate.toStringAsFixed(0)}) • ${defDailyHrs.toStringAsFixed(1)} hrs/day • Conv: ₹${calc['effective_conversion_rate']!.toStringAsFixed(2)}/hr',
                                         style: TextStyle(color: Colors.grey[700], fontSize: 12),
@@ -516,7 +560,7 @@ class _AttendanceTabState extends State<AttendanceTab> {
                                   SegmentedButton<String>(
                                     segments: segments,
                                     selected: {segments.any((s) => s.value == st) ? st : 'Present'},
-                                    onSelectionChanged: (newSelection) {
+                                    onSelectionChanged: isClosed ? null : (newSelection) {
                                       final chosen = newSelection.first;
                                       setState(() {
                                         _attendanceData[empId]!['status'] = chosen;
@@ -547,6 +591,7 @@ class _AttendanceTabState extends State<AttendanceTab> {
                                     width: 130,
                                     child: TextField(
                                       controller: _hoursControllers[empId],
+                                      readOnly: isClosed,
                                       keyboardType: const TextInputType.numberWithOptions(decimal: true),
                                       onChanged: (_) => setState(() {}),
                                       decoration: const InputDecoration(
@@ -562,7 +607,7 @@ class _AttendanceTabState extends State<AttendanceTab> {
                                     width: 140,
                                     child: TextField(
                                       controller: _permHoursControllers[empId],
-                                      readOnly: !canEnterPerm,
+                                      readOnly: isClosed || !canEnterPerm,
                                       keyboardType: const TextInputType.numberWithOptions(decimal: true),
                                       onChanged: (_) => setState(() {}),
                                       decoration: const InputDecoration(
@@ -578,7 +623,7 @@ class _AttendanceTabState extends State<AttendanceTab> {
                                     width: 180,
                                     child: TextField(
                                       controller: _permReasonControllers[empId],
-                                      readOnly: !canEnterPerm,
+                                      readOnly: isClosed || !canEnterPerm,
                                       decoration: const InputDecoration(
                                         labelText: 'Permission Reason',
                                         isDense: true,
@@ -590,7 +635,7 @@ class _AttendanceTabState extends State<AttendanceTab> {
                                   width: 145,
                                   child: TextField(
                                     controller: _adjControllers[empId],
-                                    readOnly: !canAdjustSalary,
+                                    readOnly: isClosed || !canAdjustSalary,
                                     keyboardType: const TextInputType.numberWithOptions(decimal: true, signed: true),
                                     onChanged: (_) => setState(() {}),
                                     decoration: const InputDecoration(
@@ -605,7 +650,7 @@ class _AttendanceTabState extends State<AttendanceTab> {
                                   width: 185,
                                   child: TextField(
                                     controller: _adjReasonControllers[empId],
-                                    readOnly: !canAdjustSalary,
+                                    readOnly: isClosed || !canAdjustSalary,
                                     decoration: const InputDecoration(
                                       labelText: 'Adjustment Reason',
                                       isDense: true,

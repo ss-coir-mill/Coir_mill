@@ -812,4 +812,36 @@ void main() {
     );
     expect(find.textContaining('No active Payment Account available'), findsOneWidget);
   });
+
+  testWidgets('AttendanceTab skips payrolled locked employees on Save while updating unlocked employees', (tester) async {
+    final api = _FakeHrEnhApiService()
+      ..fakeEmployees = [
+        {'id': 1, 'name': 'Locked Worker', 'designation': 'Spinner', 'wage_type': 'Daily', 'wage_rate': 800.0, 'daily_working_hours': 8.0},
+        {'id': 2, 'name': 'Open Worker', 'designation': 'Helper', 'wage_type': 'Daily', 'wage_rate': 700.0, 'daily_working_hours': 8.0},
+      ]
+      ..storedAttendance = [
+        {'employee_id': 1, 'status': 'Present', 'hours_worked': 8.0, 'is_closed': true},
+        {'employee_id': 2, 'status': 'Present', 'hours_worked': 8.0, 'is_closed': false},
+      ];
+    final cp = CompanyProvider()..isGlobalAdmin = true;
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          Provider<ApiService>.value(value: api),
+          ChangeNotifierProvider<CompanyProvider>.value(value: cp),
+        ],
+        child: const MaterialApp(home: Scaffold(body: AttendanceTab())),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Locked in Payroll'), findsOneWidget);
+    await tester.tap(find.text('Register Attendance'));
+    await tester.pumpAndSettle();
+
+    expect(api.savedAttendanceCalls.length, 1);
+    expect(api.savedAttendanceCalls.first['employee_id'], 2);
+    expect(find.textContaining('skipped 1 locked in payroll'), findsOneWidget);
+  });
 }

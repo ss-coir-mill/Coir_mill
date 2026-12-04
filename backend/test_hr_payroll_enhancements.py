@@ -917,4 +917,83 @@ def test_10_selected_employees_4day_attendance_payroll_missing_dates_and_payment
     assert fetched_p1["payment_account_id"] == active_acc_id
 
 
+def test_11_update_marked_attendance_no_wage_dup_and_delete_null_company_payroll_batch(hr_env):
+    hdrs = hr_env["admin_hdrs"]
+
+    emp = client.post(
+        "/hr/employees",
+        json={"name": "AttUpdate Emp", "designation": "Helper", "wage_type": "Daily", "wage_rate": 800.0, "daily_working_hours": 8.0},
+        headers=hdrs,
+    ).json()
+
+    # 1. Mark initial attendance, then update the same already-marked attendance twice
+    r1 = client.post(
+        "/hr/attendance",
+        json={"employee_id": emp["id"], "date": "2026-11-10T09:00:00", "status": "Present", "hours_worked": 8.0},
+        headers=hdrs,
+    )
+    assert r1.status_code == 200, r1.text
+
+    r2 = client.post(
+        "/hr/attendance",
+        json={"employee_id": emp["id"], "date": "2026-11-10T09:00:00", "status": "Half Day", "hours_worked": 4.0, "salary_adjustment": 50.0},
+        headers=hdrs,
+    )
+    assert r2.status_code == 200, r2.text
+    assert r2.json()["id"] == r1.json()["id"]
+    assert r2.json()["calculated_daily_salary"] == pytest.approx(400.0)
+
+    db = database.SessionLocal()
+    try:
+        wr_rows = db.query(models.WageRecord).filter(
+            models.WageRecord.company_id == 9901,
+            models.WageRecord.employee_id == emp["id"],
+            models.WageRecord.is_paid == False,
+        ).all()
+        assert len(wr_rows) == 1
+        assert wr_rows[0].amount == pytest.approx(400.0)
+
+        # Simulate legacy null company_id on attendance & verify update heals company_id without duplicating
+        att_obj = db.query(models.Attendance).filter(models.Attendance.id == r1.json()["id"]).first()
+        att_obj.company_id = None
+        db.commit()
+    finally:
+        db.close()
+
+    r3 = client.post(
+        "/hr/attendance",
+        json={"employee_id": emp["id"], "date": "2026-11-10T09:00:00", "status": "Present", "hours_worked": 8.0},
+        headers=hdrs,
+    )
+    assert r3.status_code == 200, r3.text
+    assert r3.json()["id"] == r1.json()["id"]
+
+    # 2. Simulate legacy null company_id on a payroll batch and verify DELETE /hr/payroll-batch deletes it cleanly
+    db = database.SessionLocal()
+    try:
+        legacy_p = models.Payroll(
+            company_id=None,
+            employee_id=emp["id"],
+            from_date="2026-11-01",
+            to_date="2026-11-05",
+            create_date="",
+            wage_type="Daily",
+            net_salary=800.0,
+            status="Unpaid",
+        )
+        db.add(legacy_p)
+        db.commit()
+        legacy_pid = legacy_p.id
+    finally:
+        db.close()
+
+    del_res = client.delete(
+        "/hr/payroll-batch?from_date=2026-11-01&to_date=2026-11-05&create_date=",
+        headers=hdrs,
+    )
+    assert del_res.status_code == 200, del_res.text
+    assert legacy_pid in del_res.json()["deleted_ids"]
+
+
+
 

@@ -579,7 +579,7 @@ def create_attendance(
     day_end = day_start + timedelta(days=1)
 
     existing = db.query(models.Attendance).filter(
-        models.Attendance.company_id == company_id,
+        or_(models.Attendance.company_id == company_id, models.Attendance.company_id.is_(None)),
         models.Attendance.employee_id == emp.id,
         models.Attendance.date >= day_start,
         models.Attendance.date < day_end,
@@ -668,6 +668,7 @@ def create_attendance(
             "salary_adjustment": getattr(existing, "salary_adjustment", 0.0),
             "adjustment_reason": getattr(existing, "adjustment_reason", None),
         }
+        existing.company_id = company_id
         existing.status = norm_status
         existing.hours_worked = hours_worked
         existing.notes = att.notes
@@ -707,10 +708,10 @@ def create_attendance(
     if wt_norm in ("Hourly", "Daily"):
         date_fmt = target_d.strftime("%Y-%m-%d")
         existing_wr = db.query(models.WageRecord).filter(
-            models.WageRecord.company_id == company_id,
+            or_(models.WageRecord.company_id == company_id, models.WageRecord.company_id.is_(None)),
             models.WageRecord.employee_id == emp.id,
             models.WageRecord.is_paid == False,
-            models.WageRecord.payroll_id.is_(None),
+            (models.WageRecord.payroll_id.is_(None)) | (models.WageRecord.payroll_id == 0),
             models.WageRecord.date >= day_start,
             models.WageRecord.date < day_end,
         ).first()
@@ -1191,13 +1192,13 @@ def _delete_payroll_rows(
 
     # 1. Reopen linked attendance records so the period can be reprocessed
     db.query(models.Attendance).filter(
-        models.Attendance.company_id == company_id,
+        or_(models.Attendance.company_id == company_id, models.Attendance.company_id.is_(None)),
         models.Attendance.payroll_id.in_(pids),
     ).update({"is_closed": 0, "payroll_id": None}, synchronize_session=False)
 
     # 2. Preserve job-work/advance/payment wage records by unlinking them, and remove generated salary wage rows
     linked_wages = db.query(models.WageRecord).filter(
-        models.WageRecord.company_id == company_id,
+        or_(models.WageRecord.company_id == company_id, models.WageRecord.company_id.is_(None)),
         models.WageRecord.payroll_id.in_(pids),
     ).all()
     for w in linked_wages:
@@ -1209,7 +1210,7 @@ def _delete_payroll_rows(
 
     # 3. Remove linked Daily Ledger payroll transactions and recalculate affected account balances
     linked_txns = db.query(models.Transaction).filter(
-        models.Transaction.company_id == company_id,
+        or_(models.Transaction.company_id == company_id, models.Transaction.company_id.is_(None)),
         or_(
             and_(models.Transaction.module == "HR", models.Transaction.related_record_id.in_(pids)),
             and_(
@@ -1264,9 +1265,9 @@ def delete_payroll_batch(
     db: Session = Depends(get_tenant_db),
 ):
     q = db.query(models.Payroll).filter(
-        models.Payroll.company_id == company.id,
-        models.Payroll.from_date == from_date.strip(),
-        models.Payroll.to_date == to_date.strip(),
+        or_(models.Payroll.company_id == company.id, models.Payroll.company_id.is_(None)),
+        models.Payroll.from_date == from_date.strip()[:10],
+        models.Payroll.to_date == to_date.strip()[:10],
     )
     clean_create = (create_date or "").strip()
     if clean_create:
@@ -1290,7 +1291,7 @@ def delete_payroll(
     db: Session = Depends(get_tenant_db),
 ):
     p = db.query(models.Payroll).filter(
-        models.Payroll.company_id == company.id,
+        or_(models.Payroll.company_id == company.id, models.Payroll.company_id.is_(None)),
         models.Payroll.id == payroll_id,
     ).first()
     if not p:
