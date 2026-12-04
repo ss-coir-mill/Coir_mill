@@ -443,6 +443,12 @@ def get_current_user_profile(
                     models.RolePermission, models.RolePermission.permission_id == models.Permission.id
                 ).filter(models.RolePermission.role_id == role_obj.id).all()
                 for p in rps:
+                    p_scope = (getattr(p, "scope", "") or "").lower().strip()
+                    if not is_verified_super:
+                        if p_scope == "system":
+                            continue
+                        if r_scope in ("company", "read_only", "readonly") and p_scope in ("organisation", "organization"):
+                            continue
                     if p.permission_code:
                         user_perms_set.add(p.permission_code.lower())
                     user_perms_set.add(f"{p.module.lower()}:{p.action.lower()}")
@@ -601,14 +607,10 @@ def create_organisation(
 
 ):
 
-    if not (getattr(current_user, "is_global_admin", False) or current_user.role in ("SuperAdmin", "Admin", "Owner", "OrgAdmin") or (current_user.username and current_user.username.lower() == "admin")) :
-
+    if not RBACService.is_system_admin_user(reg_db, current_user):
         raise HTTPException(
-
             status_code=status.HTTP_403_FORBIDDEN,
-
-            detail="Permission denied: Only Administrators can create an organisation."
-
+            detail="Permission denied: Only System SuperAdmins can create an organisation."
         )
 
 
@@ -713,6 +715,17 @@ def get_organisation(
 
 ):
 
+    if not RBACService.is_system_admin_user(reg_db, current_user):
+        caller_org = getattr(current_user, "organization_id", None)
+        if not caller_org and current_user.company_id:
+            u_comp = reg_db.query(models.Company).filter(models.Company.id == current_user.company_id).first()
+            caller_org = u_comp.organisation_id if u_comp else None
+        if caller_org != org_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: Cannot access another organisation."
+            )
+
     org = reg_db.query(models.Organisation).filter(models.Organisation.id == org_id).first()
 
     if not org:
@@ -726,26 +739,29 @@ def get_organisation(
 
 
 @router.put("/organisations/{org_id}", response_model=schemas.OrganisationOut)
-
 @router.put("/organizations/{org_id}", response_model=schemas.OrganisationOut)
-
 def update_organisation(
-
     org_id: int,
-
     data: schemas.OrganisationUpdate,
-
     current_user: models.User = Depends(auth.get_current_user),
-
     reg_db: Session = Depends(get_registry_db)
-
 ):
-
     org = reg_db.query(models.Organisation).filter(models.Organisation.id == org_id).first()
-
     if not org:
-
         raise HTTPException(status_code=404, detail="Organisation not found.")
+
+    is_sys = RBACService.is_system_admin_user(reg_db, current_user)
+    caller_org = current_user.organization_id or getattr(current_user, "organisation_id", None)
+    can_manage_org = is_sys or (caller_org == org_id and (
+        RBACService.has_permission(reg_db, current_user, 0, "settings.organisation", "manage") or
+        RBACService.has_permission(reg_db, current_user, 0, "organisation", "manage") or
+        (current_user.role or "").lower() in ("orgadmin", "admin", "owner")
+    ))
+    if not can_manage_org:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Permission denied: You do not have permission to manage this organisation."
+        )
 
     
 
@@ -919,6 +935,7 @@ def _execute_company_cascade_deletion(reg_db: Session, company_id: int):
     _safe_delete("factory_assets", "company_id = :cid", {"cid": company_id})
 
     # 6. HR & Payroll (children before employees)
+    _safe_delete("holidays", "company_id = :cid", {"cid": company_id})
     _safe_delete("attendances", "company_id = :cid", {"cid": company_id})
     _safe_delete("wage_records", "company_id = :cid", {"cid": company_id})
     _safe_delete("payrolls", "company_id = :cid", {"cid": company_id})
@@ -934,6 +951,8 @@ def _execute_company_cascade_deletion(reg_db: Session, company_id: int):
     _safe_delete("vendors", "company_id = :cid", {"cid": company_id})
 
     # 8. Inventory & Production
+    _safe_delete("purchase_invoice_items", "company_id = :cid", {"cid": company_id})
+    _safe_delete("purchase_invoices", "company_id = :cid", {"cid": company_id})
     _safe_delete("product_entries", "company_id = :cid", {"cid": company_id})
     _safe_delete("inventory_ledger", "company_id = :cid", {"cid": company_id})
     _safe_delete("products", "company_id = :cid", {"cid": company_id})
@@ -991,10 +1010,10 @@ def delete_organisation(
       (zero financial transactions or accounts). Cascades cleanly in child-to-parent order without
       disabling foreign key checks.
     """
-    if not (getattr(current_user, "is_global_admin", False) or current_user.role in ("SuperAdmin", "Admin", "Owner", "OrgAdmin") or (current_user.username and current_user.username.lower() == "admin")):
+    if not RBACService.is_system_admin_user(reg_db, current_user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Permission denied: Only Admins can modify an organisation."
+            detail="Permission denied: Only System SuperAdmins can delete or deactivate an organisation."
         )
 
     org = reg_db.query(models.Organisation).filter(models.Organisation.id == org_id).first()
@@ -1113,6 +1132,7 @@ def delete_organisation(
 
         # 6. Delete org-level configurations
         try:
+            reg_db.execute(text("DELETE FROM holidays WHERE organization_id = :oid"), {"oid": org_id})
             reg_db.execute(text("DELETE FROM app_configurations WHERE organisation_id = :oid"), {"oid": org_id})
         except Exception:
             pass
@@ -1179,6 +1199,12 @@ def set_organisation_status(
     reg_db: Session = Depends(get_registry_db)
 
 ):
+
+    if not RBACService.is_system_admin_user(reg_db, current_user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Permission denied: Only System SuperAdmins can change organisation status."
+        )
 
     org = reg_db.query(models.Organisation).filter(models.Organisation.id == org_id).first()
 
@@ -1250,7 +1276,7 @@ def list_all_companies(
     reg_db: Session = Depends(get_registry_db)
 ):
     """List all active companies accessible to the authenticated user."""
-    if getattr(current_user, "is_global_admin", False) or current_user.role == "SuperAdmin":
+    if RBACService.is_system_admin_user(reg_db, current_user):
         return reg_db.query(models.Company).filter(models.Company.is_active == True).all()
 
     user_org_ids = set()
@@ -1312,8 +1338,7 @@ def list_companies_in_organisation(
 
 ):
 
-    if current_user.is_global_admin or current_user.role == "SuperAdmin":
-
+    if RBACService.is_system_admin_user(reg_db, current_user):
         return reg_db.query(models.Company).filter(models.Company.organisation_id == org_id).all()
 
 
@@ -1741,24 +1766,29 @@ def get_company_details(
 
 
 @router.put("/companies/{company_id}", response_model=schemas.CompanyOut)
-
 def update_company(
-
     company_id: int,
-
     data: schemas.CompanyUpdate,
-
     current_user: models.User = Depends(auth.get_current_user),
-
     reg_db: Session = Depends(get_registry_db)
-
 ):
-
     comp = reg_db.query(models.Company).filter(models.Company.id == company_id).first()
-
     if not comp:
-
         raise HTTPException(status_code=404, detail="Company not found.")
+
+    is_sys = RBACService.is_system_admin_user(reg_db, current_user)
+    comp_org = comp.organization_id or getattr(comp, "organisation_id", None)
+    caller_org = current_user.organization_id or getattr(current_user, "organisation_id", None)
+    can_manage_comp = is_sys or ((caller_org == comp_org or current_user.company_id == comp.id) and (
+        RBACService.has_permission(reg_db, current_user, company_id, "settings.companies", "manage") or
+        RBACService.has_permission(reg_db, current_user, company_id, "company", "manage") or
+        (current_user.role or "").lower() in ("orgadmin", "admin", "owner", "companyadmin")
+    ))
+    if not can_manage_comp:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Permission denied: You do not have permission to manage this company."
+        )
 
     
 
@@ -2455,33 +2485,14 @@ def list_system_permissions(
 
 
 @router.post("/permissions/sync")
-
 def sync_permissions_registry(
-
     current_user: models.User = Depends(auth.get_current_user),
-
     reg_db: Session = Depends(get_registry_db)
-
 ):
-
-    is_admin = (
-
-        getattr(current_user, "is_global_admin", False)
-
-        or current_user.role in ("SuperAdmin", "Admin", "Owner", "OrgAdmin")
-
-        or (current_user.username and current_user.username.lower() == "admin")
-
-    )
-
-    if not is_admin:
-
+    if not RBACService.is_system_admin_user(reg_db, current_user):
         raise HTTPException(
-
             status_code=status.HTTP_403_FORBIDDEN,
-
-            detail="Permission denied: Only administrators can sync the permission registry."
-
+            detail="Permission denied: Only System Level Administrators can sync the permission registry."
         )
 
 
@@ -2527,16 +2538,16 @@ def validate_permissions_registry(
 
 
 @router.post("/permissions", response_model=schemas.PermissionOut, status_code=status.HTTP_201_CREATED)
-
 def create_permission(
-
     perm_in: schemas.PermissionCreate,
-
     current_user: models.User = Depends(auth.get_current_user),
-
     reg_db: Session = Depends(get_registry_db)
-
 ):
+    if not RBACService.is_system_admin_user(reg_db, current_user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Permission denied: Only System Level Administrators can create permissions."
+        )
 
     mod = perm_in.module or perm_in.page_name.lower().replace(" ", "_")
 
@@ -2585,18 +2596,17 @@ def create_permission(
 
 
 @router.put("/permissions/{permission_id}", response_model=schemas.PermissionOut)
-
 def update_permission(
-
     permission_id: int,
-
     perm_in: schemas.PermissionUpdate,
-
     current_user: models.User = Depends(auth.get_current_user),
-
     reg_db: Session = Depends(get_registry_db)
-
 ):
+    if not RBACService.is_system_admin_user(reg_db, current_user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Permission denied: Only System Level Administrators can modify permissions."
+        )
 
     p = reg_db.query(models.Permission).filter(models.Permission.id == permission_id).first()
 
@@ -2645,25 +2655,15 @@ def update_permission(
 
 
 @router.delete("/permissions/{permission_id}")
-
 def delete_permission(
-
     permission_id: int,
-
     current_user: models.User = Depends(auth.get_current_user),
-
     reg_db: Session = Depends(get_registry_db)
-
 ):
-
-    if not (getattr(current_user, "is_global_admin", False) or current_user.role in ("SuperAdmin", "Admin", "Owner", "OrgAdmin") or (current_user.username and current_user.username.lower() == "admin")):
-
+    if not RBACService.is_system_admin_user(reg_db, current_user):
         raise HTTPException(
-
             status_code=status.HTTP_403_FORBIDDEN,
-
-            detail="Permission denied: Only Admins can delete a permission."
-
+            detail="Permission denied: Only System Level Administrators can delete permissions."
         )
 
 

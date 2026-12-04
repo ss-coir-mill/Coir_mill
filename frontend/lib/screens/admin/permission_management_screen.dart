@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import '../../providers/company_provider.dart';
 import '../../services/api_service.dart';
 import '../../widgets/custom_scaffold.dart';
 
@@ -272,6 +274,30 @@ class _PermissionManagementScreenState extends State<PermissionManagementScreen>
 
   @override
   Widget build(BuildContext context) {
+    final company = Provider.of<CompanyProvider>(context);
+    if (!company.isSuperAdmin) {
+      return const CustomScaffold(
+        title: 'Permissions',
+        body: Center(
+          child: Padding(
+            padding: EdgeInsets.all(24.0),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.lock_outline, size: 56, color: Colors.redAccent),
+                SizedBox(height: 12),
+                Text(
+                  'Access Denied: Only System Level Administrators can manage system permissions.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
     final filtered = _permissions.where((p) {
       if (_searchQuery.trim().isEmpty) return true;
       final q = _searchQuery.trim().toLowerCase();

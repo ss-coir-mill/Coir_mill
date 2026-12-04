@@ -1,9 +1,12 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import and_, inspect, or_, text
 from sqlalchemy.orm import Session
-from datetime import datetime
+from datetime import datetime, timedelta, date
+from typing import Optional
+import json
 import models, schemas, database, auth
-from tenant_db_manager import get_tenant_db
-from rbac import require_permission
+from tenant_db_manager import get_tenant_db, get_registry_db, get_current_company
+from rbac import require_permission, RBACService
 from services.lock_manager import LockManager
 from services.tenant_guard import TenantGuard
 from services.governance_guard import (
@@ -11,38 +14,79 @@ from services.governance_guard import (
     GovernanceAuditHook,
     SoDGuard
 )
+from services.hr_calculation_service import (
+    calculate_daily_attendance_compensation,
+    calculate_employee_period_payroll,
+    compute_auto_conversion_rate,
+    get_eligible_working_hours,
+    load_hr_schedule_settings,
+    normalize_wage_type,
+    parse_date_only,
+    resolve_effective_conversion_rate,
+    resolve_employee_daily_hours,
+)
 
 router = APIRouter(prefix="/hr", tags=["hr"])
 
 def _ensure_default_wage_types(db: Session, company_id: int):
     existing = db.query(models.AppConfiguration).filter(models.AppConfiguration.company_id == company_id, models.AppConfiguration.category == "Wage Type").all()
-    if not existing:
-        defaults = ["Hourly", "Daily", "Monthly"]
-        for d in defaults:
+    existing_names = { (row.name or "").strip().lower() for row in existing }
+    defaults = ["Hourly", "Daily", "Weekly", "Monthly"]
+    added = False
+    for d in defaults:
+        if d.lower() not in existing_names:
             db.add(models.AppConfiguration(company_id=company_id, category="Wage Type", name=d, status="Active"))
+            added = True
+    if added:
         db.commit()
 
 def _ensure_default_working_hours(db: Session, company_id: int):
-    existing_hours = db.query(models.AppConfiguration).filter(models.AppConfiguration.company_id == company_id, 
+    defaults = [
+        ("Standard Working Hours/Day", "8"),
+        ("Working Days/Month", "26"),
+        ("Working Days/Week", "6"),
+        ("Weekly Off Day", "Sunday"),
+        ("Paid Holiday Policy", "Paid"),
+        ("Holiday Additional Pay Mode", "None"),
+        ("Holiday Additional Pay Value", "0"),
+    ]
+    existing_rows = db.query(models.AppConfiguration).filter(
+        models.AppConfiguration.company_id == company_id,
         models.AppConfiguration.category == "System Settings",
-        models.AppConfiguration.name == "Standard Working Hours/Day"
-    ).first()
-    if not existing_hours:
-        db.add(models.AppConfiguration(
-            company_id=company_id, category="System Settings", name="Standard Working Hours/Day", description="8", status="Active"
-        ))
-    
-    existing_days = db.query(models.AppConfiguration).filter(models.AppConfiguration.company_id == company_id, 
-        models.AppConfiguration.category == "System Settings",
-        models.AppConfiguration.name == "Working Days/Month"
-    ).first()
-    if not existing_days:
-        db.add(models.AppConfiguration(
-            company_id=company_id, category="System Settings", name="Working Days/Month", description="26", status="Active"
-        ))
-    
-    if not existing_hours or not existing_days:
+    ).all()
+    existing_names = {(r.name or "").strip().lower() for r in existing_rows}
+    added = False
+    for name, desc in defaults:
+        if name.lower() not in existing_names:
+            db.add(models.AppConfiguration(
+                company_id=company_id,
+                category="System Settings",
+                name=name,
+                description=desc,
+                status="Active",
+            ))
+            added = True
+    if added:
         db.commit()
+
+
+@router.get("/settings")
+def get_hr_schedule_settings(
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(require_permission("hr", "read", fallback="config.read")),
+    db: Session = Depends(get_tenant_db),
+):
+    _ensure_default_working_hours(db, company_id)
+    s = load_hr_schedule_settings(db, company_id)
+    return {
+        "std_hours_per_day": s.std_hours_per_day,
+        "working_days_per_week": s.working_days_per_week,
+        "fallback_days_per_month": s.fallback_days_per_month,
+        "weekly_off_days_str": s.weekly_off_days_str,
+        "paid_holiday_policy": s.paid_holiday_policy,
+        "holiday_additional_pay_mode": s.holiday_additional_pay_mode,
+        "holiday_additional_pay_value": s.holiday_additional_pay_value,
+    }
 
 # --- Wage-Based Pay Configuration ---
 @router.get("/wage-types", response_model=list[schemas.AppConfiguration])
@@ -94,46 +138,253 @@ def delete_wage_type(wage_type_id: int, company_id: int = Depends(auth.get_curre
     return {"status": "deleted"}
 
 # --- Employees ---
+@router.get("/conversion-rate/preview")
+def preview_conversion_rate(
+    wage_type: str = Query(...),
+    wage_rate: float = Query(...),
+    daily_working_hours: float = Query(8.0),
+    reference_date: Optional[str] = Query(None),
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(require_permission("hr.employees", "view")),
+    db: Session = Depends(get_tenant_db),
+):
+    if daily_working_hours <= 0:
+        raise HTTPException(status_code=400, detail="Daily Working Hours must be greater than 0")
+    _ensure_default_working_hours(db, company_id)
+    settings = load_hr_schedule_settings(db, company_id)
+    ref = parse_date_only(reference_date) or date.today()
+    rate, meta = compute_auto_conversion_rate(
+        wage_type=wage_type,
+        wage_rate=wage_rate,
+        daily_working_hours=daily_working_hours,
+        working_days_per_week=settings.working_days_per_week,
+        reference_date=ref,
+        off_weekdays=settings.off_weekdays,
+    )
+    return {"conversion_rate": rate, **meta}
+
+
 @router.post("/employees", response_model=schemas.Employee)
-def create_employee(emp: schemas.EmployeeCreate, company_id: int = Depends(auth.get_current_company_id), current_user: models.User = Depends(require_permission("hr", "create")), db: Session = Depends(get_tenant_db)):
+def create_employee(
+    emp: schemas.EmployeeCreate,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(require_permission("hr.employees", "create")),
+    db: Session = Depends(get_tenant_db),
+    reg_db: Session = Depends(get_registry_db),
+):
     if not emp.wage_type or emp.wage_type.strip() == "":
         raise HTTPException(status_code=400, detail="Wage Type is required")
     if emp.wage_rate is None or emp.wage_rate <= 0:
         raise HTTPException(status_code=400, detail="Wage Rate must be greater than 0")
-    
-    db_emp = models.Employee(company_id=company_id, **emp.dict())
+
+    _ensure_default_working_hours(db, company_id)
+    settings = load_hr_schedule_settings(db, company_id)
+
+    raw_dh = emp.daily_working_hours
+    if raw_dh is None:
+        raw_dh = settings.std_hours_per_day
+    if raw_dh <= 0:
+        raise HTTPException(status_code=400, detail="Daily Working Hours must be greater than 0")
+
+    auto_rate, _ = compute_auto_conversion_rate(
+        wage_type=emp.wage_type,
+        wage_rate=emp.wage_rate,
+        daily_working_hours=raw_dh,
+        working_days_per_week=settings.working_days_per_week,
+        reference_date=date.today(),
+        off_weekdays=settings.off_weekdays,
+    )
+
+    payload = emp.model_dump()
+    payload["wage_type"] = normalize_wage_type(emp.wage_type)
+    payload["daily_working_hours"] = float(raw_dh)
+    payload["calculated_permission_rate"] = auto_rate
+
+    req_mode = (emp.permission_rate_mode or "").strip().lower()
+    submitted_pr = float(emp.permission_rate or 0.0)
+    if submitted_pr < 0:
+        raise HTTPException(status_code=400, detail="Conversion Rate cannot be negative")
+
+    is_manual_override = req_mode == "manual" or (
+        req_mode != "auto" and submitted_pr > 0 and abs(submitted_pr - auto_rate) > 0.05
+    )
+
+    if is_manual_override:
+        if not RBACService.has_permission(reg_db, current_user, company_id, "hr.employees", "override_conversion_rate"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access Denied: Requires 'hr.employees.override_conversion_rate' permission to manually override Conversion Rate.",
+            )
+        payload["permission_rate_mode"] = "manual"
+        payload["permission_rate"] = submitted_pr if submitted_pr > 0 else auto_rate
+    else:
+        payload["permission_rate_mode"] = "auto"
+        payload["permission_rate"] = auto_rate
+
+    db_emp = models.Employee(company_id=company_id, **payload)
     db.add(db_emp)
+    db.flush()
+    GovernanceAuditHook.record_audit(
+        db=db,
+        actor=current_user,
+        action="EMPLOYEE_CREATED",
+        entity_type="employees",
+        entity_id=db_emp.id,
+        company_id=company_id,
+        organisation_id=getattr(current_user, "organization_id", None),
+        after_state={
+            "name": db_emp.name,
+            "wage_type": db_emp.wage_type,
+            "wage_rate": db_emp.wage_rate,
+            "daily_working_hours": db_emp.daily_working_hours,
+            "permission_rate": db_emp.permission_rate,
+            "permission_rate_mode": db_emp.permission_rate_mode,
+        },
+    )
     db.commit()
     db.refresh(db_emp)
     return db_emp
 
+
 @router.get("/employees", response_model=list[schemas.Employee])
-def get_employees(company_id: int = Depends(auth.get_current_company_id), current_user: models.User = Depends(require_permission("hr", "read")), db: Session = Depends(get_tenant_db)):
+def get_employees(company_id: int = Depends(auth.get_current_company_id), current_user: models.User = Depends(require_permission("hr.employees", "view")), db: Session = Depends(get_tenant_db)):
     return db.query(models.Employee).filter(models.Employee.company_id == company_id).all()
 
+
 @router.get("/employees/{employee_id}", response_model=schemas.Employee)
-def get_employee(employee_id: int, company_id: int = Depends(auth.get_current_company_id), current_user: models.User = Depends(require_permission("hr", "read")), db: Session = Depends(get_tenant_db)):
+def get_employee(employee_id: int, company_id: int = Depends(auth.get_current_company_id), current_user: models.User = Depends(require_permission("hr.employees", "view")), db: Session = Depends(get_tenant_db)):
     emp = db.query(models.Employee).filter(models.Employee.company_id == company_id, models.Employee.id == employee_id).first()
     if not emp:
         raise HTTPException(status_code=404, detail="Employee not found")
     return emp
 
+
 @router.put("/employees/{employee_id}", response_model=schemas.Employee)
-def update_employee(employee_id: int, emp_update: schemas.EmployeeUpdate, company_id: int = Depends(auth.get_current_company_id), current_user: models.User = Depends(require_permission("hr", "update")), db: Session = Depends(get_tenant_db)):
+def update_employee(
+    employee_id: int,
+    emp_update: schemas.EmployeeUpdate,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(require_permission("hr.employees", "edit")),
+    db: Session = Depends(get_tenant_db),
+    reg_db: Session = Depends(get_registry_db),
+):
     emp = db.query(models.Employee).filter(models.Employee.company_id == company_id, models.Employee.id == employee_id).first()
     if not emp:
         raise HTTPException(status_code=404, detail="Employee not found")
-    
-    update_data = emp_update.dict(exclude_unset=True)
+
+    update_data = emp_update.model_dump(exclude_unset=True)
     if "wage_type" in update_data:
         if not update_data["wage_type"] or update_data["wage_type"].strip() == "":
             raise HTTPException(status_code=400, detail="Wage Type is required")
+        update_data["wage_type"] = normalize_wage_type(update_data["wage_type"])
     if "wage_rate" in update_data:
         if update_data["wage_rate"] is None or update_data["wage_rate"] <= 0:
             raise HTTPException(status_code=400, detail="Wage Rate must be greater than 0")
+    if "daily_working_hours" in update_data:
+        if update_data["daily_working_hours"] is None or update_data["daily_working_hours"] <= 0:
+            raise HTTPException(status_code=400, detail="Daily Working Hours must be greater than 0")
+    if "permission_rate" in update_data and update_data["permission_rate"] is not None and update_data["permission_rate"] < 0:
+        raise HTTPException(status_code=400, detail="Conversion Rate cannot be negative")
+
+    # Compensation & Working Hours RBAC check
+    comp_changed = (
+        ("wage_type" in update_data and update_data["wage_type"] != emp.wage_type)
+        or ("wage_rate" in update_data and abs(float(update_data["wage_rate"]) - float(emp.wage_rate or 0.0)) > 0.001)
+        or (
+            "daily_working_hours" in update_data
+            and abs(float(update_data["daily_working_hours"]) - float(emp.daily_working_hours or 8.0)) > 0.001
+        )
+    )
+    if comp_changed:
+        if not RBACService.has_permission(reg_db, current_user, company_id, "hr.employees", "configure_compensation"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access Denied: Requires 'hr.employees.configure_compensation' permission to modify Working Hours or Salary settings.",
+            )
+
+    _ensure_default_working_hours(db, company_id)
+    settings = load_hr_schedule_settings(db, company_id)
+
+    before_state = {
+        "wage_type": emp.wage_type,
+        "wage_rate": emp.wage_rate,
+        "daily_working_hours": emp.daily_working_hours,
+        "permission_rate": emp.permission_rate,
+        "permission_rate_mode": emp.permission_rate_mode,
+    }
+
+    eff_wt = update_data.get("wage_type", emp.wage_type)
+    eff_wr = float(update_data.get("wage_rate", emp.wage_rate or 0.0))
+    eff_dh = float(update_data.get("daily_working_hours", emp.daily_working_hours or settings.std_hours_per_day))
+    auto_rate, _ = compute_auto_conversion_rate(
+        wage_type=eff_wt,
+        wage_rate=eff_wr,
+        daily_working_hours=eff_dh,
+        working_days_per_week=settings.working_days_per_week,
+        reference_date=date.today(),
+        off_weekdays=settings.off_weekdays,
+    )
+
+    req_mode = (update_data.get("permission_rate_mode") or emp.permission_rate_mode or "auto").strip().lower()
+    if req_mode not in ("auto", "manual"):
+        req_mode = "auto"
+
+    submitted_pr = update_data.get("permission_rate")
+    old_pr = float(emp.permission_rate or 0.0)
+    manual_change_requested = (
+        ("permission_rate_mode" in update_data and req_mode == "manual" and emp.permission_rate_mode != "manual")
+        or (
+            submitted_pr is not None
+            and req_mode == "manual"
+            and abs(float(submitted_pr) - old_pr) > 0.01
+        )
+        or (
+            submitted_pr is not None
+            and "permission_rate_mode" not in update_data
+            and abs(float(submitted_pr) - auto_rate) > 0.05
+            and abs(float(submitted_pr) - old_pr) > 0.01
+        )
+    )
+    if manual_change_requested:
+        if not RBACService.has_permission(reg_db, current_user, company_id, "hr.employees", "override_conversion_rate"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access Denied: Requires 'hr.employees.override_conversion_rate' permission to manually override Conversion Rate.",
+            )
+        req_mode = "manual"
 
     for key, value in update_data.items():
         setattr(emp, key, value)
+
+    emp.calculated_permission_rate = auto_rate
+    if req_mode == "manual":
+        emp.permission_rate_mode = "manual"
+        if submitted_pr is not None and float(submitted_pr) > 0:
+            emp.permission_rate = float(submitted_pr)
+    else:
+        emp.permission_rate_mode = "auto"
+        emp.permission_rate = auto_rate
+
+    after_state = {
+        "wage_type": emp.wage_type,
+        "wage_rate": emp.wage_rate,
+        "daily_working_hours": emp.daily_working_hours,
+        "permission_rate": emp.permission_rate,
+        "permission_rate_mode": emp.permission_rate_mode,
+    }
+    if before_state != after_state:
+        GovernanceAuditHook.record_audit(
+            db=db,
+            actor=current_user,
+            action="EMPLOYEE_COMPENSATION_UPDATED",
+            entity_type="employees",
+            entity_id=emp.id,
+            company_id=company_id,
+            organisation_id=getattr(current_user, "organization_id", None),
+            before_state=before_state,
+            after_state=after_state,
+        )
+
     db.commit()
     db.refresh(emp)
     return emp
@@ -184,217 +435,1433 @@ def pay_wage(wage_id: int, company_id: int = Depends(auth.get_current_company_id
     return {"status": "paid"}
 
 # --- Attendance ---
+def _get_holiday_dates_for_company(
+    reg_db: Session,
+    company: models.Company,
+    current_user: models.User,
+    from_date_str: str,
+    to_date_str: str,
+) -> tuple[list[dict], set[date]]:
+    org_id = company.organization_id or getattr(company, "organisation_id", None) or getattr(current_user, "organization_id", None)
+    if not org_id:
+        return [], set()
+    rows = _query_holidays_for_context(reg_db, int(org_id), company.id, from_date=from_date_str, to_date=to_date_str)
+    dates_set: set[date] = set()
+    for r in rows:
+        d = parse_date_only(r.get("holiday_date"))
+        if d is not None:
+            dates_set.add(d)
+    return rows, dates_set
+
+
 @router.get("/attendance", response_model=list[schemas.Attendance])
-def get_attendance(date_str: str = None, company_id: int = Depends(auth.get_current_company_id), current_user: models.User = Depends(require_permission("hr", "read")), db: Session = Depends(get_tenant_db)):
-    query = db.query(models.Attendance)
+def get_attendance(
+    date_str: str = None,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(require_permission("hr.attendance", "view")),
+    db: Session = Depends(get_tenant_db),
+):
+    query = db.query(models.Attendance).filter(models.Attendance.company_id == company_id)
     if date_str:
+        clean = date_str.strip()
         try:
-            target_date = datetime.strptime(date_str, "%Y-%m-%d").date()
-            query = query.filter(models.Attendance.date >= target_date, models.Attendance.date < target_date.replace(day=target_date.day + 1))
+            if len(clean) == 7:  # YYYY-MM
+                start_dt = datetime.strptime(f"{clean}-01", "%Y-%m-%d")
+                if start_dt.month == 12:
+                    end_dt = start_dt.replace(year=start_dt.year + 1, month=1, day=1)
+                else:
+                    end_dt = start_dt.replace(month=start_dt.month + 1, day=1)
+                query = query.filter(models.Attendance.date >= start_dt, models.Attendance.date < end_dt)
+            else:
+                target_date = datetime.strptime(clean[:10], "%Y-%m-%d")
+                next_day = target_date + timedelta(days=1)
+                query = query.filter(models.Attendance.date >= target_date, models.Attendance.date < next_day)
         except Exception:
             pass
     return query.all()
 
-@router.post("/attendance", response_model=schemas.Attendance)
-def create_attendance(att: schemas.AttendanceCreate, company_id: int = Depends(auth.get_current_company_id), current_user: models.User = Depends(require_permission("hr", "create")), db: Session = Depends(get_tenant_db)):
-    att_data = att.dict()
-    # Issue 1: Zero out permission hours and hours worked if Absent
-    if att.status == "Absent":
-        att_data['permission_hours'] = 0.0
-        att_data['permission_reason'] = None
-        att_data['hours_worked'] = 0.0
 
-    db_att = models.Attendance(company_id=company_id, **att_data)
-    db.add(db_att)
-    
-    # Auto-calculate wage for Hourly or Daily worker if marked Present
-    emp = db.query(models.Employee).filter(models.Employee.company_id == company_id, models.Employee.id == att.employee_id).first()
-    if emp:
-        wage_rate = emp.wage_rate or 0.0
-        if emp.wage_type == "Hourly" and att.status == "Present" and att.hours_worked > 0:
-            wage_amount = att.hours_worked * wage_rate
-            date_fmt = att.date.strftime("%Y-%m-%d") if att.date else "Today"
-            wage = models.WageRecord(
-                employee_id=emp.id,
-                date=att.date or datetime.utcnow(),
-                description=f"Hourly Wage: {att.hours_worked} hrs @ ₹{wage_rate}/hr ({date_fmt})",
-                amount=wage_amount,
-                is_paid=False
+@router.get("/attendance/daily-summary")
+def get_daily_attendance_summary(
+    date_str: str = Query(...),
+    company: models.Company = Depends(get_current_company),
+    current_user: models.User = Depends(require_permission("hr.attendance", "view")),
+    db: Session = Depends(get_tenant_db),
+    reg_db: Session = Depends(get_registry_db),
+):
+    target_d = parse_date_only(date_str)
+    if target_d is None:
+        raise HTTPException(status_code=400, detail="Invalid date_str. Expected YYYY-MM-DD.")
+    _ensure_default_working_hours(db, company.id)
+    settings = load_hr_schedule_settings(db, company.id)
+    day_hols, hol_dates = _get_holiday_dates_for_company(reg_db, company, current_user, target_d.isoformat(), target_d.isoformat())
+    is_hol = target_d in hol_dates
+    holiday_names = ", ".join([h["name"] for h in day_hols if h.get("name")])
+
+    start_dt = datetime.combine(target_d, datetime.min.time())
+    end_dt = start_dt + timedelta(days=1)
+    emps = db.query(models.Employee).filter(models.Employee.company_id == company.id).order_by(models.Employee.name.asc()).all()
+    att_rows = db.query(models.Attendance).filter(
+        models.Attendance.company_id == company.id,
+        models.Attendance.date >= start_dt,
+        models.Attendance.date < end_dt,
+    ).all()
+    att_by_emp = {a.employee_id: a for a in att_rows}
+    adj_user_ids = {a.adjusted_by for a in att_rows if getattr(a, "adjusted_by", None)}
+    user_names = {}
+    if adj_user_ids:
+        for u in reg_db.query(models.User).filter(models.User.id.in_(adj_user_ids)).all():
+            user_names[u.id] = u.username
+
+    results = []
+    for emp in emps:
+        att = att_by_emp.get(emp.id)
+        default_status = "Holiday / Not Worked" if (is_hol and att is None) else (att.status if att else "Present")
+        default_dh = resolve_employee_daily_hours(emp, settings)
+        raw_hrs = float(att.hours_worked or 0.0) if att else (0.0 if default_status == "Holiday / Not Worked" else default_dh)
+        perm_hrs = float(att.permission_hours or 0.0) if att else 0.0
+        adj = float(getattr(att, "salary_adjustment", 0.0) or 0.0) if att else 0.0
+        comp = calculate_daily_attendance_compensation(
+            emp=emp,
+            att_date=target_d,
+            status=default_status,
+            hours_worked=raw_hrs,
+            permission_hours=perm_hrs,
+            salary_adjustment=adj,
+            is_holiday=is_hol,
+            settings=settings,
+        )
+        results.append({
+            "attendance_id": att.id if att else None,
+            "employee_id": emp.id,
+            "employee_name": emp.name,
+            "designation": emp.designation,
+            "date": target_d.isoformat(),
+            "status": default_status,
+            "has_record": att is not None,
+            "is_closed": bool(att and (att.is_closed == 1 or att.payroll_id is not None)),
+            "is_holiday": is_hol,
+            "holiday_names": holiday_names,
+            "permission_reason": att.permission_reason if att else None,
+            "adjustment_reason": getattr(att, "adjustment_reason", None) if att else None,
+            "adjusted_by": getattr(att, "adjusted_by", None) if att else None,
+            "adjusted_by_name": user_names.get(getattr(att, "adjusted_by", None)) if att else None,
+            "adjusted_at": att.adjusted_at.isoformat() if (att and getattr(att, "adjusted_at", None)) else None,
+            "notes": att.notes if att else None,
+            **comp,
+        })
+    return results
+
+
+@router.post("/attendance", response_model=schemas.Attendance)
+def create_attendance(
+    att: schemas.AttendanceCreate,
+    company: models.Company = Depends(get_current_company),
+    current_user: models.User = Depends(require_permission("hr.attendance", "mark")),
+    db: Session = Depends(get_tenant_db),
+    reg_db: Session = Depends(get_registry_db),
+):
+    company_id = company.id
+    emp = db.query(models.Employee).filter(
+        models.Employee.company_id == company_id,
+        models.Employee.id == att.employee_id,
+    ).first()
+    if not emp:
+        raise HTTPException(status_code=404, detail="Employee not found in this company")
+
+    _ensure_default_working_hours(db, company_id)
+    settings = load_hr_schedule_settings(db, company_id)
+    emp_dh = resolve_employee_daily_hours(emp, settings)
+
+    att_dt = att.date or datetime.utcnow()
+    target_d = att_dt.date()
+    day_start = datetime.combine(target_d, datetime.min.time())
+    day_end = day_start + timedelta(days=1)
+
+    existing = db.query(models.Attendance).filter(
+        models.Attendance.company_id == company_id,
+        models.Attendance.employee_id == emp.id,
+        models.Attendance.date >= day_start,
+        models.Attendance.date < day_end,
+    ).order_by(models.Attendance.id.desc()).first()
+
+    if existing:
+        if (existing.is_closed or 0) == 1 or existing.payroll_id is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Attendance for {emp.name} on {target_d.isoformat()} is already locked inside a saved payroll batch.",
             )
-            db.add(wage)
-        elif emp.wage_type == "Daily" and att.status in ["Present", "Half Day"]:
-            rate_mult = 1.0 if att.status == "Present" else 0.5
-            wage_amount = wage_rate * rate_mult
-            date_fmt = att.date.strftime("%Y-%m-%d") if att.date else "Today"
-            wage = models.WageRecord(
-                employee_id=emp.id,
-                date=att.date or datetime.utcnow(),
-                description=f"Daily Wage ({att.status}) @ ₹{wage_rate} ({date_fmt})",
-                amount=wage_amount,
-                is_paid=False
+        VerificationLockGuard.check_mutation_allowed(
+            db=db,
+            current_user=current_user,
+            entity_type="attendances",
+            entity_id=existing.id,
+        )
+
+    norm_status = (att.status or "Present").strip()
+    norm_lower = norm_status.lower()
+    raw_perm_hrs = float(att.permission_hours or 0.0)
+    raw_adj = float(att.salary_adjustment or 0.0)
+    raw_adj_reason = (att.adjustment_reason or "").strip() or None
+    raw_perm_reason = (att.permission_reason or "").strip() or None
+
+    if raw_perm_hrs < 0:
+        raise HTTPException(status_code=400, detail="Permission hours cannot be negative.")
+
+    if norm_lower in ("absent", "holiday / not worked", "holiday"):
+        hours_worked = 0.0
+        raw_perm_hrs = 0.0
+        raw_perm_reason = None
+    elif norm_lower == "half day":
+        hours_worked = float(att.hours_worked or 0.0) if float(att.hours_worked or 0.0) > 0 else round(emp_dh * 0.5, 2)
+    else:
+        hours_worked = float(att.hours_worked or 0.0) if float(att.hours_worked or 0.0) > 0 else emp_dh
+
+    # Granular permission checks for Permission Hours & Daily Salary Adjustments
+    old_perm_hrs = float(existing.permission_hours or 0.0) if existing else 0.0
+    if raw_perm_hrs > 0 or (existing and abs(raw_perm_hrs - old_perm_hrs) > 0.001) or (raw_perm_reason and raw_perm_reason != (existing.permission_reason if existing else None)):
+        if not RBACService.has_permission(reg_db, current_user, company_id, "hr.attendance", "permission_entry"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access Denied: Requires 'hr.attendance.permission_entry' permission to enter or edit Permission Hours.",
             )
-            db.add(wage)
+
+    old_adj = float(getattr(existing, "salary_adjustment", 0.0) or 0.0) if existing else 0.0
+    adj_changed = abs(raw_adj - old_adj) > 0.001 or (raw_adj_reason != (getattr(existing, "adjustment_reason", None) if existing else None) and raw_adj_reason is not None)
+    if (raw_adj != 0.0 or raw_adj_reason) and (not existing or adj_changed):
+        if not RBACService.has_permission(reg_db, current_user, company_id, "hr.attendance", "adjust_salary"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access Denied: Requires 'hr.attendance.adjust_salary' permission to apply Daily Salary Adjustments.",
+            )
+
+    eligible_hours = get_eligible_working_hours(norm_status, hours_worked, emp_dh)
+    if raw_perm_hrs > eligible_hours:
+        can_override_excess = bool(att.allow_excess_permission) and (
+            RBACService.has_permission(reg_db, current_user, company_id, "hr.attendance", "adjust_salary")
+            or RBACService.is_system_admin_user(reg_db, current_user)
+        )
+        if not can_override_excess:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Permission hours ({raw_perm_hrs}) cannot exceed eligible working hours ({eligible_hours}).",
+            )
+
+    _, hol_dates = _get_holiday_dates_for_company(reg_db, company, current_user, target_d.isoformat(), target_d.isoformat())
+    is_hol = target_d in hol_dates
+    comp = calculate_daily_attendance_compensation(
+        emp=emp,
+        att_date=target_d,
+        status=norm_status,
+        hours_worked=hours_worked,
+        permission_hours=raw_perm_hrs,
+        salary_adjustment=raw_adj,
+        is_holiday=is_hol,
+        settings=settings,
+    )
+
+    if existing:
+        before_state = {
+            "status": existing.status,
+            "hours_worked": existing.hours_worked,
+            "permission_hours": existing.permission_hours,
+            "salary_adjustment": getattr(existing, "salary_adjustment", 0.0),
+            "adjustment_reason": getattr(existing, "adjustment_reason", None),
+        }
+        existing.status = norm_status
+        existing.hours_worked = hours_worked
+        existing.notes = att.notes
+        existing.permission_hours = raw_perm_hrs
+        existing.permission_reason = raw_perm_reason
+        existing.salary_adjustment = raw_adj
+        existing.adjustment_reason = raw_adj_reason
+        if adj_changed and (raw_adj != 0 or old_adj != 0):
+            existing.adjusted_by = current_user.id
+            existing.adjusted_at = datetime.utcnow()
+        existing.calculated_daily_salary = comp["calculated_daily_salary"]
+        existing.holiday_additional_pay = comp["holiday_additional_pay"]
+        db_att = existing
+    else:
+        before_state = None
+        db_att = models.Attendance(
+            company_id=company_id,
+            employee_id=emp.id,
+            date=att_dt,
+            status=norm_status,
+            hours_worked=hours_worked,
+            notes=att.notes,
+            permission_hours=raw_perm_hrs,
+            permission_reason=raw_perm_reason,
+            salary_adjustment=raw_adj,
+            adjustment_reason=raw_adj_reason,
+            adjusted_by=current_user.id if raw_adj != 0 else None,
+            adjusted_at=datetime.utcnow() if raw_adj != 0 else None,
+            calculated_daily_salary=comp["calculated_daily_salary"],
+            holiday_additional_pay=comp["holiday_additional_pay"],
+        )
+        db.add(db_att)
+    db.flush()
+
+    # Maintain single open attendance wage record for Hourly/Daily workers on this day
+    wt_norm = normalize_wage_type(emp.wage_type)
+    if wt_norm in ("Hourly", "Daily"):
+        date_fmt = target_d.strftime("%Y-%m-%d")
+        existing_wr = db.query(models.WageRecord).filter(
+            models.WageRecord.company_id == company_id,
+            models.WageRecord.employee_id == emp.id,
+            models.WageRecord.is_paid == False,
+            models.WageRecord.payroll_id.is_(None),
+            models.WageRecord.date >= day_start,
+            models.WageRecord.date < day_end,
+        ).first()
+        wage_amt = round(comp["calculated_daily_salary"] + comp["holiday_additional_pay"], 2)
+        if wage_amt > 0:
+            desc = (
+                f"Hourly Wage: {hours_worked:.1f} hrs @ ₹{emp.wage_rate}/hr ({date_fmt})"
+                if wt_norm == "Hourly"
+                else f"Daily Wage ({norm_status}) @ ₹{emp.wage_rate} ({date_fmt})"
+            )
+            if existing_wr:
+                existing_wr.amount = wage_amt
+                existing_wr.description = desc
+            else:
+                db.add(models.WageRecord(
+                    company_id=company_id,
+                    employee_id=emp.id,
+                    date=att_dt,
+                    description=desc,
+                    amount=wage_amt,
+                    is_paid=False,
+                ))
+        elif existing_wr:
+            db.delete(existing_wr)
+
+    if raw_adj != 0 or (existing and adj_changed) or raw_perm_hrs > 0:
+        GovernanceAuditHook.record_audit(
+            db=db,
+            actor=current_user,
+            action="ATTENDANCE_ADJUSTED" if (raw_adj != 0 or adj_changed) else "ATTENDANCE_PERMISSION_RECORDED",
+            entity_type="attendances",
+            entity_id=db_att.id,
+            company_id=company_id,
+            organisation_id=getattr(current_user, "organization_id", None),
+            before_state=before_state,
+            after_state={
+                "status": db_att.status,
+                "hours_worked": db_att.hours_worked,
+                "permission_hours": db_att.permission_hours,
+                "permission_deduction": comp["permission_deduction"],
+                "salary_adjustment": db_att.salary_adjustment,
+                "adjustment_reason": db_att.adjustment_reason,
+                "calculated_daily_salary": comp["calculated_daily_salary"],
+                "final_payable_salary": comp["final_payable_salary"],
+            },
+        )
 
     db.commit()
     db.refresh(db_att)
     return db_att
 
 # --- Payroll Processing Logic ---
-@router.post("/payroll/calculate", response_model=list[schemas.Payroll])
-def calculate_payroll(req: schemas.PayrollCreate, company_id: int = Depends(auth.get_current_company_id), current_user: models.User = Depends(require_permission("hr", "create")), db: Session = Depends(get_tenant_db)):
-    from_date = req.from_date
-    to_date = req.to_date
-    create_date = datetime.utcnow().strftime("%Y-%m-%d")
 
-    employees = db.query(models.Employee).filter(models.Employee.company_id == company_id).all()
+def _compute_standard_hourly_rate(
+    wage_type: str,
+    wage_rate: float,
+    std_hours: float,
+    std_days: float,
+    std_week_days: float,
+) -> float:
+    """Derives regular hourly pay rate for Hourly, Daily, Weekly, and Monthly wage types."""
+    wt = (wage_type or "").strip()
+    if wt == "Hourly":
+        return wage_rate
+    if wt == "Daily":
+        return (wage_rate / std_hours) if std_hours > 0 else 0.0
+    if wt == "Weekly":
+        return ((wage_rate / std_week_days) / std_hours) if (std_week_days > 0 and std_hours > 0) else 0.0
+    if wt == "Monthly":
+        return ((wage_rate / std_days) / std_hours) if (std_days > 0 and std_hours > 0) else 0.0
+    return 0.0
+
+
+def _ensure_payroll_payment_columns(db: Session):
+    """Non-destructively ensures payment_account_id and payment_account exist on payrolls."""
+    try:
+        insp = inspect(db.bind)
+        if "payrolls" not in insp.get_table_names():
+            return
+        cols = {c["name"] for c in insp.get_columns("payrolls")}
+        if "payment_account_id" not in cols:
+            db.execute(text("ALTER TABLE payrolls ADD COLUMN payment_account_id INTEGER"))
+            db.commit()
+        if "payment_account" not in cols:
+            db.execute(text("ALTER TABLE payrolls ADD COLUMN payment_account VARCHAR(255)"))
+            db.commit()
+    except Exception:
+        db.rollback()
+
+
+def _recalculate_account_balance(db: Session, company_id: int, account_name: str, account_id: Optional[int] = None):
+    acc = None
+    if account_id is not None:
+        acc = db.query(models.Account).filter(
+            models.Account.id == account_id,
+            or_(models.Account.company_id == company_id, models.Account.company_id.is_(None)),
+        ).first()
+    if acc is None and (account_name or "").strip():
+        acc = db.query(models.Account).filter(
+            models.Account.name == account_name.strip(),
+            or_(models.Account.company_id == company_id, models.Account.company_id.is_(None)),
+        ).order_by(models.Account.company_id.desc()).first()
+    if not acc:
+        return
+    txns = db.query(models.Transaction).filter(
+        or_(models.Transaction.company_id == company_id, models.Transaction.company_id.is_(None)),
+        models.Transaction.payment_account == acc.name,
+    ).all()
+    credits = sum(float(tx.amount or 0.0) for tx in txns if tx.txn_type == "Credit")
+    debits = sum(float(tx.amount or 0.0) for tx in txns if tx.txn_type == "Debit")
+    acc.current_balance = float(acc.opening_balance or 0.0) + credits - debits
+
+
+def _build_company_payroll_previews(
+    db: Session,
+    reg_db: Session,
+    company: models.Company,
+    current_user: models.User,
+    req: schemas.PayrollCreate,
+):
+    from_date_str = (req.from_date or "").strip()[:10]
+    to_date_str = (req.to_date or "").strip()[:10]
+    d_from = parse_date_only(from_date_str)
+    d_to = parse_date_only(to_date_str)
+    if d_from is None or d_to is None:
+        raise HTTPException(status_code=400, detail="Valid from_date and to_date (YYYY-MM-DD) are required.")
+    if d_to < d_from:
+        raise HTTPException(status_code=400, detail="to_date cannot be earlier than from_date.")
+
+    company_id = company.id
+    _ensure_payroll_payment_columns(db)
+    _ensure_default_working_hours(db, company_id)
+    settings = load_hr_schedule_settings(db, company_id)
+
+    if req.employee_ids is not None:
+        req_ids = [int(eid) for eid in dict.fromkeys(req.employee_ids)]
+        if len(req_ids) == 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Please select at least one employee to generate payroll.",
+            )
+        employees = (
+            db.query(models.Employee)
+            .filter(
+                models.Employee.company_id == company_id,
+                models.Employee.id.in_(req_ids),
+            )
+            .order_by(models.Employee.name.asc())
+            .all()
+        )
+        found_ids = {int(e.id) for e in employees}
+        missing_ids = [eid for eid in req_ids if eid not in found_ids]
+        if missing_ids:
+            cross_tenant = (
+                db.query(models.Employee.id)
+                .filter(models.Employee.id.in_(missing_ids))
+                .all()
+            )
+            if cross_tenant:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Access Denied: Selected employee ID(s) do not belong to your company/organisation.",
+                )
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Selected employee ID(s) not found in this company: {missing_ids}",
+            )
+    else:
+        employees = (
+            db.query(models.Employee)
+            .filter(models.Employee.company_id == company_id)
+            .order_by(models.Employee.name.asc())
+            .all()
+        )
+        if req.wage_types:
+            allowed_wt = {normalize_wage_type(w).lower() for w in req.wage_types}
+            employees = [e for e in employees if normalize_wage_type(e.wage_type).lower() in allowed_wt]
+
+    _, holiday_dates = _get_holiday_dates_for_company(reg_db, company, current_user, from_date_str, to_date_str)
+
+    dt_start = datetime.combine(d_from, datetime.min.time())
+    dt_end = datetime.combine(d_to, datetime.max.time())
+
+    # Check overlapping saved payrolls for duplicate period prevention
+    existing_payrolls = db.query(models.Payroll).filter(
+        models.Payroll.company_id == company_id,
+        models.Payroll.from_date <= to_date_str,
+        models.Payroll.to_date >= from_date_str,
+    ).all()
+    overlapping_by_emp: dict[int, list[models.Payroll]] = {}
+    for ep in existing_payrolls:
+        overlapping_by_emp.setdefault(ep.employee_id, []).append(ep)
+
+    previews = []
+    for emp in employees:
+        attendances = db.query(models.Attendance).filter(
+            models.Attendance.company_id == company_id,
+            models.Attendance.employee_id == emp.id,
+            models.Attendance.date >= dt_start,
+            models.Attendance.date <= dt_end,
+        ).all()
+
+        open_wage_rows = db.query(models.WageRecord).filter(
+            models.WageRecord.company_id == company_id,
+            models.WageRecord.employee_id == emp.id,
+            (models.WageRecord.payroll_id.is_(None)) | (models.WageRecord.payroll_id == 0),
+            models.WageRecord.date >= dt_start,
+            models.WageRecord.date <= dt_end,
+        ).all()
+        job_work_rows = [
+            w for w in open_wage_rows
+            if not w.is_paid and (w.description or "").startswith("Job Work:")
+        ]
+        advance_rows = [w for w in open_wage_rows if (w.description or "") == "Advance"]
+        deduction_rows = [w for w in open_wage_rows if (w.description or "") == "Advance Deduction"]
+        payment_rows = [w for w in open_wage_rows if (w.description or "") == "Payment"]
+
+        prev_unpaid = sum(
+            float(p.balance or 0.0)
+            for p in db.query(models.Payroll).filter(
+                models.Payroll.company_id == company_id,
+                models.Payroll.employee_id == emp.id,
+                models.Payroll.status.in_(["Unpaid", "Partial", "Overpaid"]),
+            ).all()
+        )
+
+        calc = calculate_employee_period_payroll(
+            emp=emp,
+            from_date=d_from,
+            to_date=d_to,
+            attendance_rows=attendances,
+            holiday_dates=holiday_dates,
+            job_work_rows=job_work_rows,
+            advance_rows=advance_rows,
+            settings=settings,
+            previous_unpaid_balance=prev_unpaid,
+            advance_deduction_rows=deduction_rows,
+            payment_rows=payment_rows,
+        )
+        calc["link_wage_record_ids"] = [
+            w.id for w in (job_work_rows + advance_rows + deduction_rows + payment_rows) if w.id is not None
+        ]
+        calc["has_previous_arrears"] = prev_unpaid > 0
+        overlaps = overlapping_by_emp.get(emp.id, [])
+        calc["has_overlapping_payroll"] = len(overlaps) > 0
+        calc["overlapping_periods"] = [f"{p.from_date} to {p.to_date}" for p in overlaps]
+        calc["already_closed_attendance_count"] = sum(
+            1 for a in attendances if (a.is_closed or 0) == 1 or a.payroll_id is not None
+        )
+        previews.append(calc)
+
+    return previews, settings, from_date_str, to_date_str
+
+
+@router.post("/payroll/preview")
+def preview_payroll(
+    req: schemas.PayrollCreate,
+    company: models.Company = Depends(get_current_company),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(get_tenant_db),
+    reg_db: Session = Depends(get_registry_db),
+):
+    can_view = RBACService.has_permission(reg_db, current_user, company.id, "hr.payroll", "view")
+    can_calc = RBACService.has_permission(reg_db, current_user, company.id, "hr.payroll", "calculate")
+    if not (can_view or can_calc):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access Denied: Requires 'hr.payroll.view' or 'hr.payroll.calculate' permission.",
+        )
+
+    previews, settings, from_date_str, to_date_str = _build_company_payroll_previews(
+        db, reg_db, company, current_user, req
+    )
+    if req.employee_ids is not None:
+        active_items = list(previews)
+    else:
+        active_items = [p for p in previews if not (p["gross_salary"] <= 0 and p["wage_rate"] <= 0 and p["net_salary"] == 0)]
+
+    missing_attendance = [
+        {
+            "employee_id": p["employee_id"],
+            "employee_name": p["employee_name"],
+            "dates": p.get("missing_attendance_dates", []),
+        }
+        for p in active_items
+        if p.get("missing_attendance_dates")
+    ]
+    return {
+        "from_date": from_date_str,
+        "to_date": to_date_str,
+        "schedule_settings": {
+            "std_hours_per_day": settings.std_hours_per_day,
+            "working_days_per_week": settings.working_days_per_week,
+            "weekly_off_days_str": settings.weekly_off_days_str,
+            "paid_holiday_policy": settings.paid_holiday_policy,
+        },
+        "total_employees": len(active_items),
+        "total_attendance_salary": round(sum(p["attendance_salary"] for p in active_items), 2),
+        "total_gross_salary": round(sum(p["gross_salary"] for p in active_items), 2),
+        "total_permission_deduction": round(sum(p["permission_deduction"] for p in active_items), 2),
+        "total_salary_adjustments": round(sum(p["daily_salary_adjustments"] for p in active_items), 2),
+        "total_net_salary": round(sum(p["net_salary"] for p in active_items), 2),
+        "has_missing_attendance": len(missing_attendance) > 0,
+        "missing_attendance": missing_attendance,
+        "employees": active_items,
+    }
+
+
+@router.post("/payroll/calculate", response_model=list[schemas.Payroll])
+def calculate_payroll(
+    req: schemas.PayrollCreate,
+    company: models.Company = Depends(get_current_company),
+    current_user: models.User = Depends(require_permission("hr.payroll", "calculate")),
+    db: Session = Depends(get_tenant_db),
+    reg_db: Session = Depends(get_registry_db),
+):
+    previews, settings, from_date, to_date = _build_company_payroll_previews(
+        db, reg_db, company, current_user, req
+    )
+    company_id = company.id
+    create_date = datetime.utcnow().strftime("%Y-%m-%d")
     created_payrolls = []
 
-    _ensure_default_working_hours(db, company_id)
-    
-    # Fetch settings
-    std_hours_cfg = db.query(models.AppConfiguration).filter(models.AppConfiguration.company_id == company_id, 
-        models.AppConfiguration.category == "System Settings",
-        models.AppConfiguration.name == "Standard Working Hours/Day"
-    ).first()
-    std_hours = float(std_hours_cfg.description) if std_hours_cfg and std_hours_cfg.description else 8.0
+    if req.employee_ids is not None:
+        active_previews = list(previews)
+    else:
+        active_previews = [p for p in previews if not (p["gross_salary"] <= 0 and p["wage_rate"] <= 0 and p["net_salary"] == 0)]
 
-    std_days_cfg = db.query(models.AppConfiguration).filter(models.AppConfiguration.company_id == company_id, 
-        models.AppConfiguration.category == "System Settings",
-        models.AppConfiguration.name == "Working Days/Month"
-    ).first()
-    std_days = float(std_days_cfg.description) if std_days_cfg and std_days_cfg.description else 26.0
+    if not req.allow_duplicate_period:
+        dup_names = [
+            f"{p['employee_name']} ({', '.join(p['overlapping_periods'])})"
+            for p in active_previews
+            if p.get("has_overlapping_payroll")
+        ]
+        if dup_names:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Duplicate payroll prevented: overlapping payroll already exists for {', '.join(dup_names[:5])}.",
+            )
 
-    for emp in employees:
-        wage_type = emp.wage_type or "Daily"
-        wage_rate = emp.wage_rate or 0.0
-
-        # Query attendances in range
-        try:
-            d_from = datetime.strptime(from_date, "%Y-%m-%d")
-            d_to = datetime.strptime(f"{to_date} 23:59:59", "%Y-%m-%d %H:%M:%S")
-            attendances = db.query(models.Attendance).filter(models.Attendance.company_id == company_id, 
-                models.Attendance.employee_id == emp.id,
-                models.Attendance.date >= d_from,
-                models.Attendance.date <= d_to
-            ).all()
-        except Exception:
-            attendances = []
-
-        payable_hours = 0.0
-        payable_days = 0.0
-        base_wage = 0.0
-        total_permission_hours = 0.0
-
-        if wage_type == "Hourly":
-            hourly_rate = wage_rate
-            for att in attendances:
-                if att.status == "Present" and att.hours_worked > 0:
-                    payable_hours += att.hours_worked
-                if att.status != "Absent" and att.permission_hours and att.permission_hours > 0:
-                    total_permission_hours += att.permission_hours
-            base_wage = round(wage_rate * payable_hours, 2)
-        elif wage_type == "Daily":
-            hourly_rate = wage_rate / std_hours if std_hours > 0 else 0
-            for att in attendances:
-                if att.status == "Present":
-                    payable_days += 1.0
-                elif att.status == "Half Day":
-                    payable_days += 0.5
-                if att.status != "Absent" and att.permission_hours and att.permission_hours > 0:
-                    total_permission_hours += att.permission_hours
-            base_wage = round(wage_rate * payable_days, 2)
-        elif wage_type == "Monthly":
-            hourly_rate = (wage_rate / std_days) / std_hours if (std_days > 0 and std_hours > 0) else 0
-            for att in attendances:
-                if att.status == "Present":
-                    payable_days += 1.0
-                if att.status != "Absent" and att.permission_hours and att.permission_hours > 0:
-                    total_permission_hours += att.permission_hours
-            base_wage = round(wage_rate, 2)
-        else:
-            hourly_rate = 0.0
-            for att in attendances:
-                if att.status != "Absent" and att.permission_hours and att.permission_hours > 0:
-                    total_permission_hours += att.permission_hours
-            base_wage = round(wage_rate, 2)
-
-        # Allowances (e.g. from job work or other wage records)
-        allowances = 0.0
-        # Deductions (e.g. advance deductions)
-        
-        permission_deduction = round(total_permission_hours * hourly_rate, 2)
-        deductions = permission_deduction
-
-        gross_salary = round(base_wage + allowances, 2)
-        net_salary = round(gross_salary - deductions, 2)
-
-        # Skip employees with 0 wage rate and no activity
-        if gross_salary <= 0 and wage_rate <= 0:
-            continue
-
+    for p in active_previews:
+        emp_id = p["employee_id"]
         payroll = models.Payroll(
-            employee_id=emp.id,
+            company_id=company_id,
+            employee_id=emp_id,
             from_date=from_date,
             to_date=to_date,
             create_date=create_date,
-            wage_type=wage_type,
-            wage_rate=wage_rate,
-            payable_hours=payable_hours,
-            payable_days=payable_days,
-            base_wage=base_wage,
-            attendance_salary=base_wage,
-            jobwork_salary=allowances,
-            gross_salary=gross_salary,
-            allowances=allowances,
-            deductions=deductions,
-            advance_deduction=0.0,
-            net_salary=net_salary,
-            paid_amount=0.0,
-            balance=net_salary,
-            status="Unpaid",
-            permission_hours=total_permission_hours,
-            hourly_based_salary=hourly_rate,
-            permission_deduction=permission_deduction
+            wage_type=p["wage_type"],
+            wage_rate=p["wage_rate"],
+            payable_hours=p["payable_hours"],
+            payable_days=p["payable_days"],
+            base_wage=p["base_wage"],
+            attendance_salary=p["attendance_salary"],
+            jobwork_salary=p["jobwork_salary"],
+            gross_salary=p["gross_salary"],
+            allowances=p["allowances"],
+            deductions=p["deductions"],
+            advance_received=p["advance_received"],
+            advance_deduction=p["advance_deduction"],
+            net_salary=p["net_salary"],
+            paid_amount=p["paid_amount"],
+            balance=p["balance"],
+            status=(
+                "Paid"
+                if p["balance"] == 0
+                else ("Overpaid" if p["balance"] < 0 else ("Partial" if p["paid_amount"] > 0 else "Unpaid"))
+            ),
+            permission_hours=p["permission_hours"],
+            hourly_based_salary=p["effective_conversion_rate"],
+            permission_deduction=p["permission_deduction"],
+            daily_working_hours=p["daily_working_hours"],
+            effective_conversion_rate=p["effective_conversion_rate"],
+            eligible_working_days=p["eligible_working_days"],
+            actual_working_hours=p["actual_working_hours"],
+            holiday_worked_days=p["holiday_worked_days"],
+            holiday_worked_hours=p["holiday_worked_hours"],
+            holiday_additional_pay=p["holiday_additional_pay"],
+            daily_salary_adjustments=p["daily_salary_adjustments"],
+            calculation_breakdown=p["calculation_breakdown"],
         )
         db.add(payroll)
-        db.commit()
-        db.refresh(payroll)
+        db.flush()
 
-        # Add wage record for salary
-        desc = ""
+        # Carry forward old unpaid payrolls cleanly to avoid double-counting arrears
+        if p.get("has_previous_arrears"):
+            db.query(models.Payroll).filter(
+                models.Payroll.company_id == company_id,
+                models.Payroll.employee_id == emp_id,
+                models.Payroll.id != payroll.id,
+                models.Payroll.status.notin_(["Paid", "Carried Forward"]),
+            ).update({"balance": 0.0, "status": "Carried Forward"}, synchronize_session=False)
+
+        link_ids = p.get("link_wage_record_ids") or []
+        if link_ids:
+            db.query(models.WageRecord).filter(
+                models.WageRecord.company_id == company_id,
+                models.WageRecord.id.in_(link_ids),
+            ).update({"payroll_id": payroll.id}, synchronize_session=False)
+
+        # Mark open attendance rows in this range as closed and linked to this payroll to prevent duplicate counting
+        att_ids = p.get("open_attendance_ids") or []
+        if att_ids:
+            db.query(models.Attendance).filter(
+                models.Attendance.company_id == company_id,
+                models.Attendance.id.in_(att_ids),
+            ).update(
+                {"is_closed": 1, "payroll_id": payroll.id},
+                synchronize_session=False,
+            )
+
+        wage_type = p["wage_type"]
+        wage_rate = p["wage_rate"]
+        base_wage = p["base_wage"]
         if wage_type == "Hourly":
-            desc = f"Hourly Wage: {payable_hours:.1f} hrs @ ₹{wage_rate:.0f}/hr ({from_date} to {to_date})"
+            desc = f"Hourly Wage: {p['payable_hours']:.1f} hrs @ ₹{wage_rate:.0f}/hr ({from_date} to {to_date})"
         elif wage_type == "Daily":
-            desc = f"Daily Wage: {payable_days:.1f} days @ ₹{wage_rate:.0f}/day ({from_date} to {to_date})"
+            desc = f"Daily Wage: {p['payable_days']:.1f} days @ ₹{wage_rate:.0f}/day ({from_date} to {to_date})"
+        elif wage_type == "Weekly":
+            desc = f"Weekly Wage: {p['eligible_working_days']:.1f} days @ ₹{wage_rate:.0f}/week ({from_date} to {to_date})"
         elif wage_type == "Monthly":
-            desc = f"Monthly Wage: ₹{wage_rate:.0f}/month ({from_date} to {to_date})"
+            desc = f"Monthly Wage: {p['eligible_working_days']:.1f} days @ ₹{wage_rate:.0f}/month ({from_date} to {to_date})"
         else:
             desc = f"Wage ({wage_type}): ₹{base_wage:.0f} ({from_date} to {to_date})"
 
         wage_rec = models.WageRecord(
-            employee_id=emp.id,
+            company_id=company_id,
+            employee_id=emp_id,
             date=datetime.utcnow(),
             description=desc,
             amount=base_wage,
             is_paid=False,
-            payroll_id=payroll.id
+            payroll_id=payroll.id,
         )
         db.add(wage_rec)
-        db.commit()
 
+        GovernanceAuditHook.record_audit(
+            db=db,
+            actor=current_user,
+            action="PAYROLL_CALCULATED",
+            entity_type="payrolls",
+            entity_id=payroll.id,
+            company_id=company_id,
+            organisation_id=getattr(current_user, "organization_id", None),
+            after_state={
+                "employee_id": emp_id,
+                "from_date": from_date,
+                "to_date": to_date,
+                "base_wage": base_wage,
+                "permission_deduction": p["permission_deduction"],
+                "daily_salary_adjustments": p["daily_salary_adjustments"],
+                "net_salary": p["net_salary"],
+            },
+        )
         created_payrolls.append(payroll)
 
+    db.commit()
+    for p in created_payrolls:
+        db.refresh(p)
     return created_payrolls
+
+
+def _delete_payroll_rows(
+    db: Session,
+    company_id: int,
+    payrolls: list,
+    current_user: models.User,
+) -> list[int]:
+    """Safely verifies lock status, reopens attendance, unlinks source wage records, removes ledger links, and deletes payroll rows."""
+    pids = [p.id for p in payrolls]
+    for pid in pids:
+        VerificationLockGuard.check_mutation_allowed(
+            db=db,
+            current_user=current_user,
+            entity_type="payrolls",
+            entity_id=pid,
+        )
+
+    # 1. Reopen linked attendance records so the period can be reprocessed
+    db.query(models.Attendance).filter(
+        models.Attendance.company_id == company_id,
+        models.Attendance.payroll_id.in_(pids),
+    ).update({"is_closed": 0, "payroll_id": None}, synchronize_session=False)
+
+    # 2. Preserve job-work/advance/payment wage records by unlinking them, and remove generated salary wage rows
+    linked_wages = db.query(models.WageRecord).filter(
+        models.WageRecord.company_id == company_id,
+        models.WageRecord.payroll_id.in_(pids),
+    ).all()
+    for w in linked_wages:
+        desc = (w.description or "").strip()
+        if desc.startswith("Job Work:") or desc in ("Advance", "Advance Deduction", "Payment"):
+            w.payroll_id = 0
+        else:
+            db.delete(w)
+
+    # 3. Remove linked Daily Ledger payroll transactions and recalculate affected account balances
+    linked_txns = db.query(models.Transaction).filter(
+        models.Transaction.company_id == company_id,
+        or_(
+            and_(models.Transaction.module == "HR", models.Transaction.related_record_id.in_(pids)),
+            and_(
+                models.Transaction.source_module == "HR_PAYROLL",
+                models.Transaction.source_record_id.in_(pids),
+                models.Transaction.source_transaction_type.in_(["CREATE_PAYROLL", "PAYROLL_PAYMENT"]),
+            ),
+        ),
+    ).all()
+    affected_accounts = {
+        (t.payment_account or "").strip()
+        for t in linked_txns
+        if (t.payment_account or "").strip()
+    }
+    for t in linked_txns:
+        db.delete(t)
+    db.flush()
+
+    for acc_name in affected_accounts:
+        _recalculate_account_balance(db, company_id, acc_name)
+
+    # 4. Audit and remove payroll records
+    for p in payrolls:
+        GovernanceAuditHook.record_audit(
+            db=db,
+            actor=current_user,
+            action="PAYROLL_DELETED",
+            entity_type="payrolls",
+            entity_id=p.id,
+            company_id=company_id,
+            organisation_id=getattr(current_user, "organization_id", None),
+            before_state={
+                "employee_id": p.employee_id,
+                "from_date": p.from_date,
+                "to_date": p.to_date,
+                "net_salary": p.net_salary,
+            },
+        )
+        db.delete(p)
+
+    db.commit()
+    return pids
+
+
+@router.delete("/payroll-batch")
+def delete_payroll_batch(
+    from_date: str = Query(...),
+    to_date: str = Query(...),
+    create_date: str = Query(""),
+    company: models.Company = Depends(get_current_company),
+    current_user: models.User = Depends(require_permission("hr.payroll", "delete", fallback="hr.payroll.calculate")),
+    db: Session = Depends(get_tenant_db),
+):
+    q = db.query(models.Payroll).filter(
+        models.Payroll.company_id == company.id,
+        models.Payroll.from_date == from_date.strip(),
+        models.Payroll.to_date == to_date.strip(),
+    )
+    clean_create = (create_date or "").strip()
+    if clean_create:
+        q = q.filter(models.Payroll.create_date == clean_create)
+    else:
+        q = q.filter(or_(models.Payroll.create_date == None, models.Payroll.create_date == ""))
+
+    payrolls = q.all()
+    if not payrolls:
+        raise HTTPException(status_code=404, detail="Payroll batch not found")
+
+    deleted_ids = _delete_payroll_rows(db, company.id, payrolls, current_user)
+    return {"status": "deleted", "deleted_count": len(deleted_ids), "deleted_ids": deleted_ids}
+
+
+@router.delete("/payroll/{payroll_id}")
+def delete_payroll(
+    payroll_id: int,
+    company: models.Company = Depends(get_current_company),
+    current_user: models.User = Depends(require_permission("hr.payroll", "delete", fallback="hr.payroll.calculate")),
+    db: Session = Depends(get_tenant_db),
+):
+    p = db.query(models.Payroll).filter(
+        models.Payroll.company_id == company.id,
+        models.Payroll.id == payroll_id,
+    ).first()
+    if not p:
+        raise HTTPException(status_code=404, detail="Payroll not found")
+    _delete_payroll_rows(db, company.id, [p], current_user)
+    return {"status": "deleted", "id": payroll_id}
 
 @router.get("/payroll", response_model=list[schemas.Payroll])
 def get_payrolls(company_id: int = Depends(auth.get_current_company_id), current_user: models.User = Depends(require_permission("hr", "read")), db: Session = Depends(get_tenant_db)):
+    _ensure_payroll_payment_columns(db)
     return db.query(models.Payroll).filter(models.Payroll.company_id == company_id).order_by(models.Payroll.create_date.desc(), models.Payroll.id.desc()).all()
 
 @router.get("/payroll/{payroll_id}", response_model=schemas.Payroll)
 def get_payroll(payroll_id: int, company_id: int = Depends(auth.get_current_company_id), current_user: models.User = Depends(require_permission("hr", "read")), db: Session = Depends(get_tenant_db)):
+    _ensure_payroll_payment_columns(db)
     p = db.query(models.Payroll).filter(models.Payroll.company_id == company_id, models.Payroll.id == payroll_id).first()
     if not p:
         raise HTTPException(status_code=404, detail="Payroll not found")
     return p
+
+
+@router.post("/payroll/{payroll_id}/payment", response_model=schemas.Payroll)
+def record_payroll_payment(
+    payroll_id: int,
+    req: schemas.PayrollPaymentRequest,
+    company: models.Company = Depends(get_current_company),
+    current_user: models.User = Depends(require_permission("hr.payroll", "disburse")),
+    db: Session = Depends(get_tenant_db),
+):
+    _ensure_payroll_payment_columns(db)
+    p = db.query(models.Payroll).filter(
+        models.Payroll.company_id == company.id,
+        models.Payroll.id == payroll_id,
+    ).first()
+    if not p:
+        raise HTTPException(status_code=404, detail="Payroll not found")
+
+    VerificationLockGuard.check_mutation_allowed(
+        db=db,
+        current_user=current_user,
+        entity_type="payrolls",
+        entity_id=payroll_id,
+    )
+
+    adv_ded = float(req.advance_deduction or 0.0)
+    paid_amt = float(req.paid_amount or 0.0)
+    if adv_ded < 0 or paid_amt < 0:
+        raise HTTPException(status_code=400, detail="Deduction and paid amounts cannot be negative.")
+
+    pay_date_str = (req.payment_date or datetime.utcnow().strftime("%Y-%m-%d")).strip()[:10]
+    selected_acc = None
+    if paid_amt > 0 or req.payment_account_id is not None or (req.payment_account or "").strip():
+        if req.payment_account_id is not None:
+            selected_acc = db.query(models.Account).filter(
+                models.Account.id == req.payment_account_id,
+                or_(models.Account.company_id == company.id, models.Account.company_id.is_(None)),
+            ).first()
+            if not selected_acc:
+                raise HTTPException(status_code=403, detail="Selected Payment Account does not belong to this company.")
+        elif (req.payment_account or "").strip():
+            selected_acc = db.query(models.Account).filter(
+                models.Account.name == req.payment_account.strip(),
+                or_(models.Account.company_id == company.id, models.Account.company_id.is_(None)),
+            ).order_by(models.Account.company_id.desc()).first()
+
+        if paid_amt > 0:
+            if not selected_acc:
+                raise HTTPException(status_code=400, detail="A valid active Payment Account is required to record salary payment.")
+            if selected_acc.active == 0:
+                raise HTTPException(status_code=400, detail=f"Payment Account '{selected_acc.name}' is inactive.")
+
+    # Avoid double-counting permission_deduction / daily_salary_adjustments when already inside attendance_salary
+    is_final_att_sal = False
+    if p.calculation_breakdown:
+        try:
+            bd = json.loads(p.calculation_breakdown)
+            is_final_att_sal = bool(bd.get("attendance_salary_is_final_payable"))
+        except Exception:
+            is_final_att_sal = False
+
+    gross = float(p.gross_salary or 0.0)
+    if is_final_att_sal:
+        net_sal = round(gross - adv_ded, 2)
+        total_deductions = round(adv_ded, 2)
+    else:
+        perm_ded = float(p.permission_deduction or 0.0)
+        sal_adj = float(p.daily_salary_adjustments or 0.0)
+        net_sal = round(gross - adv_ded - perm_ded + sal_adj, 2)
+        total_deductions = round(adv_ded + perm_ded, 2)
+
+    balance = round(net_sal - paid_amt, 2)
+    new_status = "Paid" if balance == 0 else ("Overpaid" if balance < 0 else ("Partial" if paid_amt > 0 else "Unpaid"))
+
+    p.advance_deduction = round(adv_ded, 2)
+    p.deductions = total_deductions
+    p.net_salary = net_sal
+    p.paid_amount = round(paid_amt, 2)
+    p.balance = balance
+    p.status = new_status
+    if selected_acc is not None:
+        p.payment_account_id = selected_acc.id
+        p.payment_account = selected_acc.name
+    elif paid_amt == 0:
+        p.payment_account_id = None
+        p.payment_account = None
+
+    # Update or insert/remove Advance Deduction and Payment wage records
+    existing_ded = db.query(models.WageRecord).filter(
+        models.WageRecord.company_id == company.id,
+        models.WageRecord.payroll_id == payroll_id,
+        models.WageRecord.description == "Advance Deduction",
+    ).all()
+    if adv_ded > 0:
+        if existing_ded:
+            existing_ded[0].amount = adv_ded
+            existing_ded[0].date = datetime.utcnow()
+        else:
+            db.add(models.WageRecord(
+                company_id=company.id,
+                employee_id=p.employee_id,
+                description="Advance Deduction",
+                amount=adv_ded,
+                is_paid=False,
+                payroll_id=payroll_id,
+            ))
+    else:
+        for d_row in existing_ded:
+            db.delete(d_row)
+
+    existing_pay_wr = db.query(models.WageRecord).filter(
+        models.WageRecord.company_id == company.id,
+        models.WageRecord.payroll_id == payroll_id,
+        models.WageRecord.description == "Payment",
+    ).all()
+    if paid_amt > 0:
+        if existing_pay_wr:
+            existing_pay_wr[0].amount = paid_amt
+            existing_pay_wr[0].date = datetime.utcnow()
+        else:
+            db.add(models.WageRecord(
+                company_id=company.id,
+                employee_id=p.employee_id,
+                description="Payment",
+                amount=paid_amt,
+                is_paid=False,
+                payroll_id=payroll_id,
+            ))
+    else:
+        for pr_row in existing_pay_wr:
+            db.delete(pr_row)
+
+    # Idempotent Daily Ledger Transaction sync (prevent duplicates)
+    existing_txn = db.query(models.Transaction).filter(
+        models.Transaction.company_id == company.id,
+        or_(
+            and_(
+                models.Transaction.source_module == "HR_PAYROLL",
+                models.Transaction.source_record_id == payroll_id,
+                models.Transaction.source_transaction_type == "PAYROLL_PAYMENT",
+            ),
+            and_(
+                models.Transaction.module == "HR",
+                models.Transaction.related_record_id == payroll_id,
+            ),
+        ),
+    ).first()
+
+    old_acc_name = (existing_txn.payment_account or "").strip() if existing_txn else ""
+    affected_accounts = set()
+    if old_acc_name:
+        affected_accounts.add(old_acc_name)
+
+    if paid_amt > 0 and selected_acc is not None:
+        affected_accounts.add(selected_acc.name)
+        emp_obj = db.query(models.Employee).filter(models.Employee.id == p.employee_id).first()
+        emp_label = emp_obj.name if emp_obj else f"Emp ID: {p.employee_id}"
+        desc = f"Salary Payment - {emp_label} ({p.from_date} to {p.to_date})"
+        if existing_txn:
+            existing_txn.txn_date = pay_date_str
+            existing_txn.amount = round(paid_amt, 2)
+            existing_txn.payment_account = selected_acc.name
+            existing_txn.description = desc
+            existing_txn.updated_at = datetime.utcnow().isoformat()
+        else:
+            db.add(models.Transaction(
+                company_id=company.id,
+                txn_date=pay_date_str,
+                txn_type="Debit",
+                module="HR",
+                category="Salary",
+                amount=round(paid_amt, 2),
+                payment_account=selected_acc.name,
+                related_record_id=payroll_id,
+                source_module="HR_PAYROLL",
+                source_section="PAYROLL",
+                source_record_id=payroll_id,
+                source_transaction_type="PAYROLL_PAYMENT",
+                description=desc,
+                created_at=datetime.utcnow().isoformat(),
+                updated_at=datetime.utcnow().isoformat(),
+            ))
+    elif existing_txn is not None:
+        db.delete(existing_txn)
+
+    db.flush()
+    for acc_nm in affected_accounts:
+        _recalculate_account_balance(db, company.id, acc_nm)
+
+    GovernanceAuditHook.record_audit(
+        db=db,
+        actor=current_user,
+        action="PAYROLL_PAYMENT_RECORDED",
+        entity_type="payrolls",
+        entity_id=payroll_id,
+        company_id=company.id,
+        organisation_id=getattr(current_user, "organization_id", None),
+        after_state={
+            "advance_deduction": p.advance_deduction,
+            "net_salary": p.net_salary,
+            "paid_amount": p.paid_amount,
+            "balance": p.balance,
+            "status": p.status,
+            "payment_account_id": p.payment_account_id,
+            "payment_account": p.payment_account,
+        },
+    )
+    db.commit()
+    db.refresh(p)
+    return p
+
+
+# --- Holiday Management Logic ---
+
+def _normalize_holiday_date(date_val: str) -> str:
+    if not date_val or not isinstance(date_val, str):
+        raise HTTPException(status_code=400, detail="Holiday date is required (YYYY-MM-DD).")
+    raw = date_val.strip()[:10]
+    try:
+        return datetime.strptime(raw, "%Y-%m-%d").strftime("%Y-%m-%d")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid holiday_date format. Expected YYYY-MM-DD.")
+
+
+def _normalize_holiday_scope(scope_val: Optional[str]) -> str:
+    raw = (scope_val or "company").lower().strip()
+    if raw in ("organisation", "organization", "org", "org_wide"):
+        return "organisation"
+    if raw in ("company", "local"):
+        return "company"
+    raise HTTPException(status_code=400, detail="Invalid holiday scope. Use 'company' or 'organisation'.")
+
+
+def _resolve_company_org_id(company: models.Company, current_user: models.User) -> int:
+    org_id = company.organization_id or getattr(company, "organisation_id", None) or getattr(current_user, "organization_id", None)
+    if not org_id:
+        raise HTTPException(status_code=400, detail="Company is not bound to an organization.")
+    return int(org_id)
+
+
+def _is_org_holiday_manager(reg_db: Session, user: models.User, org_id: int) -> bool:
+    """True for System SuperAdmin or authorized organization-level users of `org_id`."""
+    if RBACService.is_system_admin_user(reg_db, user):
+        return True
+    active_urs = reg_db.query(models.UserRole).filter(
+        models.UserRole.user_id == user.id,
+        (models.UserRole.is_active == True) | (models.UserRole.is_active.is_(None)) | (models.UserRole.status == "Active"),
+    ).all()
+    for ur in active_urs:
+        ur_org = getattr(ur, "organization_id", None)
+        if ur_org and ur_org != org_id:
+            continue
+        if getattr(ur, "is_org_admin", False) and (ur_org == org_id or getattr(user, "organization_id", None) == org_id):
+            return True
+        if ur.role_id:
+            role_obj = reg_db.query(models.Role).filter(models.Role.id == ur.role_id).first()
+            if role_obj and (getattr(role_obj, "scope", "") or "").lower().strip() in ("organisation", "organization"):
+                if ur_org == org_id or (getattr(role_obj, "organization_id", None) == org_id):
+                    return True
+    if getattr(user, "role", "") == "OrgAdmin" and getattr(user, "organization_id", None) == org_id:
+        return True
+    return False
+
+
+def _format_holiday(h: models.Holiday, reg_db: Session) -> dict:
+    comp_name = None
+    org_name = None
+    created_by_name = None
+    if h.company_id:
+        c = reg_db.query(models.Company).filter(models.Company.id == h.company_id).first()
+        comp_name = c.name if c else None
+    if h.organization_id:
+        o = reg_db.query(models.Organization).filter(models.Organization.organization_id == h.organization_id).first()
+        org_name = o.org_name if o else None
+    if h.created_by:
+        u = reg_db.query(models.User).filter(models.User.id == h.created_by).first()
+        created_by_name = u.username if u else None
+    return {
+        "id": h.id,
+        "organization_id": h.organization_id,
+        "company_id": h.company_id,
+        "scope": h.scope,
+        "holiday_date": h.holiday_date,
+        "name": h.name,
+        "description": h.description,
+        "is_active": h.is_active,
+        "created_by": h.created_by,
+        "created_by_name": created_by_name,
+        "created_at": h.created_at,
+        "updated_at": h.updated_at,
+        "company_name": comp_name,
+        "organization_name": org_name,
+    }
+
+
+def _query_holidays_for_context(
+    reg_db: Session,
+    org_id: int,
+    company_id: int,
+    from_date: Optional[str] = None,
+    to_date: Optional[str] = None,
+    holiday_date: Optional[str] = None,
+    scope: Optional[str] = None,
+):
+    q = reg_db.query(models.Holiday).filter(
+        models.Holiday.is_active == True,
+        models.Holiday.organization_id == org_id,
+        or_(
+            models.Holiday.scope == "organisation",
+            models.Holiday.company_id == company_id,
+        ),
+    )
+    if holiday_date:
+        q = q.filter(models.Holiday.holiday_date == _normalize_holiday_date(holiday_date))
+    if from_date:
+        q = q.filter(models.Holiday.holiday_date >= _normalize_holiday_date(from_date))
+    if to_date:
+        q = q.filter(models.Holiday.holiday_date <= _normalize_holiday_date(to_date))
+    if scope:
+        q = q.filter(models.Holiday.scope == _normalize_holiday_scope(scope))
+    rows = q.order_by(models.Holiday.holiday_date.asc(), models.Holiday.id.asc()).all()
+    return [_format_holiday(h, reg_db) for h in rows]
+
+
+@router.get("/holidays", response_model=list[schemas.HolidayOut])
+def list_holidays(
+    from_date: Optional[str] = Query(None),
+    to_date: Optional[str] = Query(None),
+    holiday_date: Optional[str] = Query(None),
+    scope: Optional[str] = Query(None),
+    company: models.Company = Depends(get_current_company),
+    current_user: models.User = Depends(require_permission("hr.holidays", "view")),
+    reg_db: Session = Depends(get_registry_db),
+):
+    org_id = _resolve_company_org_id(company, current_user)
+    return _query_holidays_for_context(reg_db, org_id, company.id, from_date, to_date, holiday_date, scope)
+
+
+@router.get("/attendance/holidays", response_model=list[schemas.HolidayOut])
+def list_attendance_holidays(
+    from_date: Optional[str] = Query(None),
+    to_date: Optional[str] = Query(None),
+    holiday_date: Optional[str] = Query(None),
+    company: models.Company = Depends(get_current_company),
+    current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db),
+):
+    """Returns configured holidays applicable to active company for Attendance indicators."""
+    can_view_holidays = RBACService.has_permission(reg_db, current_user, company.id, "hr.holidays", "view")
+    can_view_att = RBACService.has_permission(reg_db, current_user, company.id, "hr.attendance", "view")
+    if not (can_view_holidays or can_view_att):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access Denied: Requires 'hr.holidays.view' or 'hr.attendance.view' permission.",
+        )
+    org_id = _resolve_company_org_id(company, current_user)
+    return _query_holidays_for_context(reg_db, org_id, company.id, from_date, to_date, holiday_date)
+
+
+@router.post("/holidays", response_model=schemas.HolidayOut)
+def create_holiday(
+    payload: schemas.HolidayCreate,
+    company: models.Company = Depends(get_current_company),
+    current_user: models.User = Depends(require_permission("hr.holidays", "create")),
+    reg_db: Session = Depends(get_registry_db),
+    db: Session = Depends(get_tenant_db),
+):
+    org_id = _resolve_company_org_id(company, current_user)
+    norm_date = _normalize_holiday_date(payload.holiday_date)
+    clean_name = (payload.name or "").strip()
+    if not clean_name:
+        raise HTTPException(status_code=400, detail="Holiday name is required.")
+
+    req_scope = _normalize_holiday_scope(payload.scope)
+    is_org_mgr = _is_org_holiday_manager(reg_db, current_user, org_id)
+
+    if req_scope == "organisation":
+        if not is_org_mgr:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only authorized organization-level users can create organization-wide holidays.",
+            )
+        target_company_id = None
+        if payload.organization_id and payload.organization_id != org_id and not RBACService.is_system_admin_user(reg_db, current_user):
+            raise HTTPException(status_code=403, detail="Cross-organization holiday creation is forbidden.")
+        target_org_id = payload.organization_id if (payload.organization_id and RBACService.is_system_admin_user(reg_db, current_user)) else org_id
+    else:
+        target_company_id = payload.company_id or company.id
+        target_comp = reg_db.query(models.Company).filter(models.Company.id == target_company_id).first()
+        if not target_comp:
+            raise HTTPException(status_code=404, detail="Target company not found.")
+        target_comp_org = target_comp.organization_id or getattr(target_comp, "organisation_id", None)
+        if not RBACService.is_system_admin_user(reg_db, current_user):
+            if target_comp_org != org_id:
+                raise HTTPException(status_code=403, detail="Cross-organization holiday creation is forbidden.")
+            if target_company_id != company.id and not is_org_mgr:
+                raise HTTPException(status_code=403, detail="Company-level users can only create holidays for their own company.")
+        target_org_id = target_comp_org or org_id
+
+    dup_q = reg_db.query(models.Holiday).filter(
+        models.Holiday.is_active == True,
+        models.Holiday.organization_id == target_org_id,
+        models.Holiday.holiday_date == norm_date,
+        models.Holiday.scope == req_scope,
+    )
+    if req_scope == "company":
+        dup_q = dup_q.filter(models.Holiday.company_id == target_company_id)
+    else:
+        dup_q = dup_q.filter(models.Holiday.company_id.is_(None))
+    if dup_q.first():
+        scope_label = "organization-wide" if req_scope == "organisation" else "company-level"
+        raise HTTPException(status_code=400, detail=f"A {scope_label} holiday already exists on {norm_date}.")
+
+    holiday = models.Holiday(
+        organization_id=target_org_id,
+        company_id=target_company_id,
+        scope=req_scope,
+        holiday_date=norm_date,
+        name=clean_name,
+        description=(payload.description or "").strip() or None,
+        is_active=True,
+        created_by=current_user.id,
+    )
+    reg_db.add(holiday)
+    reg_db.commit()
+    reg_db.refresh(holiday)
+    GovernanceAuditHook.record_audit(
+        db=db,
+        actor=current_user,
+        action="HOLIDAY_CREATED",
+        entity_type="holidays",
+        entity_id=holiday.id,
+        company_id=company.id,
+        organisation_id=target_org_id,
+        after_state={"holiday_date": norm_date, "name": clean_name, "scope": req_scope, "company_id": target_company_id},
+    )
+    db.commit()
+    return _format_holiday(holiday, reg_db)
+
+
+@router.put("/holidays/{holiday_id}", response_model=schemas.HolidayOut)
+def update_holiday(
+    holiday_id: int,
+    payload: schemas.HolidayUpdate,
+    company: models.Company = Depends(get_current_company),
+    current_user: models.User = Depends(require_permission("hr.holidays", "edit")),
+    reg_db: Session = Depends(get_registry_db),
+    db: Session = Depends(get_tenant_db),
+):
+    holiday = reg_db.query(models.Holiday).filter(models.Holiday.id == holiday_id, models.Holiday.is_active == True).first()
+    if not holiday:
+        raise HTTPException(status_code=404, detail="Holiday not found.")
+
+    org_id = _resolve_company_org_id(company, current_user)
+    is_sys = RBACService.is_system_admin_user(reg_db, current_user)
+    if not is_sys and holiday.organization_id != org_id:
+        raise HTTPException(status_code=403, detail="Cross-organization holiday access is forbidden.")
+
+    is_org_mgr = _is_org_holiday_manager(reg_db, current_user, holiday.organization_id)
+    if holiday.scope == "organisation" and not is_org_mgr:
+        raise HTTPException(status_code=403, detail="Only authorized organization-level users can edit organization-wide holidays.")
+    if holiday.scope == "company" and holiday.company_id != company.id and not is_org_mgr:
+        raise HTTPException(status_code=403, detail="Company-level users can only edit holidays belonging to their company.")
+
+    new_scope = _normalize_holiday_scope(payload.scope) if payload.scope is not None else holiday.scope
+    if new_scope == "organisation":
+        if not is_org_mgr:
+            raise HTTPException(status_code=403, detail="Only authorized organization-level users can promote a holiday to organization-wide.")
+        new_company_id = None
+    else:
+        new_company_id = holiday.company_id or company.id
+
+    new_date = _normalize_holiday_date(payload.holiday_date) if payload.holiday_date is not None else holiday.holiday_date
+    new_name = (payload.name.strip() if payload.name is not None else holiday.name)
+    if not new_name:
+        raise HTTPException(status_code=400, detail="Holiday name cannot be empty.")
+
+    dup_q = reg_db.query(models.Holiday).filter(
+        models.Holiday.id != holiday.id,
+        models.Holiday.is_active == True,
+        models.Holiday.organization_id == holiday.organization_id,
+        models.Holiday.holiday_date == new_date,
+        models.Holiday.scope == new_scope,
+    )
+    if new_scope == "company":
+        dup_q = dup_q.filter(models.Holiday.company_id == new_company_id)
+    else:
+        dup_q = dup_q.filter(models.Holiday.company_id.is_(None))
+    if dup_q.first():
+        raise HTTPException(status_code=400, detail=f"Another holiday with this scope already exists on {new_date}.")
+
+    before_hol = {"holiday_date": holiday.holiday_date, "name": holiday.name, "scope": holiday.scope}
+    holiday.holiday_date = new_date
+    holiday.name = new_name
+    if payload.description is not None:
+        holiday.description = payload.description.strip() or None
+    holiday.scope = new_scope
+    holiday.company_id = new_company_id
+    reg_db.commit()
+    reg_db.refresh(holiday)
+    GovernanceAuditHook.record_audit(
+        db=db,
+        actor=current_user,
+        action="HOLIDAY_UPDATED",
+        entity_type="holidays",
+        entity_id=holiday.id,
+        company_id=company.id,
+        organisation_id=holiday.organization_id,
+        before_state=before_hol,
+        after_state={"holiday_date": holiday.holiday_date, "name": holiday.name, "scope": holiday.scope},
+    )
+    db.commit()
+    return _format_holiday(holiday, reg_db)
+
+
+@router.delete("/holidays/{holiday_id}")
+def delete_holiday(
+    holiday_id: int,
+    company: models.Company = Depends(get_current_company),
+    current_user: models.User = Depends(require_permission("hr.holidays", "delete")),
+    reg_db: Session = Depends(get_registry_db),
+    db: Session = Depends(get_tenant_db),
+):
+    holiday = reg_db.query(models.Holiday).filter(models.Holiday.id == holiday_id, models.Holiday.is_active == True).first()
+    if not holiday:
+        raise HTTPException(status_code=404, detail="Holiday not found.")
+
+    org_id = _resolve_company_org_id(company, current_user)
+    is_sys = RBACService.is_system_admin_user(reg_db, current_user)
+    if not is_sys and holiday.organization_id != org_id:
+        raise HTTPException(status_code=403, detail="Cross-organization holiday access is forbidden.")
+
+    is_org_mgr = _is_org_holiday_manager(reg_db, current_user, holiday.organization_id)
+    if holiday.scope == "organisation" and not is_org_mgr:
+        raise HTTPException(status_code=403, detail="Only authorized organization-level users can delete organization-wide holidays.")
+    if holiday.scope == "company" and holiday.company_id != company.id and not is_org_mgr:
+        raise HTTPException(status_code=403, detail="Company-level users can only delete holidays belonging to their company.")
+
+    before_del = {"holiday_date": holiday.holiday_date, "name": holiday.name, "scope": holiday.scope}
+    reg_db.delete(holiday)
+    reg_db.commit()
+    GovernanceAuditHook.record_audit(
+        db=db,
+        actor=current_user,
+        action="HOLIDAY_DELETED",
+        entity_type="holidays",
+        entity_id=holiday_id,
+        company_id=company.id,
+        organisation_id=org_id,
+        before_state=before_del,
+    )
+    db.commit()
+    return {"status": "deleted", "id": holiday_id}
 
 

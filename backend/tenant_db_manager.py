@@ -11,6 +11,7 @@ import auth
 class TenantDatabaseManager:
     _engines: Dict[int, Engine] = {}
     _session_makers: Dict[int, sessionmaker] = {}
+    _reconciled_urls: set[str] = set()
     _lock = threading.Lock()
 
     @classmethod
@@ -62,6 +63,13 @@ class TenantDatabaseManager:
                         pool_size=5,
                         max_overflow=2
                     )
+                if target_url not in cls._reconciled_urls and os.getenv("TESTING") != "1":
+                    try:
+                        import schema_reconciler
+                        schema_reconciler.reconcile_schema(engine)
+                    except Exception:
+                        pass
+                    cls._reconciled_urls.add(target_url)
                 cls._engines[company.id] = engine
                 cls._session_makers[company.id] = sessionmaker(
                     autocommit=False, autoflush=False, bind=engine

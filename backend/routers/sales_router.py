@@ -2,8 +2,8 @@ from fastapi import APIRouter, Depends, HTTPException, Header
 from sqlalchemy.orm import Session
 from typing import Optional
 import models, schemas, crud, auth
-from tenant_db_manager import get_tenant_db
-from rbac import require_permission
+from tenant_db_manager import get_tenant_db, get_registry_db
+from rbac import require_permission, RBACService
 from services.lock_manager import LockManager
 from services.tenant_guard import TenantGuard
 from services.governance_guard import (
@@ -14,14 +14,32 @@ from services.governance_guard import (
 
 router = APIRouter(prefix="/sales", tags=["sales"])
 
+def _require_customer_permission(reg_db: Session, user: models.User, company_id: int, action: str):
+    if RBACService.is_read_only_user(reg_db, user, company_id) and action not in ("read", "view"):
+        raise HTTPException(status_code=403, detail="Read-only access: client modifications are not permitted.")
+    checks = [
+        ("sales.customers", action),
+        ("sales.customers", "manage"),
+        ("sales", action),
+        ("sales", "manage"),
+    ]
+    if action == "update":
+        checks.extend([("sales.customers", "edit"), ("sales", "edit")])
+    for mod, act in checks:
+        if RBACService.has_permission(reg_db, user, company_id, mod, act):
+            return
+    raise HTTPException(status_code=403, detail=f"Access Denied: Requires customer {action} permission.")
+
 # --- Clients ---
 @router.post("/clients", response_model=schemas.Client)
 def create_client(
     client: schemas.ClientCreate,
     company_id: int = Depends(auth.get_current_company_id),
-    current_user: models.User = Depends(require_permission("sales", "create")),
+    current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db),
     db: Session = Depends(get_tenant_db)
 ):
+    _require_customer_permission(reg_db, current_user, company_id, "create")
     db_client = models.Client(company_id=company_id, **client.dict())
     db.add(db_client)
     db.commit()
@@ -31,9 +49,11 @@ def create_client(
 @router.get("/clients", response_model=list[schemas.Client])
 def get_clients(
     company_id: int = Depends(auth.get_current_company_id),
-    current_user: models.User = Depends(require_permission("sales", "read")),
+    current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db),
     db: Session = Depends(get_tenant_db)
 ):
+    _require_customer_permission(reg_db, current_user, company_id, "read")
     return db.query(models.Client).filter(
         (models.Client.company_id == company_id) | (models.Client.company_id.is_(None))
     ).all()
@@ -43,19 +63,41 @@ def update_client(
     client_id: int,
     client: schemas.ClientCreate,
     company_id: int = Depends(auth.get_current_company_id),
-    current_user: models.User = Depends(require_permission("sales", "update")),
+    current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db),
     db: Session = Depends(get_tenant_db)
 ):
-    return crud.update_client(db, client_id, client)
+    _require_customer_permission(reg_db, current_user, company_id, "update")
+    db_client = db.query(models.Client).filter(
+        (models.Client.company_id == company_id) | (models.Client.company_id.is_(None)),
+        models.Client.id == client_id
+    ).first()
+    if not db_client:
+        raise HTTPException(status_code=404, detail="Client not found.")
+    for key, value in client.dict().items():
+        setattr(db_client, key, value)
+    db.commit()
+    db.refresh(db_client)
+    return db_client
 
 @router.delete("/clients/{client_id}")
 def delete_client(
     client_id: int,
     company_id: int = Depends(auth.get_current_company_id),
-    current_user: models.User = Depends(require_permission("sales", "delete")),
+    current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db),
     db: Session = Depends(get_tenant_db)
 ):
-    return crud.delete_client(db, client_id)
+    _require_customer_permission(reg_db, current_user, company_id, "delete")
+    db_client = db.query(models.Client).filter(
+        (models.Client.company_id == company_id) | (models.Client.company_id.is_(None)),
+        models.Client.id == client_id
+    ).first()
+    if not db_client:
+        raise HTTPException(status_code=404, detail="Client not found.")
+    db.delete(db_client)
+    db.commit()
+    return {"status": "deleted"}
 
 # --- Invoices ---
 @router.post("/invoices", response_model=schemas.Invoice)
@@ -71,7 +113,7 @@ def construct_invoice(
     if cached:
         return cached[1]
 
-    created = crud.create_invoice(db, invoice)
+    created = crud.create_invoice(db, invoice, company_id=company_id)
 
     GovernanceAuditHook.record_audit(
         db=db,

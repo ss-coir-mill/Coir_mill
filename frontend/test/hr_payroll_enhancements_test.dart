@@ -1,0 +1,815 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:frontend/providers/company_provider.dart';
+import 'package:frontend/screens/employees_screen.dart';
+import 'package:frontend/screens/hr_screen.dart';
+import 'package:frontend/services/api_service.dart';
+import 'package:frontend/services/calculation_service.dart';
+
+class _FakeHrEnhApiService extends ApiService {
+  bool previewCalled = false;
+  List<Map<String, dynamic>> savedAttendanceCalls = [];
+  List<Map<String, dynamic>> storedAttendance = [];
+  Map<String, dynamic>? lastUpdatedEmployeeData;
+  int? lastUpdatedEmployeeId;
+
+  @override
+  Future<Map<String, dynamic>> getHrScheduleSettings() async => {
+        'std_hours_per_day': 8.0,
+        'working_days_per_week': 6.0,
+        'fallback_days_per_month': 26.0,
+        'weekly_off_days_str': 'Sunday',
+        'paid_holiday_policy': 'Paid',
+        'holiday_additional_pay_mode': 'None',
+        'holiday_additional_pay_value': 0.0,
+      };
+
+  List<Map<String, dynamic>> fakeEmployees = [
+    {
+      'id': 1,
+      'name': 'Arun Kumar',
+      'designation': 'Operator',
+      'phone': '9000000001',
+      'wage_type': 'Daily',
+      'wage_rate': 900.0,
+      'daily_working_hours': 9.0,
+      'permission_rate': 100.0,
+      'permission_rate_mode': 'auto',
+    },
+  ];
+  List<Map<String, dynamic>> fakePaymentAccounts = [];
+  List<int>? lastPreviewEmployeeIds;
+  List<int>? lastCreateEmployeeIds;
+  Map<String, dynamic>? lastPayrollPaymentCall;
+  bool returnEmptyPreview = false;
+
+  @override
+  Future<List<dynamic>> getEmployees() async =>
+      fakeEmployees.map((e) => Map<String, dynamic>.from(e)).toList();
+
+  @override
+  Future<List<Map<String, dynamic>>> getAppConfigurations({
+    String? category,
+    String? status,
+  }) async {
+    if (category == 'Payment Account') {
+      return fakePaymentAccounts.where((a) {
+        if (status == 'Active') {
+          return (a['status']?.toString() ?? 'Active') == 'Active';
+        }
+        return true;
+      }).map((a) => Map<String, dynamic>.from(a)).toList();
+    }
+    return [];
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> getPayrollDetail(int payrollId) async => [];
+
+  @override
+  Future<double> getEmployeeAdvanceBalanceTillDate(int employeeId, String toDate) async => 500.0;
+
+  @override
+  Future<bool> updatePayrollPayment(
+    int payrollId,
+    double newAdvanceDeduction,
+    double newPaidAmount,
+    String date, {
+    String? paymentAccount,
+    int? accountId,
+  }) async {
+    lastPayrollPaymentCall = {
+      'payroll_id': payrollId,
+      'advance_deduction': newAdvanceDeduction,
+      'paid_amount': newPaidAmount,
+      'payment_date': date,
+      'payment_account': paymentAccount,
+      'account_id': accountId,
+    };
+    return true;
+  }
+
+  @override
+  Future<int> createPayroll(
+    String fromDate,
+    String toDate,
+    List<String> targetWageTypes,
+    List<int> selectedEmployeeIds, {
+    bool allowDuplicatePeriod = false,
+  }) async {
+    lastCreateEmployeeIds = List<int>.from(selectedEmployeeIds);
+    return selectedEmployeeIds.length;
+  }
+
+  @override
+  Future<List<dynamic>> getAttendance(String dateStr) async => storedAttendance;
+
+  @override
+  Future<bool> saveAttendanceRecord(Map<String, dynamic> data) async {
+    savedAttendanceCalls.add(Map<String, dynamic>.from(data));
+    storedAttendance = [Map<String, dynamic>.from(data)];
+    return true;
+  }
+
+  @override
+  Future<bool> updateEmployee(int id, Map<String, dynamic> data) async {
+    lastUpdatedEmployeeId = id;
+    lastUpdatedEmployeeData = Map<String, dynamic>.from(data);
+    return true;
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> getEmployeeAccountHistory(int employeeId) async => [];
+
+  @override
+  Future<List<Map<String, dynamic>>> getEmployeePayrolls(int employeeId) async => [];
+
+  @override
+  Future<double> getEmployeeAdvanceBalance(int employeeId) async => 0.0;
+
+  @override
+  Future<List<Map<String, dynamic>>> getHolidays({
+    String? fromDate,
+    String? toDate,
+    String? holidayDate,
+    bool forAttendance = false,
+  }) async =>
+      [];
+
+  List<Map<String, dynamic>> payrollHistoryBatches = [];
+  List<Map<String, String>> deletedPayrollBatches = [];
+
+  @override
+  Future<List<Map<String, dynamic>>> getPayrollHistory() async =>
+      payrollHistoryBatches.map((b) => Map<String, dynamic>.from(b)).toList();
+
+  @override
+  Future<void> deletePayrollBatch(String fromDate, String toDate, String createDate) async {
+    deletedPayrollBatches.add({
+      'from_date': fromDate,
+      'to_date': toDate,
+      'create_date': createDate,
+    });
+    payrollHistoryBatches.removeWhere(
+      (b) => b['from_date'] == fromDate && b['to_date'] == toDate && b['create_date'] == createDate,
+    );
+  }
+
+  List<Map<String, dynamic>> fakeMissingAttendance = [];
+
+  @override
+  Future<Map<String, dynamic>> previewPayroll(
+    String fromDate,
+    String toDate,
+    List<String> targetWageTypes,
+    List<int> selectedEmployeeIds,
+  ) async {
+    previewCalled = true;
+    lastPreviewEmployeeIds = List<int>.from(selectedEmployeeIds);
+    return {
+      'from_date': fromDate,
+      'to_date': toDate,
+      'total_net_salary': 9475.0,
+      'has_missing_attendance': fakeMissingAttendance.isNotEmpty,
+      'missing_attendance': fakeMissingAttendance,
+      'employees': [
+        {
+          'employee_id': 1,
+          'employee_name': 'Arun Kumar',
+          'wage_type': 'Daily',
+          'daily_working_hours': 9.0,
+          'effective_conversion_rate': 100.0,
+          'eligible_working_days': 11.0,
+          'actual_working_days': 11.0,
+          'actual_working_hours': 99.0,
+          'attendance_salary': 9475.0,
+          'base_wage': 9900.0,
+          'permission_hours': 5.0,
+          'permission_deduction': 500.0,
+          'daily_salary_adjustments': 75.0,
+          'other_allowances': 0.0,
+          'advance_deduction': 0.0,
+          'holiday_worked_days': 1.0,
+          'net_salary': 9475.0,
+          'missing_attendance_dates': [],
+          'has_overlapping_payroll': false,
+        },
+      ],
+    };
+  }
+
+  @override
+  List<String> getConfigList(String category, List<String> fallback) => fallback;
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+  });
+
+  test('CalculationService handles 28/29/30/31-day months, weekly schedule, and daily salary adjustment', () {
+    expect(CalculationService.getApplicableMonthWorkingDays(2025, 2, workingDaysPerWeek: 6), 24);
+    expect(CalculationService.getApplicableMonthWorkingDays(2024, 2, workingDaysPerWeek: 6), 25);
+    expect(CalculationService.getApplicableMonthWorkingDays(2026, 4, workingDaysPerWeek: 6), 26);
+    expect(CalculationService.getApplicableMonthWorkingDays(2026, 1, workingDaysPerWeek: 6), 27);
+
+    // 24000 / (24 * 8) = 125 for Feb 2025
+    expect(
+      CalculationService.computeAutoConversionRate(
+        wageType: 'Monthly',
+        wageRate: 24000,
+        dailyWorkingHours: 8,
+        workingDaysPerWeek: 6,
+        referenceDate: DateTime(2025, 2, 10),
+      ),
+      closeTo(125.0, 0.001),
+    );
+    // 24000 / (25 * 8) = 120 for leap Feb 2024
+    expect(
+      CalculationService.computeAutoConversionRate(
+        wageType: 'Monthly',
+        wageRate: 24000,
+        dailyWorkingHours: 8,
+        workingDaysPerWeek: 6,
+        referenceDate: DateTime(2024, 2, 10),
+      ),
+      closeTo(120.0, 0.001),
+    );
+
+    // Daily compensation with permission deduction & positive adjustment
+    final dayCalc = CalculationService.calculateDailyAttendanceCompensation(
+      wageType: 'Daily',
+      wageRate: 900,
+      dailyWorkingHours: 9,
+      storedConversionRate: 100,
+      conversionRateMode: 'auto',
+      attDate: DateTime(2026, 5, 4),
+      status: 'Present',
+      hoursWorked: 9,
+      permissionHours: 1.5,
+      salaryAdjustment: 250,
+    );
+    expect(dayCalc['calculated_daily_salary'], closeTo(900.0, 0.01));
+    expect(dayCalc['permission_deduction'], closeTo(150.0, 0.01));
+    expect(dayCalc['final_payable_salary'], closeTo(1000.0, 0.01));
+  });
+
+  testWidgets('Employees Add dialog displays Daily Working Hours and auto Conversion Rate', (tester) async {
+    final api = _FakeHrEnhApiService();
+    final cp = CompanyProvider()..isGlobalAdmin = true;
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          Provider<ApiService>.value(value: api),
+          ChangeNotifierProvider<CompanyProvider>.value(value: cp),
+        ],
+        child: const MaterialApp(home: Scaffold(body: EmployeesTab())),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Add Employee'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Daily Working Hours *'), findsOneWidget);
+    expect(find.text('Conversion Rate (Permission Rate)'), findsOneWidget);
+    expect(find.text('Auto-Calculated'), findsOneWidget);
+
+    await tester.enterText(find.widgetWithText(TextField, 'Salary / Wage Rate *'), '800');
+    await tester.pumpAndSettle();
+    expect(find.text('800.00'), findsOneWidget);
+    expect(find.textContaining('Auto = ₹800.00/hr'), findsOneWidget);
+
+    await tester.tap(find.text('Hourly').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Daily').last);
+    await tester.pumpAndSettle();
+    expect(find.text('100.00'), findsOneWidget);
+    expect(find.textContaining('Auto = ₹100.00/hr'), findsOneWidget);
+  });
+
+  testWidgets('WagesTab Create Payroll preview fetches and shows employee breakdown', (tester) async {
+    final api = _FakeHrEnhApiService()
+      ..fakeMissingAttendance = [
+        {
+          'employee_id': 1,
+          'employee_name': 'Arun Kumar',
+          'dates': ['2026-12-03'],
+        },
+      ];
+    final cp = CompanyProvider()..isGlobalAdmin = true;
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          Provider<ApiService>.value(value: api),
+          ChangeNotifierProvider<CompanyProvider>.value(value: cp),
+        ],
+        child: const MaterialApp(home: Scaffold(body: WagesTab())),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Create Payroll'));
+    await tester.pumpAndSettle();
+
+    final dialogCreateBtn = find.descendant(
+      of: find.byType(AlertDialog),
+      matching: find.widgetWithText(FilledButton, 'Create Payroll'),
+    );
+
+    // Employees must NOT be auto-selected initially; Create without selection shows validation message
+    expect(find.text('Select Employees (0 selected of 1)'), findsOneWidget);
+    await tester.tap(dialogCreateBtn);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Please select at least one employee'), findsOneWidget);
+    expect(api.lastCreateEmployeeIds, isNull);
+
+    // Explicitly select employee and run Preview Breakdown
+    await tester.ensureVisible(find.text('Arun Kumar'));
+    await tester.tap(find.text('Arun Kumar'));
+    await tester.pumpAndSettle();
+    expect(find.text('Select Employees (1 selected of 1)'), findsOneWidget);
+
+    await tester.ensureVisible(find.text('Preview Breakdown'));
+    expect(find.text('Preview Breakdown'), findsOneWidget);
+    await tester.tap(find.text('Preview Breakdown'));
+    await tester.pumpAndSettle();
+
+    expect(api.previewCalled, isTrue);
+    expect(api.lastPreviewEmployeeIds, [1]);
+    expect(find.text('Net Total: ₹9475.00'), findsOneWidget);
+    expect(find.textContaining('Incomplete Attendance Detected'), findsOneWidget);
+    expect(find.textContaining('Arun Kumar: 2026-12-03'), findsOneWidget);
+    expect(find.textContaining('Arun Kumar (Daily, 9.0h/d)'), findsOneWidget);
+  });
+
+  test('CalculationService prorates Hourly/Daily/Weekly/Monthly actual hours without double deduction', () {
+    // Hourly: 6.5 * 150 = 975
+    final hourly = CalculationService.calculateDailyAttendanceCompensation(
+      wageType: 'Hourly',
+      wageRate: 150,
+      dailyWorkingHours: 8,
+      storedConversionRate: 150,
+      conversionRateMode: 'auto',
+      attDate: DateTime(2026, 5, 4),
+      status: 'Present',
+      hoursWorked: 6.5,
+    );
+    expect(hourly['calculated_daily_salary'], closeTo(975.0, 0.01));
+    expect(hourly['final_payable_salary'], closeTo(975.0, 0.01));
+
+    // Daily (800/8h = 100/hr): reduced Actual Hours = 6 + Permission Hours = 2 -> NO double deduction -> 600
+    final dailyNoDouble = CalculationService.calculateDailyAttendanceCompensation(
+      wageType: 'Daily',
+      wageRate: 800,
+      dailyWorkingHours: 8,
+      storedConversionRate: 100,
+      conversionRateMode: 'auto',
+      attDate: DateTime(2026, 5, 4),
+      status: 'Present',
+      hoursWorked: 6,
+      permissionHours: 2,
+      salaryAdjustment: -50,
+    );
+    expect(dailyNoDouble['calculated_daily_salary'], closeTo(600.0, 0.01));
+    expect(dailyNoDouble['permission_deduction'], closeTo(0.0, 0.01));
+    expect(dailyNoDouble['final_payable_salary'], closeTo(550.0, 0.01));
+
+    // Daily: 6 actual hrs + 3 perm hrs -> 2h already missing from daily earned, only 1h extra deducted
+    final dailyPartialExtra = CalculationService.calculateDailyAttendanceCompensation(
+      wageType: 'Daily',
+      wageRate: 800,
+      dailyWorkingHours: 8,
+      storedConversionRate: 100,
+      conversionRateMode: 'auto',
+      attDate: DateTime(2026, 5, 4),
+      status: 'Present',
+      hoursWorked: 6,
+      permissionHours: 3,
+    );
+    expect(dailyPartialExtra['calculated_daily_salary'], closeTo(600.0, 0.01));
+    expect(dailyPartialExtra['permission_deduction'], closeTo(100.0, 0.01));
+    expect(dailyPartialExtra['final_payable_salary'], closeTo(500.0, 0.01));
+
+    // Weekly (4800 / 6d / 8h = 100/hr): 5 actual hrs -> 500
+    final weekly = CalculationService.calculateDailyAttendanceCompensation(
+      wageType: 'Weekly',
+      wageRate: 4800,
+      dailyWorkingHours: 8,
+      storedConversionRate: 100,
+      conversionRateMode: 'auto',
+      attDate: DateTime(2026, 5, 4),
+      status: 'Present',
+      hoursWorked: 5,
+    );
+    expect(weekly['calculated_daily_salary'], closeTo(500.0, 0.01));
+    expect(weekly['final_payable_salary'], closeTo(500.0, 0.01));
+
+    // Monthly Feb 2025 (24 working days, 24000 -> 1000/day, 125/hr): 4 actual hrs -> 500
+    final monthly = CalculationService.calculateDailyAttendanceCompensation(
+      wageType: 'Monthly',
+      wageRate: 24000,
+      dailyWorkingHours: 8,
+      storedConversionRate: 125,
+      conversionRateMode: 'auto',
+      attDate: DateTime(2025, 2, 10),
+      status: 'Present',
+      hoursWorked: 4,
+    );
+    expect(monthly['calculated_daily_salary'], closeTo(500.0, 0.01));
+    expect(monthly['final_payable_salary'], closeTo(500.0, 0.01));
+  });
+
+  testWidgets('AttendanceTab CompanyAdmin inputs are editable, recalculate on hour edit, allow optional reasons, and persist', (tester) async {
+    final api = _FakeHrEnhApiService();
+    final cp = CompanyProvider()..isGlobalAdmin = false;
+    cp.setActiveCompany(api, {
+      'id': 1,
+      'name': 'Demo Mill',
+      'role': 'Admin',
+      'permissions': ['hr.attendance.view', 'hr.attendance.mark'],
+    });
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          Provider<ApiService>.value(value: api),
+          ChangeNotifierProvider<CompanyProvider>.value(value: cp),
+        ],
+        child: const MaterialApp(home: Scaffold(body: AttendanceTab())),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // All inputs visible & editable immediately for Company Admin
+    expect(find.widgetWithText(TextField, 'Permission Reason'), findsOneWidget);
+    expect(find.widgetWithText(TextField, 'Salary Adj (±₹)'), findsOneWidget);
+    expect(find.widgetWithText(TextField, 'Adjustment Reason'), findsOneWidget);
+
+    // Edit Actual Hours 9 -> 6: Daily 900 * 6/9 = 600 immediately in UI
+    await tester.enterText(find.widgetWithText(TextField, 'Actual Hours'), '6');
+    await tester.pumpAndSettle();
+    expect(find.text('Calc Daily: ₹600.00'), findsOneWidget);
+    expect(find.text('Final Payable: ₹600.00'), findsOneWidget);
+
+    // Entering Permission Hours & negative Salary Adjustment without reasons must succeed (reasons are optional)
+    await tester.enterText(find.widgetWithText(TextField, 'Permission Hours'), '2');
+    await tester.enterText(find.widgetWithText(TextField, 'Salary Adj (±₹)'), '-50');
+    await tester.pumpAndSettle();
+    expect(find.text('Final Payable: ₹550.00'), findsOneWidget);
+
+    await tester.tap(find.text('Register Attendance'));
+    await tester.pumpAndSettle();
+    expect(api.savedAttendanceCalls.length, 1);
+    expect(api.savedAttendanceCalls.first['hours_worked'], closeTo(6.0, 0.01));
+    expect(api.savedAttendanceCalls.first['permission_hours'], closeTo(2.0, 0.01));
+    expect(api.savedAttendanceCalls.first['permission_reason'], '');
+    expect(api.savedAttendanceCalls.first['salary_adjustment'], closeTo(-50.0, 0.01));
+    expect(api.savedAttendanceCalls.first['adjustment_reason'], '');
+    ScaffoldMessenger.of(tester.element(find.byType(AttendanceTab))).hideCurrentSnackBar();
+    await tester.pumpAndSettle();
+
+    // Providing optional reasons also saves & persists cleanly
+    await tester.enterText(find.widgetWithText(TextField, 'Permission Reason'), 'Doctor visit');
+    await tester.enterText(find.widgetWithText(TextField, 'Adjustment Reason'), 'Late penalty');
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Register Attendance'));
+    await tester.pumpAndSettle();
+    expect(api.savedAttendanceCalls.length, 2);
+    expect(api.savedAttendanceCalls.last['permission_reason'], 'Doctor visit');
+    expect(api.savedAttendanceCalls.last['adjustment_reason'], 'Late penalty');
+  });
+
+  testWidgets('EmployeeDetailScreen allows CompanyAdmin to edit Daily Working Hours & Salary Rate and recalculates Auto Rate', (tester) async {
+    final api = _FakeHrEnhApiService();
+    final cp = CompanyProvider()..isGlobalAdmin = false;
+    cp.setActiveCompany(api, {
+      'id': 1,
+      'name': 'Demo Mill',
+      'role': 'Admin',
+      'permissions': ['hr.employees.view', 'hr.employees.edit'],
+    });
+    bool updatedCallbackFired = false;
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          Provider<ApiService>.value(value: api),
+          ChangeNotifierProvider<CompanyProvider>.value(value: cp),
+        ],
+        child: MaterialApp(
+          home: EmployeeDetailScreen(
+            employee: {
+              'id': 1,
+              'name': 'Arun Kumar',
+              'designation': 'Operator',
+              'phone': '9000000001',
+              'wage_type': 'Daily',
+              'wage_rate': 900.0,
+              'daily_working_hours': 9.0,
+              'permission_rate': 100.0,
+              'permission_rate_mode': 'auto',
+            },
+            onEmployeeUpdated: () => updatedCallbackFired = true,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Employee Info'));
+    await tester.pumpAndSettle();
+
+    final dhFinder = find.widgetWithText(TextField, 'Daily Working Hours *');
+    final wrFinder = find.widgetWithText(TextField, 'Salary / Wage Rate');
+    await tester.ensureVisible(dhFinder);
+    await tester.pumpAndSettle();
+
+    final dhField = tester.widget<TextField>(dhFinder);
+    final wrField = tester.widget<TextField>(wrFinder);
+    expect(dhField.enabled, isTrue);
+    expect(wrField.enabled, isTrue);
+
+    await tester.enterText(dhFinder, '10');
+    await tester.enterText(wrFinder, '1200');
+    await tester.pumpAndSettle();
+    // Auto rate = 1200 / 10 = 120.00
+    expect(find.textContaining('Auto = ₹120.00/hr'), findsOneWidget);
+
+    await tester.ensureVisible(find.text('Save Information'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save Information'));
+    await tester.pumpAndSettle();
+    expect(updatedCallbackFired, isTrue);
+    expect(api.lastUpdatedEmployeeId, 1);
+    expect(api.lastUpdatedEmployeeData?['daily_working_hours'], closeTo(10.0, 0.01));
+    expect(api.lastUpdatedEmployeeData?['wage_rate'], closeTo(1200.0, 0.01));
+    expect(api.lastUpdatedEmployeeData?['permission_rate'], closeTo(120.0, 0.01));
+  });
+
+  testWidgets('WagesTab Payroll History deletes batch cleanly and refreshes list', (tester) async {
+    final api = _FakeHrEnhApiService()
+      ..payrollHistoryBatches = [
+        {
+          'from_date': '2026-07-01',
+          'to_date': '2026-07-15',
+          'create_date': '2026-07-16',
+          'employee_count': 2,
+          'total_gross': 16000.0,
+          'total_net': 15000.0,
+          'total_paid': 0.0,
+        },
+      ];
+    final cp = CompanyProvider()..isGlobalAdmin = false;
+    cp.setActiveCompany(api, {
+      'id': 1,
+      'name': 'Demo Mill',
+      'role': 'Admin',
+      'permissions': ['hr.payroll.view', 'hr.payroll.delete'],
+    });
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          Provider<ApiService>.value(value: api),
+          ChangeNotifierProvider<CompanyProvider>.value(value: cp),
+        ],
+        child: const MaterialApp(home: Scaffold(body: WagesTab())),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('2026-07-01  →  2026-07-15'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Delete this payroll'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Delete Payroll?'), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
+    await tester.pumpAndSettle();
+
+    expect(api.deletedPayrollBatches.length, 1);
+    expect(api.deletedPayrollBatches.first['from_date'], '2026-07-01');
+    expect(api.deletedPayrollBatches.first['to_date'], '2026-07-15');
+    expect(api.deletedPayrollBatches.first['create_date'], '2026-07-16');
+    expect(find.text('Payroll batch deleted.'), findsOneWidget);
+    expect(find.text('2026-07-01  →  2026-07-15'), findsNothing);
+  });
+
+  testWidgets('WagesTab Create Payroll sends only selected employee IDs and supports Select All / Deselect All', (tester) async {
+    final api = _FakeHrEnhApiService()
+      ..fakeEmployees = [
+        {'id': 1, 'name': 'Emp One', 'wage_type': 'Daily', 'daily_working_hours': 8.0},
+        {'id': 2, 'name': 'Emp Two', 'wage_type': 'Daily', 'daily_working_hours': 8.0},
+        {'id': 3, 'name': 'Emp Three', 'wage_type': 'Monthly', 'daily_working_hours': 8.0},
+      ];
+    final cp = CompanyProvider()..isGlobalAdmin = true;
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          Provider<ApiService>.value(value: api),
+          ChangeNotifierProvider<CompanyProvider>.value(value: cp),
+        ],
+        child: const MaterialApp(home: Scaffold(body: WagesTab())),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Create Payroll'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Select Employees (0 selected of 3)'), findsOneWidget);
+    await tester.ensureVisible(find.text('Emp Two'));
+    await tester.tap(find.text('Emp Two'));
+    await tester.pumpAndSettle();
+    expect(find.text('Select Employees (1 selected of 3)'), findsOneWidget);
+
+    await tester.ensureVisible(find.text('Select All'));
+    await tester.tap(find.text('Select All'));
+    await tester.pumpAndSettle();
+    expect(find.text('Select Employees (3 selected of 3)'), findsOneWidget);
+
+    await tester.ensureVisible(find.text('Deselect All'));
+    await tester.tap(find.text('Deselect All'));
+    await tester.pumpAndSettle();
+    expect(find.text('Select Employees (0 selected of 3)'), findsOneWidget);
+
+    await tester.ensureVisible(find.text('Emp One'));
+    await tester.tap(find.text('Emp One'));
+    await tester.ensureVisible(find.text('Emp Three'));
+    await tester.tap(find.text('Emp Three'));
+    await tester.pumpAndSettle();
+    final dialogCreateBtn = find.descendant(
+      of: find.byType(AlertDialog),
+      matching: find.widgetWithText(FilledButton, 'Create Payroll'),
+    );
+    await tester.tap(dialogCreateBtn);
+    await tester.pumpAndSettle();
+
+    expect(api.lastCreateEmployeeIds, containsAll([1, 3]));
+    expect(api.lastCreateEmployeeIds?.length, 2);
+  });
+
+  testWidgets('PayslipScreen loads active Payment Accounts from lookup, avoids double deduction, and persists account ID', (tester) async {
+    final api = _FakeHrEnhApiService()
+      ..fakePaymentAccounts = [
+        {
+          'id': 42,
+          'name': 'HDFC Current',
+          'status': 'Active',
+          'extra_data': '{"account_type":"Current Account","bank_name":"HDFC"}',
+        },
+        {
+          'id': 99,
+          'name': 'Old Closed Cash',
+          'status': 'Inactive',
+          'extra_data': '{"account_type":"Cash"}',
+        },
+      ];
+    final cp = CompanyProvider()..isGlobalAdmin = true;
+    bool onUpdatedFired = false;
+
+    Future<void> pushPayslip(ApiService svc, Map<String, dynamic> payroll, VoidCallback onUpd) async {
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            Provider<ApiService>.value(value: svc),
+            ChangeNotifierProvider<CompanyProvider>.value(value: cp),
+          ],
+          child: MaterialApp(
+            key: UniqueKey(),
+            home: Scaffold(
+              body: Builder(
+                builder: (ctx) => ElevatedButton(
+                  onPressed: () {
+                    Navigator.push(
+                      ctx,
+                      MaterialPageRoute(
+                        builder: (_) => PayslipScreen(payroll: payroll, onUpdated: onUpd),
+                      ),
+                    );
+                  },
+                  child: const Text('Open Payslip'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Open Payslip'));
+      await tester.pumpAndSettle();
+    }
+
+    await pushPayslip(
+      api,
+      {
+        'id': 77,
+        'employee_id': 1,
+        'employee_name': 'Sel Emp 1',
+        'from_date': '2026-12-01',
+        'to_date': '2026-12-04',
+        'wage_type': 'Daily',
+        'daily_working_hours': 8.0,
+        'effective_conversion_rate': 100.0,
+        'eligible_working_days': 3.75,
+        'actual_working_hours': 30.0,
+        'attendance_salary': 3000.0,
+        'jobwork_salary': 0.0,
+        'gross_salary': 3000.0,
+        'permission_hours': 3.0,
+        'permission_deduction': 100.0,
+        'daily_salary_adjustments': 100.0,
+        'advance_deduction': 0.0,
+        'paid_amount': 0.0,
+        'status': 'Unpaid',
+        'calculation_breakdown': '{"attendance_salary_is_final_payable":true,"actual_working_days":3.75}',
+      },
+      () => onUpdatedFired = true,
+    );
+
+    // Final Net Salary must remain ₹3000 (not double-deducting ₹100 perm or double-adding ₹100 adj!)
+    expect(find.text('₹3000'), findsWidgets);
+    expect(find.textContaining('Permission Deduction (Included in Daily Pay)'), findsOneWidget);
+
+    // Inactive account excluded; active account selectable by ID
+    final accDropdown = find.byType(DropdownButtonFormField<int>);
+    await tester.ensureVisible(accDropdown);
+    await tester.pumpAndSettle();
+    await tester.tap(accDropdown);
+    await tester.pumpAndSettle();
+    expect(find.text('HDFC Current (Current Account • HDFC)'), findsOneWidget);
+    expect(find.textContaining('Old Closed Cash'), findsNothing);
+    await tester.tap(find.text('HDFC Current (Current Account • HDFC)').last);
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(find.widgetWithText(TextField, 'Payment Paid'));
+    await tester.enterText(find.widgetWithText(TextField, 'Payment Paid'), '3000');
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Update & Save'));
+    await tester.tap(find.text('Update & Save'));
+    await tester.pumpAndSettle();
+
+    expect(onUpdatedFired, isTrue);
+    expect(api.lastPayrollPaymentCall?['account_id'], 42);
+    expect(api.lastPayrollPaymentCall?['payment_account'], 'HDFC Current');
+    expect(api.lastPayrollPaymentCall?['paid_amount'], closeTo(3000.0, 0.01));
+
+    // Reopening with saved payment_account_id preselects previously chosen account cleanly
+    await pushPayslip(
+      api,
+      {
+        'id': 77,
+        'employee_id': 1,
+        'employee_name': 'Sel Emp 1',
+        'from_date': '2026-12-01',
+        'to_date': '2026-12-04',
+        'wage_type': 'Daily',
+        'daily_working_hours': 8.0,
+        'effective_conversion_rate': 100.0,
+        'attendance_salary': 3000.0,
+        'jobwork_salary': 0.0,
+        'gross_salary': 3000.0,
+        'permission_deduction': 100.0,
+        'daily_salary_adjustments': 100.0,
+        'advance_deduction': 0.0,
+        'paid_amount': 1000.0,
+        'payment_account_id': 42,
+        'payment_account': 'HDFC Current',
+        'status': 'Partial',
+        'calculation_breakdown': '{"attendance_salary_is_final_payable":true}',
+      },
+      () {},
+    );
+    expect(find.text('HDFC Current (Current Account • HDFC)'), findsOneWidget);
+
+    // When no active Payment Account exists, clear message is shown instead of fake Cash
+    final emptyAccApi = _FakeHrEnhApiService()..fakePaymentAccounts = [];
+    await pushPayslip(
+      emptyAccApi,
+      {
+        'id': 78,
+        'employee_id': 1,
+        'employee_name': 'Sel Emp 1',
+        'from_date': '2026-12-01',
+        'to_date': '2026-12-04',
+        'wage_type': 'Daily',
+        'attendance_salary': 800.0,
+        'gross_salary': 800.0,
+        'paid_amount': 0.0,
+        'status': 'Unpaid',
+        'calculation_breakdown': '{"attendance_salary_is_final_payable":true}',
+      },
+      () {},
+    );
+    expect(find.textContaining('No active Payment Account available'), findsOneWidget);
+  });
+}

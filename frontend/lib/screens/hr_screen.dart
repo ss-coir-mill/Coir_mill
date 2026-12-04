@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'dart:math' as math;
@@ -68,9 +69,20 @@ class _AttendanceTabState extends State<AttendanceTab> {
   List<dynamic> _employees = [];
   bool _isLoading = true;
   bool _isSaving = false;
+  bool _isHolidayDate = false;
+  String _holidayNames = '';
+  double _workingDaysPerWeek = 6.0;
+  String? _weeklyOffDaysStr;
+  String _paidHolidayPolicy = 'Paid';
+  String _holidayAddPayMode = 'None';
+  double _holidayAddPayValue = 0.0;
 
   final Map<int, Map<String, dynamic>> _attendanceData = {};
   final Map<int, TextEditingController> _hoursControllers = {};
+  final Map<int, TextEditingController> _permHoursControllers = {};
+  final Map<int, TextEditingController> _permReasonControllers = {};
+  final Map<int, TextEditingController> _adjControllers = {};
+  final Map<int, TextEditingController> _adjReasonControllers = {};
 
   @override
   void initState() {
@@ -83,23 +95,45 @@ class _AttendanceTabState extends State<AttendanceTab> {
     if (mounted) _loadData();
   }
 
+  void _disposeRowControllers() {
+    for (final m in [
+      _hoursControllers,
+      _permHoursControllers,
+      _permReasonControllers,
+      _adjControllers,
+      _adjReasonControllers,
+    ]) {
+      for (final ctrl in m.values) {
+        ctrl.dispose();
+      }
+      m.clear();
+    }
+  }
+
   @override
   void dispose() {
     SyncService.dataChangeNotifier.removeListener(_onDataChange);
-    for (var ctrl in _hoursControllers.values) {
-      ctrl.dispose();
-    }
+    _disposeRowControllers();
     super.dispose();
+  }
+
+  double _empDailyHours(Map<String, dynamic> emp) {
+    final dh = (emp['daily_working_hours'] as num?)?.toDouble() ?? 0.0;
+    return dh > 0 ? dh : 8.0;
   }
 
   Future<void> _loadData() async {
     if (!mounted) return;
     setState(() => _isLoading = true);
     final api = Provider.of<ApiService>(context, listen: false);
+    final settings = await api.getHrScheduleSettings();
+    if (!mounted) return;
     final emps = await api.getEmployees();
     if (!mounted) return;
     final dateStr = _selectedDate.toIso8601String().split('T').first;
     final existingAtt = await api.getAttendance(dateStr);
+    if (!mounted) return;
+    final hols = await api.getHolidays(holidayDate: dateStr, forAttendance: true);
     if (!mounted) return;
 
     final Map<int, dynamic> attMap = {};
@@ -108,28 +142,70 @@ class _AttendanceTabState extends State<AttendanceTab> {
     }
 
     _attendanceData.clear();
-    for (var ctrl in _hoursControllers.values) {
-      ctrl.dispose();
-    }
-    _hoursControllers.clear();
+    _disposeRowControllers();
+
+    final bool isHol = hols.isNotEmpty;
+    final String holNames = hols
+        .map((h) => h['name']?.toString() ?? '')
+        .where((s) => s.isNotEmpty)
+        .join(', ');
 
     for (var emp in emps) {
       final int empId = emp['id'];
       final existing = attMap[empId];
-      final status = existing!= null? existing['status'] : 'Present';
-      final double hours = existing!= null? (existing['hours_worked'] as num).toDouble() : 8.0;
+      final double defDailyHrs = _empDailyHours(emp as Map<String, dynamic>);
+      final String status = existing != null
+          ? (existing['status']?.toString() ?? 'Present')
+          : (isHol ? 'Holiday / Not Worked' : 'Present');
+      double hours = defDailyHrs;
+      if (existing != null) {
+        final rawH = (existing['hours_worked'] as num?)?.toDouble() ?? 0.0;
+        if (status == 'Absent' || status == 'Holiday / Not Worked') {
+          hours = 0.0;
+        } else if (status == 'Half Day') {
+          hours = rawH > 0 ? rawH : (defDailyHrs * 0.5);
+        } else {
+          hours = rawH > 0 ? rawH : defDailyHrs;
+        }
+      } else if (status == 'Holiday / Not Worked') {
+        hours = 0.0;
+      }
+
+      final double permHours = (existing?['permission_hours'] as num?)?.toDouble() ?? 0.0;
+      final String permReason = existing?['permission_reason']?.toString() ?? '';
+      final double adj = (existing?['salary_adjustment'] as num?)?.toDouble() ?? 0.0;
+      final String adjReason = existing?['adjustment_reason']?.toString() ?? '';
 
       _attendanceData[empId] = {
         'status': status,
         'hours_worked': hours,
-        'notes': existing!= null? existing['notes']?? '' : '',
+        'notes': existing != null ? (existing['notes'] ?? '') : '',
+        'adjusted_by_name': existing?['adjusted_by_name'] ?? existing?['adjusted_by']?.toString(),
+        'adjusted_at': existing?['adjusted_at']?.toString(),
       };
-      _hoursControllers[empId] = TextEditingController(text: hours.toString());
+      _hoursControllers[empId] = TextEditingController(
+        text: hours == hours.roundToDouble() ? hours.toInt().toString() : hours.toString(),
+      );
+      _permHoursControllers[empId] = TextEditingController(
+        text: permHours > 0 ? permHours.toString() : '0',
+      );
+      _permReasonControllers[empId] = TextEditingController(text: permReason);
+      _adjControllers[empId] = TextEditingController(
+        text: adj != 0 ? adj.toStringAsFixed(adj == adj.roundToDouble() ? 0 : 2) : '0',
+      );
+      _adjReasonControllers[empId] = TextEditingController(text: adjReason);
     }
 
     if (!mounted) return;
     setState(() {
       _employees = emps;
+      _isHolidayDate = isHol;
+      _holidayNames = holNames;
+      _workingDaysPerWeek = (settings['working_days_per_week'] as num?)?.toDouble() ?? 6.0;
+      _weeklyOffDaysStr = settings['weekly_off_days_str']?.toString();
+      _paidHolidayPolicy = settings['paid_holiday_policy']?.toString() ?? 'Paid';
+      _holidayAddPayMode = settings['holiday_additional_pay_mode']?.toString() ?? 'None';
+      _holidayAddPayValue = (settings['holiday_additional_pay_value'] as num?)?.toDouble() ?? 0.0;
       _isLoading = false;
     });
   }
@@ -154,47 +230,115 @@ class _AttendanceTabState extends State<AttendanceTab> {
     setState(() => _isSaving = true);
     final api = Provider.of<ApiService>(context, listen: false);
     final dateStr = _selectedDate.toIso8601String().split('T').first;
+    final messenger = ScaffoldMessenger.of(context);
 
-    for (var emp in _employees) {
-      final int empId = emp['id'];
-      final data = _attendanceData[empId];
-      if (data!= null) {
-        double hours = 0.0;
-        if (emp['wage_type'] == 'Hourly') {
-          hours = double.tryParse(_hoursControllers[empId]?.text?? '')?? 0.0;
+    try {
+      // Validate inputs before submitting any records
+      for (var emp in _employees) {
+        final int empId = emp['id'];
+        final data = _attendanceData[empId];
+        if (data == null) continue;
+        final String empName = emp['name']?.toString() ?? 'Employee';
+        final String st = data['status']?.toString() ?? 'Present';
+        final bool unworked = st == 'Absent' || st == 'Holiday / Not Worked';
+
+        if (!unworked) {
+          final String hrsText = _hoursControllers[empId]?.text.trim() ?? '';
+          final double? parsedHrs = hrsText.isEmpty ? _empDailyHours(emp) : double.tryParse(hrsText);
+          if (parsedHrs == null || parsedHrs < 0) {
+            messenger.showSnackBar(
+              SnackBar(content: Text('Invalid Actual Working Hours for $empName.'), backgroundColor: Colors.red),
+            );
+            return;
+          }
+          final String permText = _permHoursControllers[empId]?.text.trim() ?? '';
+          final double? parsedPerm = permText.isEmpty ? 0.0 : double.tryParse(permText);
+          if (parsedPerm == null || parsedPerm < 0) {
+            messenger.showSnackBar(
+              SnackBar(content: Text('Invalid Permission Hours for $empName.'), backgroundColor: Colors.red),
+            );
+            return;
+          }
         }
 
-        await api.saveAttendanceRecord({
-          'employee_id': empId,
-          'date': dateStr,
-          'status': data['status'],
-          'hours_worked': hours,
-          'notes': data['notes'],
-        });
+        final String adjText = _adjControllers[empId]?.text.trim() ?? '';
+        final double? parsedAdj = adjText.isEmpty ? 0.0 : double.tryParse(adjText);
+        if (parsedAdj == null) {
+          messenger.showSnackBar(
+            SnackBar(content: Text('Invalid Salary Adjustment Amount for $empName.'), backgroundColor: Colors.red),
+          );
+          return;
+        }
       }
-    }
 
-    if (mounted) {
-      await _loadData();
-    }
+      for (var emp in _employees) {
+        final int empId = emp['id'];
+        final data = _attendanceData[empId];
+        if (data != null) {
+          final String st = data['status']?.toString() ?? 'Present';
+          final bool unworked = st == 'Absent' || st == 'Holiday / Not Worked';
+          final String hrsText = _hoursControllers[empId]?.text.trim() ?? '';
+          final double hours = unworked
+              ? 0.0
+              : (hrsText.isEmpty ? _empDailyHours(emp) : (double.tryParse(hrsText) ?? _empDailyHours(emp)));
+          final String permText = _permHoursControllers[empId]?.text.trim() ?? '';
+          final double permHrs = unworked
+              ? 0.0
+              : (permText.isEmpty ? 0.0 : (double.tryParse(permText) ?? 0.0));
+          final String adjText = _adjControllers[empId]?.text.trim() ?? '';
+          final double adj = adjText.isEmpty ? 0.0 : (double.tryParse(adjText) ?? 0.0);
 
-    if (!mounted) return;
-    setState(() => _isSaving = false);
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Attendance registered successfully!')),
-    );
+          await api.saveAttendanceRecord({
+            'employee_id': empId,
+            'date': dateStr,
+            'status': st,
+            'hours_worked': hours,
+            'permission_hours': permHrs,
+            'permission_reason': unworked ? null : _permReasonControllers[empId]?.text.trim(),
+            'salary_adjustment': adj,
+            'adjustment_reason': _adjReasonControllers[empId]?.text.trim(),
+            'notes': data['notes'],
+          });
+        }
+      }
+      if (mounted) {
+        await _loadData();
+        messenger.showSnackBar(
+          const SnackBar(content: Text('Attendance registered successfully!'), backgroundColor: Colors.green),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        messenger.showSnackBar(
+          SnackBar(content: Text('Failed to save attendance: $e'), backgroundColor: Colors.red),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isSaving = false);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     if (_isLoading) return const Center(child: CircularProgressIndicator());
     final dateFormatted = DateFormat('EEE, dd MMM yyyy').format(_selectedDate);
+    final cp = Provider.of<CompanyProvider>(context, listen: false);
+    final bool canEnterPerm = !cp.isReadOnly &&
+        (cp.isSuperAdmin ||
+            cp.isCompanyAdmin ||
+            cp.hasPermission('hr', 'manage') ||
+            cp.hasPermission('hr.attendance', 'permission_entry'));
+    final bool canAdjustSalary = !cp.isReadOnly &&
+        (cp.isSuperAdmin ||
+            cp.isCompanyAdmin ||
+            cp.hasPermission('hr', 'manage') ||
+            cp.hasPermission('hr.attendance', 'adjust_salary'));
 
     return Column(
       children: [
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-          color: Theme.of(context).primaryColor.withOpacity(0.08),
+          color: Theme.of(context).primaryColor.withValues(alpha: 0.08),
           child: Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
@@ -237,15 +381,39 @@ class _AttendanceTabState extends State<AttendanceTab> {
                   ),
                 ],
               ),
-              ElevatedButton.icon(
-                onPressed: () {
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(builder: (context) => const AttendanceViewScreen()),
-                  );
-                },
-                icon: const Icon(Icons.grid_view, size: 18),
-                label: const Text('View Attendance'),
+              Row(
+                children: [
+                  if (_isHolidayDate)
+                    Container(
+                      margin: const EdgeInsets.only(right: 8),
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                      decoration: BoxDecoration(
+                        color: Colors.amber.shade100,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: Colors.amber.shade400),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(Icons.celebration, size: 16, color: Colors.amber.shade900),
+                          const SizedBox(width: 4),
+                          Text(
+                            'Holiday: $_holidayNames',
+                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.amber.shade900),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ElevatedButton.icon(
+                    onPressed: () {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(builder: (context) => const AttendanceViewScreen()),
+                      );
+                    },
+                    icon: const Icon(Icons.grid_view, size: 18),
+                    label: const Text('View Attendance'),
+                  ),
+                ],
               ),
             ],
           ),
@@ -258,11 +426,49 @@ class _AttendanceTabState extends State<AttendanceTab> {
                   padding: const EdgeInsets.all(8),
                   itemCount: _employees.length,
                   itemBuilder: (context, idx) {
-                    final emp = _employees[idx];
+                    final emp = _employees[idx] as Map<String, dynamic>;
                     final int empId = emp['id'];
-                    final String wageType = emp['wage_type']?? '';
-                    final data = _attendanceData[empId]?? {'status': 'Present', 'hours_worked': 8.0};
-                    final bool isHourly = wageType == 'Hourly';
+                    final String wageType = emp['wage_type']?.toString() ?? 'Daily';
+                    final double wageRate = (emp['wage_rate'] as num?)?.toDouble() ?? 0.0;
+                    final double defDailyHrs = _empDailyHours(emp);
+                    final data = _attendanceData[empId] ?? {'status': 'Present', 'hours_worked': defDailyHrs};
+                    final String st = data['status']?.toString() ?? 'Present';
+                    final bool unworked = st == 'Absent' || st == 'Holiday / Not Worked';
+
+                    final double actualHrs = unworked
+                        ? 0.0
+                        : (double.tryParse(_hoursControllers[empId]?.text.trim() ?? '') ?? defDailyHrs);
+                    final double permHrs = unworked
+                        ? 0.0
+                        : (double.tryParse(_permHoursControllers[empId]?.text.trim() ?? '') ?? 0.0);
+                    final double salaryAdj = double.tryParse(_adjControllers[empId]?.text.trim() ?? '') ?? 0.0;
+
+                    final calc = CalculationService.calculateDailyAttendanceCompensation(
+                      wageType: wageType,
+                      wageRate: wageRate,
+                      dailyWorkingHours: defDailyHrs,
+                      storedConversionRate: (emp['permission_rate'] as num?)?.toDouble() ?? 0.0,
+                      conversionRateMode: emp['permission_rate_mode']?.toString() ?? '',
+                      attDate: _selectedDate,
+                      status: st,
+                      hoursWorked: actualHrs,
+                      permissionHours: permHrs,
+                      salaryAdjustment: salaryAdj,
+                      isHoliday: _isHolidayDate,
+                      workingDaysPerWeek: _workingDaysPerWeek,
+                      weeklyOffDaysStr: _weeklyOffDaysStr,
+                      paidHolidayPolicy: _paidHolidayPolicy,
+                      holidayAdditionalPayMode: _holidayAddPayMode,
+                      holidayAdditionalPayValue: _holidayAddPayValue,
+                    );
+
+                    final List<ButtonSegment<String>> segments = [
+                      const ButtonSegment(value: 'Present', label: Text('Present')),
+                      const ButtonSegment(value: 'Half Day', label: Text('Half Day')),
+                      const ButtonSegment(value: 'Absent', label: Text('Absent')),
+                      if (_isHolidayDate)
+                        const ButtonSegment(value: 'Holiday / Not Worked', label: Text('Holiday')),
+                    ];
 
                     return Card(
                       margin: const EdgeInsets.symmetric(vertical: 6),
@@ -274,78 +480,165 @@ class _AttendanceTabState extends State<AttendanceTab> {
                             Row(
                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
-                                Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(emp['name'], style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-                                    Text('${emp['designation']} • $wageType (₹${emp['wage_rate']}${isHourly? '/hr' : ''})',
-                                        style: TextStyle(color: Colors.grey[600], fontSize: 13)),
-                                  ],
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(emp['name'] ?? '', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                                      Text(
+                                        '${emp['designation'] ?? ''} • $wageType (₹${wageRate.toStringAsFixed(0)}) • ${defDailyHrs.toStringAsFixed(1)} hrs/day • Conv: ₹${calc['effective_conversion_rate']!.toStringAsFixed(2)}/hr',
+                                        style: TextStyle(color: Colors.grey[700], fontSize: 12),
+                                      ),
+                                    ],
+                                  ),
                                 ),
                                 Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                                   decoration: BoxDecoration(
-                                    color: isHourly? Colors.orange.shade100 : Colors.blue.shade100,
+                                    color: Colors.teal.shade50,
                                     borderRadius: BorderRadius.circular(12),
+                                    border: Border.all(color: Colors.teal.shade200),
                                   ),
                                   child: Text(
-                                    wageType,
-                                    style: TextStyle(
-                                      fontWeight: FontWeight.bold,
-                                      color: isHourly? Colors.orange.shade900 : Colors.blue.shade900,
-                                      fontSize: 12,
-                                    ),
+                                    'Payable: ₹${calc['final_payable_salary']!.toStringAsFixed(2)}',
+                                    style: TextStyle(fontWeight: FontWeight.bold, color: Colors.teal.shade900, fontSize: 12),
                                   ),
                                 ),
                               ],
                             ),
-                            const SizedBox(height: 12),
-                            Row(
-                              children: [
-                                const Text('Status: ', style: TextStyle(fontWeight: FontWeight.w500)),
-                                const SizedBox(width: 8),
-                                SegmentedButton<String>(
-                                  segments: isHourly
-                                     ? const [
-                                          ButtonSegment(value: 'Present', label: Text('Present')),
-                                          ButtonSegment(value: 'Absent', label: Text('Absent')),
-                                        ]
-                                      : const [
-                                          ButtonSegment(value: 'Present', label: Text('Present')),
-                                          ButtonSegment(value: 'Absent', label: Text('Absent')),
-                                        ],
-                                  selected: {data['status']?? 'Present'},
-                                  onSelectionChanged: (newSelection) {
-                                    setState(() {
-                                      _attendanceData[empId]!['status'] = newSelection.first;
-                                    });
-                                  },
-                                ),
-                              ],
-                            ),
-                            if (isHourly && data['status'] == 'Present')...[
-                              const SizedBox(height: 10),
-                              Row(
+                            const SizedBox(height: 10),
+                            SingleChildScrollView(
+                              scrollDirection: Axis.horizontal,
+                              child: Row(
                                 children: [
-                                  const Icon(Icons.access_time, size: 20, color: Colors.indigo),
-                                  const SizedBox(width: 8),
-                                  const Text('Hours Worked: ', style: TextStyle(fontWeight: FontWeight.w500)),
+                                  const Text('Status: ', style: TextStyle(fontWeight: FontWeight.w500)),
+                                  const SizedBox(width: 6),
+                                  SegmentedButton<String>(
+                                    segments: segments,
+                                    selected: {segments.any((s) => s.value == st) ? st : 'Present'},
+                                    onSelectionChanged: (newSelection) {
+                                      final chosen = newSelection.first;
+                                      setState(() {
+                                        _attendanceData[empId]!['status'] = chosen;
+                                        if (chosen == 'Absent' || chosen == 'Holiday / Not Worked') {
+                                          _hoursControllers[empId]?.text = '0';
+                                          _permHoursControllers[empId]?.text = '0';
+                                        } else if (chosen == 'Half Day') {
+                                          _hoursControllers[empId]?.text = (defDailyHrs * 0.5).toStringAsFixed(1);
+                                        } else {
+                                          _hoursControllers[empId]?.text = defDailyHrs == defDailyHrs.roundToDouble()
+                                              ? defDailyHrs.toInt().toString()
+                                              : defDailyHrs.toString();
+                                        }
+                                      });
+                                    },
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(height: 10),
+                            Wrap(
+                              spacing: 10,
+                              runSpacing: 8,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                if (!unworked)
                                   SizedBox(
-                                    width: 100,
+                                    width: 130,
                                     child: TextField(
                                       controller: _hoursControllers[empId],
                                       keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                      onChanged: (_) => setState(() {}),
                                       decoration: const InputDecoration(
+                                        labelText: 'Actual Hours',
                                         isDense: true,
-                                        contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 8),
                                         border: OutlineInputBorder(),
                                         suffixText: 'hrs',
                                       ),
                                     ),
                                   ),
+                                if (!unworked)
+                                  SizedBox(
+                                    width: 140,
+                                    child: TextField(
+                                      controller: _permHoursControllers[empId],
+                                      readOnly: !canEnterPerm,
+                                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                      onChanged: (_) => setState(() {}),
+                                      decoration: const InputDecoration(
+                                        labelText: 'Permission Hours',
+                                        isDense: true,
+                                        border: OutlineInputBorder(),
+                                        suffixText: 'hrs',
+                                      ),
+                                    ),
+                                  ),
+                                if (!unworked)
+                                  SizedBox(
+                                    width: 180,
+                                    child: TextField(
+                                      controller: _permReasonControllers[empId],
+                                      readOnly: !canEnterPerm,
+                                      decoration: const InputDecoration(
+                                        labelText: 'Permission Reason',
+                                        isDense: true,
+                                        border: OutlineInputBorder(),
+                                      ),
+                                    ),
+                                  ),
+                                SizedBox(
+                                  width: 145,
+                                  child: TextField(
+                                    controller: _adjControllers[empId],
+                                    readOnly: !canAdjustSalary,
+                                    keyboardType: const TextInputType.numberWithOptions(decimal: true, signed: true),
+                                    onChanged: (_) => setState(() {}),
+                                    decoration: const InputDecoration(
+                                      labelText: 'Salary Adj (±₹)',
+                                      isDense: true,
+                                      border: OutlineInputBorder(),
+                                      prefixText: '₹ ',
+                                    ),
+                                  ),
+                                ),
+                                SizedBox(
+                                  width: 185,
+                                  child: TextField(
+                                    controller: _adjReasonControllers[empId],
+                                    readOnly: !canAdjustSalary,
+                                    decoration: const InputDecoration(
+                                      labelText: 'Adjustment Reason',
+                                      isDense: true,
+                                      border: OutlineInputBorder(),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 8),
+                            Container(
+                              width: double.infinity,
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                              decoration: BoxDecoration(
+                                color: Colors.grey.shade50,
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(color: Colors.grey.shade200),
+                              ),
+                              child: Wrap(
+                                spacing: 14,
+                                runSpacing: 4,
+                                children: [
+                                  Text('Calc Daily: ₹${calc['calculated_daily_salary']!.toStringAsFixed(2)}', style: const TextStyle(fontSize: 12)),
+                                  if (calc['holiday_additional_pay']! > 0)
+                                    Text('Holiday Bonus: +₹${calc['holiday_additional_pay']!.toStringAsFixed(2)}', style: TextStyle(fontSize: 12, color: Colors.amber.shade900)),
+                                  if (calc['permission_deduction']! > 0)
+                                    Text('Perm Deduction: -₹${calc['permission_deduction']!.toStringAsFixed(2)}', style: TextStyle(fontSize: 12, color: Colors.red.shade700)),
+                                  if (salaryAdj != 0)
+                                    Text('Adjustment: ${salaryAdj > 0 ? '+' : ''}₹${salaryAdj.toStringAsFixed(2)}', style: TextStyle(fontSize: 12, color: salaryAdj > 0 ? Colors.green.shade700 : Colors.red.shade700)),
+                                  Text('Final Payable: ₹${calc['final_payable_salary']!.toStringAsFixed(2)}', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.teal.shade900)),
                                 ],
                               ),
-                            ],
+                            ),
                           ],
                         ),
                       ),
@@ -568,132 +861,358 @@ class _WagesTabState extends State<WagesTab> {
     final fromCtrl = TextEditingController(text: fromDate.toIso8601String().split('T').first);
     final toCtrl = TextEditingController(text: toDate.toIso8601String().split('T').first);
 
-    Set<String> selectedWageTypes = {'Hourly', 'Daily', 'Monthly'};
+    Set<String> selectedWageTypes = {'Hourly', 'Daily', 'Weekly', 'Monthly'};
     List<Map<String, dynamic>> filteredEmployees = [];
+    // Never auto-select all employees; user chooses specific employees or explicitly clicks Select All.
     Set<int> selectedEmployeeIds = {};
+
+    int? parseEmpId(Map<String, dynamic> emp) {
+      final raw = emp['id'];
+      if (raw is int) return raw;
+      if (raw is num) return raw.toInt();
+      return int.tryParse(raw?.toString() ?? '');
+    }
 
     void updateFilteredEmployees() {
       filteredEmployees = allEmployees.where((e) {
         final wt = (e['wage_type']?.toString().trim().isNotEmpty ?? false) ? e['wage_type'].toString().trim() : 'Daily';
         return selectedWageTypes.contains(wt);
-      }).map((e) => e as Map<String, dynamic>).toList();
-      selectedEmployeeIds = filteredEmployees.map((e) => e['id'] as int).toSet();
+      }).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      final validIds = filteredEmployees.map(parseEmpId).whereType<int>().toSet();
+      selectedEmployeeIds.removeWhere((id) => !validIds.contains(id));
     }
-    
+
     updateFilteredEmployees();
+
+    Map<String, dynamic>? previewData;
+    bool isLoadingPreview = false;
+    String? previewError;
 
     showDialog(
       context: context,
       builder: (dialogCtx) {
         return StatefulBuilder(
           builder: (dialogCtx, setDialogState) {
+            Future<void> runPreview() async {
+              if (selectedEmployeeIds.isEmpty) {
+                setDialogState(() {
+                  previewError = 'Select at least one employee first.';
+                  previewData = null;
+                });
+                return;
+              }
+              setDialogState(() {
+                isLoadingPreview = true;
+                previewError = null;
+              });
+              try {
+                final res = await api.previewPayroll(
+                  fromCtrl.text,
+                  toCtrl.text,
+                  selectedWageTypes.toList(),
+                  selectedEmployeeIds.toList(),
+                );
+                if (dialogCtx.mounted) {
+                  setDialogState(() {
+                    previewData = res;
+                    isLoadingPreview = false;
+                  });
+                }
+              } catch (e) {
+                if (dialogCtx.mounted) {
+                  setDialogState(() {
+                    isLoadingPreview = false;
+                    previewError = e.toString().replaceFirst('Exception: ', '');
+                  });
+                }
+              }
+            }
+
+            final previewList = (previewData?['employees'] as List?)
+                    ?.map((e) => Map<String, dynamic>.from(e as Map))
+                    .toList() ??
+                [];
+            final missingAttendanceList = (previewData?['missing_attendance'] as List?)
+                    ?.map((e) => Map<String, dynamic>.from(e as Map))
+                    .toList() ??
+                [];
+
             return AlertDialog(
               title: const Text('Create Payroll'),
-              content: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Text(
-                      'Select the parameters to create payroll.\n'
-                      'This will combine attendance wages and job work earnings for all selected employees in this period.',
-                      style: TextStyle(fontSize: 13, color: Colors.grey),
-                    ),
-                    const SizedBox(height: 16),
-                    const Align(
-                      alignment: Alignment.centerLeft,
-                      child: Text('Select Wage Types:', style: TextStyle(fontWeight: FontWeight.bold)),
-                    ),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 8.0,
-                      children: ['Hourly', 'Daily', 'Monthly'].map((wt) {
-                        return FilterChip(
-                          label: Text(wt),
-                          selected: selectedWageTypes.contains(wt),
-                          onSelected: (bool selected) {
-                            setDialogState(() {
-                              if (selected) {
-                                selectedWageTypes.add(wt);
-                              } else {
-                                if (selectedWageTypes.length > 1) {
+              content: SizedBox(
+                width: 640,
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Select date range & employees, then Preview attendance-based earnings across calendar months, holidays, permission deductions, and daily adjustments.',
+                        style: TextStyle(fontSize: 13, color: Colors.grey),
+                      ),
+                      const SizedBox(height: 12),
+                      const Text('Filter by Wage Types:', style: TextStyle(fontWeight: FontWeight.bold)),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8.0,
+                        children: ['Hourly', 'Daily', 'Weekly', 'Monthly'].map((wt) {
+                          return FilterChip(
+                            label: Text(wt),
+                            selected: selectedWageTypes.contains(wt),
+                            onSelected: (bool selected) {
+                              setDialogState(() {
+                                if (selected) {
+                                  selectedWageTypes.add(wt);
+                                } else if (selectedWageTypes.length > 1) {
                                   selectedWageTypes.remove(wt);
                                 }
-                              }
-                              updateFilteredEmployees();
-                            });
-                          },
-                        );
-                      }).toList(),
-                    ),
-                    const SizedBox(height: 12),
-                    ExpansionTile(
-                      title: Text('Select Person (${selectedEmployeeIds.length} selected)'),
-                      children: filteredEmployees.map((emp) {
-                        final empId = emp['id'] as int;
-                        return CheckboxListTile(
-                          title: Text(emp['name'] ?? ''),
-                          value: selectedEmployeeIds.contains(empId),
-                          onChanged: (bool? checked) {
-                            setDialogState(() {
-                              if (checked == true) {
-                                selectedEmployeeIds.add(empId);
-                              } else {
-                                selectedEmployeeIds.remove(empId);
-                              }
-                            });
-                          },
-                        );
-                      }).toList(),
-                    ),
-                    const SizedBox(height: 12),
-                    InkWell(
-                    onTap: () async {
-                      final date = await showDatePicker(context: dialogCtx, initialDate: fromDate, firstDate: DateTime(2020), lastDate: DateTime(2030));
-                      if (date != null) {
-                        setDialogState(() {
-                          fromDate = date;
-                          fromCtrl.text = date.toIso8601String().split('T').first;
-                        });
-                      }
-                    },
-                    child: IgnorePointer(
-                      child: TextField(controller: fromCtrl, decoration: const InputDecoration(labelText: 'From Date', suffixIcon: Icon(Icons.calendar_today))),
-                    ),
+                                updateFilteredEmployees();
+                                previewData = null;
+                              });
+                            },
+                          );
+                        }).toList(),
+                      ),
+                      const SizedBox(height: 10),
+                      ExpansionTile(
+                        initiallyExpanded: true,
+                        title: Text('Select Employees (${selectedEmployeeIds.length} selected of ${filteredEmployees.length})'),
+                        children: [
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                            child: Row(
+                              children: [
+                                TextButton.icon(
+                                  onPressed: filteredEmployees.isEmpty
+                                      ? null
+                                      : () => setDialogState(() {
+                                            selectedEmployeeIds = filteredEmployees
+                                                .map(parseEmpId)
+                                                .whereType<int>()
+                                                .toSet();
+                                            previewData = null;
+                                            previewError = null;
+                                          }),
+                                  icon: const Icon(Icons.select_all, size: 16),
+                                  label: const Text('Select All'),
+                                ),
+                                const SizedBox(width: 8),
+                                TextButton.icon(
+                                  onPressed: selectedEmployeeIds.isEmpty
+                                      ? null
+                                      : () => setDialogState(() {
+                                            selectedEmployeeIds.clear();
+                                            previewData = null;
+                                          }),
+                                  icon: const Icon(Icons.clear_all, size: 16),
+                                  label: const Text('Deselect All'),
+                                ),
+                              ],
+                            ),
+                          ),
+                          ...filteredEmployees.map((emp) {
+                            final empId = parseEmpId(emp);
+                            if (empId == null) return const SizedBox.shrink();
+                            return CheckboxListTile(
+                              title: Text(emp['name'] ?? ''),
+                              subtitle: Text('${emp['wage_type']} • ${(emp['daily_working_hours'] ?? 8)} hrs/day'),
+                              value: selectedEmployeeIds.contains(empId),
+                              onChanged: (bool? checked) {
+                                setDialogState(() {
+                                  if (checked == true) {
+                                    selectedEmployeeIds.add(empId);
+                                  } else {
+                                    selectedEmployeeIds.remove(empId);
+                                  }
+                                  previewData = null;
+                                  previewError = null;
+                                });
+                              },
+                            );
+                          }),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: InkWell(
+                              onTap: () async {
+                                final date = await showDatePicker(context: dialogCtx, initialDate: fromDate, firstDate: DateTime(2020), lastDate: DateTime(2030));
+                                if (date != null) {
+                                  setDialogState(() {
+                                    fromDate = date;
+                                    fromCtrl.text = date.toIso8601String().split('T').first;
+                                    previewData = null;
+                                  });
+                                }
+                              },
+                              child: IgnorePointer(
+                                child: TextField(controller: fromCtrl, decoration: const InputDecoration(labelText: 'From Date', suffixIcon: Icon(Icons.calendar_today), isDense: true, border: OutlineInputBorder())),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: InkWell(
+                              onTap: () async {
+                                final date = await showDatePicker(context: dialogCtx, initialDate: toDate, firstDate: DateTime(2020), lastDate: DateTime(2030));
+                                if (date != null) {
+                                  setDialogState(() {
+                                    toDate = date;
+                                    toCtrl.text = date.toIso8601String().split('T').first;
+                                    previewData = null;
+                                  });
+                                }
+                              },
+                              child: IgnorePointer(
+                                child: TextField(controller: toCtrl, decoration: const InputDecoration(labelText: 'To Date', suffixIcon: Icon(Icons.calendar_today), isDense: true, border: OutlineInputBorder())),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          OutlinedButton.icon(
+                            onPressed: isLoadingPreview ? null : runPreview,
+                            icon: isLoadingPreview
+                                ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                                : const Icon(Icons.preview, size: 18),
+                            label: const Text('Preview Breakdown'),
+                          ),
+                          if (previewData != null) ...[
+                            const SizedBox(width: 12),
+                            Text(
+                              'Net Total: ₹${((previewData!['total_net_salary'] as num?) ?? 0).toStringAsFixed(2)}',
+                              style: TextStyle(fontWeight: FontWeight.bold, color: Colors.teal.shade800),
+                            ),
+                          ],
+                        ],
+                      ),
+                      if (previewError != null) ...[
+                        const SizedBox(height: 8),
+                        Text(previewError!, style: const TextStyle(color: Colors.red, fontSize: 12)),
+                      ],
+                      if (missingAttendanceList.isNotEmpty) ...[
+                        const SizedBox(height: 10),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: Colors.orange.shade50,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: Colors.orange.shade300),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Incomplete Attendance Detected (Missing dates are NOT auto-paid):',
+                                style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.orange.shade900),
+                              ),
+                              const SizedBox(height: 4),
+                              ...missingAttendanceList.map((m) {
+                                final dates = (m['dates'] as List?)?.join(', ') ?? '';
+                                return Text(
+                                  '• ${m['employee_name']}: $dates',
+                                  style: TextStyle(fontSize: 11, color: Colors.orange.shade900),
+                                );
+                              }),
+                            ],
+                          ),
+                        ),
+                      ],
+                      if (previewList.isNotEmpty) ...[
+                        const SizedBox(height: 10),
+                        Container(
+                          constraints: const BoxConstraints(maxHeight: 260),
+                          decoration: BoxDecoration(
+                            border: Border.all(color: Colors.grey.shade300),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: ListView.separated(
+                            shrinkWrap: true,
+                            itemCount: previewList.length,
+                            separatorBuilder: (_, _) => const Divider(height: 1),
+                            itemBuilder: (_, i) {
+                              final p = previewList[i];
+                              final overlap = p['has_overlapping_payroll'] == true;
+                              final missingDates = (p['missing_attendance_dates'] as List?) ?? [];
+                              final attSal = ((p['attendance_salary'] as num?) ?? (p['base_wage'] as num?) ?? 0).toDouble();
+                              final actualDays = ((p['actual_working_days'] as num?) ?? (p['eligible_working_days'] as num?) ?? 0).toDouble();
+                              final otherAllow = ((p['other_allowances'] as num?) ?? (p['allowances'] as num?) ?? 0).toDouble();
+                              final advRec = ((p['advance_deduction'] as num?) ?? 0).toDouble();
+                              return Padding(
+                                padding: const EdgeInsets.all(8),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                      children: [
+                                        Expanded(
+                                          child: Text(
+                                            '${p['employee_name']} (${p['wage_type']}, ${p['daily_working_hours']}h/d)',
+                                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                                          ),
+                                        ),
+                                        Text(
+                                          'Net: ₹${((p['net_salary'] as num?) ?? 0).toStringAsFixed(2)}',
+                                          style: TextStyle(fontWeight: FontWeight.bold, color: Colors.green.shade800, fontSize: 13),
+                                        ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      'Elig Days: ${p['eligible_working_days']} • Actual Days: ${actualDays.toStringAsFixed(2)} • Worked Hrs: ${p['actual_working_hours']} • Att Salary: ₹${attSal.toStringAsFixed(2)}',
+                                      style: TextStyle(fontSize: 11, color: Colors.grey.shade700),
+                                    ),
+                                    Text(
+                                      'Info (already in daily pay): Perm ${p['permission_hours'] ?? 0}h (-₹${p['permission_deduction'] ?? 0}) • Adj ₹${p['daily_salary_adjustments'] ?? 0} • Allowances: ₹${otherAllow.toStringAsFixed(2)} • Adv Recovery: ₹${advRec.toStringAsFixed(2)}',
+                                      style: TextStyle(fontSize: 11, color: Colors.indigo.shade700),
+                                    ),
+                                    if (missingDates.isNotEmpty)
+                                      Text(
+                                        'Missing Attendance (${missingDates.length}d): ${missingDates.join(', ')}',
+                                        style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Colors.orange.shade900),
+                                      ),
+                                    if (overlap)
+                                      Text(
+                                        'Overlap warning: already payrolled (${(p['overlapping_periods'] as List).join(', ')})',
+                                        style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Colors.red.shade700),
+                                      ),
+                                  ],
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
-                  const SizedBox(height: 12),
-                  InkWell(
-                    onTap: () async {
-                      final date = await showDatePicker(context: dialogCtx, initialDate: toDate, firstDate: DateTime(2020), lastDate: DateTime(2030));
-                      if (date != null) {
-                        setDialogState(() {
-                          toDate = date;
-                          toCtrl.text = date.toIso8601String().split('T').first;
-                        });
-                      }
-                    },
-                    child: IgnorePointer(
-                      child: TextField(controller: toCtrl, decoration: const InputDecoration(labelText: 'To Date', suffixIcon: Icon(Icons.calendar_today))),
-                    ),
-                  ),
-                ],
+                ),
               ),
-            ),
               actions: [
                 TextButton(onPressed: () => Navigator.pop(dialogCtx), child: const Text('Cancel')),
                 FilledButton.icon(
                   onPressed: () async {
                     if (selectedEmployeeIds.isEmpty) {
-                      ScaffoldMessenger.of(dialogCtx).showSnackBar(const SnackBar(
-                        content: Text('Please select at least one employee.'),
-                        backgroundColor: Colors.orange,
-                      ));
+                      setDialogState(() {
+                        previewError = 'Please select at least one employee before creating payroll.';
+                      });
                       return;
                     }
-                    final api = Provider.of<ApiService>(context, listen: false);
                     final messenger = ScaffoldMessenger.of(context);
                     Navigator.pop(dialogCtx);
                     try {
-                      final count = await api.createPayroll(fromCtrl.text, toCtrl.text, selectedWageTypes.toList(), selectedEmployeeIds.toList());
+                      final count = await api.createPayroll(
+                        fromCtrl.text,
+                        toCtrl.text,
+                        selectedWageTypes.toList(),
+                        selectedEmployeeIds.toList(),
+                      );
                       if (!mounted) return;
                       await _loadPayrollHistory();
                       if (count == 0) {
@@ -711,7 +1230,7 @@ class _WagesTabState extends State<WagesTab> {
                       if (!mounted) return;
                       await _loadPayrollHistory();
                       messenger.showSnackBar(SnackBar(
-                        content: Text('Error creating payroll: $e'),
+                        content: Text('Error creating payroll: ${e.toString().replaceFirst("Exception: ", "")}'),
                         backgroundColor: Colors.red,
                         duration: const Duration(seconds: 6),
                       ));
@@ -919,53 +1438,62 @@ class _WagesTabState extends State<WagesTab> {
                                         );
                                       },
                                     ),
-                                  ] else
+                                  ] else if (!Provider.of<CompanyProvider>(context, listen: false).isReadOnly &&
+                                      (Provider.of<CompanyProvider>(context, listen: false).isSuperAdmin ||
+                                          Provider.of<CompanyProvider>(context, listen: false).isCompanyAdmin ||
+                                          Provider.of<CompanyProvider>(context, listen: false).hasPermission('hr.payroll', 'delete') ||
+                                          Provider.of<CompanyProvider>(context, listen: false).hasPermission('hr.payroll', 'calculate') ||
+                                          Provider.of<CompanyProvider>(context, listen: false).hasPermission('hr', 'delete') ||
+                                          Provider.of<CompanyProvider>(context, listen: false).hasPermission('hr', 'manage')))
                                     IconButton(
                                       icon: const Icon(Icons.delete_outline, color: Colors.red, size: 20),
                                       tooltip: 'Delete this payroll',
                                       onPressed: () async {
-                                      final confirm = await showDialog<bool>(
-                                        context: context,
-                                        builder: (ctx) => AlertDialog(
-                                          title: const Text('Delete Payroll?'),
-                                          content: Text(
-                                            'This will delete the payroll batch for:\n'
-                                            '$fromDate → $toDate\n\n'
-                                            '• All $empCount employee payroll record(s) will be removed.\n'
-                                            '• Attendance records for this period will be re-opened.\n'
-                                            '• Job work, advances and payments will be unlinked (not deleted).\n\n'
-                                            'This action cannot be undone.',
-                                          ),
-                                          actions: [
-                                            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-                                            FilledButton(
-                                              style: FilledButton.styleFrom(backgroundColor: Colors.red),
-                                              onPressed: () => Navigator.pop(ctx, true),
-                                              child: const Text('Delete'),
+                                        final confirm = await showDialog<bool>(
+                                          context: context,
+                                          builder: (ctx) => AlertDialog(
+                                            title: const Text('Delete Payroll?'),
+                                            content: Text(
+                                              'This will delete the payroll batch for:\n'
+                                              '$fromDate → $toDate\n\n'
+                                              '• All $empCount employee payroll record(s) will be removed.\n'
+                                              '• Attendance records for this period will be re-opened.\n'
+                                              '• Job work, advances and payments will be unlinked (not deleted).\n\n'
+                                              'This action cannot be undone.',
                                             ),
-                                          ],
-                                        ),
-                                      );
-                                      if (confirm == true && mounted) {
-                                        try {
-                                          final api = Provider.of<ApiService>(context, listen: false);
-                                          await api.deletePayrollBatch(fromDate, toDate, createDate);
-                                          if (mounted) {
-                                            ScaffoldMessenger.of(context).showSnackBar(
-                                              const SnackBar(content: Text('Payroll batch deleted.'), backgroundColor: Colors.orange),
-                                            );
-                                            _loadPayrollHistory();
-                                          }
-                                        } catch (e) {
-                                          if (mounted) {
-                                            ScaffoldMessenger.of(context).showSnackBar(
-                                              SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red),
-                                            );
+                                            actions: [
+                                              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+                                              FilledButton(
+                                                style: FilledButton.styleFrom(backgroundColor: Colors.red),
+                                                onPressed: () => Navigator.pop(ctx, true),
+                                                child: const Text('Delete'),
+                                              ),
+                                            ],
+                                          ),
+                                        );
+                                        if (confirm == true && mounted) {
+                                          try {
+                                            final api = Provider.of<ApiService>(context, listen: false);
+                                            await api.deletePayrollBatch(fromDate, toDate, createDate);
+                                            if (mounted) {
+                                              ScaffoldMessenger.of(context).showSnackBar(
+                                                const SnackBar(content: Text('Payroll batch deleted.'), backgroundColor: Colors.orange),
+                                              );
+                                              await _loadPayrollHistory();
+                                            }
+                                          } catch (e) {
+                                            if (mounted) {
+                                              ScaffoldMessenger.of(context).showSnackBar(
+                                                SnackBar(
+                                                  content: Text('Failed to delete payroll: ${e.toString().replaceFirst("Exception: ", "")}'),
+                                                  backgroundColor: Colors.red,
+                                                ),
+                                              );
+                                            }
                                           }
                                         }
-                                      }
-                                    },
-                                  ),
+                                      },
+                                    ),
                                 ],
                               ),
                               const SizedBox(height: 8),
@@ -1066,9 +1594,22 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
   String _viewType = 'Weekly';
   List<dynamic> _employees = [];
   Map<int, Map<String, dynamic>> _attendanceMap = {};
+  List<Map<String, dynamic>> _holidays = [];
+  Map<String, List<Map<String, dynamic>>> _holidaysByDate = {};
   bool _isLoading = true;
   bool _isAttendanceVerificationEnabled = false;
   final GovernanceService _governanceService = GovernanceService(ApiService());
+
+  String _dateKey(DateTime d) =>
+      '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+
+  List<Map<String, dynamic>> _holidaysOn(DateTime d) =>
+      _holidaysByDate[_dateKey(d)] ?? const [];
+
+  String _holidayNamesFor(List<Map<String, dynamic>> holidays) => holidays
+      .map((h) => h['name']?.toString() ?? '')
+      .where((s) => s.isNotEmpty)
+      .join(', ');
 
   Future<void> _verifyVisibleAttendance() async {
     final List<int> unverifiedIds = [];
@@ -1176,6 +1717,20 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
       allAttData.addAll(attData2);
     }
 
+    final holidayList = await api.getHolidays(
+      fromDate: _dateKey(dates.first),
+      toDate: _dateKey(dates.last),
+      forAttendance: true,
+    );
+    if (!mounted) return;
+    final Map<String, List<Map<String, dynamic>>> holidayMap = {};
+    for (final h in holidayList) {
+      final hDate = (h['holiday_date'] ?? '').toString().split('T').first.split(' ').first;
+      if (hDate.isNotEmpty) {
+        holidayMap.putIfAbsent(hDate, () => []).add(h);
+      }
+    }
+
     final Map<int, Map<String, dynamic>> map = {};
     for (var emp in emps) {
       map[emp['id']] = {};
@@ -1193,6 +1748,8 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
     setState(() {
       _employees = emps;
       _attendanceMap = map;
+      _holidays = holidayList;
+      _holidaysByDate = holidayMap;
       _isAttendanceVerificationEnabled = isVerifReq;
       _isLoading = false;
     });
@@ -1598,28 +2155,532 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
     );
   }
 
+  Future<void> _showHolidayManagementDialog() async {
+    final cp = Provider.of<CompanyProvider>(context, listen: false);
+    final api = Provider.of<ApiService>(context, listen: false);
+    final canView = cp.hasPermission('hr.holidays', 'view');
+    final canCreate = cp.hasPermission('hr.holidays', 'create');
+    final canEdit = cp.hasPermission('hr.holidays', 'edit');
+    final canDelete = cp.hasPermission('hr.holidays', 'delete');
+    final canManageOrgWide = cp.isSuperAdmin || cp.isOrganisationLevelUser || cp.isOrgAdmin;
+
+    List<Map<String, dynamic>> holidays = [];
+    bool loading = canView;
+    String? errorMsg;
+    bool fetchedOnce = false;
+
+    await showDialog(
+      context: context,
+      builder: (dialogCtx) {
+        return StatefulBuilder(
+          builder: (dialogCtx, setDialogState) {
+            Future<void> fetchAllHolidays() async {
+              if (!canView) return;
+              setDialogState(() {
+                loading = true;
+                errorMsg = null;
+              });
+              try {
+                final list = await api.getHolidays();
+                if (dialogCtx.mounted) {
+                  setDialogState(() {
+                    holidays = list;
+                    loading = false;
+                  });
+                }
+              } catch (e) {
+                if (dialogCtx.mounted) {
+                  setDialogState(() {
+                    loading = false;
+                    errorMsg = e.toString().replaceFirst('Exception: ', '');
+                  });
+                }
+              }
+            }
+
+            if (!fetchedOnce) {
+              fetchedOnce = true;
+              if (canView) {
+                Future.microtask(fetchAllHolidays);
+              }
+            }
+
+            return AlertDialog(
+              title: Row(
+                children: [
+                  const Icon(Icons.celebration, color: Colors.amber),
+                  const SizedBox(width: 8),
+                  const Expanded(child: Text('Holiday Management')),
+                  if (canCreate)
+                    ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      ),
+                      icon: const Icon(Icons.add, size: 16),
+                      label: const Text('Add Holiday'),
+                      onPressed: () async {
+                        final saved = await _showAddOrEditHolidayFormDialog(
+                          parentContext: dialogCtx,
+                          canManageOrgWide: canManageOrgWide,
+                        );
+                        if (saved == true) {
+                          if (canView) await fetchAllHolidays();
+                          await _loadData();
+                        }
+                      },
+                    ),
+                ],
+              ),
+              content: SizedBox(
+                width: 560,
+                height: 420,
+                child: !canView
+                    ? Center(
+                        child: Text(
+                          canCreate
+                              ? 'Use "Add Holiday" above to configure holidays.\n(Grant "View Holidays" permission to browse the full list.)'
+                              : 'You do not have permission to view configured holidays.',
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(color: Colors.grey),
+                        ),
+                      )
+                    : loading
+                        ? const Center(child: CircularProgressIndicator())
+                        : errorMsg != null
+                            ? Center(
+                                child: Text(
+                                  errorMsg!,
+                                  style: const TextStyle(color: Colors.red),
+                                  textAlign: TextAlign.center,
+                                ),
+                              )
+                            : holidays.isEmpty
+                                ? const Center(
+                                    child: Text(
+                                      'No holidays configured yet.\nHolidays apply to all employees without disabling attendance entry.',
+                                      textAlign: TextAlign.center,
+                                      style: TextStyle(color: Colors.grey),
+                                    ),
+                                  )
+                                : ListView.separated(
+                                    itemCount: holidays.length,
+                                    separatorBuilder: (_, _) => const Divider(height: 1),
+                                    itemBuilder: (_, idx) {
+                                      final h = holidays[idx];
+                                      final isOrgScope = (h['scope']?.toString().toLowerCase() ?? 'company') == 'organisation';
+                                      final canModifyItem = !isOrgScope || canManageOrgWide;
+                                      final hDateStr = (h['holiday_date'] ?? '').toString();
+                                      final hName = (h['name'] ?? '').toString();
+                                      final hDesc = (h['description'] ?? '').toString();
+                                      String displayDate = hDateStr;
+                                      try {
+                                        final parsed = DateTime.parse(hDateStr);
+                                        displayDate = DateFormat('EEE, dd MMM yyyy').format(parsed);
+                                      } catch (_) {}
+
+                                      return ListTile(
+                                        contentPadding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                                        leading: Container(
+                                          padding: const EdgeInsets.all(8),
+                                          decoration: BoxDecoration(
+                                            color: Colors.amber.shade100,
+                                            borderRadius: BorderRadius.circular(8),
+                                          ),
+                                          child: Icon(Icons.event_available, color: Colors.amber.shade900, size: 20),
+                                        ),
+                                        title: Row(
+                                          children: [
+                                            Expanded(
+                                              child: Text(
+                                                hName,
+                                                style: const TextStyle(fontWeight: FontWeight.bold),
+                                              ),
+                                            ),
+                                            Container(
+                                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                              decoration: BoxDecoration(
+                                                color: isOrgScope ? Colors.indigo.shade50 : Colors.teal.shade50,
+                                                borderRadius: BorderRadius.circular(12),
+                                                border: Border.all(
+                                                  color: isOrgScope ? Colors.indigo.shade200 : Colors.teal.shade200,
+                                                ),
+                                              ),
+                                              child: Text(
+                                                isOrgScope ? 'Org-Wide' : 'Company',
+                                                style: TextStyle(
+                                                  fontSize: 10,
+                                                  fontWeight: FontWeight.w600,
+                                                  color: isOrgScope ? Colors.indigo.shade800 : Colors.teal.shade800,
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                        subtitle: Column(
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          children: [
+                                            Text(displayDate, style: TextStyle(fontSize: 12, color: Colors.grey.shade700)),
+                                            if (hDesc.isNotEmpty)
+                                              Text(hDesc, style: TextStyle(fontSize: 12, color: Colors.grey.shade600)),
+                                            if ((h['created_by_name']?.toString() ?? '').isNotEmpty || (h['created_at']?.toString() ?? '').isNotEmpty)
+                                              Text(
+                                                'Created By: ${h['created_by_name'] ?? 'Admin'}'
+                                                '${(h['created_at']?.toString() ?? '').isNotEmpty ? ' • ${h['created_at'].toString().split('T').first}' : ''}',
+                                                style: TextStyle(fontSize: 11, color: Colors.grey.shade500),
+                                              ),
+                                          ],
+                                        ),
+                                        trailing: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            if (canEdit && canModifyItem)
+                                              IconButton(
+                                                icon: const Icon(Icons.edit_outlined, size: 18, color: Colors.blue),
+                                                tooltip: 'Edit Holiday',
+                                                onPressed: () async {
+                                                  final updated = await _showAddOrEditHolidayFormDialog(
+                                                    parentContext: dialogCtx,
+                                                    existing: h,
+                                                    canManageOrgWide: canManageOrgWide,
+                                                  );
+                                                  if (updated == true) {
+                                                    await fetchAllHolidays();
+                                                    await _loadData();
+                                                  }
+                                                },
+                                              ),
+                                            if (canDelete && canModifyItem)
+                                              IconButton(
+                                                icon: const Icon(Icons.delete_outline, size: 18, color: Colors.red),
+                                                tooltip: 'Delete Holiday',
+                                                onPressed: () async {
+                                                  final confirm = await showDialog<bool>(
+                                                    context: dialogCtx,
+                                                    builder: (cCtx) => AlertDialog(
+                                                      title: const Text('Delete Holiday?'),
+                                                      content: Text('Delete holiday "$hName" on $hDateStr? Historical attendance records will remain unchanged.'),
+                                                      actions: [
+                                                        TextButton(
+                                                          onPressed: () => Navigator.pop(cCtx, false),
+                                                          child: const Text('Cancel'),
+                                                        ),
+                                                        ElevatedButton(
+                                                          style: ElevatedButton.styleFrom(backgroundColor: Colors.red, foregroundColor: Colors.white),
+                                                          onPressed: () => Navigator.pop(cCtx, true),
+                                                          child: const Text('Delete'),
+                                                        ),
+                                                      ],
+                                                    ),
+                                                  );
+                                                  if (confirm == true) {
+                                                    try {
+                                                      await api.deleteHoliday(h['id'] as int);
+                                                      await fetchAllHolidays();
+                                                      await _loadData();
+                                                    } catch (e) {
+                                                      if (mounted) {
+                                                        ScaffoldMessenger.of(context).showSnackBar(
+                                                          SnackBar(
+                                                            content: Text(e.toString().replaceFirst('Exception: ', '')),
+                                                            backgroundColor: Colors.red,
+                                                          ),
+                                                        );
+                                                      }
+                                                    }
+                                                  }
+                                                },
+                                              ),
+                                            if ((canEdit || canDelete) && !canModifyItem)
+                                              const Tooltip(
+                                                message: 'Organization-wide holiday managed by Org Admin',
+                                                child: Padding(
+                                                  padding: EdgeInsets.symmetric(horizontal: 6),
+                                                  child: Icon(Icons.lock_outline, size: 16, color: Colors.grey),
+                                                ),
+                                              ),
+                                          ],
+                                        ),
+                                      );
+                                    },
+                                  ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(dialogCtx),
+                  child: const Text('Close'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Future<bool?> _showAddOrEditHolidayFormDialog({
+    required BuildContext parentContext,
+    Map<String, dynamic>? existing,
+    required bool canManageOrgWide,
+  }) async {
+    final isEdit = existing != null;
+    DateTime selectedDate = _currentDate;
+    if (isEdit && existing['holiday_date'] != null) {
+      try {
+        selectedDate = DateTime.parse(existing['holiday_date'].toString());
+      } catch (_) {}
+    }
+    final nameCtrl = TextEditingController(text: existing?['name']?.toString() ?? '');
+    final descCtrl = TextEditingController(text: existing?['description']?.toString() ?? '');
+    String selectedScope = (existing?['scope']?.toString().toLowerCase() == 'organisation' && canManageOrgWide)
+        ? 'organisation'
+        : 'company';
+    final formKey = GlobalKey<FormState>();
+
+    return showDialog<bool>(
+      context: parentContext,
+      builder: (formCtx) {
+        bool saving = false;
+        return StatefulBuilder(
+          builder: (formCtx, setFormState) {
+            final dateStr = _dateKey(selectedDate);
+            return AlertDialog(
+              title: Text(isEdit ? 'Edit Holiday' : 'Add Holiday'),
+              content: Form(
+                key: formKey,
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('Holiday Date', style: TextStyle(fontSize: 12, color: Colors.grey, fontWeight: FontWeight.w600)),
+                      const SizedBox(height: 4),
+                      InkWell(
+                        onTap: saving
+                            ? null
+                            : () async {
+                                final picked = await showDatePicker(
+                                  context: formCtx,
+                                  initialDate: selectedDate,
+                                  firstDate: DateTime(2020),
+                                  lastDate: DateTime(2035),
+                                );
+                                if (picked != null) {
+                                  setFormState(() => selectedDate = picked);
+                                }
+                              },
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                          decoration: BoxDecoration(
+                            border: Border.all(color: Colors.grey.shade400),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Row(
+                            children: [
+                              const Icon(Icons.calendar_today, size: 16, color: Colors.amber),
+                              const SizedBox(width: 8),
+                              Text(dateStr, style: const TextStyle(fontWeight: FontWeight.bold)),
+                              const Spacer(),
+                              const Icon(Icons.edit_calendar, size: 16, color: Colors.grey),
+                            ],
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      TextFormField(
+                        controller: nameCtrl,
+                        enabled: !saving,
+                        decoration: const InputDecoration(
+                          labelText: 'Holiday Name *',
+                          hintText: 'e.g. Pongal, Republic Day',
+                          border: OutlineInputBorder(),
+                        ),
+                        validator: (val) => (val == null || val.trim().isEmpty) ? 'Holiday name is required' : null,
+                      ),
+                      const SizedBox(height: 12),
+                      TextFormField(
+                        controller: descCtrl,
+                        enabled: !saving,
+                        maxLines: 2,
+                        decoration: const InputDecoration(
+                          labelText: 'Description (Optional)',
+                          hintText: 'Optional note about this holiday',
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      if (canManageOrgWide) ...[
+                        DropdownButtonFormField<String>(
+                          initialValue: selectedScope,
+                          decoration: const InputDecoration(
+                            labelText: 'Applies To',
+                            border: OutlineInputBorder(),
+                          ),
+                          items: const [
+                            DropdownMenuItem(value: 'company', child: Text('Current Company Only')),
+                            DropdownMenuItem(value: 'organisation', child: Text('All Companies in Organization (Org-Wide)')),
+                          ],
+                          onChanged: saving ? null : (v) => setFormState(() => selectedScope = v ?? 'company'),
+                        ),
+                      ] else ...[
+                        Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: Colors.teal.shade50,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: Colors.teal.shade200),
+                          ),
+                          child: const Row(
+                            children: [
+                              Icon(Icons.business, size: 16, color: Colors.teal),
+                              SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  'Scope: Current Company Only (all employees of this company)',
+                                  style: TextStyle(fontSize: 12),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: saving ? null : () => Navigator.pop(formCtx, false),
+                  child: const Text('Cancel'),
+                ),
+                ElevatedButton(
+                  onPressed: saving
+                      ? null
+                      : () async {
+                          if (!formKey.currentState!.validate()) return;
+                          setFormState(() => saving = true);
+                          try {
+                            final api = Provider.of<ApiService>(context, listen: false);
+                            if (isEdit) {
+                              await api.updateHoliday(
+                                holidayId: existing['id'] as int,
+                                holidayDate: dateStr,
+                                name: nameCtrl.text.trim(),
+                                description: descCtrl.text.trim(),
+                                scope: selectedScope,
+                              );
+                            } else {
+                              await api.createHoliday(
+                                holidayDate: dateStr,
+                                name: nameCtrl.text.trim(),
+                                description: descCtrl.text.trim(),
+                                scope: selectedScope,
+                              );
+                            }
+                            if (formCtx.mounted) Navigator.pop(formCtx, true);
+                          } catch (e) {
+                            setFormState(() => saving = false);
+                            if (mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(e.toString().replaceFirst('Exception: ', '')),
+                                  backgroundColor: Colors.red,
+                                ),
+                              );
+                            }
+                          }
+                        },
+                  child: saving
+                      ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                      : Text(isEdit ? 'Update' : 'Save'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
   void _showEditAttendanceDialog(DateTime date, Map<String, dynamic> emp) {
     final dateStr = date.toIso8601String().split('T').first;
     final existingRecord = _attendanceMap[emp['id']]?[dateStr];
     final bool isRecordLocked = existingRecord != null &&
         (existingRecord['is_verified'] == 1 || existingRecord['is_verified'] == true ||
-         existingRecord['is_locked'] == 1 || existingRecord['is_locked'] == true) &&
+         existingRecord['is_locked'] == 1 || existingRecord['is_locked'] == true ||
+         existingRecord['is_closed'] == 1) &&
         existingRecord['is_unlocked'] != true;
-    final String wageType = emp['wage_type']?.toString()?? '';
-    final List<String> statusOptions = wageType == 'Hourly'? ['Present', 'Absent'] : ['Present', 'Absent'];
-    String status = existingRecord?['status']?.toString()?? 'Present';
-    if (!statusOptions.contains(status)) status = 'Present';
-    final hoursCtrl = TextEditingController(text: existingRecord?['hours_worked']?.toString()?? '0');
-    final notesCtrl = TextEditingController(text: existingRecord?['notes']?.toString()?? '');
-    final permHoursCtrl = TextEditingController(text: existingRecord?['permission_hours']?.toString()?? '0');
-    final permReasonCtrl = TextEditingController(text: existingRecord?['permission_reason']?.toString()?? '');
+    final cp = Provider.of<CompanyProvider>(context, listen: false);
+    final bool canEnterPerm = !cp.isReadOnly &&
+        (cp.isSuperAdmin ||
+            cp.isCompanyAdmin ||
+            cp.hasPermission('hr', 'manage') ||
+            cp.hasPermission('hr.attendance', 'permission_entry'));
+    final bool canAdjustSalary = !cp.isReadOnly &&
+        (cp.isSuperAdmin ||
+            cp.isCompanyAdmin ||
+            cp.hasPermission('hr', 'manage') ||
+            cp.hasPermission('hr.attendance', 'adjust_salary'));
 
+    final String wageType = emp['wage_type']?.toString() ?? 'Daily';
+    final double empDailyHours = ((emp['daily_working_hours'] as num?)?.toDouble() ?? 0.0) > 0
+        ? (emp['daily_working_hours'] as num).toDouble()
+        : 8.0;
+    final bool isHolDay = _holidaysOn(date).isNotEmpty;
+    final List<String> statusOptions = [
+      'Present',
+      'Half Day',
+      'Absent',
+      if (isHolDay) 'Holiday / Not Worked',
+    ];
+    String status = existingRecord?['status']?.toString() ?? (isHolDay ? 'Holiday / Not Worked' : 'Present');
+    if (!statusOptions.contains(status)) status = 'Present';
+
+    double initHours = (existingRecord?['hours_worked'] as num?)?.toDouble() ?? 0.0;
+    if (initHours <= 0) {
+      if (status == 'Present') initHours = empDailyHours;
+      if (status == 'Half Day') initHours = empDailyHours * 0.5;
+    }
+    final hoursCtrl = TextEditingController(
+      text: initHours == initHours.roundToDouble() ? initHours.toInt().toString() : initHours.toString(),
+    );
+    final notesCtrl = TextEditingController(text: existingRecord?['notes']?.toString() ?? '');
+    final permHoursCtrl = TextEditingController(text: existingRecord?['permission_hours']?.toString() ?? '0');
+    final permReasonCtrl = TextEditingController(text: existingRecord?['permission_reason']?.toString() ?? '');
+    final adjCtrl = TextEditingController(text: (existingRecord?['salary_adjustment'] ?? 0).toString());
+    final adjReasonCtrl = TextEditingController(text: existingRecord?['adjustment_reason']?.toString() ?? '');
+
+    final double empWageRate = (emp['wage_rate'] as num?)?.toDouble() ?? 0.0;
+    final double empPermRateCfg = (emp['permission_rate'] as num?)?.toDouble() ?? 0.0;
+    final String permRateMode = emp['permission_rate_mode']?.toString() ?? '';
+
+    String? validationError;
     showDialog(
       context: context,
       builder: (dialogCtx) {
         bool isSaving = false;
         return StatefulBuilder(
           builder: (dialogCtx, setDialogState) {
+            final bool isUnworked = status == 'Absent' || status == 'Holiday / Not Worked';
+            final double hrsVal = isUnworked ? 0.0 : (double.tryParse(hoursCtrl.text.trim()) ?? empDailyHours);
+            final double pHrsVal = isUnworked ? 0.0 : (double.tryParse(permHoursCtrl.text.trim()) ?? 0.0);
+            final double sAdjVal = double.tryParse(adjCtrl.text.trim()) ?? 0.0;
+
+            final calc = CalculationService.calculateDailyAttendanceCompensation(
+              wageType: wageType,
+              wageRate: empWageRate,
+              dailyWorkingHours: empDailyHours,
+              storedConversionRate: empPermRateCfg,
+              conversionRateMode: permRateMode,
+              attDate: date,
+              status: status,
+              hoursWorked: hrsVal,
+              permissionHours: pHrsVal,
+              salaryAdjustment: sAdjVal,
+              isHoliday: isHolDay,
+            );
+            final double effectivePermRate = calc['effective_conversion_rate'] ?? 0.0;
+
             return AlertDialog(
               title: Row(
                 children: [
@@ -1650,7 +2711,7 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                             const SizedBox(width: 8),
                             const Expanded(
                               child: Text(
-                                'This record is verified and locked by Administrator. Modification requires an approved unlock grant.',
+                                'This record is verified or locked inside a saved payroll. Modification requires Administrator approval.',
                                 style: TextStyle(fontSize: 12, color: Colors.black87),
                               ),
                             ),
@@ -1658,43 +2719,92 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                         ),
                       ),
                     ],
-                    Text('Date: $dateStr', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.grey)),
+                    Text(
+                      'Date: $dateStr • $wageType (₹${empWageRate.toStringAsFixed(0)}) • ${empDailyHours.toStringAsFixed(1)} hrs/day',
+                      style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.grey, fontSize: 12),
+                    ),
+                    if (isHolDay) ...[
+                      const SizedBox(height: 8),
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: Colors.amber.shade50,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: Colors.amber.shade400),
+                        ),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Icon(Icons.celebration, color: Colors.amber.shade900, size: 18),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Holiday: ${_holidayNamesFor(_holidaysOn(date))}',
+                                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.amber.shade900),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    existingRecord == null
+                                        ? 'Holiday / Not Worked. You can record worked attendance if employee worked.'
+                                        : 'Recorded attendance reflects holiday status without blocking.',
+                                    style: const TextStyle(fontSize: 11, color: Colors.black87),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 12),
                     const Text('Status', style: TextStyle(fontSize: 13, color: Colors.grey, fontWeight: FontWeight.w600)),
                     const SizedBox(height: 4),
-                   ...statusOptions.map((s) {
+                    ...statusOptions.map((s) {
                       Color tileColor;
                       IconData icon;
-                      switch (s) {
-                        case 'Present':
-                          tileColor = Colors.green.shade50;
-                          icon = Icons.check_circle_outline;
-                          break;
-                        
-                        default:
-                          tileColor = Colors.red.shade50;
-                          icon = Icons.cancel_outlined;
+                      if (s == 'Present') {
+                        tileColor = Colors.green.shade50;
+                        icon = Icons.check_circle_outline;
+                      } else if (s == 'Half Day') {
+                        tileColor = Colors.orange.shade50;
+                        icon = Icons.timelapse;
+                      } else if (s == 'Holiday / Not Worked') {
+                        tileColor = Colors.amber.shade50;
+                        icon = Icons.celebration;
+                      } else {
+                        tileColor = Colors.red.shade50;
+                        icon = Icons.cancel_outlined;
+                      }
+                      void onSelectStatus(String chosen) {
+                        setDialogState(() {
+                          status = chosen;
+                          if (chosen == 'Absent' || chosen == 'Holiday / Not Worked') {
+                            hoursCtrl.text = '0';
+                            permHoursCtrl.text = '0';
+                            permReasonCtrl.text = '';
+                          } else if (chosen == 'Half Day') {
+                            hoursCtrl.text = (empDailyHours * 0.5).toStringAsFixed(1);
+                          } else {
+                            hoursCtrl.text = empDailyHours == empDailyHours.roundToDouble()
+                                ? empDailyHours.toInt().toString()
+                                : empDailyHours.toString();
+                          }
+                        });
                       }
                       return GestureDetector(
-                        onTap: () {
-                          setDialogState(() {
-                            status = s;
-                            if (wageType == 'Hourly') hoursCtrl.text = '0';
-                            if (s == 'Absent') {
-                              permHoursCtrl.text = '0';
-                              permReasonCtrl.text = '';
-                            }
-                          });
-                        },
+                        onTap: () => onSelectStatus(s),
                         child: AnimatedContainer(
                           duration: const Duration(milliseconds: 150),
-                          margin: const EdgeInsets.symmetric(vertical: 4),
-                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                          margin: const EdgeInsets.symmetric(vertical: 3),
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                           decoration: BoxDecoration(
-                            color: status == s? tileColor : Colors.grey.shade50,
+                            color: status == s ? tileColor : Colors.grey.shade50,
                             border: Border.all(
-                              color: status == s? (s == 'Present'? Colors.green.shade400 : Colors.red.shade400) : Colors.grey.shade300,
-                              width: status == s? 2 : 1,
+                              color: status == s ? Colors.teal.shade400 : Colors.grey.shade300,
+                              width: status == s ? 2 : 1,
                             ),
                             borderRadius: BorderRadius.circular(10),
                           ),
@@ -1703,43 +2813,131 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                               Radio<String>(
                                 value: s,
                                 groupValue: status,
-                                onChanged: (v) {
-                                  setDialogState(() {
-                                    status = v!;
-                                    if (wageType == 'Hourly') hoursCtrl.text = '0';
-                                    if (v == 'Absent') {
-                                      permHoursCtrl.text = '0';
-                                      permReasonCtrl.text = '';
-                                    }
-                                  });
-                                },
-                                activeColor: s == 'Present'? Colors.green : Colors.red,
+                                onChanged: (v) => v != null ? onSelectStatus(v) : null,
                                 materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                                 visualDensity: VisualDensity.compact,
                               ),
                               const SizedBox(width: 6),
-                              Icon(icon, size: 18, color: s == 'Present'? Colors.green.shade700 : Colors.red.shade700),
+                              Icon(icon, size: 18, color: Colors.black87),
                               const SizedBox(width: 6),
-                              Text(s, style: TextStyle(fontWeight: status == s? FontWeight.bold : FontWeight.normal)),
+                              Text(s, style: TextStyle(fontWeight: status == s ? FontWeight.bold : FontWeight.normal)),
                             ],
                           ),
                         ),
                       );
                     }),
-                    if (wageType == 'Hourly')...[
-                      const SizedBox(height: 12),
-                      TextField(controller: hoursCtrl, decoration: const InputDecoration(labelText: 'Hours Worked'), keyboardType: const TextInputType.numberWithOptions(decimal: true)),
+                    if (!isUnworked) ...[
+                      const SizedBox(height: 10),
+                      TextField(
+                        controller: hoursCtrl,
+                        onChanged: (_) => setDialogState(() {}),
+                        decoration: InputDecoration(
+                          labelText: 'Actual Working Hours (Default: ${empDailyHours.toStringAsFixed(1)} hrs)',
+                          isDense: true,
+                          border: const OutlineInputBorder(),
+                          suffixText: 'hrs',
+                        ),
+                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      ),
                     ],
-                    if (wageType != 'Hourly' && wageType != 'Hour' && status != 'Absent') ...[
-                      const SizedBox(height: 12),
-                      const Text('Permission', style: TextStyle(fontSize: 13, color: Colors.grey, fontWeight: FontWeight.w600)),
+                    if (!isUnworked && wageType != 'Hourly' && wageType != 'Hour') ...[
+                      const SizedBox(height: 10),
+                      Text(
+                        'Permission / Less Time Worked (Conv. Rate: ₹${effectivePermRate.toStringAsFixed(2)}/hr)',
+                        style: const TextStyle(fontSize: 12, color: Colors.grey, fontWeight: FontWeight.w600),
+                      ),
                       const SizedBox(height: 4),
-                      TextField(controller: permHoursCtrl, decoration: const InputDecoration(labelText: 'Permission Hours'), keyboardType: const TextInputType.numberWithOptions(decimal: true)),
-                      const SizedBox(height: 12),
-                      TextField(controller: permReasonCtrl, decoration: const InputDecoration(labelText: 'Permission Reason')),
+                      TextField(
+                        controller: permHoursCtrl,
+                        readOnly: !canEnterPerm,
+                        onChanged: (_) => setDialogState(() {}),
+                        decoration: InputDecoration(
+                          labelText: 'Permission Hours',
+                          isDense: true,
+                          border: const OutlineInputBorder(),
+                          helperText: canEnterPerm ? null : 'Permission entry restricted to authorized users',
+                        ),
+                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      ),
+                      const SizedBox(height: 8),
+                      TextField(
+                        controller: permReasonCtrl,
+                        readOnly: !canEnterPerm,
+                        decoration: const InputDecoration(labelText: 'Permission Reason', isDense: true, border: OutlineInputBorder()),
+                      ),
                     ],
-                    const SizedBox(height: 12),
-                    TextField(controller: notesCtrl, decoration: const InputDecoration(labelText: 'Notes (Optional)')),
+                    const SizedBox(height: 10),
+                    const Text(
+                      'Daily Salary Adjustment (±₹)',
+                      style: TextStyle(fontSize: 12, color: Colors.grey, fontWeight: FontWeight.w600),
+                    ),
+                    const SizedBox(height: 4),
+                    TextField(
+                      controller: adjCtrl,
+                      readOnly: !canAdjustSalary,
+                      onChanged: (_) => setDialogState(() {}),
+                      decoration: InputDecoration(
+                        labelText: 'Salary Adjustment Amount',
+                        isDense: true,
+                        border: const OutlineInputBorder(),
+                        prefixText: '₹ ',
+                        helperText: canAdjustSalary ? 'Positive bonus or negative deduction' : 'Salary adjustment restricted to authorized users',
+                      ),
+                      keyboardType: const TextInputType.numberWithOptions(decimal: true, signed: true),
+                    ),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: adjReasonCtrl,
+                      readOnly: !canAdjustSalary,
+                      decoration: const InputDecoration(labelText: 'Adjustment Reason', isDense: true, border: OutlineInputBorder()),
+                    ),
+                    if (existingRecord != null && existingRecord['adjusted_by'] != null) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        'Last Adjusted By ID: ${existingRecord['adjusted_by']} • ${existingRecord['adjusted_at']?.toString().split('T').first ?? ''}',
+                        style: const TextStyle(fontSize: 11, color: Colors.grey),
+                      ),
+                    ],
+                    const SizedBox(height: 10),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: Colors.teal.shade50,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: Colors.teal.shade200),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('Calculated Daily Salary: ₹${calc['calculated_daily_salary']!.toStringAsFixed(2)}', style: const TextStyle(fontSize: 12)),
+                          if (calc['holiday_additional_pay']! > 0)
+                            Text('Holiday Bonus: +₹${calc['holiday_additional_pay']!.toStringAsFixed(2)}', style: const TextStyle(fontSize: 12)),
+                          Text('Permission Deduction: -₹${calc['permission_deduction']!.toStringAsFixed(2)}', style: TextStyle(fontSize: 12, color: Colors.red.shade700)),
+                          Text('Salary Adjustment: ${sAdjVal >= 0 ? '+' : ''}₹${sAdjVal.toStringAsFixed(2)}', style: const TextStyle(fontSize: 12)),
+                          const Divider(height: 10),
+                          Text('Final Payable Salary: ₹${calc['final_payable_salary']!.toStringAsFixed(2)}', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.teal.shade900)),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(controller: notesCtrl, decoration: const InputDecoration(labelText: 'Notes (Optional)', isDense: true, border: OutlineInputBorder())),
+                    if (validationError != null) ...[
+                      const SizedBox(height: 10),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: Colors.red.shade50,
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(color: Colors.red.shade300),
+                        ),
+                        child: Text(
+                          validationError!,
+                          style: TextStyle(fontSize: 12, color: Colors.red.shade800, fontWeight: FontWeight.w500),
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -1752,18 +2950,42 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                 ),
                 FilledButton(
                   onPressed: (isSaving || isRecordLocked) ? null : () async {
-                    setDialogState(() => isSaving = true);
+                    final hrsText = hoursCtrl.text.trim();
+                    final parsedHours = isUnworked ? 0.0 : (hrsText.isEmpty ? empDailyHours : double.tryParse(hrsText));
+                    if (parsedHours == null || parsedHours < 0) {
+                      setDialogState(() => validationError = 'Please enter a valid non-negative Actual Working Hours value.');
+                      return;
+                    }
+                    final permText = permHoursCtrl.text.trim();
+                    final parsedPermHours = isUnworked ? 0.0 : (permText.isEmpty ? 0.0 : double.tryParse(permText));
+                    if (parsedPermHours == null || parsedPermHours < 0) {
+                      setDialogState(() => validationError = 'Please enter a valid non-negative Permission Hours value.');
+                      return;
+                    }
+                    final permReasonStr = isUnworked ? '' : permReasonCtrl.text.trim();
+                    final adjText = adjCtrl.text.trim();
+                    final parsedAdj = adjText.isEmpty ? 0.0 : double.tryParse(adjText);
+                    if (parsedAdj == null) {
+                      setDialogState(() => validationError = 'Please enter a valid numeric Salary Adjustment Amount (e.g. 200 or -50).');
+                      return;
+                    }
+                    final adjReasonStr = adjReasonCtrl.text.trim();
+
+                    setDialogState(() {
+                      validationError = null;
+                      isSaving = true;
+                    });
                     final api = Provider.of<ApiService>(context, listen: false);
-                    final double hoursVal = double.tryParse(hoursCtrl.text)?? 0.0;
-                    final double permHoursVal = status == 'Absent' ? 0.0 : (double.tryParse(permHoursCtrl.text)?? 0.0);
                     try {
                       await api.saveAttendanceRecord({
                         'employee_id': emp['id'],
                         'date': dateStr,
                         'status': status,
-                        'hours_worked': (wageType == 'Hourly' && status == 'Present')? hoursVal : 0.0,
-                        'permission_hours': status == 'Absent' ? 0.0 : permHoursVal,
-                        'permission_reason': status == 'Absent' ? '' : permReasonCtrl.text,
+                        'hours_worked': parsedHours,
+                        'permission_hours': isUnworked ? 0.0 : parsedPermHours,
+                        'permission_reason': permReasonStr,
+                        'salary_adjustment': parsedAdj,
+                        'adjustment_reason': adjReasonStr,
                         'notes': notesCtrl.text,
                       });
                       if (dialogCtx.mounted) {
@@ -1778,7 +3000,10 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                       }
                       if (mounted) {
                         ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(content: Text('Failed to save attendance: $e')),
+                          SnackBar(
+                            content: Text('Failed to save attendance: ${e.toString().replaceFirst("Exception: ", "")}'),
+                            backgroundColor: Colors.red,
+                          ),
                         );
                       }
                     }
@@ -1792,14 +3017,24 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
           },
         );
       },
-    );
+    ).then((_) {
+      hoursCtrl.dispose();
+      notesCtrl.dispose();
+      permHoursCtrl.dispose();
+      permReasonCtrl.dispose();
+      adjCtrl.dispose();
+      adjReasonCtrl.dispose();
+    });
   }
 
   Widget _buildCell(DateTime date, Map<String, dynamic> emp) {
     final int empId = emp['id'];
     final String wageType = emp['wage_type']?? '';
-    final dateStr = date.toIso8601String().split('T').first;
+    final dateStr = _dateKey(date);
     final record = _attendanceMap[empId]?[dateStr];
+    final dayHolidays = _holidaysOn(date);
+    final isHoliday = dayHolidays.isNotEmpty;
+    final holidayNames = _holidayNamesFor(dayHolidays);
     String text = '';
     Color color = Colors.green.shade50;
     bool isClosed = false;
@@ -1819,21 +3054,46 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
         text = '✗';
         color = isClosed ? Colors.grey.shade200 : Colors.red.shade200;
       }
+    } else if (isHoliday) {
+      text = 'H';
+      color = Colors.amber.shade100;
     }
-    return InkWell(
+
+    final borderColor = isClosed
+        ? Colors.grey.shade300
+        : (isHoliday ? (record != null ? Colors.amber.shade700 : Colors.amber.shade400) : Colors.green.shade300);
+    final borderWidth = (isHoliday && record != null && !isClosed) ? 1.5 : 0.8;
+    final textColor = isClosed
+        ? Colors.grey.shade500
+        : (text == 'H'
+            ? Colors.amber.shade900
+            : (text == '✗' ? Colors.red.shade800 : (text.startsWith('✓') || text.contains('h') ? Colors.green.shade900 : Colors.black87)));
+
+    final cell = InkWell(
       onTap: isClosed ? null : () => _showEditAttendanceDialog(date, emp),
       child: Container(
         width: 40,
         height: 40,
         alignment: Alignment.center,
-        decoration: BoxDecoration(color: color, border: Border.all(color: isClosed ? Colors.grey.shade300 : Colors.green.shade300, width: 0.8)),
-        child: Text(text, style: TextStyle(
-          fontWeight: FontWeight.bold,
-          color: isClosed
-              ? Colors.grey.shade500
-              : (text == '✗' ? Colors.red.shade800 : (text == '✓' || text.endsWith('h') ? Colors.green.shade900 : Colors.black87)),
-        )),
+        decoration: BoxDecoration(color: color, border: Border.all(color: borderColor, width: borderWidth)),
+        child: Text(
+          text,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontSize: text.length > 2 ? 10 : 13,
+            fontWeight: FontWeight.bold,
+            color: textColor,
+          ),
+        ),
       ),
+    );
+
+    if (!isHoliday) return cell;
+    return Tooltip(
+      message: record == null
+          ? 'Holiday: $holidayNames • Holiday / Not Worked (Tap to enter attendance if worked)'
+          : 'Holiday: $holidayNames • Attendance: ${record['status']} (Worked)',
+      child: cell,
     );
   }
 
@@ -1908,6 +3168,23 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                         setState(() => _currentDate = DateTime.now());
                         _loadData();
                       },
+                    ),
+                  ],
+                  if (Provider.of<CompanyProvider>(context).hasPermission('hr.holidays', 'view') ||
+                      Provider.of<CompanyProvider>(context).hasPermission('hr.holidays', 'create') ||
+                      Provider.of<CompanyProvider>(context).hasPermission('hr.holidays', 'edit') ||
+                      Provider.of<CompanyProvider>(context).hasPermission('hr.holidays', 'delete')) ...[
+                    const SizedBox(width: 8),
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 0),
+                        foregroundColor: Colors.amber.shade900,
+                        side: BorderSide(color: Colors.amber.shade600),
+                      ),
+                      icon: Icon(Icons.celebration, size: 16, color: Colors.amber.shade800),
+                      label: const Text('Holidays', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                      onPressed: _showHolidayManagementDialog,
                     ),
                   ],
                   if (_isAttendanceVerificationEnabled && (Provider.of<CompanyProvider>(context, listen: false).isCompanyAdmin ||
@@ -2007,6 +3284,37 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
             ],
           ),
         ),
+        if (_holidays.isNotEmpty)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+            decoration: BoxDecoration(
+              color: Colors.amber.shade50,
+              border: Border(bottom: BorderSide(color: Colors.amber.shade300, width: 0.8)),
+            ),
+            child: Wrap(
+              spacing: 12,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.celebration, size: 16, color: Colors.amber.shade900),
+                    const SizedBox(width: 6),
+                    Text(
+                      'Holiday: ${_holidays.map((h) => '${h['name']} (${h['holiday_date']})').join(' • ')}',
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.amber.shade900),
+                    ),
+                  ],
+                ),
+                Text(
+                  'H = Holiday / Not Worked • Tap any cell to enter attendance if worked',
+                  style: TextStyle(fontSize: 11, color: Colors.grey.shade700),
+                ),
+              ],
+            ),
+          ),
         const Divider(height: 1),
         Expanded(
           child: _employees.isEmpty
@@ -2023,13 +3331,50 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                           Row(
                             children: [
                               Container(width: 120, height: 40, alignment: Alignment.centerLeft, padding: const EdgeInsets.only(left: 8), child: const Text('Employee', style: TextStyle(fontWeight: FontWeight.bold))),
-                             ...dates.map((d) => Container(
-                                    width: 40,
-                                    height: 40,
-                                    alignment: Alignment.center,
-                                    decoration: BoxDecoration(color: Colors.grey.shade200, border: Border.all(color: Colors.grey.shade300, width: 0.5)),
-                                    child: Text('${d.day}', style: TextStyle(fontWeight: FontWeight.bold, color: d.weekday == 7? Colors.red : Colors.black87, fontSize: 13)),
-                                  )),
+                             ...dates.map((d) {
+                                final dayHolidays = _holidaysOn(d);
+                                final isHol = dayHolidays.isNotEmpty;
+                                final holBox = Container(
+                                  width: 40,
+                                  height: 40,
+                                  alignment: Alignment.center,
+                                  decoration: BoxDecoration(
+                                    color: isHol ? Colors.amber.shade100 : Colors.grey.shade200,
+                                    border: Border.all(
+                                      color: isHol ? Colors.amber.shade400 : Colors.grey.shade300,
+                                      width: isHol ? 0.9 : 0.5,
+                                    ),
+                                  ),
+                                  child: Column(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      Text(
+                                        '${d.day}',
+                                        style: TextStyle(
+                                          fontWeight: FontWeight.bold,
+                                          color: isHol ? Colors.amber.shade900 : (d.weekday == 7 ? Colors.red : Colors.black87),
+                                          fontSize: isHol ? 11 : 13,
+                                        ),
+                                      ),
+                                      if (isHol)
+                                        Text(
+                                          'H',
+                                          style: TextStyle(
+                                            fontSize: 9,
+                                            fontWeight: FontWeight.bold,
+                                            color: Colors.amber.shade900,
+                                            height: 1.0,
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                );
+                                if (!isHol) return holBox;
+                                return Tooltip(
+                                  message: 'Holiday: ${_holidayNamesFor(dayHolidays)}',
+                                  child: holBox,
+                                );
+                              }),
                             ],
                           ),
                          ..._employees.map((emp) {
@@ -2807,9 +4152,10 @@ class _PayslipScreenState extends State<PayslipScreen> {
   bool _isLoading = true;
   List<Map<String, dynamic>> _details = [];
   double _advanceBalance = 0;
-  List<String> _paymentAccounts = ['Cash'];
-  String _selectedPaymentAccount = 'Cash';
-  
+  List<Map<String, dynamic>> _paymentAccountOptions = [];
+  int? _selectedPaymentAccountId;
+  String? _selectedPaymentAccountName;
+
   late TextEditingController _deductionCtrl;
   late TextEditingController _paidCtrl;
 
@@ -2825,14 +4171,37 @@ class _PayslipScreenState extends State<PayslipScreen> {
     jobworkSalary = ((widget.payroll['jobwork_salary'] as num?) ?? 0).toDouble();
     grossSalary = ((widget.payroll['gross_salary'] as num?) ?? 0).toDouble();
     advanceReceived = ((widget.payroll['advance_received'] as num?) ?? 0).toDouble();
-    
+
     final deduction = ((widget.payroll['advance_deduction'] as num?) ?? 0).toDouble();
     final paid = ((widget.payroll['paid_amount'] as num?) ?? 0).toDouble();
-    
+
     _deductionCtrl = TextEditingController(text: deduction > 0 ? deduction.toStringAsFixed(0) : '');
     _paidCtrl = TextEditingController(text: paid > 0 ? paid.toStringAsFixed(0) : '');
 
     _loadData();
+  }
+
+  @override
+  void dispose() {
+    _deductionCtrl.dispose();
+    _paidCtrl.dispose();
+    super.dispose();
+  }
+
+  String _formatAccountLabel(Map<String, dynamic> acc) {
+    final name = acc['name']?.toString() ?? '';
+    String accType = '';
+    String bankName = '';
+    try {
+      final rawEd = acc['extra_data'];
+      if (rawEd != null && rawEd.toString().trim().isNotEmpty) {
+        final ed = rawEd is Map ? rawEd : jsonDecode(rawEd.toString());
+        accType = (ed['account_type'] ?? '').toString().trim();
+        bankName = (ed['bank_name'] ?? '').toString().trim();
+      }
+    } catch (_) {}
+    final details = [if (accType.isNotEmpty) accType, if (bankName.isNotEmpty) bankName].join(' • ');
+    return details.isNotEmpty ? '$name ($details)' : name;
   }
 
   Future<void> _loadData() async {
@@ -2841,33 +4210,64 @@ class _PayslipScreenState extends State<PayslipScreen> {
     final api = Provider.of<ApiService>(context, listen: false);
     final payrollId = widget.payroll['id'] as int;
     final empId = widget.payroll['employee_id'] as int;
-    
+
     final details = await api.getPayrollDetail(payrollId);
     if (!mounted) return;
     final toDate = widget.payroll['to_date'] as String;
     final bal = await api.getEmployeeAdvanceBalanceTillDate(empId, toDate);
     if (!mounted) return;
 
-    List<String> loadedAccs = ['Cash'];
-    String chosenAcc = 'Cash';
+    List<Map<String, dynamic>> loadedOptions = [];
+    int? chosenId;
+    String? chosenName;
     try {
-      final accList = await TransactionService().getAccountsWithBalances();
-      if (accList.isNotEmpty) {
-        loadedAccs = accList.map((a) => a['name'].toString()).toSet().toList();
-        if (!loadedAccs.contains('Cash')) loadedAccs.insert(0, 'Cash');
+      // Strictly fetch active accounts from Settings & Config -> Finance -> Payment Account Lookup
+      final activeConfigs = await api.getAppConfigurations(category: 'Payment Account', status: 'Active');
+      final seenIds = <int>{};
+      for (final raw in activeConfigs) {
+        final m = Map<String, dynamic>.from(raw);
+        final id = int.tryParse(m['id']?.toString() ?? '');
+        final nm = (m['name']?.toString() ?? '').trim();
+        final activeFlag = (m['status']?.toString() ?? 'Active').toLowerCase() == 'active';
+        if (id != null && nm.isNotEmpty && activeFlag && seenIds.add(id)) {
+          loadedOptions.add(m);
+        }
       }
-      final existingTxn = await TransactionService().getTransactionBySource('HR_PAYROLL', payrollId, 'PAYROLL_PAYMENT');
-      if (existingTxn != null && existingTxn['payment_account'] != null) {
-        chosenAcc = existingTxn['payment_account'].toString();
-        if (!loadedAccs.contains(chosenAcc)) loadedAccs.add(chosenAcc);
+
+      // Restore previously selected account ID (preferred) or name/ledger transaction
+      final rawSavedId = widget.payroll['payment_account_id'];
+      final savedId = rawSavedId is int ? rawSavedId : int.tryParse(rawSavedId?.toString() ?? '');
+      String? savedName = widget.payroll['payment_account']?.toString().trim();
+      if ((savedName == null || savedName.isEmpty) && savedId == null) {
+        final existingTxn = await TransactionService().getTransactionBySource('HR_PAYROLL', payrollId, 'PAYROLL_PAYMENT');
+        savedName = existingTxn?['payment_account']?.toString().trim();
+      }
+
+      if (savedId != null) {
+        final match = loadedOptions.where((a) => int.tryParse(a['id'].toString()) == savedId).toList();
+        if (match.isNotEmpty) {
+          chosenId = savedId;
+          chosenName = match.first['name']?.toString();
+        }
+      }
+      if (chosenId == null && savedName != null && savedName.isNotEmpty) {
+        final match = loadedOptions.where((a) => a['name']?.toString().trim() == savedName).toList();
+        if (match.isNotEmpty) {
+          chosenId = int.tryParse(match.first['id'].toString());
+          chosenName = match.first['name']?.toString();
+        } else {
+          chosenName = savedName;
+        }
       }
     } catch (_) {}
 
+    if (!mounted) return;
     setState(() {
       _details = details;
       _advanceBalance = bal;
-      _paymentAccounts = loadedAccs;
-      _selectedPaymentAccount = chosenAcc;
+      _paymentAccountOptions = loadedOptions;
+      _selectedPaymentAccountId = chosenId;
+      _selectedPaymentAccountName = chosenName;
       _isLoading = false;
     });
   }
@@ -2878,7 +4278,10 @@ class _PayslipScreenState extends State<PayslipScreen> {
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Text(label, style: TextStyle(fontSize: fontSize - 1, fontWeight: bold ? FontWeight.bold : FontWeight.normal)),
+          Flexible(
+            child: Text(label, style: TextStyle(fontSize: fontSize - 1, fontWeight: bold ? FontWeight.bold : FontWeight.normal)),
+          ),
+          const SizedBox(width: 8),
           Text(
             customValue ?? '₹${amount.toStringAsFixed(0)}',
             style: TextStyle(fontSize: fontSize, fontWeight: bold ? FontWeight.bold : FontWeight.w600, color: customValue != null ? Colors.black87 : color),
@@ -2889,30 +4292,51 @@ class _PayslipScreenState extends State<PayslipScreen> {
   }
 
   Future<void> _handlePaid() async {
-    final deduction = double.tryParse(_deductionCtrl.text) ?? 0;
-    final paid = double.tryParse(_paidCtrl.text) ?? 0;
-    
+    final deduction = double.tryParse(_deductionCtrl.text.trim().isEmpty ? '0' : _deductionCtrl.text.trim());
+    final paid = double.tryParse(_paidCtrl.text.trim().isEmpty ? '0' : _paidCtrl.text.trim());
+    if (deduction == null || deduction < 0 || paid == null || paid < 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Please enter valid non-negative payment and deduction amounts.'), backgroundColor: Colors.red),
+      );
+      return;
+    }
+
+    if (paid > 0 && (_paymentAccountOptions.isEmpty || _selectedPaymentAccountId == null)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            _paymentAccountOptions.isEmpty
+                ? 'No active Payment Account is configured in Settings & Config → Finance → Payment Accounts.'
+                : 'Please select an active Payment Account before recording payment.',
+          ),
+          backgroundColor: Colors.red,
+        ),
+      );
+      return;
+    }
+
     setState(() => _isLoading = true);
     final api = Provider.of<ApiService>(context, listen: false);
     final date = DateTime.now().toIso8601String().split('T').first;
-    
+
     try {
       await api.updatePayrollPayment(
         widget.payroll['id'],
         deduction,
         paid,
         date,
-        paymentAccount: _selectedPaymentAccount,
+        paymentAccount: _selectedPaymentAccountName,
+        accountId: _selectedPaymentAccountId,
       );
       widget.onUpdated();
-      
+
       if (mounted) {
         Navigator.pop(context);
       }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error updating payroll: \$e')),
+          SnackBar(content: Text('Error updating payroll: ${e.toString().replaceFirst("Exception: ", "")}'), backgroundColor: Colors.red),
         );
       }
     } finally {
@@ -2931,19 +4355,52 @@ class _PayslipScreenState extends State<PayslipScreen> {
     final hourlyRate = (widget.payroll['hourly_based_salary'] as num? ?? 0).toDouble();
     final totalPermHours = (widget.payroll['permission_hours'] as num? ?? 0).toDouble();
     final permDeduction = (widget.payroll['permission_deduction'] as num? ?? 0).toDouble();
-    final roundOff = (widget.payroll['round_off'] as num? ?? 0).toDouble();
+    final dailyWorkingHrs = (widget.payroll['daily_working_hours'] as num? ?? 8).toDouble();
+    final effConvRate = (widget.payroll['effective_conversion_rate'] as num? ?? hourlyRate).toDouble();
+    final eligDays = (widget.payroll['eligible_working_days'] as num? ?? widget.payroll['payable_days'] as num? ?? 0).toDouble();
+    final actualHrs = (widget.payroll['actual_working_hours'] as num? ?? widget.payroll['payable_hours'] as num? ?? 0).toDouble();
+    final holWorkedDays = (widget.payroll['holiday_worked_days'] as num? ?? 0).toDouble();
+    final holAddPay = (widget.payroll['holiday_additional_pay'] as num? ?? 0).toDouble();
+    final salaryAdj = (widget.payroll['daily_salary_adjustments'] as num? ?? 0).toDouble();
+
+    Map<String, dynamic> bdMap = {};
+    final rawBd = widget.payroll['calculation_breakdown'];
+    if (rawBd is String && rawBd.trim().isNotEmpty) {
+      try {
+        final dec = jsonDecode(rawBd);
+        if (dec is Map) bdMap = Map<String, dynamic>.from(dec);
+      } catch (_) {}
+    } else if (rawBd is Map) {
+      bdMap = Map<String, dynamic>.from(rawBd);
+    }
+    final bool attendanceIncludesPermAndAdj = bdMap['attendance_salary_is_final_payable'] == true;
+    final double actualDays = ((bdMap['actual_working_days'] as num?) ?? eligDays).toDouble();
 
     final currentDeduction = double.tryParse(_deductionCtrl.text) ?? 0;
     final currentPaid = double.tryParse(_paidCtrl.text) ?? 0;
+    // Prevent double-deducting permission / double-counting salary adjustment when already included in Attendance Salary
     final netSalary = CalculationService.calculateNetSalary(
       grossSalary: grossSalary,
       advanceDeduction: currentDeduction,
-      permissionDeduction: permDeduction,
+      permissionDeduction: attendanceIncludesPermAndAdj ? 0.0 : permDeduction,
+      salaryAdjustment: attendanceIncludesPermAndAdj ? 0.0 : salaryAdj,
     );
     final currentBalance = CalculationService.calculatePayrollBalance(
       netSalary: netSalary,
       paidAmount: currentPaid,
     );
+
+    final bool hasMatchingDropdownId = _selectedPaymentAccountId != null &&
+        _paymentAccountOptions.any((a) => int.tryParse(a['id'].toString()) == _selectedPaymentAccountId);
+    final String paidAccountDisplay = () {
+      if (hasMatchingDropdownId) {
+        final found = _paymentAccountOptions.firstWhere(
+          (a) => int.tryParse(a['id'].toString()) == _selectedPaymentAccountId,
+        );
+        return _formatAccountLabel(found);
+      }
+      return _selectedPaymentAccountName ?? widget.payroll['payment_account']?.toString() ?? '-';
+    }();
 
     return Scaffold(
       appBar: AppBar(
@@ -2974,26 +4431,51 @@ class _PayslipScreenState extends State<PayslipScreen> {
                   const Text('EARNINGS', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, letterSpacing: 1)),
                   const Divider(height: 16),
                   _payslipRow('Wage Type', 0, Colors.transparent, customValue: wageType),
+                  _payslipRow('Daily Working Hours', 0, Colors.transparent, customValue: '${dailyWorkingHrs.toStringAsFixed(1)} hrs/day'),
+                  _payslipRow('Conversion Rate', effConvRate, Colors.black87, customValue: '₹${effConvRate.toStringAsFixed(2)}/hr'),
+                  if (eligDays > 0 || actualDays > 0 || actualHrs > 0)
+                    _payslipRow(
+                      'Eligible / Actual Days & Hours',
+                      0,
+                      Colors.transparent,
+                      customValue: '${eligDays.toStringAsFixed(1)}d / ${actualDays.toStringAsFixed(1)}d (${actualHrs.toStringAsFixed(1)} hrs)',
+                    ),
                   if (wageType == 'Hourly')
                     _payslipRow('Hourly Based Salary', hourlyRate, Colors.black87),
-                  _payslipRow('Attendance Salary', attendanceSalary, Colors.black87),
-                  _payslipRow('Job Work Salary', jobworkSalary, Colors.black87),
+                  _payslipRow(
+                    attendanceIncludesPermAndAdj ? 'Total Attendance Salary (Final Daily Pay Sum)' : 'Attendance Salary',
+                    attendanceSalary,
+                    Colors.black87,
+                  ),
+                  if (holWorkedDays > 0 || holAddPay > 0)
+                    _payslipRow('Holiday Bonus ($holWorkedDays d${attendanceIncludesPermAndAdj ? ', in Attendance Salary' : ''})', holAddPay, Colors.amber.shade900),
+                  _payslipRow('Other Allowances (Job Work)', jobworkSalary, Colors.black87),
                   if (widget.payroll['allowances'] != null && (widget.payroll['allowances'] as num).toDouble() - jobworkSalary > 0)
                     _payslipRow('Previous Balance Due', (widget.payroll['allowances'] as num).toDouble() - jobworkSalary, Colors.green.shade700, bold: true),
                   const Divider(height: 16),
                   _payslipRow('Gross Salary', grossSalary, Colors.blue.shade800, bold: true, fontSize: 16),
                   const SizedBox(height: 24),
 
-                  const Text('ADVANCES & DEDUCTIONS', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, letterSpacing: 1)),
+                  const Text('ATTENDANCE INFO & ADVANCE DEDUCTIONS', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, letterSpacing: 1)),
                   const Divider(height: 16),
-                  _payslipRow('Total Permission Hours', totalPermHours, Colors.transparent, customValue: '$totalPermHours hrs'),
-                  _payslipRow('Permission Deduction', permDeduction, Colors.red.shade700),
+                  _payslipRow('Total Permission Hours (Info)', totalPermHours, Colors.transparent, customValue: '$totalPermHours hrs'),
+                  _payslipRow(
+                    attendanceIncludesPermAndAdj ? 'Permission Deduction (Included in Daily Pay)' : 'Permission Deduction',
+                    permDeduction,
+                    Colors.red.shade700,
+                  ),
+                  if (salaryAdj != 0)
+                    _payslipRow(
+                      attendanceIncludesPermAndAdj ? 'Daily Salary Adjustments (Included in Daily Pay)' : 'Daily Salary Adjustments',
+                      salaryAdj,
+                      salaryAdj >= 0 ? Colors.green.shade700 : Colors.red.shade700,
+                    ),
                   const SizedBox(height: 8),
                   _payslipRow('Total Advance Balance', _advanceBalance, _advanceBalance > 0 ? Colors.red.shade700 : Colors.green.shade700, bold: true),
                   const SizedBox(height: 8),
-                  
+
                   if (widget.payroll['status'] == 'Paid')
-                    _payslipRow('Advance Deduction', double.tryParse(_deductionCtrl.text) ?? 0, Colors.red.shade700)
+                    _payslipRow('Advance Recovery / Deduction', double.tryParse(_deductionCtrl.text) ?? 0, Colors.red.shade700)
                   else
                     TextField(
                       controller: _deductionCtrl,
@@ -3007,20 +4489,53 @@ class _PayslipScreenState extends State<PayslipScreen> {
                     ),
                   const SizedBox(height: 24),
 
-                  const Text('SUMMARY', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, letterSpacing: 1)),
+                  const Text('SUMMARY & PAYMENT ACCOUNT', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, letterSpacing: 1)),
                   const Divider(height: 16),
-                  _payslipRow('Net Salary', netSalary, Colors.green.shade800, bold: true, fontSize: 16),
+                  _payslipRow('Final Net Salary', netSalary, Colors.green.shade800, bold: true, fontSize: 16),
                   const SizedBox(height: 12),
                   if (widget.payroll['status'] == 'Paid') ...[
                     _payslipRow('Payment Paid', double.tryParse(_paidCtrl.text) ?? 0, Colors.blue.shade700),
-                    _payslipRow('Payment Account', 0, Colors.grey.shade700, customValue: _selectedPaymentAccount),
+                    _payslipRow('Payment Account', 0, Colors.grey.shade700, customValue: paidAccountDisplay),
                   ] else ...[
-                    DropdownButtonFormField<String>(
-                      value: _paymentAccounts.contains(_selectedPaymentAccount) ? _selectedPaymentAccount : _paymentAccounts.first,
-                      decoration: const InputDecoration(labelText: 'Payment Account', border: OutlineInputBorder()),
-                      items: _paymentAccounts.map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(),
-                      onChanged: (v) => setState(() => _selectedPaymentAccount = v ?? 'Cash'),
-                    ),
+                    if (_paymentAccountOptions.isEmpty)
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: Colors.amber.shade50,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: Colors.amber.shade400),
+                        ),
+                        child: Text(
+                          'No active Payment Account available in Settings & Config → Finance → Payment Accounts.',
+                          style: TextStyle(fontSize: 12, color: Colors.amber.shade900, fontWeight: FontWeight.w500),
+                        ),
+                      )
+                    else
+                      DropdownButtonFormField<int>(
+                        value: hasMatchingDropdownId ? _selectedPaymentAccountId : null,
+                        hint: const Text('Select Payment Account'),
+                        decoration: const InputDecoration(
+                          labelText: 'Payment Account',
+                          border: OutlineInputBorder(),
+                        ),
+                        items: _paymentAccountOptions.map((acc) {
+                          final accId = int.tryParse(acc['id'].toString());
+                          return DropdownMenuItem<int>(
+                            value: accId,
+                            child: Text(_formatAccountLabel(acc)),
+                          );
+                        }).toList(),
+                        onChanged: (val) {
+                          setState(() {
+                            _selectedPaymentAccountId = val;
+                            final found = _paymentAccountOptions.where(
+                              (a) => int.tryParse(a['id'].toString()) == val,
+                            );
+                            _selectedPaymentAccountName = found.isNotEmpty ? found.first['name']?.toString() : null;
+                          });
+                        },
+                      ),
                     const SizedBox(height: 12),
                     TextField(
                       controller: _paidCtrl,
@@ -3042,7 +4557,7 @@ class _PayslipScreenState extends State<PayslipScreen> {
                     fontSize: 18,
                   ),
                   const SizedBox(height: 32),
-                  
+
                   if (widget.payroll['status'] != 'Paid')
                     SizedBox(
                       width: double.infinity,

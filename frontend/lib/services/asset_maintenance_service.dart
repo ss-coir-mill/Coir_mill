@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'transaction_service.dart';
+import 'sync_service.dart';
 
 class AssetMaintenanceService {
   String _baseUrl = 'https://coir-mill.onrender.com';
@@ -129,22 +130,28 @@ class AssetMaintenanceService {
         body: jsonEncode(paymentData),
       ).timeout(const Duration(seconds: 15));
 
-      if (res.statusCode == 201) {
+      if (res.statusCode == 200 || res.statusCode == 201) {
         final data = jsonDecode(res.body) as Map<String, dynamic>;
         // Phase 7: Post new payment voucher to Central Transaction Ledger (Decision 20)
+        String? ledgerError;
         final payments = data['payments'] as List<dynamic>?;
         if (payments != null && payments.isNotEmpty) {
           final latestVoucher = Map<String, dynamic>.from(payments.last as Map);
-          await _syncVoucherToCentralLedger(
+          ledgerError = await _syncVoucherToCentralLedger(
             maintenanceId: maintenanceId,
             maintenanceCode: data['maintenance_code']?.toString() ?? 'MNT',
             voucher: latestVoucher,
           );
         }
-        return {'success': true, 'data': data};
+        SyncService.notifyDataChanged();
+        return {'success': true, 'data': data, if (ledgerError != null) 'ledgerWarning': ledgerError};
       } else {
-        final err = jsonDecode(res.body);
-        return {'success': false, 'error': err['detail'] ?? 'Failed to record payment voucher'};
+        String detail = 'Failed to record payment voucher (${res.statusCode})';
+        try {
+          final err = jsonDecode(res.body);
+          if (err is Map && err['detail'] != null) detail = err['detail'].toString();
+        } catch (_) {}
+        return {'success': false, 'error': detail};
       }
     } catch (e) {
       return {'success': false, 'error': e.toString()};
@@ -152,20 +159,21 @@ class AssetMaintenanceService {
   }
 
   // ── Phase 7: Post Voucher to Central Transaction Ledger ────────────────────
-  Future<void> _syncVoucherToCentralLedger({
+  Future<String?> _syncVoucherToCentralLedger({
     required int maintenanceId,
     required String maintenanceCode,
     required Map<String, dynamic> voucher,
   }) async {
     try {
       final double amount = (voucher['amount'] as num?)?.toDouble() ?? 0.0;
-      if (amount <= 0) return;
+      if (amount <= 0) return null;
 
-      final String paymentType = voucher['payment_type'] ?? 'Part Payment';
-      final bool isRefund = paymentType == 'Refund';
+      final String paymentType = voucher['payment_type']?.toString() ?? 'Part Payment';
+      final bool isRefund = paymentType.toLowerCase() == 'refund';
       final String txnType = isRefund ? 'Credit' : 'Debit';
-      final String paymentAccount = voucher['payment_account'] ?? 'Cash';
-      final int voucherId = voucher['id'] as int;
+      final String paymentAccount = voucher['payment_account']?.toString() ?? 'Cash';
+      final int? voucherId = voucher['id'] is int ? voucher['id'] as int : int.tryParse(voucher['id']?.toString() ?? '');
+      if (voucherId == null) return 'Missing voucher ID for ledger sync.';
       final String dateStr = voucher['payment_date'] != null
           ? voucher['payment_date'].toString().split('T')[0]
           : DateTime.now().toIso8601String().split('T')[0];
@@ -184,12 +192,14 @@ class AssetMaintenanceService {
         sourceSection: 'MAINTENANCE_VOUCHER',
         sourceRecordId: voucherId,
         sourceTransactionType: paymentType,
-        reference: voucher['reference_number'],
+        reference: voucher['reference_number']?.toString(),
         description: 'Asset Maintenance ${isRefund ? "Refund" : "Payment"} - $maintenanceCode - $paymentType',
       );
       debugPrint('[AssetMaintenanceService] Synced voucher $voucherId to Central Ledger.');
+      return null;
     } catch (e) {
       debugPrint('[AssetMaintenanceService] Central ledger post error: $e');
+      return e.toString().replaceAll('Exception:', '').trim();
     }
   }
 

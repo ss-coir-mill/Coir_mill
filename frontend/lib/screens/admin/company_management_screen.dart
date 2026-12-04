@@ -46,6 +46,10 @@ class CompanyManagementScreen extends StatefulWidget {
       selectedOrg = firstId is int ? firstId : int.parse(firstId.toString());
     }
 
+    if (!cp.isSuperAdmin && cp.currentOrgId != null) {
+      selectedOrg = cp.currentOrgId!;
+    }
+
     final nameCtrl = TextEditingController();
     final addressCtrl = TextEditingController();
     final phoneCtrl = TextEditingController();
@@ -77,9 +81,7 @@ class CompanyManagementScreen extends StatefulWidget {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  if (orgs.isNotEmpty &&
-                      (cp.isSuperAdmin || cp.isOrgAdmin || cp.isOrganisationLevelUser || cp.hasPermission('organisation', 'manage')) &&
-                      orgs.length > 1) ...[
+                  if (orgs.isNotEmpty && cp.isSuperAdmin && orgs.length > 1) ...[
                     DropdownButtonFormField<int>(
                       value: selectedOrg,
                       decoration: const InputDecoration(
@@ -350,16 +352,16 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
       final orgs = await _api.fetchOrganisations();
       _organisations = orgs;
 
-      if (_selectedOrgId == null && mounted) {
-        try {
-          final cp = Provider.of<CompanyProvider>(context, listen: false);
-          if (!cp.isSuperAdmin && cp.currentOrgId != null) {
-            _selectedOrgId = cp.currentOrgId;
-          } else if (!cp.isSuperAdmin && _organisations.isNotEmpty) {
-            final firstOid = _organisations.first['id'] is int ? _organisations.first['id'] as int : int.tryParse(_organisations.first['id']?.toString() ?? '');
-            if (firstOid != null) _selectedOrgId = firstOid;
-          }
-        } catch (_) {}
+      if (!mounted) return;
+      final cp = Provider.of<CompanyProvider>(context, listen: false);
+      if (!cp.isSuperAdmin) {
+        // Organization-level user is strictly scoped to their own organization
+        if (cp.currentOrgId != null) {
+          _selectedOrgId = cp.currentOrgId;
+        } else if (_organisations.isNotEmpty) {
+          final firstOid = _organisations.first['id'] is int ? _organisations.first['id'] as int : int.tryParse(_organisations.first['id']?.toString() ?? '');
+          if (firstOid != null) _selectedOrgId = firstOid;
+        }
       }
 
       if (_selectedOrgId != null) {
@@ -434,27 +436,51 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  if (Provider.of<CompanyProvider>(context, listen: false).isSuperAdmin ||
-                      Provider.of<CompanyProvider>(context, listen: false).hasPermission('organisation', 'manage'))
-                  DropdownButtonFormField<int>(
-                    value: currentOrg,
-                    decoration: const InputDecoration(
-                      labelText: 'Organization *',
-                      border: OutlineInputBorder(),
+                  if (Provider.of<CompanyProvider>(context, listen: false).isSuperAdmin) ...[
+                    DropdownButtonFormField<int>(
+                      value: currentOrg,
+                      decoration: const InputDecoration(
+                        labelText: 'Organization *',
+                        border: OutlineInputBorder(),
+                      ),
+                      items: _organisations.map((o) {
+                        final oid = o['id'] is int ? o['id'] as int : int.parse(o['id'].toString());
+                        final oname = o['name']?.toString() ?? 'Organization $oid';
+                        return DropdownMenuItem<int>(
+                          value: oid,
+                          child: Text(oname),
+                        );
+                      }).toList(),
+                      onChanged: (val) {
+                        setDialogState(() => currentOrg = val);
+                      },
                     ),
-                    items: _organisations.map((o) {
-                      final oid = o['id'] is int ? o['id'] as int : int.parse(o['id'].toString());
-                      final oname = o['name']?.toString() ?? 'Organization $oid';
-                      return DropdownMenuItem<int>(
-                        value: oid,
-                        child: Text(oname),
+                    const SizedBox(height: 12),
+                  ] else ...[
+                    Builder(builder: (_) {
+                      final matched = _organisations.firstWhere(
+                        (o) => (o['id'] is int ? o['id'] : int.tryParse(o['id']?.toString() ?? '')) == currentOrg,
+                        orElse: () => _organisations.isNotEmpty ? _organisations.first : {},
                       );
-                    }).toList(),
-                    onChanged: (val) {
-                      setDialogState(() => currentOrg = val);
-                    },
-                  ),
-                  const SizedBox(height: 12),
+                      final oname = matched['name']?.toString() ?? 'Organization #$currentOrg';
+                      return Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                        margin: const EdgeInsets.only(bottom: 12),
+                        decoration: BoxDecoration(
+                          color: Colors.blueGrey.shade50,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: Colors.blueGrey.shade200),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.corporate_fare, size: 16, color: Colors.blueGrey),
+                            const SizedBox(width: 8),
+                            Text('Organization: $oname', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                          ],
+                        ),
+                      );
+                    }),
+                  ],
 
                   TextField(
                     controller: nameCtrl,
@@ -849,6 +875,12 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
                       },
                     );
 
+                    final canCreateCompany = company.isSuperAdmin ||
+                        company.hasPermission('settings.companies', 'create') ||
+                        company.hasPermission('company', 'create') ||
+                        company.hasPermission('settings.companies', 'manage') ||
+                        company.hasPermission('company', 'manage');
+
                     if (isCompact) {
                       return Column(
                         children: [
@@ -876,17 +908,20 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
                           const Divider(),
                           Row(
                             children: [
-                              Expanded(
-                                child: ElevatedButton.icon(
-                                  icon: const Icon(Icons.add_business),
-                                  label: const Text('Add Company'),
-                                  style: ElevatedButton.styleFrom(
-                                    padding: const EdgeInsets.symmetric(vertical: 10),
-                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                              if (canCreateCompany)
+                                Expanded(
+                                  child: ElevatedButton.icon(
+                                    icon: const Icon(Icons.add_business),
+                                    label: const Text('Add Company'),
+                                    style: ElevatedButton.styleFrom(
+                                      padding: const EdgeInsets.symmetric(vertical: 10),
+                                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                                    ),
+                                    onPressed: _showAddCompanyDialog,
                                   ),
-                                  onPressed: _showAddCompanyDialog,
-                                ),
-                              ),
+                                )
+                              else
+                                const Spacer(),
                               const SizedBox(width: 8),
                               IconButton(
                                 icon: const Icon(Icons.refresh),
@@ -926,12 +961,14 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
                             onChanged: (val) => setState(() => _searchQuery = val),
                           ),
                         ),
-                        ElevatedButton.icon(
-                          icon: const Icon(Icons.add_business),
-                          label: const Text('Add Company'),
-                          onPressed: _showAddCompanyDialog,
-                        ),
-                        const SizedBox(width: 8),
+                        if (canCreateCompany) ...[
+                          ElevatedButton.icon(
+                            icon: const Icon(Icons.add_business),
+                            label: const Text('Add Company'),
+                            onPressed: _showAddCompanyDialog,
+                          ),
+                          const SizedBox(width: 8),
+                        ],
                         IconButton(
                           icon: const Icon(Icons.refresh),
                           tooltip: 'Refresh',
@@ -1196,26 +1233,32 @@ class _CompanyManagementScreenState extends State<CompanyManagementScreen> {
   }
 
   Widget _buildCompanyActions(Map<String, dynamic> comp, bool isActive, int compId) {
-    final isSuperAdmin = Provider.of<CompanyProvider>(context, listen: false).isSuperAdmin;
+    final cp = Provider.of<CompanyProvider>(context, listen: false);
+    final isSuperAdmin = cp.isSuperAdmin;
+    final canManageCompany = isSuperAdmin ||
+        cp.hasPermission('settings.companies', 'manage') ||
+        cp.hasPermission('company', 'manage');
 
     return Wrap(
       spacing: 4,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        IconButton(
-          icon: const Icon(Icons.edit, size: 20, color: Colors.blue),
-          tooltip: 'Edit details',
-          onPressed: () => _showEditCompanyDialog(comp),
-        ),
-        IconButton(
-          icon: Icon(
-            isActive ? Icons.toggle_on : Icons.toggle_off,
-            size: 30,
-            color: isActive ? Colors.green : Colors.grey,
+        if (canManageCompany) ...[
+          IconButton(
+            icon: const Icon(Icons.edit, size: 20, color: Colors.blue),
+            tooltip: 'Edit details',
+            onPressed: () => _showEditCompanyDialog(comp),
           ),
-          tooltip: isActive ? 'Deactivate Company' : 'Activate Company',
-          onPressed: () => _toggleCompanyStatus(comp),
-        ),
+          IconButton(
+            icon: Icon(
+              isActive ? Icons.toggle_on : Icons.toggle_off,
+              size: 30,
+              color: isActive ? Colors.green : Colors.grey,
+            ),
+            tooltip: isActive ? 'Deactivate Company' : 'Activate Company',
+            onPressed: () => _toggleCompanyStatus(comp),
+          ),
+        ],
         if (isSuperAdmin)
           IconButton(
             icon: const Icon(Icons.delete_outline, size: 20, color: Colors.red),

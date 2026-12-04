@@ -103,24 +103,22 @@ class TransactionModuleSelectionScreen extends StatelessWidget {
                 ),
                 const SizedBox(height: 16),
 
-                // Grid / List of Module Cards
+                // Grid / List of Module Cards (responsive natural height prevents mobile overflow)
                 LayoutBuilder(
                   builder: (context, constraints) {
                     final isDesktop = constraints.maxWidth >= 720;
-                    return GridView.builder(
-                      shrinkWrap: true,
-                      physics: const NeverScrollableScrollPhysics(),
-                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                        crossAxisCount: isDesktop ? 2 : 1,
-                        childAspectRatio: isDesktop ? 2.3 : 2.5,
-                        crossAxisSpacing: 16,
-                        mainAxisSpacing: 16,
-                      ),
-                      itemCount: authorizedModules.length,
-                      itemBuilder: (context, index) {
-                        final module = authorizedModules[index];
-                        return _buildModuleCard(context, module);
-                      },
+                    final cardWidth = isDesktop
+                        ? (constraints.maxWidth - 16) / 2
+                        : constraints.maxWidth;
+                    return Wrap(
+                      spacing: 16,
+                      runSpacing: 16,
+                      children: authorizedModules.map((module) {
+                        return SizedBox(
+                          width: cardWidth,
+                          child: _buildModuleCard(context, module),
+                        );
+                      }).toList(),
                     );
                   },
                 ),

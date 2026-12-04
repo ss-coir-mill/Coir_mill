@@ -45,20 +45,278 @@ class CalculationService {
   // ---------------------------------------------------------
   // 3. PAYROLL & HR
   // ---------------------------------------------------------
+  static const Map<String, int> _weekdayNameToDart = {
+    'mon': DateTime.monday,
+    'monday': DateTime.monday,
+    'tue': DateTime.tuesday,
+    'tues': DateTime.tuesday,
+    'tuesday': DateTime.tuesday,
+    'wed': DateTime.wednesday,
+    'wednesday': DateTime.wednesday,
+    'thu': DateTime.thursday,
+    'thur': DateTime.thursday,
+    'thurs': DateTime.thursday,
+    'thursday': DateTime.thursday,
+    'fri': DateTime.friday,
+    'friday': DateTime.friday,
+    'sat': DateTime.saturday,
+    'saturday': DateTime.saturday,
+    'sun': DateTime.sunday,
+    'sunday': DateTime.sunday,
+  };
+
+  /// Returns Dart weekday ints (Mon=1..Sun=7) treated as weekly off days.
+  static Set<int> getWeeklyOffWeekdays({
+    double workingDaysPerWeek = 6.0,
+    String? weeklyOffDaysStr,
+  }) {
+    if (weeklyOffDaysStr != null) {
+      final cleaned = weeklyOffDaysStr.trim().toLowerCase();
+      if (cleaned == 'none' || cleaned == '0' || cleaned == 'nil' || cleaned == 'no off') {
+        return <int>{};
+      }
+      if (cleaned.isNotEmpty) {
+        final parsed = <int>{};
+        for (final rawTok in cleaned.replaceAll(';', ',').split(',')) {
+          final tok = rawTok.trim();
+          if (_weekdayNameToDart.containsKey(tok)) {
+            parsed.add(_weekdayNameToDart[tok]!);
+          } else {
+            final numIdx = int.tryParse(tok);
+            if (numIdx != null && numIdx >= 0 && numIdx <= 6) {
+              // Convert Python weekday (0=Mon..6=Sun) -> Dart (1=Mon..7=Sun)
+              parsed.add(numIdx + 1);
+            }
+          }
+        }
+        if (parsed.isNotEmpty) return parsed;
+      }
+    }
+    final activeDays = workingDaysPerWeek.round().clamp(1, 7);
+    final offCount = 7 - activeDays;
+    if (offCount <= 0) return <int>{};
+    return {for (int i = 0; i < offCount; i++) DateTime.sunday - i};
+  }
+
+  /// Counts actual calendar working days in (year, month) accounting for 28/29/30/31 days and weekly offs.
+  static int getApplicableMonthWorkingDays(
+    int year,
+    int month, {
+    double workingDaysPerWeek = 6.0,
+    String? weeklyOffDaysStr,
+  }) {
+    final offs = getWeeklyOffWeekdays(
+      workingDaysPerWeek: workingDaysPerWeek,
+      weeklyOffDaysStr: weeklyOffDaysStr,
+    );
+    final daysInMonth = DateTime(year, month + 1, 0).day;
+    int working = 0;
+    for (int day = 1; day <= daysInMonth; day++) {
+      if (!offs.contains(DateTime(year, month, day).weekday)) {
+        working++;
+      }
+    }
+    return working > 0 ? working : 1;
+  }
+
+  /// Auto-calculates hourly Conversion Rate (Permission Rate) matching backend HR rules.
+  static double computeAutoConversionRate({
+    required String wageType,
+    required double wageRate,
+    required double dailyWorkingHours,
+    double workingDaysPerWeek = 6.0,
+    DateTime? referenceDate,
+    String? weeklyOffDaysStr,
+  }) {
+    final wt = wageType.trim().toLowerCase();
+    final dh = dailyWorkingHours > 0 ? dailyWorkingHours : 8.0;
+    final ref = referenceDate ?? DateTime.now();
+    final wDays = workingDaysPerWeek.clamp(1.0, 7.0);
+    double raw = 0.0;
+    if (wt == 'hourly') {
+      raw = wageRate;
+    } else if (wt == 'daily') {
+      raw = wageRate / dh;
+    } else if (wt == 'weekly') {
+      raw = wageRate / (wDays * dh);
+    } else if (wt == 'monthly') {
+      final mDays = getApplicableMonthWorkingDays(
+        ref.year,
+        ref.month,
+        workingDaysPerWeek: wDays,
+        weeklyOffDaysStr: weeklyOffDaysStr,
+      );
+      raw = wageRate / (mDays * dh);
+    } else {
+      raw = wageRate / dh;
+    }
+    return double.parse(raw.toStringAsFixed(4));
+  }
+
+  static double computeStandardHourlyRate({
+    required String wageType,
+    required double wageRate,
+    double stdHoursPerDay = 8.0,
+    double stdDaysPerMonth = 26.0,
+    double stdDaysPerWeek = 6.0,
+    DateTime? referenceDate,
+    String? weeklyOffDaysStr,
+  }) {
+    final wt = wageType.trim();
+    if (wt == 'Monthly' && referenceDate != null) {
+      return computeAutoConversionRate(
+        wageType: wt,
+        wageRate: wageRate,
+        dailyWorkingHours: stdHoursPerDay,
+        workingDaysPerWeek: stdDaysPerWeek,
+        referenceDate: referenceDate,
+        weeklyOffDaysStr: weeklyOffDaysStr,
+      );
+    }
+    if (wt == 'Hourly') return wageRate;
+    if (wt == 'Daily') return stdHoursPerDay > 0 ? wageRate / stdHoursPerDay : 0.0;
+    if (wt == 'Weekly') {
+      return (stdDaysPerWeek > 0 && stdHoursPerDay > 0)
+          ? (wageRate / stdDaysPerWeek) / stdHoursPerDay
+          : 0.0;
+    }
+    if (wt == 'Monthly') {
+      return (stdDaysPerMonth > 0 && stdHoursPerDay > 0)
+          ? (wageRate / stdDaysPerMonth) / stdHoursPerDay
+          : 0.0;
+    }
+    return 0.0;
+  }
+
+  /// Calculates daily attendance salary breakdown for live UI display & offline fallback parity.
+  static Map<String, double> calculateDailyAttendanceCompensation({
+    required String wageType,
+    required double wageRate,
+    required double dailyWorkingHours,
+    required double storedConversionRate,
+    required String conversionRateMode,
+    required DateTime attDate,
+    required String status,
+    required double hoursWorked,
+    double permissionHours = 0.0,
+    double salaryAdjustment = 0.0,
+    bool isHoliday = false,
+    double workingDaysPerWeek = 6.0,
+    String? weeklyOffDaysStr,
+    String paidHolidayPolicy = 'Paid',
+    String holidayAdditionalPayMode = 'None',
+    double holidayAdditionalPayValue = 0.0,
+  }) {
+    final wt = wageType.trim().toLowerCase();
+    final dh = dailyWorkingHours > 0 ? dailyWorkingHours : 8.0;
+    final stLower = status.trim().toLowerCase();
+    double permHrs = permissionHours < 0 ? 0.0 : permissionHours;
+
+    double actualHours = 0.0;
+    if (stLower == 'absent' || stLower == 'holiday / not worked' || stLower == 'holiday') {
+      actualHours = 0.0;
+      permHrs = 0.0;
+    } else if (stLower == 'half day') {
+      actualHours = hoursWorked > 0 ? hoursWorked : (dh * 0.5);
+    } else {
+      actualHours = hoursWorked > 0 ? hoursWorked : dh;
+    }
+
+    final autoRate = computeAutoConversionRate(
+      wageType: wageType,
+      wageRate: wageRate,
+      dailyWorkingHours: dh,
+      workingDaysPerWeek: workingDaysPerWeek,
+      referenceDate: attDate,
+      weeklyOffDaysStr: weeklyOffDaysStr,
+    );
+    final isManual = conversionRateMode.trim().toLowerCase() == 'manual' ||
+        (conversionRateMode.trim().isEmpty &&
+            storedConversionRate > 0 &&
+            (storedConversionRate - autoRate).abs() > 0.05);
+    final effRate = (isManual && storedConversionRate > 0) ? storedConversionRate : autoRate;
+
+    final mDays = getApplicableMonthWorkingDays(
+      attDate.year,
+      attDate.month,
+      workingDaysPerWeek: workingDaysPerWeek,
+      weeklyOffDaysStr: weeklyOffDaysStr,
+    );
+    double dailyUnit = wageRate;
+    if (wt == 'hourly') {
+      dailyUnit = wageRate * dh;
+    } else if (wt == 'weekly') {
+      dailyUnit = wageRate / (workingDaysPerWeek > 0 ? workingDaysPerWeek : 6.0);
+    } else if (wt == 'monthly') {
+      dailyUnit = wageRate / mDays;
+    }
+
+    double calcDaily = 0.0;
+    double holAddPay = 0.0;
+    double permDed = 0.0;
+    final holPolicy = paidHolidayPolicy.trim().toLowerCase();
+    if (stLower == 'absent') {
+      calcDaily = 0.0;
+    } else if (stLower == 'holiday / not worked' || stLower == 'holiday') {
+      if (isHoliday && (holPolicy == 'paid_all' || (holPolicy == 'paid' && (wt == 'weekly' || wt == 'monthly')))) {
+        calcDaily = dailyUnit;
+      }
+    } else {
+      if (wt == 'hourly') {
+        calcDaily = actualHours * wageRate;
+      } else if (dh > 0) {
+        calcDaily = dailyUnit * (actualHours / dh);
+      }
+      final expectedShiftHours = stLower == 'half day' ? (dh * 0.5) : dh;
+      final accountedShortfall = (expectedShiftHours - actualHours) > 0 ? (expectedShiftHours - actualHours) : 0.0;
+      final effectivePermHours = (permHrs - accountedShortfall) > 0 ? (permHrs - accountedShortfall) : 0.0;
+      permDed = double.parse((effectivePermHours * effRate).toStringAsFixed(2));
+    }
+
+    if (isHoliday && (stLower == 'present' || stLower == 'half day') && holidayAdditionalPayValue > 0) {
+      final mode = holidayAdditionalPayMode.trim().toLowerCase();
+      if (mode == 'fixed') {
+        holAddPay = holidayAdditionalPayValue;
+      } else if (mode == 'multiplier') {
+        if (wt == 'hourly') {
+          holAddPay = actualHours * wageRate * holidayAdditionalPayValue;
+        } else {
+          final ratio = dh > 0 ? (actualHours / dh).clamp(0.0, 1.0) : 1.0;
+          holAddPay = dailyUnit * ratio * holidayAdditionalPayValue;
+        }
+      }
+    }
+
+    final finalPay = double.parse((calcDaily + holAddPay - permDed + salaryAdjustment).toStringAsFixed(2));
+    return {
+      'actual_working_hours': double.parse(actualHours.toStringAsFixed(2)),
+      'effective_conversion_rate': effRate,
+      'auto_conversion_rate': autoRate,
+      'calculated_daily_salary': double.parse(calcDaily.toStringAsFixed(2)),
+      'holiday_additional_pay': double.parse(holAddPay.toStringAsFixed(2)),
+      'permission_hours': double.parse(permHrs.toStringAsFixed(2)),
+      'permission_deduction': permDed,
+      'salary_adjustment': double.parse(salaryAdjustment.toStringAsFixed(2)),
+      'final_payable_salary': finalPay,
+    };
+  }
+
   static double calculateGrossSalary({
     required double baseWage,
     double jobworkSalary = 0.0,
     double previousArrears = 0.0,
+    double holidayAdditionalPay = 0.0,
   }) {
-    return baseWage + jobworkSalary + previousArrears;
+    return baseWage + holidayAdditionalPay + jobworkSalary + previousArrears;
   }
 
   static double calculateNetSalary({
     required double grossSalary,
     double advanceDeduction = 0.0,
     double permissionDeduction = 0.0,
+    double salaryAdjustment = 0.0,
   }) {
-    return (grossSalary - advanceDeduction - permissionDeduction).roundToDouble();
+    return (grossSalary - advanceDeduction - permissionDeduction + salaryAdjustment).roundToDouble();
   }
 
   static double calculatePayrollBalance({
@@ -89,4 +347,195 @@ class CalculationService {
     }
   }
 
+  // ---------------------------------------------------------
+  // 5. INVENTORY & UNIT CONVERSION
+  // ---------------------------------------------------------
+  static bool hasSecondaryUnit(String? secondaryUnit) {
+    final trimmed = secondaryUnit?.trim() ?? '';
+    return trimmed.isNotEmpty && trimmed.toLowerCase() != 'none';
+  }
+
+  static bool isValidConversionFactor(double? conversionFactor) {
+    return conversionFactor != null &&
+        conversionFactor.isFinite &&
+        conversionFactor > 0;
+  }
+
+  static double roundStockQuantity(double value, {int decimals = 4}) {
+    if (!value.isFinite) return 0.0;
+    final rounded = double.parse(value.toStringAsFixed(decimals));
+    return rounded == -0.0 ? 0.0 : rounded;
+  }
+
+  /// Converts primary quantity to secondary quantity using 1 Secondary = conversionFactor Primary.
+  static double convertPrimaryToSecondary(
+    double primaryQty,
+    double conversionFactor, {
+    int decimals = 4,
+  }) {
+    if (!primaryQty.isFinite || !isValidConversionFactor(conversionFactor)) {
+      throw ArgumentError('Invalid conversion factor or primary quantity.');
+    }
+    return roundStockQuantity(primaryQty / conversionFactor, decimals: decimals);
+  }
+
+  /// Converts secondary quantity to primary quantity using 1 Secondary = conversionFactor Primary.
+  static double convertSecondaryToPrimary(
+    double secondaryQty,
+    double conversionFactor, {
+    int decimals = 4,
+  }) {
+    if (!secondaryQty.isFinite || !isValidConversionFactor(conversionFactor)) {
+      throw ArgumentError('Invalid conversion factor or secondary quantity.');
+    }
+    return roundStockQuantity(secondaryQty * conversionFactor, decimals: decimals);
+  }
+
+  /// Converts price per primary unit to price per secondary unit (1 Secondary = conversionFactor Primary).
+  static double convertPrimaryPriceToSecondary(
+    double primaryPrice,
+    double conversionFactor, {
+    int decimals = 4,
+  }) {
+    if (!primaryPrice.isFinite || !isValidConversionFactor(conversionFactor)) {
+      throw ArgumentError('Invalid conversion factor or primary price.');
+    }
+    return roundStockQuantity(primaryPrice * conversionFactor, decimals: decimals);
+  }
+
+  /// Converts price per secondary unit to price per primary unit (1 Secondary = conversionFactor Primary).
+  static double convertSecondaryPriceToPrimary(
+    double secondaryPrice,
+    double conversionFactor, {
+    int decimals = 4,
+  }) {
+    if (!secondaryPrice.isFinite || !isValidConversionFactor(conversionFactor)) {
+      throw ArgumentError('Invalid conversion factor or secondary price.');
+    }
+    return roundStockQuantity(secondaryPrice / conversionFactor, decimals: decimals);
+  }
+
+  /// Calculates line item amount accurately regardless of whether Primary or Secondary qty/price was entered.
+  static double calculateSalesLineAmount({
+    required double? primaryQty,
+    required double? secondaryQty,
+    required double? primaryPrice,
+    required double? secondaryPrice,
+    required double conversionFactor,
+    required bool hasSecondaryUnit,
+    String qtySource = 'primary',
+    String priceSource = 'primary',
+  }) {
+    final pq = (primaryQty != null && primaryQty.isFinite && primaryQty > 0) ? primaryQty : 0.0;
+    final sq = (secondaryQty != null && secondaryQty.isFinite && secondaryQty > 0) ? secondaryQty : 0.0;
+    final pp = (primaryPrice != null && primaryPrice.isFinite && primaryPrice > 0) ? primaryPrice : 0.0;
+    final sp = (secondaryPrice != null && secondaryPrice.isFinite && secondaryPrice > 0) ? secondaryPrice : 0.0;
+
+    if (hasSecondaryUnit && isValidConversionFactor(conversionFactor)) {
+      if (qtySource == 'secondary' && priceSource == 'secondary' && sq > 0 && sp > 0) {
+        return roundStockQuantity(sq * sp, decimals: 2);
+      }
+      if (qtySource == 'secondary' && sq > 0) {
+        final effectivePriPrice =
+            (priceSource == 'secondary' && sp > 0) ? (sp / conversionFactor) : pp;
+        return roundStockQuantity((sq * conversionFactor) * effectivePriPrice, decimals: 2);
+      }
+      if (priceSource == 'secondary' && sp > 0) {
+        final effectivePriQty = pq > 0 ? pq : (sq * conversionFactor);
+        return roundStockQuantity(effectivePriQty * (sp / conversionFactor), decimals: 2);
+      }
+    }
+
+    if (pq == 0 && sq > 0 && sp > 0) {
+      return roundStockQuantity(sq * sp, decimals: 2);
+    }
+    return roundStockQuantity(pq * pp, decimals: 2);
+  }
+
+  static bool areStockQuantitiesConsistent({
+    required double primaryQty,
+    required double secondaryQty,
+    required double conversionFactor,
+  }) {
+    if (!primaryQty.isFinite ||
+        !secondaryQty.isFinite ||
+        !isValidConversionFactor(conversionFactor)) {
+      return false;
+    }
+    final expectedPrimary = secondaryQty * conversionFactor;
+    final scaleTol = conversionFactor.abs() * 0.00051;
+    final tolerance = scaleTol > 0.01 ? scaleTol : 0.01;
+    return (primaryQty - expectedPrimary).abs() <= tolerance;
+  }
+
+  static String formatStockQuantity(double value, {int maxDecimals = 4}) {
+    final rounded = roundStockQuantity(value, decimals: maxDecimals);
+    String formatted = rounded.toStringAsFixed(maxDecimals);
+    if (formatted.contains('.')) {
+      formatted = formatted.replaceFirst(RegExp(r'0+$'), '');
+      formatted = formatted.replaceFirst(RegExp(r'\.$'), '');
+    }
+    return formatted == '-0' ? '0' : formatted;
+  }
+
+  /// Calculates Purchase Invoice tax, freight, round-off, and grand total.
+  /// - `freightPaidBy == 'Buyer'`: loading + freight are included on the vendor invoice bill & taxable base.
+  /// - `freightPaidBy == 'Company'`: freight is borne directly by company/excluded from vendor payable bill.
+  static Map<String, double> calculatePurchaseInvoiceSummary({
+    required double subtotal,
+    required double loadingCharges,
+    required double freightCharges,
+    required String freightPaidBy,
+    required double itemCgst,
+    required double itemSgst,
+    required double itemIgst,
+    double freightGstRate = 0.0,
+    bool isInterState = false,
+  }) {
+    final bool includeTransportOnBill = freightPaidBy == 'Buyer';
+    final double transportTotal = loadingCharges + freightCharges;
+    final double taxable = subtotal + (includeTransportOnBill ? transportTotal : 0.0);
+    double cgst = itemCgst;
+    double sgst = itemSgst;
+    double igst = itemIgst;
+
+    if (includeTransportOnBill && transportTotal > 0 && freightGstRate > 0) {
+      final fGst = calculateGST(
+        taxableAmount: transportTotal,
+        gstRatePercentage: freightGstRate,
+        isInterState: isInterState,
+      );
+      cgst += fGst['cgst']!;
+      sgst += fGst['sgst']!;
+      igst += fGst['igst']!;
+    }
+
+    final double gstAmount = cgst + sgst + igst;
+    final double rawTotal = includeTransportOnBill
+        ? (subtotal + transportTotal + gstAmount)
+        : (subtotal + gstAmount);
+    final double grandTotal = rawTotal.roundToDouble();
+    final double roundOff = roundStockQuantity(grandTotal - rawTotal, decimals: 2);
+
+    return {
+      'taxable_amount': roundStockQuantity(taxable, decimals: 2),
+      'cgst': roundStockQuantity(cgst, decimals: 2),
+      'sgst': roundStockQuantity(sgst, decimals: 2),
+      'igst': roundStockQuantity(igst, decimals: 2),
+      'gst_amount': roundStockQuantity(gstAmount, decimals: 2),
+      'round_off': roundOff,
+      'grand_total': grandTotal,
+    };
+  }
+
+  /// Calculates remaining Vendor payable balance against the original Purchase Invoice Grand Total.
+  static double calculatePurchaseInvoiceBalance({
+    required double grandTotal,
+    required double previousPaid,
+    required double currentPaid,
+    required double discount,
+  }) {
+    final rem = grandTotal - previousPaid - currentPaid - discount;
+    return rem <= 0 ? 0.0 : roundStockQuantity(rem, decimals: 2);
+  }
 }

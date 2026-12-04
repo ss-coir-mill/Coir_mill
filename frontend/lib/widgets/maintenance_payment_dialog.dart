@@ -3,6 +3,7 @@ import 'package:intl/intl.dart';
 import '../services/asset_maintenance_service.dart';
 import '../services/transaction_service.dart';
 import '../services/api_service.dart';
+import '../services/sync_service.dart';
 
 class MaintenancePaymentDialog extends StatefulWidget {
   final int maintenanceId;
@@ -34,6 +35,7 @@ class _MaintenancePaymentDialogState extends State<MaintenancePaymentDialog> {
 
   bool _isLoading = true;
   bool _isSubmitting = false;
+  String? _errorMessage;
   Map<String, dynamic>? _maintenanceDetail;
 
   String _paymentType = 'Part Payment';
@@ -140,7 +142,10 @@ class _MaintenancePaymentDialogState extends State<MaintenancePaymentDialog> {
       return;
     }
 
-    setState(() => _isSubmitting = true);
+    setState(() {
+      _isSubmitting = true;
+      _errorMessage = null;
+    });
 
     final payload = {
       'payment_date': _paymentDate.toIso8601String(),
@@ -153,31 +158,39 @@ class _MaintenancePaymentDialogState extends State<MaintenancePaymentDialog> {
     };
 
     final result = await _maintService.recordPayment(widget.maintenanceId, payload);
+    if (!mounted) return;
     setState(() => _isSubmitting = false);
 
     if (result['success'] == true) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Voucher recorded: $_paymentType of ₹${amt.toStringAsFixed(2)}'),
-            backgroundColor: Colors.green,
+      final ledgerWarn = result['ledgerWarning']?.toString();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            ledgerWarn != null
+                ? 'Voucher recorded, but Daily Ledger sync failed: $ledgerWarn'
+                : 'Voucher recorded: $_paymentType of ₹${amt.toStringAsFixed(2)}',
           ),
-        );
-        _amountController.clear();
-        _referenceController.clear();
-        _notesController.clear();
-        widget.onPaymentRecorded();
-        _fetchDetails();
+          backgroundColor: ledgerWarn != null ? Colors.orange.shade800 : Colors.green,
+        ),
+      );
+      if (ledgerWarn != null) {
+        setState(() => _errorMessage = 'Voucher saved, but Daily Ledger sync failed: $ledgerWarn');
       }
+      _amountController.clear();
+      _referenceController.clear();
+      _notesController.clear();
+      SyncService.notifyDataChanged();
+      widget.onPaymentRecorded();
+      _fetchDetails();
     } else {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Error: ${result['error']}'),
-            backgroundColor: Colors.red,
-          ),
-        );
-      }
+      final errMsg = (result['error'] ?? 'Failed to record payment voucher').toString().replaceAll('Exception:', '').trim();
+      setState(() => _errorMessage = errMsg);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Error: $errMsg'),
+          backgroundColor: Colors.red,
+        ),
+      );
     }
   }
 
@@ -322,64 +335,119 @@ class _MaintenancePaymentDialogState extends State<MaintenancePaymentDialog> {
                       'Record New Payment Voucher',
                       style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold),
                     ),
+                    if (_errorMessage != null) ...[
+                      const SizedBox(height: 8),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: Colors.red.shade50,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: Colors.red.shade300),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(Icons.error_outline, size: 18, color: Colors.red.shade700),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                _errorMessage!,
+                                style: TextStyle(fontSize: 12, color: Colors.red.shade900),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 12),
                     Form(
                       key: _formKey,
                       child: Column(
                         children: [
-                          Row(
-                            children: [
-                              Expanded(
-                                child: DropdownButtonFormField<String>(
-                                  value: _paymentType,
-                                  decoration: const InputDecoration(labelText: 'Voucher Type', border: OutlineInputBorder()),
-                                  items: _paymentTypes.map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
-                                  onChanged: (val) {
-                                    setState(() {
-                                      _paymentType = val ?? _paymentType;
-                                      if (_paymentType == 'Final Settlement') {
-                                        _amountController.text = currentOutstanding.toStringAsFixed(2);
-                                      }
-                                    });
-                                  },
-                                ),
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: DropdownButtonFormField<String>(
-                                  value: _paymentMode,
-                                  decoration: const InputDecoration(labelText: 'Payment Mode', border: OutlineInputBorder()),
-                                  items: _paymentModes.map((m) => DropdownMenuItem(value: m, child: Text(m))).toList(),
-                                  onChanged: (val) => setState(() => _paymentMode = val ?? _paymentMode),
-                                ),
-                              ),
-                            ],
+                          Builder(
+                            builder: (context) {
+                              final uniqueTypes = _paymentTypes.toSet().toList();
+                              final effectiveType = uniqueTypes.contains(_paymentType)
+                                  ? _paymentType
+                                  : uniqueTypes.first;
+                              final uniqueModes = _paymentModes.map((m) => m.toString()).toSet().toList();
+                              if (_paymentMode.isNotEmpty && !uniqueModes.contains(_paymentMode)) {
+                                uniqueModes.add(_paymentMode);
+                              }
+                              final effectiveMode = uniqueModes.contains(_paymentMode)
+                                  ? _paymentMode
+                                  : (uniqueModes.isNotEmpty ? uniqueModes.first : 'Bank Transfer');
+
+                              return Row(
+                                children: [
+                                  Expanded(
+                                    child: DropdownButtonFormField<String>(
+                                      initialValue: effectiveType,
+                                      decoration: const InputDecoration(labelText: 'Voucher Type', border: OutlineInputBorder()),
+                                      items: uniqueTypes.map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
+                                      onChanged: (val) {
+                                        setState(() {
+                                          _paymentType = val ?? _paymentType;
+                                          if (_paymentType == 'Final Settlement') {
+                                            _amountController.text = currentOutstanding.toStringAsFixed(2);
+                                          }
+                                        });
+                                      },
+                                    ),
+                                  ),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: DropdownButtonFormField<String>(
+                                      initialValue: effectiveMode,
+                                      decoration: const InputDecoration(labelText: 'Payment Mode', border: OutlineInputBorder()),
+                                      items: uniqueModes.map((m) => DropdownMenuItem(value: m, child: Text(m))).toList(),
+                                      onChanged: (val) => setState(() => _paymentMode = val ?? _paymentMode),
+                                    ),
+                                  ),
+                                ],
+                              );
+                            },
                           ),
                           const SizedBox(height: 12),
                           Row(
                             children: [
                               Expanded(
-                                child: DropdownButtonFormField<String>(
-                                  value: _accountsList.any((a) => a['name'] == _selectedPaymentAccount)
-                                      ? _selectedPaymentAccount
-                                      : (_accountsList.isNotEmpty ? _accountsList.first['name']?.toString() : null),
-                                  isExpanded: true,
-                                  decoration: const InputDecoration(
-                                    labelText: 'Paid From Account *',
-                                    border: OutlineInputBorder(),
-                                    prefixIcon: Icon(Icons.account_balance),
-                                  ),
-                                  items: _accountsList.map((acc) {
-                                    final name = acc['name']?.toString() ?? 'Account';
-                                    final type = acc['type']?.toString() ?? 'Account';
-                                    final bal = (acc['current_balance'] as num?)?.toDouble() ?? 0.0;
-                                    return DropdownMenuItem<String>(
-                                      value: name,
-                                      child: Text('$name • $type (₹${bal.toStringAsFixed(2)})', overflow: TextOverflow.ellipsis),
+                                child: Builder(
+                                  builder: (context) {
+                                    final seenAccNames = <String>{};
+                                    final uniqueAccounts = <Map<String, dynamic>>[];
+                                    for (final acc in _accountsList) {
+                                      final name = acc['name']?.toString() ?? '';
+                                      if (name.isNotEmpty && seenAccNames.add(name)) {
+                                        uniqueAccounts.add(acc);
+                                      }
+                                    }
+                                    final selectedAccValue = seenAccNames.contains(_selectedPaymentAccount)
+                                        ? _selectedPaymentAccount
+                                        : (uniqueAccounts.isNotEmpty ? uniqueAccounts.first['name']?.toString() : null);
+
+                                    return DropdownButtonFormField<String>(
+                                      initialValue: selectedAccValue,
+                                      isExpanded: true,
+                                      decoration: const InputDecoration(
+                                        labelText: 'Paid From Account *',
+                                        border: OutlineInputBorder(),
+                                        prefixIcon: Icon(Icons.account_balance),
+                                      ),
+                                      items: uniqueAccounts.map((acc) {
+                                        final name = acc['name']?.toString() ?? 'Account';
+                                        return DropdownMenuItem<String>(
+                                          value: name,
+                                          child: Text(
+                                            TransactionService.formatAccountLabel(acc),
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                        );
+                                      }).toList(),
+                                      onChanged: (v) => setState(() => _selectedPaymentAccount = v),
+                                      validator: (v) => (v == null || v.isEmpty) ? 'Required' : null,
                                     );
-                                  }).toList(),
-                                  onChanged: (v) => setState(() => _selectedPaymentAccount = v),
-                                  validator: (v) => (v == null || v.isEmpty) ? 'Required' : null,
+                                  },
                                 ),
                               ),
                               const SizedBox(width: 12),
@@ -506,9 +574,12 @@ class _MaintenancePaymentDialogState extends State<MaintenancePaymentDialog> {
                           final pv = payments[idx] as Map<String, dynamic>;
                           final isRefund = pv['payment_type'] == 'Refund';
                           final amt = (pv['amount'] as num?)?.toDouble() ?? 0.0;
-                          final dateStr = pv['payment_date'] != null
-                              ? DateFormat('dd MMM yyyy, hh:mm a').format(DateTime.parse(pv['payment_date']))
-                              : 'Unknown Date';
+                          final parsedPayDate = pv['payment_date'] != null
+                              ? DateTime.tryParse(pv['payment_date'].toString())
+                              : null;
+                          final dateStr = parsedPayDate != null
+                              ? DateFormat('dd MMM yyyy, hh:mm a').format(parsedPayDate)
+                              : (pv['payment_date']?.toString() ?? 'Unknown Date');
 
                           return Container(
                             padding: const EdgeInsets.all(12),

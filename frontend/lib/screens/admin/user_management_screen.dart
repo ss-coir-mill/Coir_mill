@@ -1559,6 +1559,20 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                         );
                       }
 
+                      final canEditUser = cp.isSuperAdmin ||
+                          cp.hasPermission('settings.users', 'edit') ||
+                          cp.hasPermission('settings.users', 'manage') ||
+                          cp.hasPermission('users', 'edit') ||
+                          cp.hasPermission('users', 'manage');
+                      final canDeleteUser = cp.isSuperAdmin ||
+                          cp.hasPermission('settings.users', 'delete') ||
+                          cp.hasPermission('users', 'delete');
+
+                      final showActions = canEditUser || (canDeleteUser && !isTargetSelf);
+                      if (!showActions) {
+                        return const SizedBox.shrink();
+                      }
+
                       return PopupMenuButton<String>(
                         icon: const Icon(Icons.more_vert, color: Colors.grey),
                         tooltip: 'Actions',
@@ -1568,17 +1582,18 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                           if (val == 'delete') _deleteUser(user['id']);
                         },
                         itemBuilder: (ctx) => [
-                          const PopupMenuItem(
-                            value: 'edit',
-                            child: Row(
-                              children: [
-                                Icon(Icons.edit, color: Colors.blue, size: 18),
-                                SizedBox(width: 10),
-                                Text('Edit Profile'),
-                              ],
+                          if (canEditUser)
+                            const PopupMenuItem(
+                              value: 'edit',
+                              child: Row(
+                                children: [
+                                  Icon(Icons.edit, color: Colors.blue, size: 18),
+                                  SizedBox(width: 10),
+                                  Text('Edit Profile'),
+                                ],
+                              ),
                             ),
-                          ),
-                          if (!isTargetSelf)
+                          if (canDeleteUser && !isTargetSelf)
                             const PopupMenuItem(
                               value: 'delete',
                               child: Row(
@@ -1633,18 +1648,29 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                       onChanged: (val) => setState(() => _searchQuery = val),
                     ),
                   ),
-                  const SizedBox(width: 10),
-                  ElevatedButton.icon(
-                    onPressed: _showAddUserDialog,
-                    icon: const Icon(Icons.person_add, size: 18),
-                    label: const Text('Add User Profile'),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.teal,
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                    ),
-                  ),
+                  Builder(builder: (context) {
+                    final cp = Provider.of<CompanyProvider>(context, listen: false);
+                    final canCreateUser = cp.isSuperAdmin ||
+                        cp.hasPermission('settings.users', 'create') ||
+                        cp.hasPermission('settings.users', 'manage') ||
+                        cp.hasPermission('users', 'create') ||
+                        cp.hasPermission('users', 'manage');
+                    if (!canCreateUser) return const SizedBox.shrink();
+                    return Padding(
+                      padding: const EdgeInsets.only(left: 10),
+                      child: ElevatedButton.icon(
+                        onPressed: _showAddUserDialog,
+                        icon: const Icon(Icons.person_add, size: 18),
+                        label: const Text('Add User Profile'),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.teal,
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                        ),
+                      ),
+                    );
+                  }),
                   const SizedBox(width: 6),
                   IconButton(
                     icon: const Icon(Icons.refresh),

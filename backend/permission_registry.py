@@ -79,6 +79,26 @@ MASTER_PERMISSIONS: List[PermissionDef] = [
         scope="company",
     ),
     PermissionDef(
+        code="hr.employees.configure_compensation",
+        name="Configure Working Hours & Salary",
+        module="hr",
+        screen="Employees",
+        tab_name="Employees Directory",
+        action="configure_compensation",
+        description="Configure employee daily working hours, wage type, and base salary rates.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="hr.employees.override_conversion_rate",
+        name="Override Conversion Rate",
+        module="hr",
+        screen="Employees",
+        tab_name="Employees Directory",
+        action="override_conversion_rate",
+        description="Manually override the auto-calculated hourly Conversion Rate (Permission Rate) for employees.",
+        scope="company",
+    ),
+    PermissionDef(
         code="hr.attendance.view",
         name="View Attendance Calendar",
         module="hr",
@@ -95,7 +115,67 @@ MASTER_PERMISSIONS: List[PermissionDef] = [
         screen="Attendance",
         tab_name="Attendance Calendar",
         action="edit",
-        description="Record daily worker presence, absent status, half-days, and overtime hours worked on shift.",
+        description="Record daily worker presence, absent status, half-days, and working hours on shift.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="hr.attendance.permission_entry",
+        name="Manage Attendance Permission Hours",
+        module="hr",
+        screen="Attendance",
+        tab_name="Attendance Calendar",
+        action="permission_entry",
+        description="Enter or modify employee permission hours and permission deduction reasons on attendance records.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="hr.attendance.adjust_salary",
+        name="Adjust Daily Attendance Salary",
+        module="hr",
+        screen="Attendance",
+        tab_name="Attendance Calendar",
+        action="adjust_salary",
+        description="Apply positive or negative manual daily salary adjustments with reason notes on attendance records.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="hr.holidays.view",
+        name="View Holidays",
+        module="hr",
+        screen="Attendance",
+        tab_name="Holiday Management",
+        action="view",
+        description="View configured organization-wide and company-level holidays on the Attendance calendar and Holiday list.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="hr.holidays.create",
+        name="Add Holiday",
+        module="hr",
+        screen="Attendance",
+        tab_name="Holiday Management",
+        action="create",
+        description="Create organization-wide or company-level holidays.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="hr.holidays.edit",
+        name="Edit Holiday",
+        module="hr",
+        screen="Attendance",
+        tab_name="Holiday Management",
+        action="edit",
+        description="Modify existing holiday dates, names, descriptions, and scopes.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="hr.holidays.delete",
+        name="Delete Holiday",
+        module="hr",
+        screen="Attendance",
+        tab_name="Holiday Management",
+        action="delete",
+        description="Remove configured holidays from the calendar.",
         scope="company",
     ),
     PermissionDef(
@@ -944,7 +1024,7 @@ ROLE_PRESETS: Dict[str, Dict[str, any]] = {
         "name": "SuperAdmin",
         "scope": "system",
         "description": "Global platform owner with unrestricted access across all tenants and databases.",
-        "permissions": ['hr.employees.view', 'hr.employees.create', 'hr.employees.edit', 'hr.employees.delete', 'hr.attendance.view', 'hr.attendance.mark', 'hr.job_work.view', 'hr.job_work.create', 'hr.job_work.edit', 'hr.job_work.delete', 'hr.advances.view', 'hr.advances.create', 'hr.advances.disburse', 'hr.payroll.view', 'hr.payroll.calculate', 'hr.payroll.disburse', 'purchases.vendors.view', 'purchases.vendors.create', 'purchases.vendors.edit', 'purchases.orders.view', 'purchases.orders.create', 'purchases.orders.edit', 'purchases.orders.cancel', 'purchases.payments.disburse', 'sales.customers.view', 'sales.customers.create', 'sales.customers.edit', 'sales.invoices.view', 'sales.invoices.create', 'sales.invoices.edit', 'sales.invoices.cancel', 'sales.receipts.collect', 'inventory.stock.view', 'inventory.items.manage', 'inventory.movements.view', 'inventory.adjustments.view', 'inventory.adjustments.create', 'inventory.transfers.manage', 'inventory.valuation.view', 'production.logs.view', 'production.logs.create', 'production.logs.edit', 'production.logs.delete', 'production.reports.view', 'assets.registry.view', 'assets.registry.create', 'assets.registry.edit', 'assets.registry.delete', 'assets.config.view', 'assets.config.manage', 'assets.maintenance.view', 'assets.maintenance.create', 'assets.maintenance.edit', 'assets.maintenance.pay', 'assets.documents.view', 'assets.documents.upload', 'assets.documents.delete', 'ledger.daily.view', 'ledger.vouchers.create', 'ledger.vouchers.edit', 'ledger.vouchers.reverse', 'ledger.accounts.view', 'ledger.accounts.manage', 'ledger.transfers.create', 'ledger.reconciliation.perform', 'ledger.balance.recalculate', 'ledger.reports.export', 'settings.organisation.view', 'settings.organisation.manage', 'settings.companies.view', 'settings.companies.create', 'settings.companies.manage', 'settings.users.view', 'settings.users.create', 'settings.users.edit', 'settings.users.assign_role', 'settings.users.delete', 'settings.roles.view', 'settings.roles.manage', 'settings.lookups.view', 'settings.lookups.manage', 'system.dashboard.view', 'system.reports.view', 'system.reports.export', 'system.audit.view', 'system.audit.export', 'system.database.backup', 'system.database.restore'],
+        "permissions": ['hr.employees.view', 'hr.employees.create', 'hr.employees.edit', 'hr.employees.delete', 'hr.employees.configure_compensation', 'hr.employees.override_conversion_rate', 'hr.attendance.view', 'hr.attendance.mark', 'hr.attendance.permission_entry', 'hr.attendance.adjust_salary', 'hr.holidays.view', 'hr.holidays.create', 'hr.holidays.edit', 'hr.holidays.delete', 'hr.job_work.view', 'hr.job_work.create', 'hr.job_work.edit', 'hr.job_work.delete', 'hr.advances.view', 'hr.advances.create', 'hr.advances.disburse', 'hr.payroll.view', 'hr.payroll.calculate', 'hr.payroll.disburse', 'purchases.vendors.view', 'purchases.vendors.create', 'purchases.vendors.edit', 'purchases.orders.view', 'purchases.orders.create', 'purchases.orders.edit', 'purchases.orders.cancel', 'purchases.payments.disburse', 'sales.customers.view', 'sales.customers.create', 'sales.customers.edit', 'sales.invoices.view', 'sales.invoices.create', 'sales.invoices.edit', 'sales.invoices.cancel', 'sales.receipts.collect', 'inventory.stock.view', 'inventory.items.manage', 'inventory.movements.view', 'inventory.adjustments.view', 'inventory.adjustments.create', 'inventory.transfers.manage', 'inventory.valuation.view', 'production.logs.view', 'production.logs.create', 'production.logs.edit', 'production.logs.delete', 'production.reports.view', 'assets.registry.view', 'assets.registry.create', 'assets.registry.edit', 'assets.registry.delete', 'assets.config.view', 'assets.config.manage', 'assets.maintenance.view', 'assets.maintenance.create', 'assets.maintenance.edit', 'assets.maintenance.pay', 'assets.documents.view', 'assets.documents.upload', 'assets.documents.delete', 'ledger.daily.view', 'ledger.vouchers.create', 'ledger.vouchers.edit', 'ledger.vouchers.reverse', 'ledger.accounts.view', 'ledger.accounts.manage', 'ledger.transfers.create', 'ledger.reconciliation.perform', 'ledger.balance.recalculate', 'ledger.reports.export', 'settings.organisation.view', 'settings.organisation.manage', 'settings.companies.view', 'settings.companies.create', 'settings.companies.manage', 'settings.users.view', 'settings.users.create', 'settings.users.edit', 'settings.users.assign_role', 'settings.users.delete', 'settings.roles.view', 'settings.roles.manage', 'settings.lookups.view', 'settings.lookups.manage', 'system.dashboard.view', 'system.reports.view', 'system.reports.export', 'system.audit.view', 'system.audit.export', 'system.database.backup', 'system.database.restore'],
     },
     "ceo": {
         "name": "CEO",
@@ -956,7 +1036,7 @@ ROLE_PRESETS: Dict[str, Dict[str, any]] = {
         "name": "Admin",
         "scope": "company",
         "description": "General manager with complete operational control over a single operating company or facility.",
-        "permissions": ['hr.employees.view', 'hr.employees.create', 'hr.employees.edit', 'hr.attendance.view', 'hr.attendance.mark', 'hr.job_work.view', 'hr.job_work.create', 'hr.job_work.edit', 'hr.job_work.delete', 'hr.advances.view', 'hr.advances.create', 'hr.advances.disburse', 'hr.payroll.view', 'hr.payroll.calculate', 'hr.payroll.disburse', 'purchases.vendors.view', 'purchases.vendors.create', 'purchases.vendors.edit', 'purchases.orders.view', 'purchases.orders.create', 'purchases.orders.edit', 'purchases.payments.disburse', 'sales.customers.view', 'sales.customers.create', 'sales.customers.edit', 'sales.invoices.view', 'sales.invoices.create', 'sales.invoices.edit', 'sales.receipts.collect', 'inventory.stock.view', 'inventory.items.manage', 'inventory.movements.view', 'inventory.adjustments.view', 'inventory.adjustments.create', 'inventory.transfers.manage', 'production.logs.view', 'production.logs.create', 'production.logs.edit', 'production.logs.delete', 'production.reports.view', 'assets.registry.view', 'assets.registry.create', 'assets.registry.edit', 'assets.config.view', 'assets.config.manage', 'assets.maintenance.view', 'assets.maintenance.create', 'assets.maintenance.edit', 'assets.maintenance.pay', 'assets.documents.view', 'assets.documents.upload', 'ledger.daily.view', 'ledger.vouchers.create', 'ledger.vouchers.edit', 'ledger.vouchers.reverse', 'ledger.accounts.view', 'ledger.accounts.manage', 'ledger.transfers.create', 'ledger.reconciliation.perform', 'ledger.reports.export', 'settings.companies.view', 'settings.companies.manage', 'settings.users.view', 'settings.users.create', 'settings.users.edit', 'settings.users.assign_role', 'settings.roles.view', 'settings.lookups.view', 'settings.lookups.manage', 'system.dashboard.view', 'system.reports.view', 'system.reports.export', 'system.audit.view'],
+        "permissions": ['hr.employees.view', 'hr.employees.create', 'hr.employees.edit', 'hr.employees.configure_compensation', 'hr.employees.override_conversion_rate', 'hr.attendance.view', 'hr.attendance.mark', 'hr.attendance.permission_entry', 'hr.attendance.adjust_salary', 'hr.job_work.view', 'hr.job_work.create', 'hr.job_work.edit', 'hr.job_work.delete', 'hr.advances.view', 'hr.advances.create', 'hr.advances.disburse', 'hr.payroll.view', 'hr.payroll.calculate', 'hr.payroll.disburse', 'purchases.vendors.view', 'purchases.vendors.create', 'purchases.vendors.edit', 'purchases.orders.view', 'purchases.orders.create', 'purchases.orders.edit', 'purchases.payments.disburse', 'sales.customers.view', 'sales.customers.create', 'sales.customers.edit', 'sales.invoices.view', 'sales.invoices.create', 'sales.invoices.edit', 'sales.receipts.collect', 'inventory.stock.view', 'inventory.items.manage', 'inventory.movements.view', 'inventory.adjustments.view', 'inventory.adjustments.create', 'inventory.transfers.manage', 'production.logs.view', 'production.logs.create', 'production.logs.edit', 'production.logs.delete', 'production.reports.view', 'assets.registry.view', 'assets.registry.create', 'assets.registry.edit', 'assets.config.view', 'assets.config.manage', 'assets.maintenance.view', 'assets.maintenance.create', 'assets.maintenance.edit', 'assets.maintenance.pay', 'assets.documents.view', 'assets.documents.upload', 'ledger.daily.view', 'ledger.vouchers.create', 'ledger.vouchers.edit', 'ledger.vouchers.reverse', 'ledger.accounts.view', 'ledger.accounts.manage', 'ledger.transfers.create', 'ledger.reconciliation.perform', 'ledger.reports.export', 'settings.companies.view', 'settings.companies.manage', 'settings.users.view', 'settings.users.create', 'settings.users.edit', 'settings.users.assign_role', 'settings.roles.view', 'settings.lookups.view', 'settings.lookups.manage', 'system.dashboard.view', 'system.reports.view', 'system.reports.export', 'system.audit.view'],
     },
     "accountant": {
         "name": "Accountant",
@@ -1006,13 +1086,7 @@ def sync_permissions(db: Session) -> Dict[str, int]:
         p.permission_code: p for p in existing_perms if p.permission_code
     }
 
-    master_codes = {p.code for p in MASTER_PERMISSIONS}
-    for p in existing_perms:
-        if p.permission_code and p.permission_code not in master_codes:
-            db.query(models.RolePermission).filter(models.RolePermission.permission_id == p.id).delete(synchronize_session=False)
-            db.delete(p)
-            db.commit()
-
+    # Preserve existing permissions in the database; do not purge permissions registered by other modules or earlier migrations.
     for p_def in MASTER_PERMISSIONS:
         target = existing_by_code.get(p_def.code)
         if target:
@@ -1068,18 +1142,36 @@ def sync_permissions(db: Session) -> Dict[str, int]:
 
     db.commit()
 
-    # Ensure any deprecated or unmanaged permissions are safely purged
-    clean_88_codes = {p_def.code for p_def in MASTER_PERMISSIONS}
-    db.query(models.RolePermission).filter(
-        models.RolePermission.permission_id.in_(
-            db.query(models.Permission.id).filter(models.Permission.permission_code.notin_(clean_88_codes))
-        )
-    ).delete(synchronize_session=False)
-    db.query(models.Permission).filter(
-        models.Permission.permission_code.notin_(clean_88_codes)
-    ).delete(synchronize_session=False)
-    db.commit()
+    # Backfill newly added preset permissions onto pre-existing built-in Admin / OrgAdmin / SuperAdmin roles
+    all_perms = db.query(models.Permission).filter(models.Permission.is_active == True).all()
+    perm_id_by_code = {p.permission_code: p.id for p in all_perms if p.permission_code}
+    roles = db.query(models.Role).all()
+    added_rp = False
+    for role in roles:
+        r_name = (role.name or "").lower().strip().replace(" ", "_")
+        preset_key = None
+        if r_name in ("super_admin", "superadmin"):
+            preset_key = "super_admin"
+        elif r_name in ("ceo", "org_admin", "orgadmin"):
+            preset_key = "ceo"
+        elif r_name in ("admin", "company_admin", "companyadmin"):
+            preset_key = "admin"
+        if not preset_key:
+            continue
+        existing_pids = {
+            rp.permission_id
+            for rp in db.query(models.RolePermission).filter(models.RolePermission.role_id == role.id).all()
+        }
+        for code in ROLE_PRESETS[preset_key]["permissions"]:
+            pid = perm_id_by_code.get(code)
+            if pid and pid not in existing_pids:
+                db.add(models.RolePermission(role_id=role.id, permission_id=pid))
+                existing_pids.add(pid)
+                added_rp = True
+    if added_rp:
+        db.commit()
 
+    # Do not purge permissions outside MASTER_PERMISSIONS to preserve existing permissions across modules.
     return stats
 
 

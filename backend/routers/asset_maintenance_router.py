@@ -198,9 +198,12 @@ def _verify_maintenance_access(db: Session, user: models.User, company_id: int, 
         valid_perms.update({"assets.view", "universal_assets.view", "assets:read", "assets:view"})
     elif action == "payment":
         valid_perms.update({
+            "assets.maintenance.pay", "universal_assets.maintenance.pay",
+            "assets.maintenance:pay", "universal_assets.maintenance:pay",
             "assets.maintenance.payment", "universal_assets.maintenance.payment",
             "assets.maintenance.edit", "universal_assets.maintenance.edit",
-            "assets.maintenance:payment", "universal_assets.maintenance:payment"
+            "assets.maintenance:payment", "universal_assets.maintenance:payment",
+            "assets.maintenance:edit", "universal_assets.maintenance:edit",
         })
 
     if any(p in effective for p in valid_perms):
@@ -394,6 +397,7 @@ def _sync_voucher_to_ledger(
     else:
         new_tx = models.Transaction(
             company_id=company_id,
+            offline_id=f"ASSET_MAINTENANCE_{voucher.id}_{pay_type}",
             txn_date=date_str,
             txn_type=txn_type,
             module="Asset",
@@ -1054,10 +1058,12 @@ def get_asset_maintenance_configuration(
     type_id = asset.asset_type_id
     asset_type = db.query(AssetType).filter(AssetType.id == type_id).first()
 
-    # Check if asset has a specific category version snapshot (historical version context)
+    # Check if asset has a matching category version snapshot; if the category has since been edited
+    # (current_version differs), fall through to live AssetFieldDefinition / AssetDocumentRequirement.
     if asset.category_version_id:
         v_snap = db.query(AssetTypeVersion).filter(AssetTypeVersion.id == asset.category_version_id).first()
-        if v_snap and v_snap.schema_snapshot_json:
+        current_ver = getattr(asset_type, "current_version", None) if asset_type else None
+        if v_snap and v_snap.schema_snapshot_json and (asset_type is None or v_snap.version_number == current_ver):
             try:
                 snap_data = json.loads(v_snap.schema_snapshot_json)
                 snap_type = snap_data.get("asset_type", {})

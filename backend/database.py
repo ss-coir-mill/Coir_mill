@@ -25,7 +25,7 @@ else:
         pool_size=5,
         max_overflow=2,
         connect_args={
-            "connect_timeout": 15,
+            "connect_timeout": 45,
             "read_timeout": 60,
             "write_timeout": 60
         }

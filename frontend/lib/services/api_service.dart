@@ -43,11 +43,9 @@ class ApiService {
 
     final String defaultHost = envApiUrl.isNotEmpty ? envApiUrl : defaultBaseUrl;
 
-    if (stored == null || 
-        stored.isEmpty || 
-        stored.contains('veininfotech.com') ||
-        stored.contains('127.0.0.1') ||
-        stored.contains('localhost')) {
+    if (stored == null ||
+        stored.isEmpty ||
+        stored.contains('veininfotech.com')) {
       stored = defaultHost;
       await prefs.setString('custom_base_url', defaultHost);
     }
@@ -123,14 +121,19 @@ class ApiService {
   Future<void> loadToken() async {
     final prefs = await SharedPreferences.getInstance();
     token = prefs.getString('jwt_token');
-    if (token != null && (token!.startsWith('offline_token_') || token!.isEmpty)) {
-      final reauthed = await reloginWithSavedCredentials();
-      if (!reauthed) {
-        final savedUser = prefs.getString('saved_username');
-        if (savedUser == null || savedUser.trim().toLowerCase() == 'admin') {
-          await login('admin', 'admin');
-        }
+    if (token != null && token!.isEmpty) {
+      await prefs.remove('jwt_token');
+      token = null;
+      return;
+    }
+    if (token != null && token!.startsWith('offline_token_')) {
+      final savedUser = prefs.getString('saved_username');
+      if (savedUser == null || savedUser.trim().isEmpty) {
+        await prefs.remove('jwt_token');
+        token = null;
+        return;
       }
+      await reloginWithSavedCredentials();
     }
   }
 
@@ -149,33 +152,21 @@ class ApiService {
 
 
   Future<void> logout() async {
-
     final prefs = await SharedPreferences.getInstance();
-
     await prefs.remove('jwt_token');
-
     await prefs.remove('saved_username');
-
     await prefs.remove('saved_password');
-
     await prefs.remove('company_id');
-
     await prefs.remove('company_name');
-
     await prefs.remove('company_code');
-
     await prefs.remove('company_role');
-
     await prefs.remove('company_permissions');
-
     await prefs.remove('organisation_id');
-
     await prefs.remove('organisation_name');
-
     await prefs.remove('user_profile_pic');
-
+    await prefs.remove('is_global_admin');
+    await prefs.remove('user_global_role');
     token = null;
-
   }
 
 
@@ -246,26 +237,30 @@ class ApiService {
       final prefs = await SharedPreferences.getInstance();
 
       final savedUser = prefs.getString('saved_username');
-
-      final username = httpProfile?['username']?.toString() ?? savedUser ?? 'admin';
-
-      final userRows = await _db.query('users', where: 'username = ?', whereArgs: [username]);
-
-      final user = userRows.isNotEmpty ? userRows.first : {'id': httpProfile?['id'] ?? 1, 'username': username, 'role': httpProfile?['role'] ?? 'User'};
-
-      final userId = user['id'] is int ? user['id'] as int : (int.tryParse(user['id']?.toString() ?? '1') ?? 1);
-
-
-
-      final userRole = user['role']?.toString() ?? httpProfile?['role']?.toString() ?? 'User';
-
+      final username = httpProfile?['username']?.toString() ?? savedUser ?? '';
+      if (username.trim().isEmpty) {
+        return httpProfile;
+      }
       final unameLower = username.toLowerCase().trim();
+      final userRows = await _db.query('users', where: 'username = ?', whereArgs: [username]);
+      final fallbackRole = (httpProfile == null && unameLower == 'admin')
+          ? 'SuperAdmin'
+          : (httpProfile?['role'] ?? 'User');
+      final user = userRows.isNotEmpty
+          ? userRows.first
+          : {'id': httpProfile?['id'] ?? 0, 'username': username, 'role': fallbackRole};
+      final userId = user['id'] is int ? user['id'] as int : (int.tryParse(user['id']?.toString() ?? '0') ?? 0);
 
-      final isGlobalSuperAdmin = (unameLower == 'admin') ||
+      final userRole = httpProfile?['role']?.toString() ?? user['role']?.toString() ?? 'User';
+      final roleNorm = userRole.toLowerCase().replaceAll(' ', '').replaceAll('_', '');
+      final isVerifiedSystemRole = roleNorm == 'superadmin' || roleNorm == 'admin';
+      final bool isGlobalSuperAdmin = httpProfile != null
+          ? ((httpProfile['is_global_admin'] == true && isVerifiedSystemRole) || unameLower == 'admin')
+          : ((unameLower == 'admin') ||
+              (roleNorm == 'superadmin' && (user['is_global_admin'] == 1 || user['is_global_admin'] == true)));
 
-          ((userRole == 'SuperAdmin' || userRole == 'Owner' || user['role'] == 'SuperAdmin' || user['role'] == 'Owner') &&
-
-           (user['is_global_admin'] == 1 || user['is_global_admin'] == true || httpProfile?['is_global_admin'] == true));
+      await prefs.setBool('is_global_admin', isGlobalSuperAdmin);
+      await prefs.setString('user_global_role', userRole);
 
 
 
@@ -544,6 +539,8 @@ class ApiService {
         'username': user['username'] ?? username,
         'role': userRole,
         'is_global_admin': isGlobalSuperAdmin,
+        if (httpProfile?['profile_pic'] != null) 'profile_pic': httpProfile!['profile_pic'],
+        if (httpProfile?['permissions'] != null) 'permissions': httpProfile!['permissions'],
         'organisations': orgMap.values.toList(),
         'companies': compMap.values.toList(),
       };
@@ -3620,7 +3617,7 @@ class ApiService {
 
       final uri = Uri.parse('$_baseUrl/roles/$roleId/permissions');
 
-      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 5));
+      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
 
       if (res.statusCode == 200) {
 
@@ -3661,87 +3658,68 @@ class ApiService {
 
 
   Future<bool> updateRolePermissions(int roleId, List<int> permissionIds) async {
-
     try {
-
       await initBaseUrl();
-
       final headers = await _getHeaders();
-
       final uri = Uri.parse('$_baseUrl/roles/$roleId/permissions');
-
       final body = jsonEncode({'permission_ids': permissionIds});
 
-
-
       // Try PUT first (standard REST)
-
-      var res = await http.put(uri, headers: headers, body: body).timeout(const Duration(seconds: 10));
-
-      if (res.statusCode == 200) return true;
-
-
+      var res = await http.put(uri, headers: headers, body: body).timeout(const Duration(seconds: 25));
 
       // Fallback to POST if server expects POST
-
       if (res.statusCode == 405) {
-
-        res = await http.post(uri, headers: headers, body: body).timeout(const Duration(seconds: 10));
-
-        if (res.statusCode == 200) return true;
-
+        res = await http.post(uri, headers: headers, body: body).timeout(const Duration(seconds: 25));
       }
 
+      if (res.statusCode == 200 || res.statusCode == 201) {
+        return true;
+      }
+
+      // If backend explicitly rejected with 4xx or 5xx, surface the exact detail error
+      if (res.statusCode >= 400) {
+        String errorMsg = 'Failed to update permissions (HTTP ${res.statusCode})';
+        try {
+          final errBody = jsonDecode(res.body);
+          if (errBody is Map && errBody['detail'] != null) {
+            errorMsg = errBody['detail'].toString();
+          } else if (errBody is Map && errBody['message'] != null) {
+            errorMsg = errBody['message'].toString();
+          }
+        } catch (_) {
+          if (res.body.isNotEmpty) errorMsg = res.body;
+        }
+        throw Exception(errorMsg);
+      }
     } catch (e) {
-
-      debugPrint('[ApiService] updateRolePermissions HTTP error: $e');
-
+      if (e is Exception && e.toString().contains('Failed to update permissions') || e.toString().contains('Privilege escalation') || e.toString().contains('Users cannot modify')) {
+        rethrow;
+      }
+      debugPrint('[ApiService] updateRolePermissions network/fallback error: $e');
+      // Network or other failure: proceed to local DB fallback below
     }
 
-
-
-    // Direct Cloud MySQL Fallback
-
+    // Direct Cloud MySQL Fallback for offline/connectivity failures only
     try {
-
       final db = await _db.database;
-
       final roles = await db.query('roles', where: 'id = ?', whereArgs: [roleId], limit: 1);
-
       final roleName = roles.isNotEmpty ? roles.first['name']?.toString() : null;
 
-
-
       await db.delete('role_permissions', where: 'role_id = ?', whereArgs: [roleId]);
-
       final now = DateTime.now().toIso8601String();
-
       for (final pid in permissionIds) {
-
         await db.insert('role_permissions', {
-
           if (roleName != null) 'role_name': roleName,
-
           'role_id': roleId,
-
           'permission_id': pid,
-
           'created_at': now,
-
         });
-
       }
-
       return true;
-
     } catch (dbErr) {
-
       debugPrint('[ApiService] updateRolePermissions direct DB error: $dbErr');
-
     }
-
     return false;
-
   }
 
 
@@ -4828,19 +4806,22 @@ class ApiService {
 
 
       if (response.statusCode == 200) {
-
         final data = jsonDecode(response.body);
-
         await setToken(data['access_token']);
-
-        // Save credentials for silent re-authentication and seamless auto-sync
-
+        // Clear previous session context and save credentials for silent re-authentication
         final prefs = await SharedPreferences.getInstance();
-
+        await prefs.remove('is_global_admin');
+        await prefs.remove('user_global_role');
+        await prefs.remove('company_id');
+        await prefs.remove('company_name');
+        await prefs.remove('company_code');
+        await prefs.remove('company_role');
+        await prefs.remove('company_permissions');
+        await prefs.remove('organisation_id');
+        await prefs.remove('organisation_name');
+        await prefs.remove('user_profile_pic');
         await prefs.setString('saved_username', username);
-
         await prefs.setString('saved_password', password);
-
         return null; // Success
 
       } else if (response.statusCode == 401) {
@@ -5797,22 +5778,71 @@ class ApiService {
 
 
 
-  Future<bool> addEmployee(Map<String, dynamic> data) async {
-
-    await _db.insert('employees', data);
-
-    return true;
-
+  String _parseApiError(http.Response res, String fallback) {
+    String msg = '$fallback (${res.statusCode})';
+    try {
+      final body = jsonDecode(res.body);
+      if (body is Map && body['detail'] != null) {
+        msg = body['detail'].toString();
+      }
+    } catch (_) {}
+    return msg;
   }
 
+  Future<Map<String, dynamic>> getHrScheduleSettings() async {
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final res = await http
+          .get(Uri.parse('$_baseUrl/hr/settings'), headers: headers)
+          .timeout(const Duration(seconds: 15));
+      if (res.statusCode == 200) {
+        return Map<String, dynamic>.from(jsonDecode(res.body) as Map);
+      }
+    } catch (_) {}
+    return {
+      'std_hours_per_day': 8.0,
+      'working_days_per_week': 6.0,
+      'fallback_days_per_month': 26.0,
+      'weekly_off_days_str': 'Sunday',
+      'paid_holiday_policy': 'Paid',
+      'holiday_additional_pay_mode': 'None',
+      'holiday_additional_pay_value': 0.0,
+    };
+  }
 
+  Future<bool> addEmployee(Map<String, dynamic> data) async {
+    await initBaseUrl();
+    final headers = await _getHeaders();
+    final res = await http
+        .post(
+          Uri.parse('$_baseUrl/hr/employees'),
+          headers: headers,
+          body: jsonEncode(data),
+        )
+        .timeout(const Duration(seconds: 25));
+    if (res.statusCode == 200 || res.statusCode == 201) {
+      SyncService.dataChangeNotifier.value++;
+      return true;
+    }
+    throw Exception(_parseApiError(res, 'Failed to add employee'));
+  }
 
   Future<bool> updateEmployee(int id, Map<String, dynamic> data) async {
-
-    await _db.update('employees', data, id);
-
-    return true;
-
+    await initBaseUrl();
+    final headers = await _getHeaders();
+    final res = await http
+        .put(
+          Uri.parse('$_baseUrl/hr/employees/$id'),
+          headers: headers,
+          body: jsonEncode(data),
+        )
+        .timeout(const Duration(seconds: 25));
+    if (res.statusCode == 200) {
+      SyncService.dataChangeNotifier.value++;
+      return true;
+    }
+    throw Exception(_parseApiError(res, 'Failed to update employee'));
   }
 
 
@@ -5885,57 +5915,166 @@ class ApiService {
 
 
 
+  Future<List<Map<String, dynamic>>> getDailyAttendanceSummary(String dateStr) async {
+    await initBaseUrl();
+    final headers = await _getHeaders();
+    final uri = Uri.parse('$_baseUrl/hr/attendance/daily-summary').replace(
+      queryParameters: {'date_str': dateStr.split('T').first.split(' ').first},
+    );
+    final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 25));
+    if (res.statusCode == 200) {
+      final decoded = jsonDecode(res.body);
+      if (decoded is List) {
+        return decoded.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      }
+      return [];
+    }
+    throw Exception(_parseApiError(res, 'Failed to load daily attendance summary'));
+  }
+
   Future<bool> saveAttendanceRecord(Map<String, dynamic> data) async {
-    final db = await _db.database;
+    await initBaseUrl();
+    final headers = await _getHeaders();
     final datePrefix = data['date'].toString().split('T').first.split(' ').first;
-    final int empId = int.tryParse(data['employee_id']?.toString() ?? '0') ?? 0;
-    final row = Map<String, dynamic>.from(data);
-    row['employee_id'] = empId;
-    row['date'] = datePrefix;
-    row['is_closed'] ??= 0;
-    row['is_dirty'] = 1;
-
-    final compId = await _getCompanyId();
-    if (compId != null && compId > 0) {
-      row['company_id'] = compId;
+    final payload = Map<String, dynamic>.from(data);
+    payload['employee_id'] = int.tryParse(data['employee_id']?.toString() ?? '0') ?? 0;
+    payload['date'] = '${datePrefix}T09:00:00';
+    if (payload['status'] == 'Absent' || payload['status'] == 'Holiday / Not Worked') {
+      payload['permission_hours'] = 0.0;
+      payload['permission_reason'] = null;
+      payload['hours_worked'] = 0.0;
     }
 
-    // Issue 1: When Absent, permission hours and hours worked must be strictly 0.0
-    if (row['status'] == 'Absent') {
-      row['permission_hours'] = 0.0;
-      row['permission_reason'] = '';
-      row['hours_worked'] = 0.0;
+    final res = await http
+        .post(
+          Uri.parse('$_baseUrl/hr/attendance'),
+          headers: headers,
+          body: jsonEncode(payload),
+        )
+        .timeout(const Duration(seconds: 25));
+    if (res.statusCode == 200 || res.statusCode == 201) {
+      SyncService.dataChangeNotifier.value++;
+      return true;
     }
+    throw Exception(_parseApiError(res, 'Failed to save attendance record'));
+  }
 
-    if (!row.containsKey('offline_id') || row['offline_id'] == null || row['offline_id'].toString().isEmpty) {
-      try {
-        final devId = await SyncService.getDeviceIdStatic();
-        row['offline_id'] = '${devId}_attendances_${empId}_$datePrefix';
-      } catch (_) {}
-    }
+  // --- Holiday Management (/hr/holidays) ---
 
-    await db.transaction((txn) async {
-      // Upsert: Remove existing open attendance record for this date & employee first
-      final whereClause = (compId != null && compId > 0)
-          ? 'employee_id = ? AND (date = ? OR date LIKE ?) AND is_closed = 0 AND (company_id = ? OR company_id IS NULL)'
-          : 'employee_id = ? AND (date = ? OR date LIKE ?) AND is_closed = 0';
-      final whereArguments = (compId != null && compId > 0)
-          ? [empId, datePrefix, '$datePrefix%', compId]
-          : [empId, datePrefix, '$datePrefix%'];
+  Future<List<Map<String, dynamic>>> getHolidays({
+    String? fromDate,
+    String? toDate,
+    String? holidayDate,
+    bool forAttendance = false,
+  }) async {
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final queryParams = <String, String>{};
+      if (fromDate != null && fromDate.isNotEmpty) queryParams['from_date'] = fromDate;
+      if (toDate != null && toDate.isNotEmpty) queryParams['to_date'] = toDate;
+      if (holidayDate != null && holidayDate.isNotEmpty) queryParams['holiday_date'] = holidayDate;
 
-      await txn.delete(
-        'attendances',
-        where: whereClause,
-        whereArgs: whereArguments,
+      final endpoint = forAttendance ? '/hr/attendance/holidays' : '/hr/holidays';
+      final uri = Uri.parse('$_baseUrl$endpoint').replace(
+        queryParameters: queryParams.isEmpty ? null : queryParams,
       );
-      await txn.insert('attendances', row);
-    });
-    SyncService.dataChangeNotifier.value++;
+      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 25));
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is List) {
+          return decoded.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+        }
+        return [];
+      }
+      if (!forAttendance) {
+        String msg = 'Failed to load holidays (${res.statusCode})';
+        try {
+          final body = jsonDecode(res.body);
+          if (body is Map && body['detail'] != null) msg = body['detail'].toString();
+        } catch (_) {}
+        throw Exception(msg);
+      }
+    } catch (e) {
+      debugPrint('[ApiService] getHolidays error: $e');
+      if (!forAttendance && e is Exception) rethrow;
+    }
+    return [];
+  }
 
-    SyncService.triggerAutoSync(debounceSeconds: 2);
+  Future<Map<String, dynamic>> createHoliday({
+    required String holidayDate,
+    required String name,
+    String? description,
+    String scope = 'company',
+    int? companyId,
+  }) async {
+    await initBaseUrl();
+    final headers = await _getHeaders();
+    final payload = <String, dynamic>{
+      'holiday_date': holidayDate,
+      'name': name,
+      'description': (description != null && description.trim().isNotEmpty) ? description.trim() : null,
+      'scope': scope,
+    };
+    if (companyId != null) payload['company_id'] = companyId;
+    final uri = Uri.parse('$_baseUrl/hr/holidays');
+    final res = await http
+        .post(uri, headers: headers, body: jsonEncode(payload))
+        .timeout(const Duration(seconds: 25));
+    if (res.statusCode == 200 || res.statusCode == 201) {
+      return Map<String, dynamic>.from(jsonDecode(res.body) as Map);
+    }
+    String msg = 'Failed to create holiday (${res.statusCode})';
+    try {
+      final body = jsonDecode(res.body);
+      if (body is Map && body['detail'] != null) msg = body['detail'].toString();
+    } catch (_) {}
+    throw Exception(msg);
+  }
 
-    return true;
+  Future<Map<String, dynamic>> updateHoliday({
+    required int holidayId,
+    required String holidayDate,
+    required String name,
+    String? description,
+    String? scope,
+  }) async {
+    await initBaseUrl();
+    final headers = await _getHeaders();
+    final payload = <String, dynamic>{
+      'holiday_date': holidayDate,
+      'name': name,
+      'description': description?.trim(),
+    };
+    if (scope != null && scope.isNotEmpty) payload['scope'] = scope;
+    final uri = Uri.parse('$_baseUrl/hr/holidays/$holidayId');
+    final res = await http
+        .put(uri, headers: headers, body: jsonEncode(payload))
+        .timeout(const Duration(seconds: 25));
+    if (res.statusCode == 200) {
+      return Map<String, dynamic>.from(jsonDecode(res.body) as Map);
+    }
+    String msg = 'Failed to update holiday (${res.statusCode})';
+    try {
+      final body = jsonDecode(res.body);
+      if (body is Map && body['detail'] != null) msg = body['detail'].toString();
+    } catch (_) {}
+    throw Exception(msg);
+  }
 
+  Future<bool> deleteHoliday(int holidayId) async {
+    await initBaseUrl();
+    final headers = await _getHeaders();
+    final uri = Uri.parse('$_baseUrl/hr/holidays/$holidayId');
+    final res = await http.delete(uri, headers: headers).timeout(const Duration(seconds: 25));
+    if (res.statusCode == 200) return true;
+    String msg = 'Failed to delete holiday (${res.statusCode})';
+    try {
+      final body = jsonDecode(res.body);
+      if (body is Map && body['detail'] != null) msg = body['detail'].toString();
+    } catch (_) {}
+    throw Exception(msg);
   }
 
 
@@ -6015,6 +6154,14 @@ class ApiService {
               totalSalary += wageRate;
 
             } 
+
+          } else if (wageType == 'Weekly') {
+
+            if (status == 'Present') {
+
+              totalSalary += wageRate / 6.0;
+
+            }
 
           } else if (wageType == 'Monthly') {
 
@@ -6151,117 +6298,24 @@ class ApiService {
 
 
   /// Delete a single payroll batch (all payroll rows with matching from/to/create dates).
-
-  /// Unlinks wage records so they can be reprocessed, and re-opens attendance records.
-
+  /// Unlinks wage records so they can be reprocessed, re-opens attendance records,
+  /// and removes linked Daily Ledger payroll entries on the backend.
   Future<void> deletePayrollBatch(String fromDate, String toDate, String createDate) async {
-
-    final db = await _db.database;
-
-    final List<int> ids = [];
-
-    await db.transaction((txn) async {
-
-      // 1. Find all payroll IDs in this batch
-
-      final rows = await txn.rawQuery(
-
-        'SELECT id FROM payrolls WHERE from_date = ? AND to_date = ?',
-
-        [fromDate, toDate],
-
-      );
-
-      ids.addAll(rows.map((r) => r['id'] as int));
-
-
-
-      if (ids.isEmpty) return;
-
-
-
-      // 2. For each payroll, remove its attendance-salary wage record
-
-      //    and unlink job-work / advance / payment records (so they can be re-billed)
-
-      for (final pid in ids) {
-
-        // Delete salary wage records created by this payroll
-
-        await txn.rawDelete(
-
-          "DELETE FROM wage_records WHERE payroll_id = ? AND description NOT LIKE 'Job Work:%' "
-
-          "AND description != 'Advance' AND description != 'Advance Deduction' AND description != 'Payment'",
-
-          [pid],
-
-        );
-
-        // Unlink job-work, advance, deduction, payment records (reset payroll_id → 0)
-
-        await txn.rawUpdate(
-
-          'UPDATE wage_records SET payroll_id = 0 WHERE payroll_id = ?',
-
-          [pid],
-
-        );
-
-      }
-
-
-
-      // 3. Delete the payroll rows
-
-      final placeholders = List.filled(ids.length, '?').join(',');
-
-      await txn.rawDelete(
-
-        'DELETE FROM payrolls WHERE id IN ($placeholders)',
-
-        ids,
-
-      );
-
-
-
-      // 4. Re-open attendance records for this date range so they can be re-processed
-
-      await txn.rawUpdate(
-
-        'UPDATE attendances SET is_closed = 0 WHERE date >= ? AND date <= ?',
-
-        [fromDate, toDate],
-
-      );
-
-    }); // Close db.transaction
-
-
-
-    // Central Transaction Engine Integration (moved outside transaction block to prevent deadlocks)
-
-    try {
-
-      for (final pid in ids) {
-
-        final existingTxn = await _txnService.getTransactionByRelatedRecord('HR', pid);
-
-        if (existingTxn != null) {
-
-          await _txnService.deleteTransaction(existingTxn['id']);
-
-        }
-
-      }
-
-    } catch (e) {
-
-      debugPrint('Error deleting from Daily Ledger: $e');
-
+    await initBaseUrl();
+    final headers = await _getHeaders();
+    final uri = Uri.parse('$_baseUrl/hr/payroll-batch').replace(
+      queryParameters: {
+        'from_date': fromDate,
+        'to_date': toDate,
+        'create_date': createDate,
+      },
+    );
+    final res = await http.delete(uri, headers: headers).timeout(const Duration(seconds: 25));
+    if (res.statusCode == 200) {
+      SyncService.dataChangeNotifier.value++;
+      return;
     }
-
+    throw Exception(_parseApiError(res, 'Failed to delete payroll batch'));
   }
 
 
@@ -6291,6 +6345,7 @@ class ApiService {
   }
 
   Future<bool> addJobType(Map<String, dynamic> data) async {
+    data = Map<String, dynamic>.from(data);
     final compId = await _getCompanyId();
     if (data['company_id'] == null && compId != null) {
       data['company_id'] = compId;
@@ -6474,564 +6529,83 @@ class ApiService {
 
 
 
-  /// Create payroll for a date range — processes payroll based on employee wage type & rate
-
-  Future<int> createPayroll(String fromDate, String toDate, List<String> targetWageTypes, List<int> selectedEmployeeIds) async {
-    final db = await _db.database;
-    final compId = await _getCompanyId();
-    final createDate = DateTime.now().toIso8601String().split('T').first;
-    int recordsCreated = 0;
-    final List<Map<String, dynamic>> pendingLedgerTxns = [];
-
-
-
-    await db.transaction((txn) async {
-
-      // 1. Get all employees
-
-      final employees = await txn.query('employees');
-
-
-
-      // Fetch working hours config
-
-      final stdHoursQuery = await txn.rawQuery("SELECT description FROM app_configurations WHERE category = 'System Settings' AND name = 'Standard Working Hours/Day'");
-
-      final double stdHours = stdHoursQuery.isNotEmpty ? (double.tryParse(stdHoursQuery.first['description'].toString()) ?? 8.0) : 8.0;
-
-
-
-      final stdDaysQuery = await txn.rawQuery("SELECT description FROM app_configurations WHERE category = 'System Settings' AND name = 'Working Days/Month'");
-
-      final double stdDays = stdDaysQuery.isNotEmpty ? (double.tryParse(stdDaysQuery.first['description'].toString()) ?? 26.0) : 26.0;
-
-
-
-      for (var emp in employees) {
-
-        final empId = emp['id'] as int;
-
-        if (!selectedEmployeeIds.contains(empId)) continue;
-
-
-
-        final String empWageType = (emp['wage_type']?.toString().trim().isNotEmpty ?? false)
-
-            ? emp['wage_type'].toString().trim()
-
-            : 'Daily';
-
-        
-
-        if (!targetWageTypes.contains(empWageType)) continue;
-
-
-
-        final double empWageRate = (emp['wage_rate'] as num? ?? 0.0).toDouble();
-
-
-
-        // 2. Fetch attendance records for this employee in the date range
-
-        final attendanceRecords = await txn.rawQuery('''
-
-          SELECT attendances.*, employees.wage_type, employees.wage_rate
-
-          FROM attendances
-
-          JOIN employees ON attendances.employee_id = employees.id
-
-          WHERE attendances.employee_id = ? AND attendances.date >= ? AND attendances.date <= ? AND attendances.is_closed = 0
-
-        ''', [empId, fromDate, toDate]);
-
-
-
-        double payableHours = 0.0;
-
-        double payableDays = 0.0;
-
-        double baseWage = 0.0;
-
-        double totalPermissionHours = 0.0;
-
-        double hourlyRate = 0.0;
-
-
-
-        if (empWageType == 'Hourly') {
-
-          hourlyRate = empWageRate;
-
-          for (var rec in attendanceRecords) {
-
-            final String status = rec['status']?.toString() ?? '';
-
-            final double hours = (rec['hours_worked'] as num? ?? 0.0).toDouble();
-
-            final double o_hours = (rec['overtime_hours'] as num? ?? 0.0).toDouble();
-
-            final double p_hours = (rec['permission_hours'] as num? ?? 0.0).toDouble();
-
-            if (status != 'Absent' && p_hours > 0) {
-
-              totalPermissionHours += p_hours;
-
-            }
-
-            if (status == 'Present' || status == 'Overtime') {
-
-              payableHours += hours + o_hours;
-
-            }
-
-          }
-
-          baseWage = empWageRate * payableHours;
-
-        } else if (empWageType == 'Daily') {
-
-          hourlyRate = stdHours > 0 ? (empWageRate / stdHours) : 0.0;
-
-          for (var rec in attendanceRecords) {
-
-            final String status = rec['status']?.toString() ?? '';
-
-            final double o_hours = (rec['overtime_hours'] as num? ?? 0.0).toDouble();
-
-            final double p_hours = (rec['permission_hours'] as num? ?? 0.0).toDouble();
-
-            if (status != 'Absent' && p_hours > 0) {
-
-              totalPermissionHours += p_hours;
-
-            }
-
-            if (status == 'Present' || status == 'Overtime') {
-
-              payableDays += 1.0;
-
-              if (stdHours > 0) payableDays += o_hours / stdHours;
-
-            } 
-
-          }
-
-          baseWage = empWageRate * payableDays;
-
-        } else if (empWageType == 'Monthly') {
-
-          hourlyRate = (stdDays > 0 && stdHours > 0) ? ((empWageRate / stdDays) / stdHours) : 0.0;
-
-          for (var rec in attendanceRecords) {
-
-            final String status = rec['status']?.toString() ?? '';
-
-            final double p_hours = (rec['permission_hours'] as num? ?? 0.0).toDouble();
-
-            if (status != 'Absent' && p_hours > 0) {
-
-              totalPermissionHours += p_hours;
-
-            }
-
-            if (status == 'Present' || status == 'Overtime') {
-
-              payableDays += 1.0;
-
-            } 
-
-          }
-
-          // Optional: Prorate monthly wage if they didn't work all standard days
-
-          baseWage = empWageRate; 
-
-        } else {
-
-          hourlyRate = 0.0;
-
-          for (var rec in attendanceRecords) {
-
-            final String status = rec['status']?.toString() ?? '';
-
-            final double p_hours = (rec['permission_hours'] as num? ?? 0.0).toDouble();
-
-            if (status != 'Absent' && p_hours > 0) {
-
-              totalPermissionHours += p_hours;
-
-            }
-
-          }
-
-          baseWage = empWageRate;
-
-        }
-
-
-
-        double permissionDeduction = double.parse((totalPermissionHours * hourlyRate).toStringAsFixed(2));
-
-
-
-        // Round base wage to 2 decimal places
-
-        baseWage = double.parse(baseWage.toStringAsFixed(2));
-
-
-
-        // 3. Sum up job work wage records for this employee in the date range (unpaid, not yet in a payroll)
-
-        final jobWorkWages = await txn.rawQuery('''
-
-          SELECT * FROM wage_records
-
-          WHERE employee_id = ? AND date >= ? AND date <= ? AND is_paid = 0
-
-            AND (payroll_id = 0 OR payroll_id IS NULL)
-
-            AND (description LIKE 'Job Work:%')
-
-        ''', [empId, fromDate, toDate]);
-
-
-
-        double jobworkSalary = 0.0;
-
-        for (var jw in jobWorkWages) {
-
-          jobworkSalary += (jw['amount'] as num? ?? 0).toDouble();
-
-        }
-
-
-
-        // 4. Sum up advances received in the period (unpaid, not yet in a payroll)
-
-        final advanceRecords = await txn.rawQuery('''
-
-          SELECT * FROM wage_records
-
-          WHERE employee_id = ? AND date >= ? AND date <= ?
-
-            AND (payroll_id = 0 OR payroll_id IS NULL)
-
-            AND description = 'Advance'
-
-        ''', [empId, fromDate, toDate]);
-
-
-
-        double advanceReceived = 0.0;
-
-        for (var ar in advanceRecords) {
-
-          advanceReceived += (ar['amount'] as num? ?? 0).toDouble();
-
-        }
-
-
-
-        // 5. Sum up advance deductions in the period (not yet in a payroll)
-
-        final deductionRecords = await txn.rawQuery('''
-
-          SELECT * FROM wage_records
-
-          WHERE employee_id = ? AND date >= ? AND date <= ?
-
-            AND (payroll_id = 0 OR payroll_id IS NULL)
-
-            AND description = 'Advance Deduction'
-
-        ''', [empId, fromDate, toDate]);
-
-
-
-        double advanceDeduction = 0.0;
-
-        for (var dr in deductionRecords) {
-
-          advanceDeduction += (dr['amount'] as num? ?? 0).toDouble();
-
-        }
-
-
-
-        // 6. Sum up payments in the period (not yet in a payroll)
-
-        final paymentRecords = await txn.rawQuery('''
-
-          SELECT * FROM wage_records
-
-          WHERE employee_id = ? AND date >= ? AND date <= ?
-
-            AND (payroll_id = 0 OR payroll_id IS NULL)
-
-            AND description = 'Payment'
-
-        ''', [empId, fromDate, toDate]);
-
-
-
-        double paidAmount = 0.0;
-
-        for (var pr in paymentRecords) {
-
-          paidAmount += (pr['amount'] as num? ?? 0).toDouble();
-
-        }
-
-
-
-        // 6.5 Calculate Previous Balance (Arrears)
-
-        final pastPayrolls = await txn.rawQuery('''
-
-          SELECT SUM(balance) as total_balance FROM payrolls
-
-          WHERE employee_id = ? AND (status = 'Unpaid' OR status = 'Partial' OR status = 'Overpaid')
-
-        ''', [empId]);
-
-        
-
-        double previousArrears = 0.0;
-
-        if (pastPayrolls.isNotEmpty && pastPayrolls.first['total_balance'] != null) {
-
-          previousArrears = (pastPayrolls.first['total_balance'] as num).toDouble();
-
-        }
-
-
-
-        double allowances = jobworkSalary + previousArrears;
-
-        double deductions = advanceDeduction + permissionDeduction;
-
-        double grossSalary = CalculationService.calculateGrossSalary(
-
-          baseWage: baseWage,
-
-          jobworkSalary: jobworkSalary,
-
-          previousArrears: previousArrears,
-
-        );
-
-        double netSalary = CalculationService.calculateNetSalary(
-
-          grossSalary: grossSalary,
-
-          advanceDeduction: advanceDeduction,
-
-          permissionDeduction: permissionDeduction,
-
-        );
-
-        double roundOff = 0.0; // Exact net salary calculation
-
-        double balance = CalculationService.calculatePayrollBalance(
-
-          netSalary: netSalary,
-
-          paidAmount: paidAmount,
-
-        );
-
-
-
-        // Skip employees with no activity in this period and 0 wage rate
-
-        if (grossSalary == 0 && advanceReceived == 0 && advanceDeduction == 0 && paidAmount == 0 && empWageRate <= 0) {
-
-          continue;
-
-        }
-
-
-
-        // 7. Insert payroll record
-
-        recordsCreated++;
-
-        final payrollCompId = emp['company_id'] ?? compId;
-        final payrollId = await txn.insert('payrolls', {
-          if (payrollCompId != null && payrollCompId > 0) 'company_id': payrollCompId,
-          'employee_id': empId,
-          'from_date': fromDate,
-          'to_date': toDate,
-          'create_date': createDate,
-          'wage_type': empWageType,
-          'wage_rate': empWageRate,
-          'payable_hours': payableHours,
-          'payable_days': payableDays,
-          'base_wage': baseWage,
-          'attendance_salary': baseWage,
-          'jobwork_salary': allowances,
-          'gross_salary': grossSalary,
-          'allowances': allowances,
-          'deductions': deductions,
-          'advance_received': advanceReceived,
-          'advance_deduction': advanceDeduction,
-          'net_salary': netSalary,
-          'paid_amount': paidAmount,
-          'balance': balance,
-          'status': balance == 0 ? 'Paid' : (balance < 0 ? 'Overpaid' : (paidAmount > 0 ? 'Partial' : 'Unpaid')),
-          'permission_hours': totalPermissionHours,
-          'hourly_based_salary': hourlyRate,
-          'permission_deduction': permissionDeduction,
-        });
-
-        // 7.5 Mark old payrolls as Carried Forward to prevent double counting debt
-        if (previousArrears > 0) {
-           await txn.rawUpdate('''
-             UPDATE payrolls 
-             SET balance = 0, status = 'Carried Forward'
-             WHERE employee_id = ? AND id != ? AND status != 'Paid' AND status != 'Carried Forward'
-           ''', [empId, payrollId]);
-        }
-
-        // 8. Insert attendance wage record for this payroll with clear description
-        if (baseWage > 0) {
-          String wageDesc = '';
-          if (empWageType == 'Hourly') {
-            wageDesc = 'Hourly Wage: ${payableHours.toStringAsFixed(1)} hrs @ ₹${empWageRate.toStringAsFixed(0)}/hr ($fromDate to $toDate)';
-          } else if (empWageType == 'Daily') {
-            wageDesc = 'Daily Wage: ${payableDays.toStringAsFixed(1)} days @ ₹${empWageRate.toStringAsFixed(0)}/day ($fromDate to $toDate)';
-          } else if (empWageType == 'Monthly') {
-            wageDesc = 'Monthly Wage: ₹${empWageRate.toStringAsFixed(0)}/month ($fromDate to $toDate)';
-          } else {
-            wageDesc = 'Salary ($fromDate to $toDate)';
-          }
-
-          await txn.insert('wage_records', {
-            if (payrollCompId != null && payrollCompId > 0) 'company_id': payrollCompId,
-            'employee_id': empId,
-            'description': wageDesc,
-            'amount': baseWage,
-            'date': toDate,
-            'is_paid': 0,
-            'payroll_id': payrollId,
-          });
-        }
-
-
-
-        // 9. Link existing job work wage records to this payroll
-
-        for (var jw in jobWorkWages) {
-
-          await txn.update('wage_records', {'payroll_id': payrollId}, where: 'id = ?', whereArgs: [jw['id']]);
-
-        }
-
-
-
-        // 10. Link advance, deduction, payment records to this payroll
-
-        for (var ar in advanceRecords) {
-
-          await txn.update('wage_records', {'payroll_id': payrollId}, where: 'id = ?', whereArgs: [ar['id']]);
-
-        }
-
-        for (var dr in deductionRecords) {
-
-          await txn.update('wage_records', {'payroll_id': payrollId}, where: 'id = ?', whereArgs: [dr['id']]);
-
-        }
-
-        for (var pr in paymentRecords) {
-
-          await txn.update('wage_records', {'payroll_id': payrollId}, where: 'id = ?', whereArgs: [pr['id']]);
-
-        }
-
-        
-
-        if (paidAmount > 0) {
-
-          pendingLedgerTxns.add({
-
-            'date': toDate.split('T')[0],
-
-            'amount': paidAmount,
-
-            'payrollId': payrollId,
-
-            'empId': empId,
-
-          });
-
-        }
-
-      }
-
-
-
-      // 11. Mark attendance records as closed
-
-      await txn.rawUpdate('''
-
-        UPDATE attendances SET is_closed = 1
-
-        WHERE date >= ? AND date <= ? AND is_closed = 0
-
-      ''', [fromDate, toDate]);
-
-    });
-
-
-
-    // Central Transaction Engine Integration (moved outside transaction block to prevent deadlocks)
-
-    for (final pt in pendingLedgerTxns) {
-
-      try {
-
-        await _txnService.saveTransaction(
-
-          txnDate: pt['date'],
-
-          txnType: 'Debit',
-
-          module: 'HR',
-
-          category: 'Salary',
-
-          amount: pt['amount'],
-
-          paymentAccount: 'Cash',
-
-          relatedRecordId: pt['payrollId'],
-
-          description: 'Payroll Payment - Emp ID: ${pt['empId']}',
-
-          sourceModule: 'HR_PAYROLL',
-
-          sourceSection: 'PAYROLL',
-
-          sourceRecordId: pt['payrollId'],
-
-          sourceTransactionType: 'CREATE_PAYROLL',
-
-        );
-
-      } catch (e) {
-
-        debugPrint('Error saving to Daily Ledger: $e');
-
-      }
-
+  /// Preview payroll calculations from authoritative backend HR engine before saving
+  Future<Map<String, dynamic>> previewPayroll(
+    String fromDate,
+    String toDate,
+    List<String> targetWageTypes,
+    List<int> selectedEmployeeIds,
+  ) async {
+    await initBaseUrl();
+    final headers = await _getHeaders();
+    final res = await http
+        .post(
+          Uri.parse('$_baseUrl/hr/payroll/preview'),
+          headers: headers,
+          body: jsonEncode({
+            'from_date': fromDate,
+            'to_date': toDate,
+            'wage_types': targetWageTypes,
+            'employee_ids': selectedEmployeeIds,
+          }),
+        )
+        .timeout(const Duration(seconds: 30));
+    if (res.statusCode == 200) {
+      return Map<String, dynamic>.from(jsonDecode(res.body) as Map);
     }
+    throw Exception(_parseApiError(res, 'Failed to preview payroll'));
+  }
 
-
-
-    return recordsCreated;
-
+  /// Create payroll for a date range — delegates to backend authoritative /hr/payroll/calculate
+  Future<int> createPayroll(
+    String fromDate,
+    String toDate,
+    List<String> targetWageTypes,
+    List<int> selectedEmployeeIds, {
+    bool allowDuplicatePeriod = false,
+  }) async {
+    await initBaseUrl();
+    final headers = await _getHeaders();
+    final res = await http
+        .post(
+          Uri.parse('$_baseUrl/hr/payroll/calculate'),
+          headers: headers,
+          body: jsonEncode({
+            'from_date': fromDate,
+            'to_date': toDate,
+            'wage_types': targetWageTypes,
+            'employee_ids': selectedEmployeeIds,
+            'allow_duplicate_period': allowDuplicatePeriod,
+          }),
+        )
+        .timeout(const Duration(seconds: 30));
+    if (res.statusCode == 200 || res.statusCode == 201) {
+      final decoded = jsonDecode(res.body);
+      final List<dynamic> created = decoded is List ? decoded : [];
+      for (final item in created) {
+        if (item is Map && ((item['paid_amount'] as num?) ?? 0) > 0) {
+          try {
+            await _txnService.saveTransaction(
+              txnDate: toDate.split('T').first,
+              txnType: 'Debit',
+              module: 'HR',
+              category: 'Salary',
+              amount: (item['paid_amount'] as num).toDouble(),
+              paymentAccount: 'Cash',
+              relatedRecordId: item['id'] as int,
+              description: 'Payroll Payment - Emp ID: ${item['employee_id']}',
+              sourceModule: 'HR_PAYROLL',
+              sourceSection: 'PAYROLL',
+              sourceRecordId: item['id'] as int,
+              sourceTransactionType: 'CREATE_PAYROLL',
+            );
+          } catch (_) {}
+        }
+      }
+      SyncService.dataChangeNotifier.value++;
+      return created.length;
+    }
+    throw Exception(_parseApiError(res, 'Failed to create payroll'));
   }
 
 
@@ -7374,218 +6948,31 @@ class ApiService {
     double newAdvanceDeduction,
     double newPaidAmount,
     String date, {
-    String paymentAccount = 'Cash',
+    String? paymentAccount,
     int? accountId,
   }) async {
-
-    final db = await _db.database;
-
-    int? finalEmpId;
-
-    await db.transaction((txn) async {
-
-      final payrolls = await txn.query('payrolls', where: 'id = ?', whereArgs: [payrollId]);
-
-      if (payrolls.isEmpty) return;
-
-      final p = payrolls.first;
-
-      
-
-      final double grossSalary = (p['gross_salary'] as num).toDouble();
-
-      final double permissionDeduction = (p['permission_deduction'] as num? ?? 0.0).toDouble();
-
-      final double deductions = newAdvanceDeduction + permissionDeduction;
-
-      final double netSalary = CalculationService.calculateNetSalary(
-
-        grossSalary: grossSalary,
-
-        advanceDeduction: newAdvanceDeduction,
-
-        permissionDeduction: permissionDeduction,
-
-      );
-
-      final double balance = CalculationService.calculatePayrollBalance(
-
-        netSalary: netSalary,
-
-        paidAmount: newPaidAmount,
-
-      );
-
-      final String status = balance == 0 ? 'Paid' : (balance < 0 ? 'Overpaid' : (newPaidAmount > 0 ? 'Partial' : 'Unpaid'));
-
-
-
-      // Update payroll record
-
-      await txn.update('payrolls', {
-
-        'advance_deduction': newAdvanceDeduction,
-
-        'deductions': deductions,
-
-        'net_salary': netSalary,
-
-        'paid_amount': newPaidAmount,
-
-        'balance': balance,
-
-        'status': status,
-
-      }, where: 'id = ?', whereArgs: [payrollId]);
-
-
-
-      final int empId = p['employee_id'] as int;
-
-      finalEmpId = empId;
-
-
-
-      // Update or insert advance deduction wage record
-
-      final existingDeductions = await txn.query('wage_records', 
-
-        where: 'payroll_id = ? AND description = ?', 
-
-        whereArgs: [payrollId, 'Advance Deduction']);
-
-        
-
-      if (newAdvanceDeduction > 0) {
-
-        if (existingDeductions.isNotEmpty) {
-
-           await txn.update('wage_records', {'amount': newAdvanceDeduction, 'date': date}, 
-
-             where: 'id = ?', whereArgs: [existingDeductions.first['id']]);
-
-        } else {
-
-           await txn.insert('wage_records', {
-
-             'employee_id': empId,
-
-             'description': 'Advance Deduction',
-
-             'amount': newAdvanceDeduction,
-
-             'date': date,
-
-             'is_paid': 0,
-
-             'payroll_id': payrollId,
-
-           });
-
-        }
-
-      } else {
-
-         for (var d in existingDeductions) {
-
-             await txn.delete('wage_records', where: 'id = ?', whereArgs: [d['id']]);
-
-         }
-
-      }
-
-
-
-      // Update or insert payment wage record
-
-      final existingPayments = await txn.query('wage_records', 
-
-        where: 'payroll_id = ? AND description = ?', 
-
-        whereArgs: [payrollId, 'Payment']);
-
-        
-
-      if (newPaidAmount > 0) {
-
-        if (existingPayments.isNotEmpty) {
-
-           await txn.update('wage_records', {'amount': newPaidAmount, 'date': date}, 
-
-             where: 'id = ?', whereArgs: [existingPayments.first['id']]);
-
-        } else {
-
-           await txn.insert('wage_records', {
-
-             'employee_id': empId,
-
-             'description': 'Payment',
-
-             'amount': newPaidAmount,
-
-             'date': date,
-
-             'is_paid': 0,
-
-             'payroll_id': payrollId,
-
-           });
-
-        }
-
-      } else {
-
-         for (var p in existingPayments) {
-
-             await txn.delete('wage_records', where: 'id = ?', whereArgs: [p['id']]);
-
-         }
-
-      }
-
-    }); // End Transaction
-
-
-
-    if (finalEmpId != null) {
-
-      // Central Transaction Engine Integration
-
-      try {
-        final existingTxn = await _txnService.getTransactionBySource('HR_PAYROLL', payrollId, 'PAYROLL_PAYMENT') ??
-            await _txnService.getTransactionByRelatedRecord('HR', payrollId);
-
-        if (newPaidAmount > 0) {
-          await _txnService.saveTransaction(
-            id: existingTxn?['id'],
-            txnDate: date.split('T')[0],
-            txnType: 'Debit', // Salary payment is money out
-            module: 'HR',
-            category: 'Salary',
-            amount: newPaidAmount,
-            paymentAccount: paymentAccount,
-            accountId: accountId,
-            relatedRecordId: payrollId,
-            sourceModule: 'HR_PAYROLL',
-            sourceSection: 'PAYROLL',
-            sourceRecordId: payrollId,
-            sourceTransactionType: 'PAYROLL_PAYMENT',
-            description: 'Salary Payment - Emp ID: $finalEmpId',
-          );
-        } else if (existingTxn != null) {
-          await _txnService.deleteTransaction(existingTxn['id']);
-        }
-      } catch (e) {
-        debugPrint('Error saving to Daily Ledger: $e');
-      }
-
+    await initBaseUrl();
+    final headers = await _getHeaders();
+    final res = await http
+        .post(
+          Uri.parse('$_baseUrl/hr/payroll/$payrollId/payment'),
+          headers: headers,
+          body: jsonEncode({
+            'advance_deduction': newAdvanceDeduction,
+            'paid_amount': newPaidAmount,
+            'payment_date': date.split('T').first,
+            if (accountId != null) 'payment_account_id': accountId,
+            if (paymentAccount != null && paymentAccount.trim().isNotEmpty)
+              'payment_account': paymentAccount.trim(),
+          }),
+        )
+        .timeout(const Duration(seconds: 25));
+
+    if (res.statusCode == 200) {
+      SyncService.dataChangeNotifier.value++;
+      return true;
     }
-
-
-
-    return true;
-
+    throw Exception(_parseApiError(res, 'Failed to record payroll payment'));
   }
 
 
@@ -7655,18 +7042,15 @@ class ApiService {
       // Update stock
 
       final int? prodId = _safeInt(data['product_id']);
-
       if (prodId != null) {
-
         final double qty = _safeDouble(data['quantity_primary'], 0.0);
-
-        await txn.rawUpdate('UPDATE products SET stock_primary = stock_primary + ? WHERE id = ?', [qty, prodId]);
+        await _applyProductStockDelta(prodId, qty, sourceModule: 'Purchase');
 
         
 
         // Inventory Ledger Integration
 
-        await txn.insert('inventory_ledger', {
+        await _safeInsertInventoryLedger(txn, {
 
           'date': data['date']?.toString() ?? DateTime.now().toIso8601String().split('T')[0],
 
@@ -7759,16 +7143,13 @@ class ApiService {
         // Reverse old stock
 
         final int? oldProdId = _safeInt(old.first['product_id']);
-
         if (oldProdId != null) {
-
           final double oldQty = _safeDouble(old.first['quantity_primary'], 0.0);
-
-          await txn.rawUpdate('UPDATE products SET stock_primary = stock_primary - ? WHERE id = ?', [oldQty, oldProdId]);
+          await _applyProductStockDelta(oldProdId, -oldQty, sourceModule: 'Purchase');
 
           
 
-          await txn.insert('inventory_ledger', {
+          await _safeInsertInventoryLedger(txn, {
 
             'date': DateTime.now().toIso8601String().split('T')[0],
 
@@ -7799,16 +7180,13 @@ class ApiService {
       // Apply new stock
 
       final int? newProdId = _safeInt(data['product_id']);
-
       if (newProdId != null) {
-
         final double newQty = _safeDouble(data['quantity_primary'], 0.0);
-
-        await txn.rawUpdate('UPDATE products SET stock_primary = stock_primary + ? WHERE id = ?', [newQty, newProdId]);
+        await _applyProductStockDelta(newProdId, newQty, sourceModule: 'Purchase');
 
         
 
-        await txn.insert('inventory_ledger', {
+        await _safeInsertInventoryLedger(txn, {
 
           'date': data['date']?.toString() ?? DateTime.now().toIso8601String().split('T')[0],
 
@@ -7840,46 +7218,28 @@ class ApiService {
 
     try {
 
-      final existingTxn = await _txnService.getTransactionByRelatedRecord('Purchase', id);
-
-      final double paid = data['paid_amount'] != null ? double.tryParse(data['paid_amount'].toString()) ?? 0.0 : 0.0;
-
-      if (paid > 0) {
-
-        await _txnService.saveTransaction(
-
-          id: existingTxn?['id'],
-
-          txnDate: data['date']?.toString() ?? DateTime.now().toIso8601String().split('T')[0],
-
-          txnType: 'Debit', // Payment out for purchase
-
-          module: 'Purchase',
-
-          category: 'Raw Material',
-
-          amount: paid,
-
-          paymentAccount: data['payment_method'] ?? 'Cash',
-
-          relatedRecordId: id,
-
-          description: 'Raw Material Purchase - Supplier: ${data['supplier'] ?? 'Unknown'}',
-
-          sourceModule: 'PURCHASE',
-
-          sourceSection: 'NEW_PURCHASE',
-
-          sourceRecordId: id,
-
-          sourceTransactionType: 'PURCHASE_PAYMENT',
-
-        );
-
-      } else if (existingTxn != null && existingTxn['id'] != null) {
-
-        await _txnService.deleteTransaction(existingTxn['id'] as int);
-
+      if (data.containsKey('paid_amount')) {
+        final existingTxn = await _txnService.getTransactionByRelatedRecord('Purchase', id);
+        final double paid = data['paid_amount'] != null ? double.tryParse(data['paid_amount'].toString()) ?? 0.0 : 0.0;
+        if (paid > 0) {
+          await _txnService.saveTransaction(
+            id: existingTxn?['id'],
+            txnDate: data['date']?.toString().split('T')[0] ?? DateTime.now().toIso8601String().split('T')[0],
+            txnType: 'Debit', // Payment out for purchase
+            module: 'Purchase',
+            category: 'Raw Material',
+            amount: paid,
+            paymentAccount: data['payment_account'] ?? data['payment_method'] ?? 'Petty Cash',
+            relatedRecordId: id,
+            description: 'Raw Material Purchase - Supplier: ${data['supplier'] ?? 'Unknown'}',
+            sourceModule: 'PURCHASE',
+            sourceSection: 'NEW_PURCHASE',
+            sourceRecordId: id,
+            sourceTransactionType: 'PURCHASE_PAYMENT',
+          );
+        } else if (existingTxn != null && existingTxn['id'] != null) {
+          await _txnService.deleteTransaction(existingTxn['id'] as int);
+        }
       }
 
     } catch (e) {
@@ -7905,10 +7265,13 @@ class ApiService {
       final old = await txn.query('raw_material_purchases', where: 'id = ?', whereArgs: [id]);
 
       if (old.isNotEmpty && old.first['product_id'] != null) {
+        final int? rmProdId = _safeInt(old.first['product_id']);
+        final double rmQty = _safeDouble(old.first['quantity_primary'], 0.0);
+        if (rmProdId != null) {
+          await _applyProductStockDelta(rmProdId, -rmQty, sourceModule: 'Purchase');
+        }
 
-        await txn.rawUpdate('UPDATE products SET stock_primary = stock_primary - ? WHERE id = ?', [old.first['quantity_primary'], old.first['product_id']]);
-
-        await txn.insert('inventory_ledger', {
+        await _safeInsertInventoryLedger(txn, {
 
           'date': DateTime.now().toIso8601String().split('T')[0],
 
@@ -7978,19 +7341,39 @@ class ApiService {
 
     final compId = await _getCompanyId();
 
-    final list = await db.rawQuery('''
+    final List<Map<String, dynamic>> list;
 
-      SELECT products.*, product_types.name as type_name
+    if (compId != null) {
 
-      FROM products
+      list = await db.rawQuery('''
 
-      LEFT JOIN product_types ON products.type_id = product_types.id
+        SELECT products.*, product_types.name as type_name
 
-      WHERE products.company_id = ?
+        FROM products
 
-      ORDER BY products.name ASC
+        LEFT JOIN product_types ON products.type_id = product_types.id
 
-    ''', [compId]);
+        WHERE products.company_id = ? OR products.company_id IS NULL
+
+        ORDER BY products.name ASC
+
+      ''', [compId]);
+
+    } else {
+
+      list = await db.rawQuery('''
+
+        SELECT products.*, product_types.name as type_name
+
+        FROM products
+
+        LEFT JOIN product_types ON products.type_id = product_types.id
+
+        ORDER BY products.name ASC
+
+      ''');
+
+    }
 
     return list.map((item) {
 
@@ -8011,135 +7394,731 @@ class ApiService {
 
 
   Future<void> clearRawMaterialStock() async {
-
-    final db = await _db.database;
-
-    final compId = await _getCompanyId();
-
-    await db.rawUpdate('''
-
-      UPDATE products 
-
-      SET stock_primary = 0 
-
-      WHERE company_id = ? AND type_id IN (
-
-        SELECT id FROM product_types 
-
-        WHERE name LIKE '%raw%' OR name LIKE '%material%'
-
-      )
-
-    ''', [compId]);
-
+    final products = await getProducts();
+    for (final p in products) {
+      final typeName = (p['product_type']?['name'] ?? p['type_name'] ?? '').toString().toLowerCase();
+      if (typeName.contains('raw') || typeName.contains('material')) {
+        final pid = _safeInt(p['id']);
+        final curr = _safeDouble(p['stock_primary'], 0.0);
+        if (pid != null && curr != 0.0) {
+          await adjustStock(pid, 0.0, 'Clear Raw Material Stock');
+        }
+      }
+    }
   }
 
-
-
   Future<List<dynamic>> getStockAtDate(String dateIso) async {
-
-    // For standalone, we can just return current stock or implement historical calculation
-
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/inventory/stock_at_date?target_date=${Uri.encodeComponent(dateIso)}');
+      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 15));
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is List) {
+          return decoded.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+        }
+      }
+    } catch (e) {
+      debugPrint('[ApiService] getStockAtDate HTTP fallback: $e');
+    }
     return await getProducts();
+  }
 
+  Future<bool> _trySilentReauthHttp() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      var username = prefs.getString('saved_username');
+      var password = prefs.getString('saved_password');
+      if (username == null || username.trim().isEmpty) {
+        username = 'admin';
+      }
+      if (password == null || password.trim().isEmpty) {
+        if (username.toLowerCase().trim() == 'admin') {
+          password = 'admin';
+        } else {
+          return false;
+        }
+      }
+      final resp = await http.post(
+        Uri.parse('$_baseUrl/auth/token'),
+        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+        body: {'username': username.trim(), 'password': password},
+      ).timeout(const Duration(seconds: 20));
+      if (resp.statusCode == 200) {
+        final data = jsonDecode(resp.body);
+        final newToken = data['access_token']?.toString();
+        if (newToken != null && newToken.isNotEmpty) {
+          await prefs.setString('jwt_token', newToken);
+          await prefs.setString('saved_username', username.trim());
+          await prefs.setString('saved_password', password);
+          return true;
+        }
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  Future<Map<String, String>> _getAuthHeadersWithCompany({String? idempotencyKey}) async {
+    await initBaseUrl();
+    final prefs = await SharedPreferences.getInstance();
+    var jwt = prefs.getString('jwt_token') ?? '';
+    if (jwt.isEmpty || jwt.startsWith('offline_token_')) {
+      if (await _trySilentReauthHttp()) {
+        jwt = prefs.getString('jwt_token') ?? jwt;
+      }
+    }
+    final compId = await _getCompanyId() ?? 1;
+    return {
+      'Content-Type': 'application/json',
+      'Authorization': 'Bearer $jwt',
+      'X-Company-ID': compId.toString(),
+      if (idempotencyKey != null && idempotencyKey.trim().isNotEmpty)
+        'X-Idempotency-Key': idempotencyKey.trim(),
+    };
+  }
+
+  String _extractApiError(http.Response res, String fallback, {Uri? uri}) {
+    String? detail;
+    try {
+      final decoded = jsonDecode(res.body);
+      if (decoded is Map && decoded['detail'] != null) {
+        detail = decoded['detail'].toString();
+      }
+    } catch (_) {}
+    if (res.statusCode == 404 && (detail == null || detail.trim().toLowerCase() == 'not found')) {
+      final target = uri != null ? '${uri.path} on ${uri.scheme}://${uri.host}${uri.hasPort ? ':${uri.port}' : ''}' : _baseUrl;
+      return 'Endpoint Not Found (HTTP 404 at $target) — update/deploy the backend server with Purchase Invoice routes.';
+    }
+    if (detail != null && detail.isNotEmpty) {
+      return detail;
+    }
+    final bodyText = res.body.trim();
+    if (bodyText.isNotEmpty && bodyText.length < 300) {
+      return '$fallback (HTTP ${res.statusCode}): $bodyText';
+    }
+    return '$fallback (HTTP ${res.statusCode})';
+  }
+
+  Future<List<Map<String, dynamic>>> getPurchaseInvoices() async {
+    try {
+      var headers = await _getAuthHeadersWithCompany();
+      final uri = Uri.parse('$_baseUrl/inventory/purchase-invoices');
+      var res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
+      if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+        headers = await _getAuthHeadersWithCompany();
+        res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
+      }
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is List) {
+          return decoded.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+        }
+      } else {
+        debugPrint('[ApiService] getPurchaseInvoices HTTP ${res.statusCode}: ${res.body}');
+      }
+    } catch (e) {
+      debugPrint('[ApiService] getPurchaseInvoices error: $e');
+    }
+    return [];
+  }
+
+  Future<Map<String, dynamic>?> getPurchaseInvoiceById(int id) async {
+    try {
+      var headers = await _getAuthHeadersWithCompany();
+      final uri = Uri.parse('$_baseUrl/inventory/purchase-invoices/$id');
+      var res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
+      if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+        headers = await _getAuthHeadersWithCompany();
+        res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
+      }
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is Map) {
+          return Map<String, dynamic>.from(decoded);
+        }
+      }
+    } catch (e) {
+      debugPrint('[ApiService] getPurchaseInvoiceById($id) error: $e');
+    }
+    return null;
+  }
+
+  Future<Map<String, dynamic>> createPurchaseInvoice(
+    Map<String, dynamic> payload, {
+    String? idempotencyKey,
+  }) async {
+    var headers = await _getAuthHeadersWithCompany(idempotencyKey: idempotencyKey);
+    final uri = Uri.parse('$_baseUrl/inventory/purchase-invoices');
+    final body = jsonEncode(payload);
+    var res = await http.post(uri, headers: headers, body: body).timeout(const Duration(seconds: 25));
+    if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+      headers = await _getAuthHeadersWithCompany(idempotencyKey: idempotencyKey);
+      res = await http.post(uri, headers: headers, body: body).timeout(const Duration(seconds: 25));
+    }
+    if (res.statusCode == 200 || res.statusCode == 201) {
+      final decoded = jsonDecode(res.body);
+      if (decoded is Map) {
+        SyncService.notifyDataChanged();
+        return Map<String, dynamic>.from(decoded);
+      }
+      throw Exception('Unexpected response format while creating purchase invoice.');
+    }
+    throw Exception(_extractApiError(res, 'Failed to create purchase invoice', uri: uri));
+  }
+
+  Future<Map<String, dynamic>> updatePurchaseInvoice(
+    int id,
+    Map<String, dynamic> payload,
+  ) async {
+    var headers = await _getAuthHeadersWithCompany();
+    final uri = Uri.parse('$_baseUrl/inventory/purchase-invoices/$id');
+    final body = jsonEncode(payload);
+    var res = await http.put(uri, headers: headers, body: body).timeout(const Duration(seconds: 25));
+    if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+      headers = await _getAuthHeadersWithCompany();
+      res = await http.put(uri, headers: headers, body: body).timeout(const Duration(seconds: 25));
+    }
+    if (res.statusCode == 200) {
+      final decoded = jsonDecode(res.body);
+      if (decoded is Map) {
+        SyncService.notifyDataChanged();
+        return Map<String, dynamic>.from(decoded);
+      }
+      throw Exception('Unexpected response format while updating purchase invoice.');
+    }
+    throw Exception(_extractApiError(res, 'Failed to update purchase invoice', uri: uri));
+  }
+
+  Future<void> deletePurchaseInvoice(int id) async {
+    var headers = await _getAuthHeadersWithCompany();
+    final uri = Uri.parse('$_baseUrl/inventory/purchase-invoices/$id');
+    var res = await http.delete(uri, headers: headers).timeout(const Duration(seconds: 20));
+    if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+      headers = await _getAuthHeadersWithCompany();
+      res = await http.delete(uri, headers: headers).timeout(const Duration(seconds: 20));
+    }
+    if (res.statusCode >= 400) {
+      throw Exception(_extractApiError(res, 'Failed to delete purchase invoice', uri: uri));
+    }
+    SyncService.notifyDataChanged();
+  }
+
+  Future<void> _safeInsertInventoryLedger(dynamic dbExec, Map<String, dynamic> row) async {
+    try {
+      await dbExec.insert('inventory_ledger', row);
+    } catch (e) {
+      debugPrint('[ApiService] inventory_ledger audit insert skipped: $e');
+    }
+  }
+
+  /// Atomically applies a stock delta via backend endpoint with /sync/update fallback.
+  Future<void> _applyProductStockDelta(int productId, double delta, {String? sourceModule}) async {
+    if (delta == 0.0) return;
+    bool hasApiError = false;
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/inventory/stock/delta');
+      final res = await http.post(
+        uri,
+        headers: headers,
+        body: jsonEncode({
+          'product_id': productId,
+          'delta': delta,
+          if (sourceModule != null) 'source_module': sourceModule,
+        }),
+      ).timeout(const Duration(seconds: 15));
+      if (res.statusCode == 200) {
+        SyncService.notifyDataChanged();
+        return;
+      } else if (res.statusCode >= 400 && res.statusCode < 500 && res.statusCode != 404 && res.statusCode != 405) {
+        hasApiError = true;
+        String detail = 'Stock update rejected (${res.statusCode})';
+        try {
+          final err = jsonDecode(res.body);
+          if (err is Map && err['detail'] != null) detail = err['detail'].toString();
+        } catch (_) {}
+        throw Exception(detail);
+      }
+    } catch (e) {
+      if (hasApiError) rethrow;
+      debugPrint('[ApiService] _applyProductStockDelta REST fallback: $e');
+    }
+
+    // Fallback via /sync/update
+    final db = await _db.database;
+    final rows = await db.query('products', where: 'id = ?', whereArgs: [productId]);
+    if (rows.isNotEmpty) {
+      final curr = _safeDouble(rows.first['stock_primary'], 0.0);
+      await db.update('products', {'stock_primary': double.parse((curr + delta).toStringAsFixed(4))}, where: 'id = ?', whereArgs: [productId]);
+      SyncService.notifyDataChanged();
+    }
   }
 
 
 
   Future<bool> addProduct(Map<String, dynamic> data) async {
+    data = Map<String, dynamic>.from(data);
+    final compId = await _getCompanyId();
+    if (data['company_id'] == null && compId != null) {
+      data['company_id'] = compId;
+    }
 
+    // 1. Try dedicated REST API endpoint
+    bool hasApiError = false;
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/inventory/products');
+      final res = await http.post(
+        uri,
+        headers: headers,
+        body: jsonEncode({
+          'name': data['name'],
+          'type_id': data['type_id'] is int ? data['type_id'] : int.tryParse(data['type_id']?.toString() ?? ''),
+          'primary_unit': data['primary_unit'],
+          'secondary_unit': data['secondary_unit'],
+          'conversion_factor': (data['conversion_factor'] is num)
+              ? (data['conversion_factor'] as num).toDouble()
+              : (double.tryParse(data['conversion_factor']?.toString() ?? '') ?? 1.0),
+          'stock_primary': (data['stock_primary'] is num)
+              ? (data['stock_primary'] as num).toDouble()
+              : (double.tryParse(data['stock_primary']?.toString() ?? '') ?? 0.0),
+          'hsn_code': data['hsn_code'],
+          'gst_rate': (data['gst_rate'] is num)
+              ? (data['gst_rate'] as num).toDouble()
+              : (double.tryParse(data['gst_rate']?.toString() ?? '') ?? 0.0),
+          'default_selling_price': (data['default_selling_price'] is num)
+              ? (data['default_selling_price'] as num).toDouble()
+              : (double.tryParse(data['default_selling_price']?.toString() ?? '') ?? 0.0),
+          'default_purchase_price': (data['default_purchase_price'] is num)
+              ? (data['default_purchase_price'] as num).toDouble()
+              : (double.tryParse(data['default_purchase_price']?.toString() ?? '') ?? 0.0),
+          'auto_convert': (data['auto_convert'] == 1 || data['auto_convert'] == true || data['auto_convert'] == '1'),
+        }),
+      ).timeout(const Duration(seconds: 15));
+      if (res.statusCode == 200 || res.statusCode == 201) {
+        SyncService.notifyDataChanged();
+        return true;
+      } else if (res.statusCode >= 400 &&
+          res.statusCode < 500 &&
+          res.statusCode != 401 &&
+          res.statusCode != 403 &&
+          res.statusCode != 404 &&
+          res.statusCode != 405) {
+        hasApiError = true;
+        String detail = 'Failed to add product (${res.statusCode})';
+        try {
+          final err = jsonDecode(res.body);
+          if (err is Map && err['detail'] != null) {
+            detail = err['detail'].toString();
+          }
+        } catch (_) {}
+        throw Exception(detail);
+      }
+    } catch (e) {
+      if (hasApiError) {
+        rethrow;
+      }
+      debugPrint('[ApiService] REST addProduct fallback to db: $e');
+    }
+
+    // 2. Fallback to Cloud/Local Database Executor insert
     final insertMap = Map<String, dynamic>.from(data);
-
     insertMap.remove('product_type'); // strip nested object for sqlite flat table
-
+    if (insertMap['company_id'] == null && compId != null) {
+      insertMap['company_id'] = compId;
+    }
     await _db.insert('products', insertMap);
-
     return true;
-
   }
-
-
 
   Future<bool> updateProduct(int id, Map<String, dynamic> data) async {
+    data = Map<String, dynamic>.from(data);
+    final compId = await _getCompanyId();
+    if (data['company_id'] == null && compId != null) {
+      data['company_id'] = compId;
+    }
 
+    // 1. Try dedicated REST API endpoint
+    bool hasApiError = false;
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/inventory/products/$id');
+      final res = await http.put(
+        uri,
+        headers: headers,
+        body: jsonEncode({
+          'name': data['name'],
+          'type_id': data['type_id'] is int ? data['type_id'] : int.tryParse(data['type_id']?.toString() ?? ''),
+          'primary_unit': data['primary_unit'],
+          'secondary_unit': data['secondary_unit'],
+          'conversion_factor': (data['conversion_factor'] is num)
+              ? (data['conversion_factor'] as num).toDouble()
+              : (double.tryParse(data['conversion_factor']?.toString() ?? '') ?? 1.0),
+          'stock_primary': (data['stock_primary'] is num)
+              ? (data['stock_primary'] as num).toDouble()
+              : (double.tryParse(data['stock_primary']?.toString() ?? '') ?? 0.0),
+          'hsn_code': data['hsn_code'],
+          'gst_rate': (data['gst_rate'] is num)
+              ? (data['gst_rate'] as num).toDouble()
+              : (double.tryParse(data['gst_rate']?.toString() ?? '') ?? 0.0),
+          'default_selling_price': (data['default_selling_price'] is num)
+              ? (data['default_selling_price'] as num).toDouble()
+              : (double.tryParse(data['default_selling_price']?.toString() ?? '') ?? 0.0),
+          'default_purchase_price': (data['default_purchase_price'] is num)
+              ? (data['default_purchase_price'] as num).toDouble()
+              : (double.tryParse(data['default_purchase_price']?.toString() ?? '') ?? 0.0),
+          'auto_convert': (data['auto_convert'] == 1 || data['auto_convert'] == true || data['auto_convert'] == '1'),
+        }),
+      ).timeout(const Duration(seconds: 15));
+      if (res.statusCode == 200) {
+        SyncService.notifyDataChanged();
+        return true;
+      } else if (res.statusCode >= 400 &&
+          res.statusCode < 500 &&
+          res.statusCode != 401 &&
+          res.statusCode != 403 &&
+          res.statusCode != 404 &&
+          res.statusCode != 405) {
+        hasApiError = true;
+        String detail = 'Failed to update product (${res.statusCode})';
+        try {
+          final err = jsonDecode(res.body);
+          if (err is Map && err['detail'] != null) {
+            detail = err['detail'].toString();
+          }
+        } catch (_) {}
+        throw Exception(detail);
+      }
+    } catch (e) {
+      if (hasApiError) {
+        rethrow;
+      }
+      debugPrint('[ApiService] REST updateProduct fallback to db: $e');
+    }
+
+    // 2. Fallback to Cloud/Local Database Executor update
     final updateMap = Map<String, dynamic>.from(data);
-
     updateMap.remove('product_type');
-
     await _db.update('products', updateMap, id);
-
     return true;
-
   }
 
 
 
-  /// Directly adjusts the stock of a product to a new value and logs an adjustment entry.
+  /// Recalculates stock_primary across company products from Purchases, Production, and Sales.
+  Future<bool> reconcileStock({bool forceFromBills = false, bool notify = true}) async {
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/inventory/stock/reconcile?force_from_bills=${forceFromBills ? 'true' : 'false'}');
+      final res = await http.post(uri, headers: headers).timeout(const Duration(seconds: 20));
+      if (res.statusCode == 200) {
+        if (notify) {
+          SyncService.notifyDataChanged();
+        }
+        return true;
+      }
+      if (res.statusCode == 404 || res.statusCode == 405) {
+        return await _reconcileStockClientFallback(forceFromBills: forceFromBills, notify: notify);
+      }
+    } catch (e) {
+      debugPrint('[ApiService] reconcileStock REST error, trying fallback: $e');
+      return await _reconcileStockClientFallback(forceFromBills: forceFromBills, notify: notify);
+    }
+    return false;
+  }
 
-  Future<bool> adjustStock(int productId, double newStockPrimary, String reason) async {
+  Future<bool> _reconcileStockClientFallback({bool forceFromBills = false, bool notify = true}) async {
+    try {
+      final db = await _db.database;
+      final compId = await _getCompanyId();
+      final String? compWhere = compId != null ? 'company_id = ? OR company_id IS NULL' : null;
+      final List<Object?>? compArgs = compId != null ? [compId] : null;
+
+      final products = await db.query('products', where: compWhere, whereArgs: compArgs);
+      if (products.isEmpty) return true;
+
+      final Map<int, Map<String, dynamic>> prodMap = {};
+      final Map<int, double> stockMap = {};
+      for (var p in products) {
+        final pid = _safeInt(p['id']);
+        if (pid != null) {
+          prodMap[pid] = p;
+          stockMap[pid] = 0.0;
+        }
+      }
+
+      // 1. Raw Material Purchases (+)
+      final purchases = await db.query('raw_material_purchases', where: compWhere, whereArgs: compArgs);
+      for (var pur in purchases) {
+        final pid = _safeInt(pur['product_id']);
+        if (pid == null || !stockMap.containsKey(pid)) continue;
+        double qty = _safeDouble(pur['quantity_primary'], 0.0);
+        if (qty == 0.0 && _safeDouble(pur['quantity_secondary']) > 0) {
+          qty = _safeDouble(pur['quantity_secondary']) * _safeDouble(prodMap[pid]!['conversion_factor'], 1.0);
+        }
+        stockMap[pid] = stockMap[pid]! + qty;
+      }
+
+      // 2. Production Finished Goods (+) and Ratio RM Consumption (-)
+      final ratios = await db.query('ratio_configs', where: compWhere, whereArgs: compArgs);
+      final Map<int, List<Map<String, dynamic>>> ratiosByFg = {};
+      for (var r in ratios) {
+        final fgId = _safeInt(r['product_id']);
+        if (fgId != null) {
+          ratiosByFg.putIfAbsent(fgId, () => []).add(r);
+        }
+      }
+      final entries = await db.query('product_entries', where: compWhere, whereArgs: compArgs);
+      for (var entry in entries) {
+        final pid = _safeInt(entry['product_id']);
+        if (pid == null) continue;
+        final double qtyEntered = _safeDouble(entry['quantity_entered'], 0.0);
+        final String unitType = entry['unit_type']?.toString() ?? 'Primary';
+        if (stockMap.containsKey(pid)) {
+          double qtyPrimary = entry['quantity_primary_produced'] != null
+              ? _safeDouble(entry['quantity_primary_produced'], qtyEntered)
+              : qtyEntered;
+          if (entry['quantity_primary_produced'] == null && unitType == 'Secondary') {
+            qtyPrimary *= _safeDouble(prodMap[pid]!['conversion_factor'], 1.0);
+          }
+          stockMap[pid] = stockMap[pid]! + qtyPrimary;
+        }
+        for (var r in ratiosByFg[pid] ?? const []) {
+          final rmId = _safeInt(r['raw_material_product_id']);
+          if (rmId == null || !stockMap.containsKey(rmId)) continue;
+          final double fgRatioQty = _safeDouble(r['fg_qty'], 0.0);
+          final double rmRatioQty = _safeDouble(r['rm_qty'], 0.0);
+          double rmUsed = 0.0;
+          if (fgRatioQty <= 0 || rmRatioQty <= 0) {
+            final double legacyReq = _safeDouble(r['raw_material_qty_required'], 0.0);
+            final double qtyPrimary = entry['quantity_primary_produced'] != null
+                ? _safeDouble(entry['quantity_primary_produced'], qtyEntered)
+                : qtyEntered;
+            rmUsed = qtyPrimary * legacyReq;
+          } else {
+            final double fgConv = _safeDouble(prodMap[pid]?['conversion_factor'], 1.0);
+            final String ratioFgUnit = r['fg_unit_type']?.toString() ?? 'Primary';
+            double producedInRatioUnit = qtyEntered;
+            if (unitType != ratioFgUnit) {
+              final double producedPrimary = unitType == 'Secondary' ? qtyEntered * fgConv : qtyEntered;
+              final double ratioFgPrimary = ratioFgUnit == 'Secondary' ? fgRatioQty * fgConv : fgRatioQty;
+              producedInRatioUnit = ratioFgPrimary > 0 ? (producedPrimary / ratioFgPrimary) * fgRatioQty : producedPrimary;
+            }
+            rmUsed = (producedInRatioUnit / fgRatioQty) * rmRatioQty;
+            if ((r['rm_unit_type']?.toString() ?? 'Primary') == 'Secondary') {
+              rmUsed *= _safeDouble(prodMap[rmId]?['conversion_factor'], 1.0);
+            }
+          }
+          stockMap[rmId] = stockMap[rmId]! - rmUsed;
+        }
+      }
+
+      // 3. Sales Invoices (-)
+      final invoices = await db.query('invoices', where: compWhere, whereArgs: compArgs);
+      final Set<int> validInvIds = {
+        for (var inv in invoices)
+          if (_safeInt(inv['id']) != null) _safeInt(inv['id'])!
+      };
+      final invItems = await db.query('invoice_items');
+      for (var item in invItems) {
+        final invId = _safeInt(item['invoice_id']);
+        final pid = _safeInt(item['product_id']);
+        if (invId == null || !validInvIds.contains(invId) || pid == null || !stockMap.containsKey(pid)) {
+          continue;
+        }
+        stockMap[pid] = stockMap[pid]! - _calcInvoiceItemPrimaryQty(item, prodMap[pid]!);
+      }
+
+      // 4. Ledger Manual RM & Adjustments check
+      final Set<int> adjustedPids = {};
+      try {
+        final ledger = await db.query('inventory_ledger', where: compWhere, whereArgs: compArgs);
+        for (var row in ledger) {
+          final pid = _safeInt(row['item_id']);
+          if (pid == null || !stockMap.containsKey(pid)) continue;
+          final src = (row['source_module']?.toString() ?? '').toLowerCase();
+          if (src.contains('manual rm')) {
+            final q = _safeDouble(row['quantity'], 0.0);
+            stockMap[pid] = stockMap[pid]! + (row['transaction_type'] == 'StockIn' ? q : -q);
+          } else if (src.contains('adjustment')) {
+            adjustedPids.add(pid);
+          }
+        }
+      } catch (_) {}
+
+      int updated = 0;
+      for (var entry in prodMap.entries) {
+        final pid = entry.key;
+        final computed = double.parse((stockMap[pid] ?? 0.0).toStringAsFixed(4));
+        final current = double.parse(_safeDouble(entry.value['stock_primary'], 0.0).toStringAsFixed(4));
+        final shouldUpdate = forceFromBills || !adjustedPids.contains(pid) || (current == 0.0 && computed != 0.0);
+        if (shouldUpdate && (current - computed).abs() > 1e-6) {
+          await db.update('products', {'stock_primary': computed}, where: 'id = ?', whereArgs: [pid]);
+          updated++;
+        }
+      }
+      if (notify && updated > 0) {
+        SyncService.notifyDataChanged();
+      }
+      return true;
+    } catch (e) {
+      debugPrint('[ApiService] _reconcileStockClientFallback error: $e');
+      return false;
+    }
+  }
+
+  double _calcInvoiceItemPrimaryQty(Map<String, dynamic> item, Map<String, dynamic> prod) {
+    final double conv = _safeDouble(prod['conversion_factor'], 1.0);
+    double qty = _safeDouble(item['quantity']);
+    if (qty == 0.0 && _safeDouble(item['secondary_quantity']) > 0) {
+      return _safeDouble(item['secondary_quantity']) * conv;
+    }
+    if (item['unit_type'] != null && prod['secondary_unit'] != null && item['unit_type'] == prod['secondary_unit']) {
+      qty *= conv;
+    }
+    return qty;
+  }
+
+  /// Directly adjusts the stock of a product to a new value and logs an adjustment entry.
+  Future<bool> adjustStock(
+    int productId,
+    double newStockPrimary,
+    String reason, {
+    double? newStockSecondary,
+    String? lastEditedUnit,
+    String? idempotencyKey,
+  }) async {
+    if (!newStockPrimary.isFinite || newStockPrimary < 0) {
+      throw Exception('Stock quantity cannot be negative.');
+    }
+    if (newStockSecondary != null && (!newStockSecondary.isFinite || newStockSecondary < 0)) {
+      throw Exception('Secondary stock quantity cannot be negative.');
+    }
+
+    bool hasApiError = false;
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/inventory/products/$productId/adjust-stock');
+      final body = <String, dynamic>{
+        'new_stock_primary': newStockPrimary,
+        'reason': reason,
+        if (newStockSecondary != null) 'new_stock_secondary': newStockSecondary,
+        if (lastEditedUnit != null && lastEditedUnit.isNotEmpty)
+          'last_edited_unit': lastEditedUnit,
+        if (idempotencyKey != null && idempotencyKey.isNotEmpty)
+          'idempotency_key': idempotencyKey,
+      };
+      final res = await http.post(
+        uri,
+        headers: headers,
+        body: jsonEncode(body),
+      ).timeout(const Duration(seconds: 15));
+      if (res.statusCode == 200) {
+        SyncService.notifyDataChanged();
+        return true;
+      } else if (res.statusCode >= 400 && res.statusCode < 500 && res.statusCode != 404 && res.statusCode != 405) {
+        hasApiError = true;
+        String detail = 'Failed to adjust stock (${res.statusCode})';
+        try {
+          final err = jsonDecode(res.body);
+          if (err is Map && err['detail'] != null) detail = err['detail'].toString();
+        } catch (_) {}
+        throw Exception(detail);
+      }
+    } catch (e) {
+      if (hasApiError) rethrow;
+      debugPrint('[ApiService] adjustStock REST fallback: $e');
+    }
 
     final db = await _db.database;
+    final rows = await db.query('products', where: 'id = ?', whereArgs: [productId]);
+    if (rows.isEmpty) return false;
+    final prodRow = rows.first;
+    final convFactor = (prodRow['conversion_factor'] as num?)?.toDouble() ?? 1.0;
+    final secUnit = prodRow['secondary_unit']?.toString().trim() ?? '';
+    final hasSecondary = secUnit.isNotEmpty && secUnit.toLowerCase() != 'none';
+    if (newStockSecondary != null && (!convFactor.isFinite || convFactor <= 0)) {
+      throw Exception('Invalid product conversion ratio: conversion_factor must be greater than 0.');
+    }
 
-    await db.transaction((txn) async {
-
-      // Get current stock
-
-      final rows = await txn.query('products', where: 'id = ?', whereArgs: [productId]);
-
-      if (rows.isEmpty) return;
-
-      final double currentStock = (rows.first['stock_primary'] as num? ?? 0).toDouble();
-
-      final double diff = newStockPrimary - currentStock;
-
-
-
-      // Update stock_primary directly
-
-      await txn.rawUpdate(
-
-        'UPDATE products SET stock_primary = ? WHERE id = ?',
-
-        [newStockPrimary, productId],
-
+    if (idempotencyKey != null && idempotencyKey.isNotEmpty) {
+      final existing = await db.query(
+        'inventory_ledger',
+        where: 'item_id = ? AND source_module = ? AND offline_id = ?',
+        whereArgs: [productId, 'Inventory Adjustment', idempotencyKey],
       );
+      if (existing.isNotEmpty) {
+        return true;
+      }
+    }
 
+    final double currentStock = (prodRow['stock_primary'] as num? ?? 0).toDouble();
+    final double diff = double.parse((newStockPrimary - currentStock).toStringAsFixed(4));
+    final String pUnit = (prodRow['primary_unit'] ?? 'Primary').toString().trim();
+    final double? effectiveSec = newStockSecondary ??
+        (hasSecondary && convFactor > 0
+            ? double.parse((newStockPrimary / convFactor).toStringAsFixed(4))
+            : null);
+    final String rawNotes = effectiveSec != null
+        ? 'Stock Adjustment: $reason ($newStockPrimary $pUnit / $effectiveSec $secUnit)'
+        : 'Stock Adjustment: $reason ($newStockPrimary $pUnit)';
+    final String notes = rawNotes.length > 255 ? rawNotes.substring(0, 255) : rawNotes;
 
-
-      // Log an adjustment entry for audit trail
-
-      await txn.insert('product_entries', {
-
-        'product_id': productId,
-
-        'quantity_entered': diff.abs(),
-
-        'unit_type': 'Primary',
-
-        'quantity_primary_produced': diff,   // negative = reduction
-
-        'handled_by_employee_id': null,
-
-        'date': DateTime.now().toIso8601String(),
-
-        'notes': 'Stock Adjustment: $reason',
-
-      });
-
+    await db.update(
+      'products',
+      {'stock_primary': double.parse(newStockPrimary.toStringAsFixed(4))},
+      where: 'id = ?',
+      whereArgs: [productId],
+    );
+    await db.insert('inventory_ledger', {
+      'offline_id': idempotencyKey,
+      'date': DateTime.now().toIso8601String().split('T')[0],
+      'item_id': productId,
+      'item_type': 'Product',
+      'transaction_type': diff >= 0 ? 'StockIn' : 'StockOut',
+      'quantity': diff.abs(),
+      'source_module': 'Inventory Adjustment',
+      'source_record_id': productId,
+      'notes': notes,
+      'created_at': DateTime.now().toIso8601String(),
     });
-
+    SyncService.notifyDataChanged();
     return true;
-
   }
 
 
 
   Future<bool> deleteProduct(int id) async {
+    // 1. Try dedicated REST API endpoint
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/inventory/products/$id');
+      final res = await http.delete(uri, headers: headers).timeout(const Duration(seconds: 15));
+      if (res.statusCode == 200) {
+        SyncService.notifyDataChanged();
+        return true;
+      } else if (res.statusCode >= 400 && res.statusCode < 500) {
+        final err = jsonDecode(res.body);
+        final detail = err['detail'] ?? 'Failed to delete product (${res.statusCode})';
+        throw Exception(detail.toString());
+      }
+    } catch (e) {
+      if (e is Exception && e.toString().contains('Failed to delete product')) {
+        rethrow;
+      }
+      debugPrint('[ApiService] REST deleteProduct fallback to db: $e');
+    }
 
+    // 2. Fallback to Cloud/Local Database Executor delete
     await _db.delete('products', id);
-
     return true;
-
   }
 
 
@@ -8312,52 +8291,47 @@ class ApiService {
 
     );
 
+    bool usedManualRm = false;
     if (consumptions.isEmpty && data['manual_rm_id'] != null) {
-
       final rmId = _safeInt(data['manual_rm_id']);
-
       final rmQty = _safeDouble(data['manual_rm_qty']);
-
       if (rmId != null && rmQty > 0) {
-
         consumptions.add({'rm_id': rmId, 'qty_primary': rmQty});
-
+        usedManualRm = true;
       }
-
     }
 
-
-
     final db = await _db.database;
-
     await db.transaction((txn) async {
-
       final insertData = Map<String, dynamic>.from(data);
-
       insertData.remove('manual_rm_id');
-
       insertData.remove('manual_rm_qty');
-
       await txn.insert('product_entries', insertData);
 
       final double qtyPrimary = _safeDouble(data['quantity_primary_produced'], qtyEntered);
-
       if (prodId > 0) {
-
-        await txn.rawUpdate('UPDATE products SET stock_primary = stock_primary + ? WHERE id = ?', [qtyPrimary, prodId]);
-
+        await _applyProductStockDelta(prodId, qtyPrimary, sourceModule: 'Production');
       }
 
-      
-
       for (var c in consumptions) {
-
-        if (c['rm_id'] != null) {
-
-          await txn.rawUpdate('UPDATE products SET stock_primary = stock_primary - ? WHERE id = ?', [c['qty_primary'], c['rm_id']]);
-
+        final rmId = _safeInt(c['rm_id']);
+        final rmQty = _safeDouble(c['qty_primary'], 0.0);
+        if (rmId != null) {
+          await _applyProductStockDelta(rmId, -rmQty, sourceModule: 'Production');
+          if (usedManualRm && rmQty > 0) {
+            await _safeInsertInventoryLedger(txn, {
+              'date': data['date']?.toString() ?? DateTime.now().toIso8601String().split('T')[0],
+              'item_id': rmId,
+              'item_type': 'Product',
+              'transaction_type': 'StockOut',
+              'quantity': rmQty,
+              'source_module': 'Production (Manual RM)',
+              'source_record_id': prodId,
+              'notes': 'Manual Raw Material Consumption',
+              'created_at': DateTime.now().toIso8601String(),
+            });
+          }
         }
-
       }
 
       
@@ -8471,55 +8445,32 @@ class ApiService {
     await db.transaction((txn) async {
 
       // 1. Revert old stock impact
-
       if (oldProdId > 0) {
-
-        await txn.rawUpdate('UPDATE products SET stock_primary = stock_primary - ? WHERE id = ?', [oldQtyPrimary, oldProdId]);
-
+        await _applyProductStockDelta(oldProdId, -oldQtyPrimary, sourceModule: 'Production');
       }
-
       for (var c in oldConsumptions) {
-
-        if (c['rm_id'] != null) {
-
-          await txn.rawUpdate('UPDATE products SET stock_primary = stock_primary + ? WHERE id = ?', [c['qty_primary'], c['rm_id']]);
-
+        final rmId = _safeInt(c['rm_id']);
+        if (rmId != null) {
+          await _applyProductStockDelta(rmId, _safeDouble(c['qty_primary'], 0.0), sourceModule: 'Production');
         }
-
       }
-
-
 
       // 2. Update production entry row in-place
-
       final updateData = Map<String, dynamic>.from(data);
-
       updateData.remove('id');
-
       updateData.remove('manual_rm_id');
-
       updateData.remove('manual_rm_qty');
-
       await txn.update('product_entries', updateData, where: 'id = ?', whereArgs: [id]);
 
-
-
       // 3. Apply new stock impact
-
       if (newProdId > 0) {
-
-        await txn.rawUpdate('UPDATE products SET stock_primary = stock_primary + ? WHERE id = ?', [newQtyPrimary, newProdId]);
-
+        await _applyProductStockDelta(newProdId, newQtyPrimary, sourceModule: 'Production');
       }
-
       for (var c in newConsumptions) {
-
-        if (c['rm_id'] != null) {
-
-          await txn.rawUpdate('UPDATE products SET stock_primary = stock_primary - ? WHERE id = ?', [c['qty_primary'], c['rm_id']]);
-
+        final rmId = _safeInt(c['rm_id']);
+        if (rmId != null) {
+          await _applyProductStockDelta(rmId, -_safeDouble(c['qty_primary'], 0.0), sourceModule: 'Production');
         }
-
       }
 
     });
@@ -8565,21 +8516,14 @@ class ApiService {
     await db.transaction((txn) async {
 
       final double qtyPrimary = _safeDouble(item['quantity_primary_produced'], qtyEntered);
-
       if (prodId > 0) {
-
-        await txn.rawUpdate('UPDATE products SET stock_primary = stock_primary - ? WHERE id = ?', [qtyPrimary, prodId]);
-
+        await _applyProductStockDelta(prodId, -qtyPrimary, sourceModule: 'Production');
       }
-
       for (var c in consumptions) {
-
-        if (c['rm_id'] != null) {
-
-          await txn.rawUpdate('UPDATE products SET stock_primary = stock_primary + ? WHERE id = ?', [c['qty_primary'], c['rm_id']]);
-
+        final rmId = _safeInt(c['rm_id']);
+        if (rmId != null) {
+          await _applyProductStockDelta(rmId, _safeDouble(c['qty_primary'], 0.0), sourceModule: 'Production');
         }
-
       }
 
       await txn.delete('product_entries', where: 'id = ?', whereArgs: [id]);
@@ -8594,36 +8538,173 @@ class ApiService {
 
   // --- Sales ---
 
-  Future<List<dynamic>> getClients() async => await _db.queryAll('clients');
-
-
+  Future<List<dynamic>> getClients() async {
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/sales/clients');
+      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 15));
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is List) {
+          return decoded.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+        }
+      }
+    } catch (e) {
+      debugPrint('[ApiService] REST getClients fallback to db: $e');
+    }
+    final compId = await _getCompanyId();
+    if (compId != null) {
+      return await _db.query(
+        'clients',
+        where: 'company_id = ? OR company_id IS NULL',
+        whereArgs: [compId],
+        orderBy: 'id DESC',
+      );
+    }
+    return await _db.queryAll('clients');
+  }
 
   Future<bool> addClient(Map<String, dynamic> data) async {
+    data = Map<String, dynamic>.from(data);
+    final compId = await _getCompanyId();
+    if (data['company_id'] == null && compId != null) {
+      data['company_id'] = compId;
+    }
+
+    bool hasApiError = false;
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/sales/clients');
+      final res = await http.post(
+        uri,
+        headers: headers,
+        body: jsonEncode({
+          'company_name': data['company_name'] ?? '',
+          'contact_person': data['contact_person'] ?? '',
+          'phone': data['phone'] ?? '',
+          'address': data['address'] ?? '',
+          'bank_accounts': data['bank_accounts'],
+          'upi_ids': data['upi_ids'],
+          'gstin': data['gstin'],
+          'state': data['state'],
+          'customer_group': data['customer_group'],
+        }),
+      ).timeout(const Duration(seconds: 15));
+      if (res.statusCode == 200 || res.statusCode == 201) {
+        SyncService.notifyDataChanged();
+        return true;
+      } else if (res.statusCode >= 400 &&
+          res.statusCode < 500 &&
+          res.statusCode != 401 &&
+          res.statusCode != 403 &&
+          res.statusCode != 404 &&
+          res.statusCode != 405) {
+        hasApiError = true;
+        String detail = 'Failed to add client (${res.statusCode})';
+        try {
+          final err = jsonDecode(res.body);
+          if (err is Map && err['detail'] != null) detail = err['detail'].toString();
+        } catch (_) {}
+        throw Exception(detail);
+      }
+    } catch (e) {
+      if (hasApiError) rethrow;
+      debugPrint('[ApiService] REST addClient fallback to db: $e');
+    }
 
     await _db.insert('clients', data);
-
+    SyncService.notifyDataChanged();
     return true;
-
   }
-
-
 
   Future<bool> updateClient(int id, Map<String, dynamic> data) async {
+    data = Map<String, dynamic>.from(data);
+    final compId = await _getCompanyId();
+    if (data['company_id'] == null && compId != null) {
+      data['company_id'] = compId;
+    }
+
+    bool hasApiError = false;
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/sales/clients/$id');
+      final res = await http.put(
+        uri,
+        headers: headers,
+        body: jsonEncode({
+          'company_name': data['company_name'] ?? '',
+          'contact_person': data['contact_person'] ?? '',
+          'phone': data['phone'] ?? '',
+          'address': data['address'] ?? '',
+          'bank_accounts': data['bank_accounts'],
+          'upi_ids': data['upi_ids'],
+          'gstin': data['gstin'],
+          'state': data['state'],
+          'customer_group': data['customer_group'],
+        }),
+      ).timeout(const Duration(seconds: 15));
+      if (res.statusCode == 200) {
+        SyncService.notifyDataChanged();
+        return true;
+      } else if (res.statusCode >= 400 &&
+          res.statusCode < 500 &&
+          res.statusCode != 401 &&
+          res.statusCode != 403 &&
+          res.statusCode != 404 &&
+          res.statusCode != 405) {
+        hasApiError = true;
+        String detail = 'Failed to update client (${res.statusCode})';
+        try {
+          final err = jsonDecode(res.body);
+          if (err is Map && err['detail'] != null) detail = err['detail'].toString();
+        } catch (_) {}
+        throw Exception(detail);
+      }
+    } catch (e) {
+      if (hasApiError) rethrow;
+      debugPrint('[ApiService] REST updateClient fallback to db: $e');
+    }
 
     await _db.update('clients', data, id);
-
+    SyncService.notifyDataChanged();
     return true;
-
   }
 
-
-
   Future<bool> deleteClient(int id) async {
+    bool hasApiError = false;
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/sales/clients/$id');
+      final res = await http.delete(uri, headers: headers).timeout(const Duration(seconds: 15));
+      if (res.statusCode == 200) {
+        SyncService.notifyDataChanged();
+        return true;
+      } else if (res.statusCode >= 400 &&
+          res.statusCode < 500 &&
+          res.statusCode != 401 &&
+          res.statusCode != 403 &&
+          res.statusCode != 404 &&
+          res.statusCode != 405) {
+        hasApiError = true;
+        String detail = 'Failed to delete client (${res.statusCode})';
+        try {
+          final err = jsonDecode(res.body);
+          if (err is Map && err['detail'] != null) detail = err['detail'].toString();
+        } catch (_) {}
+        throw Exception(detail);
+      }
+    } catch (e) {
+      if (hasApiError) rethrow;
+      debugPrint('[ApiService] REST deleteClient fallback to db: $e');
+    }
 
     await _db.delete('clients', id);
-
+    SyncService.notifyDataChanged();
     return true;
-
   }
 
 
@@ -8765,24 +8846,18 @@ class ApiService {
         final prods = await txn.query('products', where: 'id = ?', whereArgs: [item['product_id']]);
 
         if (prods.isNotEmpty) {
-
           final prod = prods.first;
-
-          double qtyPrimary = (item['quantity'] as num).toDouble();
-
-          if (item['unit_type'] == prod['secondary_unit']) {
-
-            qtyPrimary = qtyPrimary * (prod['conversion_factor'] as num).toDouble();
-
+          final double qtyPrimary = _calcInvoiceItemPrimaryQty(item, prod);
+          final pid = _safeInt(prod['id']);
+          if (pid != null) {
+            await _applyProductStockDelta(pid, -qtyPrimary, sourceModule: 'Sales');
           }
-
-          await txn.rawUpdate('UPDATE products SET stock_primary = stock_primary - ? WHERE id = ?', [qtyPrimary, prod['id']]);
 
           
 
           // Inventory Ledger Integration
 
-          await txn.insert('inventory_ledger', {
+          await _safeInsertInventoryLedger(txn, {
 
             'date': data['date']?.toString() ?? DateTime.now().toIso8601String().split('T')[0],
 
@@ -8943,22 +9018,16 @@ class ApiService {
         final prods = await txn.query('products', where: 'id = ?', whereArgs: [item['product_id']]);
 
         if (prods.isNotEmpty) {
-
           final prod = prods.first;
-
-          double qtyToRestore = _safeDouble(item['quantity']);
-
-          if (item['unit_type'] == prod['secondary_unit']) {
-
-            qtyToRestore *= _safeDouble(prod['conversion_factor'], 1.0);
-
+          final double qtyToRestore = _calcInvoiceItemPrimaryQty(item, prod);
+          final pid = _safeInt(prod['id']);
+          if (pid != null) {
+            await _applyProductStockDelta(pid, qtyToRestore, sourceModule: 'Sales');
           }
-
-          await txn.rawUpdate('UPDATE products SET stock_primary = stock_primary + ? WHERE id = ?', [qtyToRestore, prod['id']]);
 
           
 
-          await txn.insert('inventory_ledger', {
+          await _safeInsertInventoryLedger(txn, {
 
             'date': DateTime.now().toIso8601String().split('T')[0],
 
@@ -9091,22 +9160,16 @@ class ApiService {
         final prods = await txn.query('products', where: 'id = ?', whereArgs: [item['product_id']]);
 
         if (prods.isNotEmpty) {
-
           final prod = prods.first;
-
-          double qtyPrimary = _safeDouble(item['quantity']);
-
-          if (item['unit_type'] == prod['secondary_unit']) {
-
-            qtyPrimary *= _safeDouble(prod['conversion_factor'], 1.0);
-
+          final double qtyPrimary = _calcInvoiceItemPrimaryQty(item, prod);
+          final pid = _safeInt(prod['id']);
+          if (pid != null) {
+            await _applyProductStockDelta(pid, -qtyPrimary, sourceModule: 'Sales');
           }
-
-          await txn.rawUpdate('UPDATE products SET stock_primary = stock_primary - ? WHERE id = ?', [qtyPrimary, prod['id']]);
 
           
 
-          await txn.insert('inventory_ledger', {
+          await _safeInsertInventoryLedger(txn, {
 
             'date': data['date']?.toString() ?? DateTime.now().toIso8601String().split('T')[0],
 
@@ -9155,22 +9218,16 @@ class ApiService {
         final prods = await txn.query('products', where: 'id = ?', whereArgs: [item['product_id']]);
 
         if (prods.isNotEmpty) {
-
           final prod = prods.first;
-
-          double qtyToRestore = (item['quantity'] as num).toDouble();
-
-          if (item['unit_type'] == prod['secondary_unit']) {
-
-            qtyToRestore = qtyToRestore * (prod['conversion_factor'] as num).toDouble();
-
+          final double qtyToRestore = _calcInvoiceItemPrimaryQty(item, prod);
+          final pid = _safeInt(prod['id']);
+          if (pid != null) {
+            await _applyProductStockDelta(pid, qtyToRestore, sourceModule: 'Sales');
           }
-
-          await txn.rawUpdate('UPDATE products SET stock_primary = stock_primary + ? WHERE id = ?', [qtyToRestore, prod['id']]);
 
           
 
-          await txn.insert('inventory_ledger', {
+          await _safeInsertInventoryLedger(txn, {
 
             'date': DateTime.now().toIso8601String().split('T')[0],
 
@@ -9776,15 +9833,11 @@ class ApiService {
 
 
 
-      // 2. Default Accounts (Petty Cash, Cash, Bank Account)
+      // 2. Default Accounts (Petty Cash only)
 
       final defaultAccs = [
 
         {'name': 'Petty Cash', 'type': 'Cash'},
-
-        {'name': 'Cash', 'type': 'Cash'},
-
-        {'name': 'Bank Account', 'type': 'Bank'},
 
       ];
 
@@ -10004,13 +10057,22 @@ class ApiService {
 
   }
 
+  List<String> _dedupeNonEmptyStrings(Iterable<dynamic> rawItems) {
+    final seen = <String>{};
+    final result = <String>[];
+    for (final raw in rawItems) {
+      final val = (raw ?? '').toString().trim();
+      if (val.isNotEmpty && seen.add(val.toLowerCase())) {
+        result.add(val);
+      }
+    }
+    return result;
+  }
+
   Future<List<String>> getActivePaymentModes() async {
     try {
       final configs = await getAppConfigurations(category: 'Payment Mode', status: 'Active');
-      final modes = configs
-          .map((c) => (c['name'] ?? '').toString().trim())
-          .where((m) => m.isNotEmpty)
-          .toList();
+      final modes = _dedupeNonEmptyStrings(configs.map((c) => c['name']));
       if (modes.isNotEmpty) {
         return modes;
       }
@@ -10034,10 +10096,7 @@ class ApiService {
   Future<List<String>> getActivePaymentAccountTypes() async {
     try {
       final configs = await getAppConfigurations(category: 'Payment Account Type', status: 'Active');
-      final types = configs
-          .map((c) => (c['name'] ?? '').toString().trim())
-          .where((t) => t.isNotEmpty)
-          .toList();
+      final types = _dedupeNonEmptyStrings(configs.map((c) => c['name']));
       if (types.isNotEmpty) {
         return types;
       }
@@ -10184,6 +10243,7 @@ class ApiService {
 
 
   Future<bool> addAppConfiguration(Map<String, dynamic> data) async {
+    data = Map<String, dynamic>.from(data);
     final db = await _db.database;
     final compId = await _getCompanyId();
     if (data['company_id'] == null && compId != null) {
@@ -10466,6 +10526,9 @@ class ApiService {
       final rec = existing.first;
 
       final offId = rec['offline_id']?.toString();
+      final cat = rec['category']?.toString();
+      final name = rec['name']?.toString();
+      final compId = await _getCompanyId();
 
       await db.insert('deleted_records', {
 
@@ -10475,11 +10538,29 @@ class ApiService {
 
         'offline_id': offId,
 
-        'entity_name': rec['name']?.toString(),
+        'entity_name': name,
 
         'deleted_at': DateTime.now().toIso8601String(),
 
       });
+
+      if (cat == 'Payment Account' && name != null && name.isNotEmpty) {
+        final matchingAccs = await db.query(
+          'accounts',
+          where: compId != null ? 'name = ? AND company_id = ?' : 'name = ?',
+          whereArgs: compId != null ? [name, compId] : [name],
+        );
+        for (final ma in matchingAccs) {
+          await db.insert('deleted_records', {
+            'table_name': 'accounts',
+            'record_id': ma['id'],
+            'offline_id': ma['offline_id']?.toString(),
+            'entity_name': name,
+            'deleted_at': DateTime.now().toIso8601String(),
+          });
+          await db.delete('accounts', where: 'id = ?', whereArgs: [ma['id']]);
+        }
+      }
 
     }
 
@@ -10587,6 +10668,7 @@ class ApiService {
   }
 
   Future<bool> addProductType(Map<String, dynamic> data) async {
+    data = Map<String, dynamic>.from(data);
     final compId = await _getCompanyId();
     if (data['company_id'] == null && compId != null) {
       data['company_id'] = compId;

@@ -94,7 +94,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
           ),
           home: apiService.token == null
               ? const LoginScreen()
-              : (company.isSuperAdmin
+              : ((company.isSystemLevelScope && company.hasSuperAdminAuthority)
                   ? const SuperAdminLandingScreen()
                   : (company.currentCompanyId != null
                       ? const DashboardScreen()

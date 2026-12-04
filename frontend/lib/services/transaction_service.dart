@@ -1,6 +1,8 @@
+import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:intl/intl.dart';
 import 'database_helper.dart';
+import 'invoice_service.dart';
 import 'sync_service.dart';
 
 class TransactionService {
@@ -38,7 +40,7 @@ class TransactionService {
 
       final raw = await db.rawQuery(queryStr, compId != null ? [compId] : []);
       if (raw.isNotEmpty) {
-        return List<Map<String, dynamic>>.from(raw);
+        return await _enrichAccountsWithConfig(db, compId, raw);
       }
     } catch (e) {
       debugPrint('[TransactionService] Ground truth query note: $e');
@@ -50,7 +52,61 @@ class TransactionService {
       whereArgs: compId != null ? [compId] : null,
       orderBy: "CASE WHEN name = 'Petty Cash' THEN 0 ELSE 1 END, name ASC",
     );
-    return List<Map<String, dynamic>>.from(results);
+    return await _enrichAccountsWithConfig(db, compId, results);
+  }
+
+  /// Merges holder_name / account metadata from Payment Account configurations onto account rows.
+  Future<List<Map<String, dynamic>>> _enrichAccountsWithConfig(
+    CloudDatabaseExecutor db,
+    int? compId,
+    List<Map<String, dynamic>> accounts,
+  ) async {
+    final enriched = accounts.map((a) => Map<String, dynamic>.from(a)).toList();
+    try {
+      final configs = await db.query(
+        'app_configurations',
+        where: compId != null
+            ? "category = ? AND (company_id = ? OR company_id IS NULL)"
+            : "category = ?",
+        whereArgs: compId != null ? ['Payment Account', compId] : ['Payment Account'],
+      );
+      final Map<String, Map<String, dynamic>> metaByName = {};
+      for (final c in configs) {
+        final key = (c['name'] ?? '').toString().trim().toLowerCase();
+        if (key.isEmpty || c['extra_data'] == null) continue;
+        try {
+          final parsed = jsonDecode(c['extra_data'].toString());
+          if (parsed is Map) {
+            metaByName[key] = Map<String, dynamic>.from(parsed);
+          }
+        } catch (_) {}
+      }
+      for (final acc in enriched) {
+        final key = (acc['name'] ?? '').toString().trim().toLowerCase();
+        final meta = metaByName[key];
+        if (meta != null) {
+          final holder = (meta['holder_name'] ?? '').toString().trim();
+          if (holder.isNotEmpty) acc['holder_name'] = holder;
+          final accType = (meta['account_type'] ?? '').toString().trim();
+          if (accType.isNotEmpty && (acc['type'] == null || acc['type'].toString().isEmpty)) {
+            acc['type'] = accType;
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint('[TransactionService] _enrichAccountsWithConfig note: $e');
+    }
+    return enriched;
+  }
+
+  /// Formats an account entry consistently as `Account (Holder) • Type (₹Balance)`.
+  static String formatAccountLabel(Map<String, dynamic> acc) {
+    final name = acc['name']?.toString() ?? 'Account';
+    final holder = (acc['holder_name'] ?? '').toString().trim();
+    final type = acc['type']?.toString() ?? 'Account';
+    final bal = (acc['current_balance'] as num?)?.toDouble() ?? 0.0;
+    final prefix = holder.isNotEmpty ? '$name ($holder)' : name;
+    return '$prefix • $type (₹${bal.toStringAsFixed(2)})';
   }
 
   // Create or Update a Transaction with strict idempotency and duplicate prevention
@@ -196,6 +252,9 @@ class TransactionService {
       } else {
         await db.update('transactions', data, where: 'id = ?', whereArgs: [finalId]);
         newId = finalId;
+        if (sourceModule == 'GST_INVOICE' && sourceRecordId != null) {
+          await _syncGstInvoicePaymentFromLedger(db, sourceRecordId, amount);
+        }
       }
 
       await recalculatePaymentAccountBalance(resolvedPaymentAccount, resolvedAccountId);
@@ -309,7 +368,7 @@ class TransactionService {
       } else if (m == 'sales' || m == 'sales & billing' || m == 'billing' || m == 'sales_billing') {
         where += " AND (t.module IN ('Sales', 'Sales & Billing', 'Billing', 'SALES') OR t.source_module IN ('Sales', 'SALES', 'SALES_BILLING'))";
       } else if (m == 'purchase') {
-        where += " AND (t.module IN ('Purchase', 'PURCHASE') OR t.source_module IN ('Purchase', 'PURCHASE'))";
+        where += " AND (t.module IN ('Purchase', 'PURCHASE') OR t.source_module IN ('Purchase', 'PURCHASE', 'PURCHASE_INVOICE'))";
       } else if (m == 'vehicle' || m == 'vehicle management') {
         where += " AND (t.module IN ('Vehicle', 'Vehicle Management', 'VEHICLE') OR t.source_module IN ('Vehicle', 'VEHICLE'))";
       } else if (m == 'general' || m == 'general transaction') {
@@ -349,16 +408,78 @@ class TransactionService {
     return await db.rawQuery(queryStr, [...prefixArgs, ...whereArgs]);
   }
 
+  Future<void> _syncGstInvoicePaymentFromLedger(
+    dynamic db,
+    int gstInvoiceId,
+    double newPaidAmount,
+  ) async {
+    final gstRows = await db.query('gst_invoices', where: 'id = ?', whereArgs: [gstInvoiceId], limit: 1);
+    if (gstRows.isEmpty) return;
+
+    final gst = gstRows.first;
+    final gTotal = (gst['grand_total'] as num?)?.toDouble() ?? 0.0;
+    final disc = (gst['discount'] as num?)?.toDouble() ?? 0.0;
+    final cf = (gst['freight_paid_by'] == 'Company')
+        ? ((gst['freight_charges'] as num?)?.toDouble() ?? 0.0)
+        : 0.0;
+
+    final int? saleId = gst['sale_id'] is int
+        ? gst['sale_id'] as int
+        : int.tryParse(gst['sale_id']?.toString() ?? '');
+
+    double otherPaid = 0.0;
+    if (saleId != null) {
+      final invSvc = InvoiceService();
+      final prev = await invSvc.getCumulativePreviousPayments(
+        saleId,
+        excludeInvoiceId: gstInvoiceId,
+      );
+      otherPaid = (prev['previousPaid'] as num?)?.toDouble() ?? 0.0;
+    }
+
+    final cumulativePaid = otherPaid + newPaidAmount;
+    final newBal = (gTotal - cumulativePaid - disc - cf).clamp(0.0, double.infinity);
+    final newStatus = (newBal <= 0.01 && gTotal > 0)
+        ? 'Paid'
+        : (cumulativePaid > 0.01 ? 'Partial' : 'Unpaid');
+
+    await db.update(
+      'gst_invoices',
+      {'paid_amount': newPaidAmount, 'balance_amount': newBal, 'status': newStatus},
+      where: 'id = ?',
+      whereArgs: [gstInvoiceId],
+    );
+
+    if (saleId != null) {
+      await InvoiceService().syncSaleOrderFromGstInvoices(
+        saleId,
+        fallbackGrandTotal: gTotal,
+      );
+    }
+    InvoiceService.gstInvoiceUpdateNotifier.value++;
+  }
+
   // Delete transaction
   Future<void> deleteTransaction(int id) async {
     final db = await _db.database;
     final txn = await db.query('transactions', where: 'id = ?', whereArgs: [id], limit: 1);
     if (txn.isNotEmpty) {
-      final account = txn.first['payment_account'] as String?;
+      final row = txn.first;
+      final account = row['payment_account'] as String?;
+      final srcModule = row['source_module']?.toString();
+      final srcId = row['source_record_id'] as int?;
       await _db.delete('transactions', id);
       if (account != null) {
         await recalculatePaymentAccountBalance(account);
       }
+
+      // Sync deletion back to GST Invoice & Sales Order
+      if (srcModule == 'GST_INVOICE' && srcId != null) {
+        await _syncGstInvoicePaymentFromLedger(db, srcId, 0.0);
+      } else if (srcModule == 'SALES' && srcId != null) {
+        await db.update('invoices', {'paid_amount': 0.0, 'payment_status': 'Unpaid'}, where: 'id = ?', whereArgs: [srcId]);
+      }
+
       SyncService.triggerAutoSync(debounceSeconds: 2);
     }
   }

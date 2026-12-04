@@ -105,11 +105,35 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
       } catch (_) {}
 
       if (mounted) {
+        final seenAccIds = <int>{};
+        final cleanAccounts = <Map<String, dynamic>>[];
+        for (final a in accounts) {
+          final parsedId = a['id'] is int ? a['id'] as int : int.tryParse(a['id']?.toString() ?? '');
+          if (parsedId != null && seenAccIds.add(parsedId)) {
+            final copy = Map<String, dynamic>.from(a);
+            copy['id'] = parsedId;
+            cleanAccounts.add(copy);
+          }
+        }
+        if (cleanAccounts.isEmpty) {
+          cleanAccounts.add({'id': 1, 'name': 'Petty Cash', 'type': 'Cash', 'current_balance': 0.0});
+        }
+
+        final seenModes = <String>{};
+        final cleanModes = <String>[];
+        for (final m in modes) {
+          final t = m.trim();
+          if (t.isNotEmpty && seenModes.add(t.toLowerCase())) {
+            cleanModes.add(t);
+          }
+        }
+        if (cleanModes.isEmpty) {
+          cleanModes.addAll(['Cash', 'UPI', 'Bank Transfer', 'NEFT', 'RTGS', 'Cheque', 'Debit Card', 'Credit Card']);
+        }
+
         setState(() {
-          _accounts = accounts;
-          _paymentModes = modes.isNotEmpty
-              ? modes
-              : ['Cash', 'UPI', 'Bank Transfer', 'NEFT', 'RTGS', 'Cheque', 'Debit Card', 'Credit Card'];
+          _accounts = cleanAccounts;
+          _paymentModes = cleanModes;
 
           if (_accounts.isNotEmpty) {
             // Default to Petty Cash or first account
@@ -223,7 +247,8 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
         description = '$description ($notesText)';
       }
 
-      final generatedRecordId = DateTime.now().millisecondsSinceEpoch;
+      // Keep generated record ID within 32-bit signed INT range for MySQL `source_record_id`
+      final generatedRecordId = DateTime.now().millisecondsSinceEpoch % 2000000000;
 
       await _txnService.saveTransaction(
         accountId: _selectedAccountId,
@@ -348,23 +373,32 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
                               style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
                             ),
                             const SizedBox(height: 8),
-                            SegmentedButton<String>(
-                              segments: const [
-                                ButtonSegment<String>(
-                                  value: 'Expense',
-                                  label: Text('Expense (Debit / Outflow)'),
-                                  icon: Icon(Icons.remove_circle_outline, color: Colors.red),
-                                ),
-                                ButtonSegment<String>(
-                                  value: 'Income',
-                                  label: Text('Income (Credit / Inflow)'),
-                                  icon: Icon(Icons.add_circle_outline, color: Colors.green),
-                                ),
-                              ],
-                              selected: {_txnType},
-                              onSelectionChanged: (Set<String> newSelection) {
-                                _onTypeChanged(newSelection.first);
-                              },
+                            SizedBox(
+                              width: double.infinity,
+                              child: SegmentedButton<String>(
+                                segments: const [
+                                  ButtonSegment<String>(
+                                    value: 'Expense',
+                                    label: FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      child: Text('Expense (Debit / Outflow)'),
+                                    ),
+                                    icon: Icon(Icons.remove_circle_outline, color: Colors.red),
+                                  ),
+                                  ButtonSegment<String>(
+                                    value: 'Income',
+                                    label: FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      child: Text('Income (Credit / Inflow)'),
+                                    ),
+                                    icon: Icon(Icons.add_circle_outline, color: Colors.green),
+                                  ),
+                                ],
+                                selected: {_txnType},
+                                onSelectionChanged: (Set<String> newSelection) {
+                                  _onTypeChanged(newSelection.first);
+                                },
+                              ),
                             ),
                             const SizedBox(height: 20),
 
@@ -464,40 +498,44 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
                             const SizedBox(height: 28),
 
                             // Action Buttons
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.end,
-                              children: [
-                                OutlinedButton.icon(
-                                  icon: const Icon(Icons.close),
-                                  label: const Text('Cancel'),
-                                  onPressed: _isSaving ? null : () => Navigator.pop(context, false),
-                                  style: OutlinedButton.styleFrom(
-                                    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                            SizedBox(
+                              width: double.infinity,
+                              child: Wrap(
+                                alignment: WrapAlignment.end,
+                                spacing: 12,
+                                runSpacing: 8,
+                                children: [
+                                  OutlinedButton.icon(
+                                    icon: const Icon(Icons.close),
+                                    label: const Text('Cancel'),
+                                    onPressed: _isSaving ? null : () => Navigator.pop(context, false),
+                                    style: OutlinedButton.styleFrom(
+                                      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                                    ),
                                   ),
-                                ),
-                                const SizedBox(width: 12),
-                                ElevatedButton.icon(
-                                  icon: _isSaving
-                                      ? const SizedBox(
-                                          width: 18,
-                                          height: 18,
-                                          child: CircularProgressIndicator(
-                                            strokeWidth: 2,
-                                            color: Colors.white,
-                                          ),
-                                        )
-                                      : const Icon(Icons.check),
-                                  label: Text(_isSaving ? 'Saving...' : 'Save Transaction'),
-                                  onPressed: _isSaving ? null : _saveTransaction,
-                                  style: ElevatedButton.styleFrom(
-                                    padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-                                    backgroundColor: _txnType == 'Expense'
-                                        ? Colors.red.shade700
-                                        : Colors.green.shade700,
-                                    foregroundColor: Colors.white,
+                                  ElevatedButton.icon(
+                                    icon: _isSaving
+                                        ? const SizedBox(
+                                            width: 18,
+                                            height: 18,
+                                            child: CircularProgressIndicator(
+                                              strokeWidth: 2,
+                                              color: Colors.white,
+                                            ),
+                                          )
+                                        : const Icon(Icons.check),
+                                    label: Text(_isSaving ? 'Saving...' : 'Save Transaction'),
+                                    onPressed: _isSaving ? null : _saveTransaction,
+                                    style: ElevatedButton.styleFrom(
+                                      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+                                      backgroundColor: _txnType == 'Expense'
+                                          ? Colors.red.shade700
+                                          : Colors.green.shade700,
+                                      foregroundColor: Colors.white,
+                                    ),
                                   ),
-                                ),
-                              ],
+                                ],
+                              ),
                             ),
                           ],
                         ),
@@ -528,15 +566,16 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
   }
 
   Widget _buildCategoryDropdown(List<String> categories) {
+    final uniqueCats = categories.toSet().toList();
     return DropdownButtonFormField<String>(
-      value: categories.contains(_selectedCategory) ? _selectedCategory : null,
+      initialValue: uniqueCats.contains(_selectedCategory) ? _selectedCategory : null,
       decoration: const InputDecoration(
         labelText: 'Category *',
         border: OutlineInputBorder(),
         prefixIcon: Icon(Icons.category_outlined),
       ),
       isExpanded: true,
-      items: categories.map((cat) {
+      items: uniqueCats.map((cat) {
         return DropdownMenuItem<String>(
           value: cat,
           child: Text(cat, overflow: TextOverflow.ellipsis),
@@ -578,18 +617,19 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
   }
 
   Widget _buildPaymentModeDropdown() {
+    final uniqueModes = _paymentModes.toSet().toList();
     return DropdownButtonFormField<String>(
-      value: _paymentModes.contains(_selectedPaymentMode) ? _selectedPaymentMode : null,
+      initialValue: uniqueModes.contains(_selectedPaymentMode) ? _selectedPaymentMode : null,
       decoration: const InputDecoration(
         labelText: 'Payment Mode *',
         border: OutlineInputBorder(),
         prefixIcon: Icon(Icons.payment_outlined),
       ),
       isExpanded: true,
-      items: _paymentModes.map((mode) {
+      items: uniqueModes.map((mode) {
         return DropdownMenuItem<String>(
           value: mode,
-          child: Text(mode),
+          child: Text(mode, overflow: TextOverflow.ellipsis),
         );
       }).toList(),
       onChanged: (val) {
@@ -605,8 +645,9 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
   }
 
   Widget _buildPaymentAccountDropdown() {
+    final validIds = _accounts.map((a) => a['id']).whereType<int>().toSet();
     return DropdownButtonFormField<int>(
-      value: _selectedAccountId,
+      initialValue: validIds.contains(_selectedAccountId) ? _selectedAccountId : null,
       decoration: const InputDecoration(
         labelText: 'Payment Account (Cash / Bank) *',
         border: OutlineInputBorder(),

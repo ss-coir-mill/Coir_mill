@@ -90,7 +90,7 @@ class BulkVerifySchema(BaseModel):
 
 class BatchSealLegacySchema(BaseModel):
     cutoff_date: str = Field(default="2026-11-22T23:59:59")
-    entity_types: List[str] = Field(default=["transactions", "wage_records", "payrolls", "raw_material_purchases", "invoices", "gst_invoices"])
+    entity_types: List[str] = Field(default=["transactions", "wage_records", "payrolls", "raw_material_purchases", "purchase_invoices", "invoices", "gst_invoices"])
     reason: str = Field(default="Administrative baseline cut-off seal (Owner Decision 1)")
 
 
@@ -152,6 +152,8 @@ def _check_verification_permission(user: models.User, company_id: int, entity_ty
         "job_work_entries": ("hr.job_work", "verify"),
         "job_work": ("hr.job_work", "verify"),
         "raw_material_purchases": ("purchases", "verify"),
+        "purchase_invoices": ("purchases", "verify"),
+        "purchase_invoice": ("purchases", "verify"),
         "purchase": ("purchases", "verify"),
         "purchases": ("purchases", "verify"),
         "invoices": ("sales", "verify"),
@@ -255,6 +257,14 @@ def check_user_has_operation_permission(
             "DELETE": [("purchases.orders", "cancel"), ("purchases", "delete"), ("purchases", "manage")]
         },
         "purchase": {
+            "EDIT": [("purchases.orders", "edit"), ("purchases", "edit"), ("purchases", "update"), ("purchases", "manage")],
+            "DELETE": [("purchases.orders", "cancel"), ("purchases", "delete"), ("purchases", "manage")]
+        },
+        "purchase_invoices": {
+            "EDIT": [("purchases.orders", "edit"), ("purchases", "edit"), ("purchases", "update"), ("purchases", "manage")],
+            "DELETE": [("purchases.orders", "cancel"), ("purchases", "delete"), ("purchases", "manage")]
+        },
+        "purchase_invoice": {
             "EDIT": [("purchases.orders", "edit"), ("purchases", "edit"), ("purchases", "update"), ("purchases", "manage")],
             "DELETE": [("purchases.orders", "cancel"), ("purchases", "delete"), ("purchases", "manage")]
         },

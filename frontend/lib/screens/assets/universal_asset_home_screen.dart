@@ -5,6 +5,7 @@ import 'package:intl/intl.dart';
 import '../../services/asset_service.dart';
 import '../../services/asset_config_service.dart';
 import '../../services/asset_report_service.dart';
+import '../../services/sync_service.dart';
 import '../config/asset_configuration_screen.dart';
 import 'asset_form_screen.dart';
 import 'asset_detail_screen.dart';
@@ -49,6 +50,7 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
   String _maintStatusFilter = 'All';
   String _maintPaymentStatusFilter = 'All';
   final TextEditingController _maintSearchCtrl = TextEditingController();
+  VoidCallback? _dataChangeListener;
 
   @override
   void initState() {
@@ -61,10 +63,17 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
           : 0,
     );
     _loadAllData();
+    _dataChangeListener = () {
+      if (mounted) _loadAllData();
+    };
+    SyncService.dataChangeNotifier.addListener(_dataChangeListener!);
   }
 
   @override
   void dispose() {
+    if (_dataChangeListener != null) {
+      SyncService.dataChangeNotifier.removeListener(_dataChangeListener!);
+    }
     _tabController.dispose();
     _searchCtrl.dispose();
     _maintSearchCtrl.dispose();

@@ -291,8 +291,9 @@ class DashboardScreen extends StatelessWidget {
     final theme = Theme.of(context);
     final company = Provider.of<CompanyProvider>(context);
     final bool hasAccess = requiredModule == null ||
-        company.isCompanyAdmin ||
-        company.hasPermission(requiredModule, 'read');
+        company.isSuperAdmin ||
+        company.hasPermission(requiredModule, 'read') ||
+        company.hasModuleAccess(requiredModule);
 
     return Card(
       elevation: 2,

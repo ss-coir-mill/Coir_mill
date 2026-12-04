@@ -33,6 +33,8 @@ SYNC_TABLES = [
     'expense_cost_fields',
     'product_entries',
     'raw_material_purchases',
+    'purchase_invoices',
+    'purchase_invoice_items',
     'invoices',
     'invoice_items',
     'gst_customers',
@@ -140,13 +142,52 @@ def _verify_sync_action_permission(
     elif tbl == "employees":
         if act == "insert":
             req_perms = [("hr.employees", "create")]
+            if str(data.get("permission_rate_mode", "")).strip().lower() == "manual":
+                if not RBACService.has_permission(reg_db, current_user, company_id, "hr.employees", "override_conversion_rate"):
+                    raise HTTPException(
+                        status_code=403,
+                        detail="Access Denied: Requires 'hr.employees.override_conversion_rate' permission to manually override Conversion Rate.",
+                    )
         elif act == "update":
             req_perms = [("hr.employees", "edit")]
+            if any(k in data for k in ("wage_type", "wage_rate", "daily_working_hours")):
+                if not RBACService.has_permission(reg_db, current_user, company_id, "hr.employees", "configure_compensation"):
+                    raise HTTPException(
+                        status_code=403,
+                        detail="Access Denied: Requires 'hr.employees.configure_compensation' permission to modify Working Hours or Salary settings.",
+                    )
+            if str(data.get("permission_rate_mode", "")).strip().lower() == "manual":
+                if not RBACService.has_permission(reg_db, current_user, company_id, "hr.employees", "override_conversion_rate"):
+                    raise HTTPException(
+                        status_code=403,
+                        detail="Access Denied: Requires 'hr.employees.override_conversion_rate' permission to manually override Conversion Rate.",
+                    )
         elif act == "delete":
             req_perms = [("hr.employees", "delete")]
 
     elif tbl == "attendances":
-        req_perms = [("hr.attendance", "mark"), ("hr.attendance", "edit"), ("hr", "edit"), ("hr.attendance", "view"), ("hr", "manage")]
+        req_perms = [("hr.attendance", "mark"), ("hr.attendance", "edit"), ("hr", "edit"), ("hr", "manage")]
+        if act in ("insert", "update"):
+            try:
+                p_hrs = float(data.get("permission_hours") or 0.0)
+            except (TypeError, ValueError):
+                p_hrs = 0.0
+            try:
+                s_adj = float(data.get("salary_adjustment") or 0.0)
+            except (TypeError, ValueError):
+                s_adj = 0.0
+            if p_hrs > 0 or str(data.get("permission_reason") or "").strip():
+                if not RBACService.has_permission(reg_db, current_user, company_id, "hr.attendance", "permission_entry"):
+                    raise HTTPException(
+                        status_code=403,
+                        detail="Access Denied: Requires 'hr.attendance.permission_entry' permission to record Permission Hours.",
+                    )
+            if s_adj != 0.0 or str(data.get("adjustment_reason") or "").strip():
+                if not RBACService.has_permission(reg_db, current_user, company_id, "hr.attendance", "adjust_salary"):
+                    raise HTTPException(
+                        status_code=403,
+                        detail="Access Denied: Requires 'hr.attendance.adjust_salary' permission to adjust Daily Attendance Salary.",
+                    )
 
     elif tbl == "job_work_entries":
         if act == "insert":
@@ -166,12 +207,18 @@ def _verify_sync_action_permission(
                 req_perms = [("hr.advances", "disburse")]
             else:
                 req_perms = [("hr.payroll", "disburse")]
-        elif src == "PURCHASE":
+        elif src in ("PURCHASE", "PURCHASE_INVOICE"):
             req_perms = [("purchases.payments", "disburse")]
         elif src == "SALES":
             req_perms = [("sales.receipts", "collect")]
         elif src == "ASSET_MAINTENANCE":
-            req_perms = [("assets.maintenance", "pay")]
+            req_perms = [
+                ("assets.maintenance", "pay"),
+                ("assets.maintenance", "payment"),
+                ("assets.maintenance", "edit"),
+                ("assets.maintenance", "create"),
+                ("assets", "manage"),
+            ]
         elif src == "TRANSFER" or stype == "TRANSFER" or "TRANSFER" in desc:
             req_perms = [("ledger.transfers", "create")]
         else:
@@ -182,13 +229,13 @@ def _verify_sync_action_permission(
             elif act == "delete":
                 req_perms = [("ledger.vouchers", "reverse")]
 
-    elif tbl in ("raw_material_purchases", "purchases"):
+    elif tbl in ("raw_material_purchases", "purchases", "purchase_invoices", "purchase_invoice_items"):
         if act == "insert":
-            req_perms = [("purchases.orders", "create")]
+            req_perms = [("purchases.orders", "create"), ("purchases", "create")]
         elif act == "update":
-            req_perms = [("purchases.orders", "edit")]
+            req_perms = [("purchases.orders", "edit"), ("purchases", "update"), ("purchases", "edit")]
         elif act == "delete":
-            req_perms = [("purchases.orders", "cancel")]
+            req_perms = [("purchases.orders", "cancel"), ("purchases", "delete")]
 
     elif tbl == "vendors":
         if act == "insert":
@@ -208,11 +255,11 @@ def _verify_sync_action_permission(
 
     elif tbl in ("clients", "gst_customers"):
         if act == "insert":
-            req_perms = [("sales.customers", "create")]
+            req_perms = [("sales.customers", "create"), ("sales.customers", "manage"), ("sales", "create"), ("sales", "manage")]
         elif act == "update":
-            req_perms = [("sales.customers", "edit")]
+            req_perms = [("sales.customers", "edit"), ("sales.customers", "manage"), ("sales", "update"), ("sales", "edit"), ("sales", "manage")]
         elif act == "delete":
-            req_perms = [("sales.customers", "delete")]
+            req_perms = [("sales.customers", "delete"), ("sales.customers", "manage"), ("sales", "delete"), ("sales", "manage")]
 
     elif tbl in ("factory_maintenance_records", "vehicle_maintenance_records", "asset_maintenance", "asset_expenses"):
         if data.get("payment_amount") or data.get("payment_account") or str(data.get("status", "")).lower() == "paid":
@@ -237,7 +284,41 @@ def _verify_sync_action_permission(
         req_perms = [("ledger.accounts", "manage")]
 
     elif tbl in ("inventory_ledger", "stock_adjustments"):
-        req_perms = [("inventory.adjustments", "create")]
+        req_perms = [
+            ("inventory.adjustments", "create"),
+            ("inventory.adjustments", "manage"),
+            ("inventory", "manage"),
+            ("inventory", "update"),
+        ]
+        if tbl == "inventory_ledger" and act in ("insert", "update"):
+            src = str((data or {}).get("source_module") or "").lower()
+            if "purchase" in src:
+                req_perms.extend([
+                    ("purchases.orders", "create"),
+                    ("purchases.orders", "edit"),
+                    ("purchases.orders", "cancel"),
+                    ("purchases", "create"),
+                    ("purchases", "update"),
+                    ("purchases", "delete"),
+                ])
+            elif "sales" in src or "invoice" in src:
+                req_perms.extend([
+                    ("sales.invoices", "create"),
+                    ("sales.invoices", "edit"),
+                    ("sales.invoices", "cancel"),
+                    ("sales", "create"),
+                    ("sales", "update"),
+                    ("sales", "delete"),
+                ])
+            elif "production" in src:
+                req_perms.extend([
+                    ("production.logs", "create"),
+                    ("production.logs", "edit"),
+                    ("production.logs", "delete"),
+                    ("production", "create"),
+                    ("production", "update"),
+                    ("production", "delete"),
+                ])
 
     elif tbl == "product_entries":
         if act == "insert":
@@ -255,6 +336,14 @@ def _verify_sync_action_permission(
 
     elif tbl in ("product_types", "unit_configs", "ratio_configs", "job_types", "expense_types", "app_configurations"):
         req_perms = [("settings.lookups", "manage")]
+
+    elif tbl == "products":
+        if act == "insert":
+            req_perms = [("inventory.products", "create"), ("inventory", "create"), ("settings.products", "create"), ("inventory.products", "add")]
+        elif act == "update":
+            req_perms = [("inventory.products", "edit"), ("inventory", "edit"), ("settings.products", "edit"), ("inventory.products", "update")]
+        elif act == "delete":
+            req_perms = [("inventory.products", "delete"), ("inventory", "delete"), ("settings.products", "delete")]
 
     if req_perms:
         has_any = False
@@ -381,6 +470,14 @@ def push_table_records(
                     gst_row = db.execute(text(gst_q), gst_p).fetchone()
                     if gst_row:
                         existing = gst_row[0]
+                elif table_name == "purchase_invoices" and data.get("invoice_no"):
+                    pinv_q = f"SELECT id FROM `purchase_invoices` WHERE " + (f"company_id = :comp AND " if has_company_id else "") + "invoice_no = :inv_no LIMIT 1"
+                    pinv_p = {"inv_no": data["invoice_no"]}
+                    if has_company_id:
+                        pinv_p["comp"] = company_id
+                    pinv_row = db.execute(text(pinv_q), pinv_p).fetchone()
+                    if pinv_row:
+                        existing = pinv_row[0]
                 elif table_name == "vendors" and data.get("name"):
                     v_q = f"SELECT id FROM `vendors` WHERE " + (f"company_id = :comp AND " if has_company_id else "") + "name = :name LIMIT 1"
                     v_p = {"name": data["name"]}
@@ -643,11 +740,12 @@ def pull_table_records(
 def wipe_user_data(
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db),
     db: Session = Depends(get_tenant_db)
 ):
     """Safely wipes all transactional and user-entered records while preserving app configurations, company profiles, and system metadata."""
-    if current_user.role not in ("SuperAdmin", "Admin") and not current_user.is_global_admin:
-        raise HTTPException(status_code=403, detail="Only administrative users are authorized to perform data wipe operations.")
+    if not RBACService.is_system_admin_user(reg_db, current_user):
+        raise HTTPException(status_code=403, detail="Only System Level Administrators are authorized to perform data wipe operations.")
 
     USER_DATA_TABLES = [
         'attendances',
@@ -663,6 +761,8 @@ def wipe_user_data(
         'gst_invoice_items',
         'product_entries',
         'raw_material_purchases',
+        'purchase_invoices',
+        'purchase_invoice_items',
         'inventory_ledger',
         'job_work_entries',
         'asset_maintenance',
@@ -1053,6 +1153,25 @@ def db_insert(
             ).first()
         if existing_pt:
             return {"id": existing_pt.id, "status": "exists", "is_idempotent": True}
+
+    if table.lower() == "products":
+        clean_name = (data.get("name") or "").strip()
+        existing_prod = None
+        if data.get("id"):
+            existing_prod = db.query(models.Product).filter(models.Product.id == data["id"]).first()
+        if not existing_prod and clean_name:
+            existing_prod = db.query(models.Product).filter(
+                (models.Product.company_id == target_cid) | (models.Product.company_id.is_(None)),
+                func.lower(models.Product.name) == clean_name.lower()
+            ).first()
+        if existing_prod:
+            for col, val in data.items():
+                if col != "id" and hasattr(existing_prod, col):
+                    setattr(existing_prod, col, val)
+            if target_cid:
+                existing_prod.company_id = target_cid
+            db.commit()
+            return {"id": existing_prod.id, "status": "updated", "is_idempotent": True}
 
     if table.lower() == "app_configurations":
         clean_name = (data.get("name") or "").strip()

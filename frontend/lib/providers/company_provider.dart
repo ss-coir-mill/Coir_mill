@@ -34,26 +34,77 @@ class CompanyProvider extends ChangeNotifier {
 
   Set<String> get permissions => Set.unmodifiable(_permissions);
 
-  /// Strictly true ONLY for system-level administrators in global mode.
-  /// Tenant/business roles like 'Owner', 'OrgAdmin', 'CompanyAdmin' or scoped users are NOT system SuperAdmins.
-  bool get isSuperAdmin {
-    if (currentCompanyId != null && currentCompanyId! > 0) return false;
-    if (isGlobalAdmin == true) return true;
+  /// Authenticated user's verified System-Level Super Admin authority.
+  /// Never derived from selected company role, OrgAdmin role, or temporary actAsOrgAdmin scope.
+  bool get hasSuperAdminAuthority {
     final uRole = (userGlobalRole ?? '').toLowerCase().replaceAll(' ', '').replaceAll('_', '');
     final cRole = (currentRole ?? '').toLowerCase().replaceAll(' ', '').replaceAll('_', '');
-    if (uRole == 'superadmin' || cRole == 'superadmin') return true;
+    const nonSystemRoles = {
+      'orgadmin',
+      'organizationadmin',
+      'organisationadmin',
+      'companyadmin',
+      'owner',
+      'ceo',
+      'manager',
+      'supervisor',
+      'accountant',
+      'worker',
+      'staff',
+      'readonly',
+      'viewer',
+      'user',
+    };
+    if (nonSystemRoles.contains(uRole) || uRole.contains('org') || uRole.contains('company')) {
+      return false;
+    }
+    if (isGlobalAdmin == true && (uRole == 'superadmin' || uRole == 'admin' || uRole.isEmpty)) {
+      return true;
+    }
+    if (uRole == 'superadmin') return true;
+    if (uRole.isEmpty &&
+        (currentCompanyId == null || currentCompanyId! <= 0) &&
+        (currentOrgId == null || currentOrgId! <= 0) &&
+        cRole == 'superadmin') {
+      return true;
+    }
     return false;
+  }
+
+  /// Strictly true ONLY for verified system-level administrators not scoped inside a company.
+  /// Tenant/business roles like 'Owner', 'OrgAdmin', 'CompanyAdmin' or company-scoped users are NOT system SuperAdmins.
+  bool get isSuperAdmin {
+    if (currentCompanyId != null && currentCompanyId! > 0) return false;
+    return hasSuperAdminAuthority;
   }
 
   bool get isSystemAdmin => isSystemLevelScope;
 
   /// True if the user is currently scoped to a company or holds a company-level role
   bool get isCompanyLevelUser {
+    if (isGlobalAdmin == true) return false;
     if (currentCompanyId != null && currentCompanyId! > 0) return true;
-    final cRole = (currentRole ?? '').toLowerCase().replaceAll(' ', '');
-    final uRole = (userGlobalRole ?? '').toLowerCase().replaceAll(' ', '');
+    final cRole = (currentRole ?? '').toLowerCase().replaceAll(' ', '').replaceAll('_', '');
+    final uRole = (userGlobalRole ?? '').toLowerCase().replaceAll(' ', '').replaceAll('_', '');
     if (cRole.contains('company') || uRole.contains('company')) return true;
-    if (currentCompanyId != null && (cRole == 'admin' || cRole == 'user' || cRole == 'manager' || cRole == 'accountant' || cRole == 'staff')) {
+    const companyRoles = {
+      'admin',
+      'user',
+      'manager',
+      'accountant',
+      'supervisor',
+      'worker',
+      'readonly',
+      'viewer',
+      'staff',
+    };
+    if (uRole == 'admin' &&
+        (currentCompanyId == null || currentCompanyId! <= 0) &&
+        ((currentOrgId != null && currentOrgId! > 0) || availableOrganisations.isNotEmpty) &&
+        availableCompanies.isEmpty) {
+      return false;
+    }
+    if (companyRoles.contains(uRole) || (currentCompanyId != null && companyRoles.contains(cRole))) {
       return true;
     }
     return false;
@@ -61,10 +112,9 @@ class CompanyProvider extends ChangeNotifier {
 
   /// True if the user is currently scoped to an organisation or holds an organisation-level role
   bool get isOrganisationLevelUser {
-    if (isSuperAdmin) return true;
+    if (isGlobalAdmin == true) return false;
+    if (isCompanyLevelUser) return false;
     if (isOrgAdmin) return true;
-    if (currentOrgId != null && currentOrgId! > 0) return true;
-    if (availableOrganisations.isNotEmpty && (currentCompanyId == null || availableCompanies.isEmpty)) return true;
     final cRole = (currentRole ?? '').toLowerCase().replaceAll(' ', '').replaceAll('_', '');
     final uRole = (userGlobalRole ?? '').toLowerCase().replaceAll(' ', '').replaceAll('_', '');
     if (cRole.contains('org') || uRole.contains('org') ||
@@ -82,27 +132,15 @@ class CompanyProvider extends ChangeNotifier {
     if (currentCompanyId != null && currentCompanyId! > 0) return false;
     if (currentOrgId != null && currentOrgId! > 0) return false;
     if (isCompanyLevelUser || isOrganisationLevelUser) return false;
-
-    final uRole = (userGlobalRole ?? '').toLowerCase().replaceAll(' ', '');
-    final cRole = (currentRole ?? '').toLowerCase().replaceAll(' ', '');
-    if (cRole.contains('org') || cRole.contains('company') || uRole.contains('org') || uRole.contains('company')) {
-      return false;
-    }
-
-    if (isGlobalAdmin == true && (uRole == 'superadmin' || cRole == 'superadmin' || uRole.isEmpty)) {
-      return true;
-    }
-    if (uRole == 'superadmin') return true;
-
-    return false;
+    return hasSuperAdminAuthority;
   }
 
   bool get isOrgAdmin {
-    if (isSuperAdmin) return true;
+    if (hasSuperAdminAuthority) return true;
     final uRole = (userGlobalRole ?? '').toLowerCase().replaceAll(' ', '').replaceAll('_', '');
     final cRole = (currentRole ?? '').toLowerCase().replaceAll(' ', '').replaceAll('_', '');
     if (uRole.contains('org') || cRole.contains('org') ||
-        uRole == 'admin' || cRole == 'admin' ||
+        (!isCompanyLevelUser && (uRole == 'admin' || cRole == 'admin')) ||
         uRole == 'owner' || cRole == 'owner' ||
         uRole == 'ceo' || cRole == 'ceo' ||
         uRole.contains('director') || cRole.contains('director') ||
@@ -121,27 +159,9 @@ class CompanyProvider extends ChangeNotifier {
       currentRole == 'Owner';
 
   bool get canAddCompany {
-    if (isSuperAdmin || isOrgAdmin || isOrganisationLevelUser) return true;
-    if (availableOrganisations.isNotEmpty) {
-      final uRole = (userGlobalRole ?? '').toLowerCase().replaceAll(' ', '').replaceAll('_', '');
-      final cRole = (currentRole ?? '').toLowerCase().replaceAll(' ', '').replaceAll('_', '');
-      if (uRole.contains('admin') ||
-          uRole.contains('owner') ||
-          uRole.contains('org') ||
-          uRole.contains('ceo') ||
-          uRole.contains('manager') ||
-          cRole.contains('admin') ||
-          cRole.contains('org') ||
-          cRole.contains('ceo')) {
-        return true;
-      }
-    }
-    return hasPermission('company', 'create') ||
-        hasPermission('company', 'manage') ||
-        hasPermission('settings.companies', 'create') ||
-        hasPermission('settings.companies', 'manage') ||
-        hasPermission('organisation', 'manage') ||
-        hasPermission('settings.organisation', 'manage');
+    if (isSuperAdmin || (isOrganisationLevelUser && isOrgAdmin)) return true;
+    return hasPermission('settings.companies', 'create') ||
+        hasPermission('company', 'create');
   }
 
   bool get canSwitchCompany => availableCompanies.length > 1;
@@ -155,31 +175,55 @@ class CompanyProvider extends ChangeNotifier {
     if (isSuperAdmin) return true;
     final aLower = action.toLowerCase().trim();
     if (isReadOnly && aLower != 'read' && aLower != 'view') return false;
-    final isReadQuery = (aLower == 'read' || aLower == 'view' || aLower == 'list');
-    if (isReadQuery && (hasPermission('settings.lookups', 'view') || hasPermission('settings.lookups', 'manage') || hasPermission('lookup', 'view') || hasPermission('lookup', 'read'))) return true;
-    if (!isReadQuery && (hasPermission('settings.lookups', 'manage') || hasPermission('lookup', 'manage'))) return true;
     final clean = lookupCategory.trim().toLowerCase().replaceAll(' ', '_').replaceAll('-', '_');
     final specificCode = 'lookup.$clean.$aLower';
     if (_permissions.contains(specificCode) || _permissions.contains(specificCode.replaceAll('.', ':'))) return true;
     if (_permissions.contains('lookup.$clean.*') || _permissions.contains('lookup.$clean:*')) return true;
-    if (_permissions.contains('lookup.*') || _permissions.contains('lookup:*')) return true;
-    if (_permissions.contains('lookup.general.$aLower') || _permissions.contains('lookup.general:$aLower')) return true;
     if (hasPermission('lookup.$clean', action)) return true;
-    if (hasPermission('lookup', action)) return true;
-    if (hasPermission('config', 'manage') || hasPermission('system', 'manage') || hasPermission('settings', 'manage')) return true;
+
+    // Domain-specific lookup equivalents
+    if (clean == 'wage_type') {
+      if (hasPermission('hr.wage_based_pay', 'configure') || hasPermission('hr.wages', 'configure')) return true;
+      if (aLower == 'view' || aLower == 'read') {
+        if (hasPermission('hr.wages', 'read') || hasPermission('hr', 'read')) return true;
+      }
+    } else if (clean == 'product_type') {
+      if (hasPermission('inventory.categories', 'manage')) return true;
+      if ((aLower == 'view' || aLower == 'read') && hasPermission('inventory.categories', 'view')) return true;
+    } else if (clean == 'unit_of_measurement') {
+      if (hasPermission('inventory.units', 'configure') || hasPermission('inventory.units', 'manage')) return true;
+      if ((aLower == 'view' || aLower == 'read') && hasPermission('inventory.units', 'view')) return true;
+    } else if (clean == 'customer_group') {
+      if (hasPermission('sales.customers', 'manage')) return true;
+      if ((aLower == 'view' || aLower == 'read') && hasPermission('sales.customers', 'view')) return true;
+    } else if (clean == 'vendor_group') {
+      if (hasPermission('purchases.vendors', 'manage')) return true;
+      if ((aLower == 'view' || aLower == 'read') && hasPermission('purchases.vendors', 'view')) return true;
+    } else if (clean == 'payment_account_type' || clean == 'payment_account') {
+      if (hasPermission('ledger.accounts', 'manage')) return true;
+      if ((aLower == 'view' || aLower == 'read') && hasPermission('ledger.accounts', 'view')) return true;
+    } else if (clean == 'payment_mode') {
+      if (hasPermission('ledger.daily', 'manage')) return true;
+      if ((aLower == 'view' || aLower == 'read') && hasPermission('ledger.daily', 'view')) return true;
+    }
+
+    // Fallback to general settings lookups permissions
+    final isReadQuery = (aLower == 'read' || aLower == 'view' || aLower == 'list');
+    if (isReadQuery && (hasPermission('settings.lookups', 'view') || hasPermission('settings.lookups', 'manage') || hasPermission('lookup', 'view') || hasPermission('lookup', 'read') || _permissions.contains('lookup.general.view'))) return true;
+    if (!isReadQuery && (hasPermission('settings.lookups', 'manage') || hasPermission('lookup', 'manage') || _permissions.contains('lookup.general.create') || _permissions.contains('lookup.general.edit'))) return true;
+
+    if (_permissions.contains('lookup.*') || _permissions.contains('lookup:*')) return true;
     return false;
   }
 
   /// True if the user has permission to access the Settings & Config module or any of its subsections
   bool get canAccessSettings {
     if (isSuperAdmin) return true;
-    if (isOrgAdmin || isOrganisationLevelUser) return true;
     if (hasPermission('settings.organisation', 'view') ||
         hasPermission('settings.organisation', 'manage') ||
         hasPermission('organisation', 'read') ||
         hasPermission('organisation', 'manage')) return true;
-    if (isCompanyAdmin || canAddCompany ||
-        hasPermission('settings.companies', 'view') ||
+    if (hasPermission('settings.companies', 'view') ||
         hasPermission('settings.companies', 'manage') ||
         hasPermission('settings.companies', 'create') ||
         hasPermission('company', 'read') ||
@@ -188,6 +232,7 @@ class CompanyProvider extends ChangeNotifier {
         hasPermission('settings.users', 'create') ||
         hasPermission('settings.users', 'edit') ||
         hasPermission('settings.users', 'assign_role') ||
+        hasPermission('settings.users', 'manage') ||
         hasPermission('settings.users', 'delete') ||
         hasPermission('users', 'read') ||
         hasPermission('users', 'manage')) return true;
@@ -197,32 +242,37 @@ class CompanyProvider extends ChangeNotifier {
         hasPermission('roles', 'manage')) return true;
     if (hasPermission('system.audit', 'view') ||
         hasPermission('system.audit', 'export') ||
-        hasPermission('audit', 'read')) return true;
+        hasPermission('audit', 'read') ||
+        hasPermission('audit', 'view')) return true;
     if (hasPermission('settings.lookups', 'view') ||
         hasPermission('settings.lookups', 'manage') ||
         hasLookupPermission('all', 'view') ||
         hasPermission('lookup', 'read') ||
         hasPermission('lookup', 'view')) return true;
     if (hasPermission('assets.config', 'manage') ||
-        hasPermission('assets', 'read') ||
         hasPermission('assets', 'manage')) return true;
-    if (hasPermission('ledger.accounts', 'view') ||
-        hasPermission('ledger.accounts', 'manage') ||
-        hasPermission('ledger', 'read')) return true;
-    if (hasPermission('inventory.items', 'manage') ||
-        hasPermission('inventory', 'read')) return true;
-    if (hasPermission('production.batches', 'manage') ||
-        hasPermission('production', 'read')) return true;
+    if (hasPermission('inventory.products', 'view') ||
+        hasPermission('inventory.products', 'create') ||
+        hasPermission('inventory.products', 'edit') ||
+        hasPermission('inventory.products', 'manage') ||
+        hasPermission('inventory.items', 'manage') ||
+        hasPermission('inventory.categories', 'manage') ||
+        hasPermission('inventory.ratios', 'configure') ||
+        hasPermission('production.ratios', 'view') ||
+        hasPermission('inventory.units', 'configure') ||
+        hasPermission('inventory.units', 'manage')) return true;
+    if (hasPermission('hr.job_work', 'view') ||
+        hasPermission('hr.job_work', 'manage')) return true;
     if (hasLookupPermission('Wage Type', 'view') ||
         hasPermission('hr.wage_based_pay', 'configure') ||
         hasPermission('hr.wages', 'read') ||
         hasPermission('hr.wages', 'configure')) return true;
+    if (hasPermission('sales.customers', 'view') ||
+        hasPermission('purchases.vendors', 'view') ||
+        hasPermission('ledger.accounts', 'view') ||
+        hasPermission('ledger.daily', 'view')) return true;
     if (hasPermission('system.database', 'backup') ||
         hasPermission('system.database', 'restore')) return true;
-    if (hasPermission('config', 'read') ||
-        hasPermission('settings', 'read') ||
-        hasModuleAccess('config') ||
-        hasModuleAccess('settings')) return true;
     return false;
   }
 
@@ -294,24 +344,32 @@ class CompanyProvider extends ChangeNotifier {
       moduleAliases.addAll(['ledger', 'accounts', 'finance']);
     } else if (mLower == 'assets' || mLower == 'vehicles' || mLower == 'machines') {
       moduleAliases.addAll(['assets', 'vehicles', 'machines']);
-    } else if (mLower == 'company' || mLower == 'companies') {
-      moduleAliases.addAll(['company', 'companies', 'settings.companies', 'settings']);
-    } else if (mLower == 'users' || mLower == 'user') {
-      moduleAliases.addAll(['users', 'user', 'settings.users', 'settings']);
-    } else if (mLower == 'roles' || mLower == 'role') {
-      moduleAliases.addAll(['roles', 'role', 'settings.roles', 'settings']);
+    } else if (mLower == 'company' || mLower == 'companies' || mLower == 'settings.companies') {
+      moduleAliases.addAll(['company', 'companies', 'settings.companies']);
+    } else if (mLower == 'users' || mLower == 'user' || mLower == 'settings.users') {
+      moduleAliases.addAll(['users', 'user', 'settings.users']);
+    } else if (mLower == 'roles' || mLower == 'role' || mLower == 'settings.roles') {
+      moduleAliases.addAll(['roles', 'role', 'settings.roles']);
     } else if (mLower == 'config' || mLower == 'settings') {
-      moduleAliases.addAll(['config', 'settings', 'settings.organisation', 'settings.companies', 'settings.users', 'settings.roles', 'settings.lookups', 'system']);
+      moduleAliases.addAll(['config', 'settings']);
     } else if (mLower == 'lookups' || mLower == 'lookup' || mLower == 'settings.lookups') {
-      moduleAliases.addAll(['lookups', 'lookup', 'settings.lookups', 'settings']);
+      moduleAliases.addAll(['lookups', 'lookup', 'settings.lookups']);
     } else if (mLower == 'audit' || mLower == 'system.audit') {
-      moduleAliases.addAll(['audit', 'system.audit', 'system']);
+      moduleAliases.addAll(['audit', 'system.audit']);
     } else if (mLower == 'governance' || mLower.startsWith('governance.')) {
       moduleAliases.addAll(['governance', 'governance.verification', 'governance.requests']);
     } else if (mLower == 'verification' || mLower.startsWith('system.verification')) {
       moduleAliases.addAll(['system.verification', 'verification']);
     } else if (isOrgModule) {
-      moduleAliases.addAll(['organisation', 'organization', 'org', 'settings.organisation', 'settings.organization', 'settings']);
+      moduleAliases.addAll(['organisation', 'organization', 'org', 'settings.organisation', 'settings.organization']);
+    } else if (mLower == 'inventory.products' || mLower == 'products' || mLower == 'product') {
+      moduleAliases.addAll(['inventory.products', 'products', 'product', 'inventory.items']);
+    } else if (mLower == 'inventory.categories' || mLower == 'product_types' || mLower == 'product_type') {
+      moduleAliases.addAll(['inventory.categories', 'product_types', 'product_type']);
+    } else if (mLower == 'inventory.units' || mLower == 'units' || mLower == 'unit_of_measurement') {
+      moduleAliases.addAll(['inventory.units', 'units', 'unit_of_measurement']);
+    } else if (mLower == 'inventory.ratios' || mLower == 'production.ratios' || mLower == 'ratios') {
+      moduleAliases.addAll(['inventory.ratios', 'production.ratios', 'ratios']);
     }
 
     for (final p in _permissions) {
@@ -451,9 +509,11 @@ class CompanyProvider extends ChangeNotifier {
     if (currentUsername == null || currentUsername!.isEmpty) {
       currentUsername = await api.getSavedUsername();
     }
-    final hasTenantScope = (currentCompanyId != null && currentCompanyId! > 0) || (currentOrgId != null && currentOrgId! > 0);
-    isGlobalAdmin = !hasTenantScope && (info['is_global_admin'] == true);
     userGlobalRole = info['user_global_role']?.toString();
+    final uRoleNorm = (userGlobalRole ?? '').toLowerCase().replaceAll(' ', '').replaceAll('_', '');
+    final hasTenantScope = (currentCompanyId != null && currentCompanyId! > 0) || (currentOrgId != null && currentOrgId! > 0);
+    final roleAllowsSystemAdmin = uRoleNorm.isEmpty || uRoleNorm == 'superadmin' || uRoleNorm == 'admin';
+    isGlobalAdmin = !hasTenantScope && roleAllowsSystemAdmin && (info['is_global_admin'] == true);
     userProfilePic = info['user_profile_pic']?.toString();
     if (info['id'] != null) {
       currentUserId = info['id'] is int ? info['id'] as int : int.tryParse(info['id'].toString());
@@ -504,10 +564,22 @@ class CompanyProvider extends ChangeNotifier {
     if (profilePic != null) {
       userProfilePic = profilePic;
     }
+    if (userRole != null) {
+      userGlobalRole = userRole;
+    }
+    final uRoleNorm = (userGlobalRole ?? '').toLowerCase().replaceAll(' ', '').replaceAll('_', '');
+    if (isGlobalAdmin != null) {
+      final isExplicitNonSuper = uRoleNorm.isNotEmpty && uRoleNorm != 'superadmin' && uRoleNorm != 'admin';
+      this.isGlobalAdmin = isExplicitNonSuper ? false : isGlobalAdmin;
+    } else if (uRoleNorm == 'superadmin' && (orgs == null || orgs.isEmpty)) {
+      this.isGlobalAdmin = true;
+    }
     if (orgs != null) {
       availableOrganisations =
           orgs.map((e) => Map<String, dynamic>.from(e as Map)).toList();
-      if (availableOrganisations.isNotEmpty && (currentOrgId == null || currentOrgId! <= 0)) {
+      final isSysUser = this.isGlobalAdmin == true ||
+          (userGlobalRole ?? '').toLowerCase().replaceAll(' ', '').replaceAll('_', '') == 'superadmin';
+      if (!isSysUser && availableOrganisations.isNotEmpty && (currentOrgId == null || currentOrgId! <= 0)) {
         final firstOrg = availableOrganisations.first;
         final rawId = firstOrg['id'] ?? firstOrg['organization_id'] ?? firstOrg['organisation_id'];
         currentOrgId = rawId is int ? rawId : int.tryParse(rawId?.toString() ?? '');
@@ -545,15 +617,6 @@ class CompanyProvider extends ChangeNotifier {
           }
         }
       }
-    }
-    if (userRole != null) {
-      userGlobalRole = userRole;
-    }
-    if (isGlobalAdmin != null) {
-      this.isGlobalAdmin = isGlobalAdmin;
-    }
-    if ((userGlobalRole ?? '').toLowerCase() == 'superadmin') {
-      this.isGlobalAdmin = true;
     }
     notifyListeners();
   }
@@ -666,7 +729,7 @@ class CompanyProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Allows a SuperAdmin or authorized administrator to act as Org Admin for a specific organization.
+  /// Allows ONLY an authorized System-Level SuperAdmin to act as Org Admin for a specific organization.
   /// If [company] is provided, sets context directly to that company.
   /// If [company] is null, acts Org-wide across all companies in the organization.
   Future<void> actAsOrgAdmin(
@@ -675,6 +738,10 @@ class CompanyProvider extends ChangeNotifier {
     required String orgName,
     Map<String, dynamic>? company,
   }) async {
+    if (!hasSuperAdminAuthority) {
+      debugPrint('[CompanyProvider] Blocked unauthorized actAsOrgAdmin call for role=$userGlobalRole');
+      return;
+    }
     currentOrgId = orgId;
     currentOrgName = orgName;
     await api.setActiveOrganisation(id: orgId, name: orgName);
@@ -692,7 +759,7 @@ class CompanyProvider extends ChangeNotifier {
       currentCompanyId = null;
       companyName = "All Companies ($orgName)";
       currentCompanyCode = null;
-      currentRole = isSuperAdmin ? "SuperAdmin" : "OrgAdmin";
+      currentRole = hasSuperAdminAuthority ? "SuperAdmin" : "OrgAdmin";
       logoFilename = null;
       _permissions.clear();
       await api.clearActiveCompany();
@@ -801,7 +868,7 @@ class CompanyProvider extends ChangeNotifier {
           await clearActiveCompany(api);
         }
       }
-      if ((currentOrgId == null || currentOrgId! <= 0) && orgs.isNotEmpty) {
+      if (!isSuperAdmin && (currentOrgId == null || currentOrgId! <= 0) && orgs.isNotEmpty) {
         final rawId = orgs.first['id'] ?? orgs.first['organization_id'] ?? orgs.first['organisation_id'];
         currentOrgId = rawId is int ? rawId : int.tryParse(rawId?.toString() ?? '');
         currentOrgName = orgs.first['name']?.toString() ?? orgs.first['org_name']?.toString();

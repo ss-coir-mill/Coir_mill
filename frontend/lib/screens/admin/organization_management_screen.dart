@@ -3,6 +3,8 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:provider/provider.dart';
+import '../../providers/company_provider.dart';
 import '../../services/api_service.dart';
 import '../../widgets/custom_scaffold.dart';
 
@@ -17,6 +19,18 @@ class OrganizationManagementScreen extends StatefulWidget {
   }) async {
     final api = ApiService();
     final isEdit = org != null;
+    final cp = Provider.of<CompanyProvider>(context, listen: false);
+
+    // Only system Super Admin can create brand new organizations
+    if (!isEdit && !cp.isSuperAdmin) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Access Denied: Only System Super Admin can provision new organisations.'),
+          backgroundColor: Colors.red,
+        ),
+      );
+      return;
+    }
     final nameCtrl = TextEditingController(text: org?['name']?.toString() ?? '');
     final founderCtrl = TextEditingController(text: org?['founder_name']?.toString() ?? '');
     final phoneCtrl = TextEditingController(text: org?['phone']?.toString() ?? '');
@@ -443,12 +457,33 @@ class _OrganizationManagementScreenState extends State<OrganizationManagementScr
       _error = null;
     });
     try {
-      final orgs = await _api.fetchOrganisations();
+      final cp = Provider.of<CompanyProvider>(context, listen: false);
+      var orgs = await _api.fetchOrganisations();
+
+      // Scoping: Only System Super Admin can view all organizations.
+      // Organization-level user can only view their own organization.
+      if (!cp.isSuperAdmin) {
+        if (cp.currentOrgId != null) {
+          orgs = orgs.where((o) {
+            final oid = o['id'] is int ? o['id'] : int.tryParse(o['id']?.toString() ?? '');
+            return oid == cp.currentOrgId;
+          }).toList();
+        } else if (cp.availableOrganisations.isNotEmpty) {
+          final allowedIds = cp.availableOrganisations
+              .map((o) => o['id'] is int ? o['id'] : int.tryParse(o['id']?.toString() ?? ''))
+              .toSet();
+          orgs = orgs.where((o) {
+            final oid = o['id'] is int ? o['id'] : int.tryParse(o['id']?.toString() ?? '');
+            return allowedIds.contains(oid);
+          }).toList();
+        }
+      }
+
       setState(() {
         _organisations = orgs;
         _isLoading = false;
       });
-      if (widget.openAddDialog && !_addDialogShown && mounted) {
+      if (widget.openAddDialog && !_addDialogShown && mounted && cp.isSuperAdmin) {
         _addDialogShown = true;
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) _showCreateEditDialog();
@@ -471,6 +506,16 @@ class _OrganizationManagementScreenState extends State<OrganizationManagementScr
   }
 
   Future<void> _deleteOrganisation(Map<String, dynamic> org) async {
+    final cp = Provider.of<CompanyProvider>(context, listen: false);
+    if (!cp.isSuperAdmin) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Access Denied: Only System Super Admin can delete organisations.'),
+          backgroundColor: Colors.red,
+        ),
+      );
+      return;
+    }
     final orgId = org['id'] is int ? org['id'] as int : int.parse(org['id'].toString());
     final orgName = org['name']?.toString() ?? 'Organisation';
 
@@ -525,6 +570,16 @@ class _OrganizationManagementScreenState extends State<OrganizationManagementScr
   }
 
   Future<void> _toggleOrgStatus(Map<String, dynamic> org) async {
+    final cp = Provider.of<CompanyProvider>(context, listen: false);
+    if (!cp.isSuperAdmin) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Access Denied: Only System Super Admin can change organisation status.'),
+          backgroundColor: Colors.red,
+        ),
+      );
+      return;
+    }
     final currentStatus = org['status']?.toString() ?? 'Active';
     final newStatus = currentStatus == 'Active' ? 'Inactive' : 'Active';
     final orgId = org['id'] is int ? org['id'] as int : int.parse(org['id'].toString());
@@ -624,6 +679,9 @@ class _OrganizationManagementScreenState extends State<OrganizationManagementScr
 
   @override
   Widget build(BuildContext context) {
+    final cp = Provider.of<CompanyProvider>(context, listen: false);
+    final isSuperAdmin = cp.isSuperAdmin;
+
     final filtered = _organisations.where((o) {
       final q = _searchQuery.toLowerCase();
       final n = (o['name']?.toString() ?? '').toLowerCase();
@@ -661,18 +719,20 @@ class _OrganizationManagementScreenState extends State<OrganizationManagementScr
                           const Divider(),
                           Row(
                             children: [
-                              Expanded(
-                                child: ElevatedButton.icon(
-                                  icon: const Icon(Icons.add_business),
-                                  label: const Text('Add Organisation'),
-                                  style: ElevatedButton.styleFrom(
-                                    padding: const EdgeInsets.symmetric(vertical: 10),
-                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                              if (isSuperAdmin) ...[
+                                Expanded(
+                                  child: ElevatedButton.icon(
+                                    icon: const Icon(Icons.add_business),
+                                    label: const Text('Add Organisation'),
+                                    style: ElevatedButton.styleFrom(
+                                      padding: const EdgeInsets.symmetric(vertical: 10),
+                                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                                    ),
+                                    onPressed: () => _showCreateEditDialog(),
                                   ),
-                                  onPressed: () => _showCreateEditDialog(),
                                 ),
-                              ),
-                              const SizedBox(width: 8),
+                                const SizedBox(width: 8),
+                              ],
                               IconButton(
                                 icon: const Icon(Icons.refresh),
                                 tooltip: 'Refresh',
@@ -696,16 +756,18 @@ class _OrganizationManagementScreenState extends State<OrganizationManagementScr
                             onChanged: (val) => setState(() => _searchQuery = val),
                           ),
                         ),
-                        const SizedBox(width: 8),
-                        ElevatedButton.icon(
-                          icon: const Icon(Icons.add_business),
-                          label: const Text('Add Organisation'),
-                          style: ElevatedButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                        if (isSuperAdmin) ...[
+                          const SizedBox(width: 8),
+                          ElevatedButton.icon(
+                            icon: const Icon(Icons.add_business),
+                            label: const Text('Add Organisation'),
+                            style: ElevatedButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                            ),
+                            onPressed: () => _showCreateEditDialog(),
                           ),
-                          onPressed: () => _showCreateEditDialog(),
-                        ),
+                        ],
                         const SizedBox(width: 8),
                         IconButton(
                           icon: const Icon(Icons.refresh),
@@ -941,29 +1003,38 @@ class _OrganizationManagementScreenState extends State<OrganizationManagementScr
   }
 
   Widget _buildActionButtons(Map<String, dynamic> org, bool isActive, int orgId) {
+    final cp = Provider.of<CompanyProvider>(context, listen: false);
+    final isSuperAdmin = cp.isSuperAdmin;
+    final canManageOrg = isSuperAdmin ||
+        cp.hasPermission('settings.organisation', 'manage') ||
+        cp.hasPermission('organisation', 'manage');
+
     return Wrap(
       spacing: 4,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        IconButton(
-          icon: const Icon(Icons.edit, size: 20, color: Colors.blue),
-          tooltip: 'Edit details',
-          onPressed: () => _showCreateEditDialog(org: org),
-        ),
-        IconButton(
-          icon: Icon(
-            isActive ? Icons.toggle_on : Icons.toggle_off,
-            size: 30,
-            color: isActive ? Colors.green : Colors.grey,
+        if (canManageOrg)
+          IconButton(
+            icon: const Icon(Icons.edit, size: 20, color: Colors.blue),
+            tooltip: 'Edit details',
+            onPressed: () => _showCreateEditDialog(org: org),
           ),
-          tooltip: isActive ? 'Deactivate Organisation' : 'Activate Organisation',
-          onPressed: () => _toggleOrgStatus(org),
-        ),
-        IconButton(
-          icon: const Icon(Icons.delete_outline, size: 20, color: Colors.red),
-          tooltip: 'Delete Organisation',
-          onPressed: () => _deleteOrganisation(org),
-        ),
+        if (isSuperAdmin) ...[
+          IconButton(
+            icon: Icon(
+              isActive ? Icons.toggle_on : Icons.toggle_off,
+              size: 30,
+              color: isActive ? Colors.green : Colors.grey,
+            ),
+            tooltip: isActive ? 'Deactivate Organisation' : 'Activate Organisation',
+            onPressed: () => _toggleOrgStatus(org),
+          ),
+          IconButton(
+            icon: const Icon(Icons.delete_outline, size: 20, color: Colors.red),
+            tooltip: 'Delete Organisation',
+            onPressed: () => _deleteOrganisation(org),
+          ),
+        ],
       ],
     );
   }

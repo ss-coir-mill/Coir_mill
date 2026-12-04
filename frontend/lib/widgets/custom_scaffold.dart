@@ -343,7 +343,7 @@ class _CustomScaffoldState extends State<CustomScaffold> {
           ),
           ...?widget.actions,
           // ── Super Admin Command Center button ─────────────────────────────
-          if (company.isSuperAdmin) ...[
+          if (company.hasSuperAdminAuthority) ...[
             IconButton(
               icon: const Icon(Icons.hub_outlined, color: Colors.tealAccent),
               tooltip: 'Super Admin Command Center',
@@ -356,7 +356,7 @@ class _CustomScaffoldState extends State<CustomScaffold> {
             ),
             IconButton(
               icon: const Icon(Icons.home, color: Colors.white),
-              tooltip: 'Global Home (Super Admin Landing)',
+              tooltip: 'Global Home (Return to Global Context)',
               onPressed: () async {
                 final apiService = Provider.of<ApiService>(context, listen: false);
                 await company.clearActiveContext(apiService);
@@ -371,7 +371,7 @@ class _CustomScaffoldState extends State<CustomScaffold> {
             ),
           ],
           // ── Switch Company button in app bar (multi-company or system-level SuperAdmin) ─
-          if (company.canSwitchCompany || company.isSuperAdmin)
+          if (company.canSwitchCompany || company.hasSuperAdminAuthority)
             IconButton(
               icon: const Icon(Icons.swap_horiz, color: Colors.white),
               tooltip: 'Switch Company',
@@ -425,7 +425,7 @@ class _CustomScaffoldState extends State<CustomScaffold> {
                         borderRadius: BorderRadius.circular(10),
                       ),
                       child: Text(
-                        company.isSuperAdmin ? 'SuperAdmin' : (company.currentRole ?? "User"),
+                        company.hasSuperAdminAuthority ? 'SuperAdmin' : (company.currentRole ?? "User"),
                         style: const TextStyle(
                           color: Colors.white,
                           fontSize: 11,
@@ -437,7 +437,7 @@ class _CustomScaffoldState extends State<CustomScaffold> {
                 ),
               ),
             ),
-            if (company.isSuperAdmin) ...[
+            if (company.hasSuperAdminAuthority) ...[
               _buildDrawerItem(
                 icon: Icons.hub,
                 label: "Super Admin Landing Page",
@@ -493,7 +493,7 @@ class _CustomScaffoldState extends State<CustomScaffold> {
                 },
               ),
             ],
-            if (company.canSwitchCompany || company.isSuperAdmin)
+            if (company.canSwitchCompany || company.hasSuperAdminAuthority)
               _buildDrawerItem(
                 icon: Icons.swap_horiz,
                 label: "Switch Company",
@@ -518,7 +518,7 @@ class _CustomScaffoldState extends State<CustomScaffold> {
                   CompanySelectScreen.showAddCompanyDialog(context);
                 },
               ),
-            if (company.isSuperAdmin || company.hasPermission('organisation', 'manage'))
+            if (company.hasSuperAdminAuthority)
               _buildDrawerItem(
                 icon: Icons.add_circle_outline,
                 label: "Add Organisation",
@@ -933,8 +933,8 @@ class _UserInfoButtonState extends State<_UserInfoButton> {
     final username = (_username.isNotEmpty ? _username : freshName).isNotEmpty
         ? (_username.isNotEmpty ? _username : freshName)
         : 'User';
-    final role = company.isSuperAdmin ? 'SuperAdmin' : (company.currentRole ?? 'User');
-    final isSuperAdmin = company.isSuperAdmin;
+    final isSuperAdmin = company.hasSuperAdminAuthority;
+    final role = isSuperAdmin ? 'SuperAdmin' : (company.currentRole ?? 'User');
     final isOrgAdminUser = company.isOrgAdmin;
 
     // Dynamic Org and Company context resolution from authoritative CompanyProvider
@@ -976,7 +976,7 @@ class _UserInfoButtonState extends State<_UserInfoButton> {
               ),
               child: SafeArea(
                 top: false,
-                child: Padding(
+                child: SingleChildScrollView(
                   padding: const EdgeInsets.fromLTRB(24, 20, 24, 28),
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
@@ -1133,7 +1133,7 @@ class _UserInfoButtonState extends State<_UserInfoButton> {
                   const SizedBox(height: 16),
                   _InfoRow(icon: Icons.person_outline,  label: 'Username',     value: username,       iconColor: Colors.blueGrey),
                   const SizedBox(height: 12),
-                  if (company.isSuperAdmin || company.hasPermission('organisation', 'read') || company.hasPermission('organisation', 'manage')) ...[
+                  if (company.hasSuperAdminAuthority || company.hasPermission('organisation', 'read') || company.hasPermission('organisation', 'manage')) ...[
                     _InfoRow(icon: Icons.corporate_fare,  label: 'Organization', value: displayOrg,     iconColor: Colors.indigo),
                     const SizedBox(height: 12),
                   ],
@@ -1144,7 +1144,7 @@ class _UserInfoButtonState extends State<_UserInfoButton> {
                   const Divider(height: 1),
                   const SizedBox(height: 8),
                   // ── Switch Company (for multi-company users or SuperAdmin) ───
-                  if (company.canSwitchCompany || company.isSuperAdmin)
+                  if (company.canSwitchCompany || company.hasSuperAdminAuthority)
                     SizedBox(
                       width: double.infinity,
                       child: OutlinedButton.icon(
@@ -1162,7 +1162,7 @@ class _UserInfoButtonState extends State<_UserInfoButton> {
                       ),
                     ),
                   // ── Return to Global Home (for SuperAdmin) ───────────────
-                  if (company.isSuperAdmin)
+                  if (company.hasSuperAdminAuthority)
                     SizedBox(
                       width: double.infinity,
                       child: ElevatedButton.icon(
@@ -1186,8 +1186,8 @@ class _UserInfoButtonState extends State<_UserInfoButton> {
                         label: const Text('Return to Global Home'),
                       ),
                     ),
-                  if (company.isSuperAdmin) const SizedBox(height: 8),
-                  if (company.canSwitchCompany || company.isSuperAdmin) const SizedBox(height: 8),
+                  if (company.hasSuperAdminAuthority) const SizedBox(height: 8),
+                  if (company.canSwitchCompany || company.hasSuperAdminAuthority) const SizedBox(height: 8),
                   // ── Logout ────────────────────────────────────────────────
                   SizedBox(
                     width: double.infinity,
@@ -1228,7 +1228,7 @@ class _UserInfoButtonState extends State<_UserInfoButton> {
   Widget build(BuildContext context) {
     final company = Provider.of<CompanyProvider>(context);
     final api = Provider.of<ApiService>(context, listen: false);
-    final isSuperAdmin = company.isSuperAdmin;
+    final isSuperAdmin = company.hasSuperAdminAuthority;
     final isOrgAdminUser = company.isOrgAdmin;
 
     Color roleColor;

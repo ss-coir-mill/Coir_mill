@@ -315,7 +315,7 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
       length: 2,
       child: Scaffold(
         appBar: AppBar(
-          title: const Text('Daily Ledger & Reports'),
+          title: const Text('Daily Ledger & Reports', overflow: TextOverflow.ellipsis),
           actions: [
             _buildTopRightPaymentAccountSelector(),
             if (_isVerificationEnabled && _canCurrentUserVerify)
@@ -348,20 +348,26 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                     children: [
                       Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 8.0),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Row(
-                              children: [
-                                ElevatedButton.icon(
-                                  icon: const Icon(Icons.search),
-                                  label: const Text('Search'),
-                                  onPressed: _showSearchDialog,
-                                ),
-                                if (_selectedAccount != null && _selectedAccount!.isNotEmpty)
-                                  Padding(
-                                    padding: const EdgeInsets.only(left: 8.0),
-                                    child: Chip(
+                        child: SizedBox(
+                          width: double.infinity,
+                          child: Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            alignment: WrapAlignment.spaceBetween,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 6,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  ElevatedButton.icon(
+                                    icon: const Icon(Icons.search),
+                                    label: const Text('Search'),
+                                    onPressed: _showSearchDialog,
+                                  ),
+                                  if (_selectedAccount != null && _selectedAccount!.isNotEmpty)
+                                    Chip(
                                       avatar: const Icon(Icons.account_balance_wallet, size: 14, color: Colors.teal),
                                       label: Text(_selectedAccount!, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
                                       deleteIcon: const Icon(Icons.close, size: 14),
@@ -372,11 +378,8 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                                       backgroundColor: Colors.teal.shade50,
                                       visualDensity: VisualDensity.compact,
                                     ),
-                                  ),
-                                if (_fromDate != null || _toDate != null || _selectedTxnType != null || _selectedModule != null)
-                                  Padding(
-                                    padding: const EdgeInsets.only(left: 8.0),
-                                    child: TextButton.icon(
+                                  if (_fromDate != null || _toDate != null || _selectedTxnType != null || _selectedModule != null)
+                                    TextButton.icon(
                                       icon: const Icon(Icons.clear, color: Colors.red),
                                       label: const Text('Clear', style: TextStyle(color: Colors.red)),
                                       onPressed: () {
@@ -386,17 +389,17 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                                         _loadData();
                                       },
                                     ),
-                                  ),
-                              ],
-                            ),
-                            if (companyProvider.hasPermission('ledger', 'create') ||
-                                companyProvider.hasPermission('ledger', 'manage'))
-                              ElevatedButton.icon(
-                                icon: const Icon(Icons.add),
-                                label: const Text('Add Transaction'),
-                                onPressed: _showAddTransactionDialog,
+                                ],
                               ),
-                          ],
+                              if (companyProvider.hasPermission('ledger', 'create') ||
+                                  companyProvider.hasPermission('ledger', 'manage'))
+                                ElevatedButton.icon(
+                                  icon: const Icon(Icons.add),
+                                  label: const Text('Add Transaction'),
+                                  onPressed: _showAddTransactionDialog,
+                                ),
+                            ],
+                          ),
                         ),
                       ),
                       // Executive Overview Banner
@@ -420,8 +423,8 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.spaceAround,
                           children: [
-                            _buildTotalBox('Total Debit', totalDebit, Colors.red),
-                            _buildTotalBox('Total Credit', totalCredit, Colors.green),
+                            Expanded(child: _buildTotalBox('Total Debit', totalDebit, Colors.red)),
+                            Expanded(child: _buildTotalBox('Total Credit', totalCredit, Colors.green)),
                           ],
                         ),
                       )
@@ -572,7 +575,7 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
           ];
         },
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
           decoration: BoxDecoration(
             color: Colors.white,
             borderRadius: BorderRadius.circular(20),
@@ -597,25 +600,25 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                         ? Icons.account_balance
                         : Icons.payments)
                     : Icons.account_balance_wallet,
-                size: 16,
+                size: 15,
                 color: hasSelection ? Colors.teal.shade800 : Colors.teal.shade700,
               ),
-              const SizedBox(width: 6),
+              const SizedBox(width: 4),
               ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 130),
+                constraints: const BoxConstraints(maxWidth: 92),
                 child: Text(
                   hasSelection ? _selectedAccount! : 'All Accounts',
                   style: TextStyle(
                     fontWeight: FontWeight.bold,
-                    fontSize: 12,
+                    fontSize: 11,
                     color: hasSelection ? Colors.teal.shade900 : Colors.black87,
                   ),
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
-              const SizedBox(width: 6),
+              const SizedBox(width: 4),
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
                 decoration: BoxDecoration(
                   color: isPositive ? Colors.green.shade50 : Colors.red.shade50,
                   borderRadius: BorderRadius.circular(10),
@@ -627,14 +630,14 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                 child: Text(
                   '₹${currentBal.toStringAsFixed(2)}',
                   style: TextStyle(
-                    fontSize: 11,
+                    fontSize: 10.5,
                     fontWeight: FontWeight.bold,
                     color: isPositive ? Colors.green.shade900 : Colors.red.shade900,
                   ),
                 ),
               ),
               const SizedBox(width: 2),
-              const Icon(Icons.arrow_drop_down, size: 18, color: Colors.black54),
+              const Icon(Icons.arrow_drop_down, size: 16, color: Colors.black54),
             ],
           ),
         ),
@@ -755,15 +758,17 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceAround,
         children: [
-          _buildMetricItem('Total Income (Credits)', '₹${totalCredit.toStringAsFixed(2)}', Colors.green.shade700, Icons.arrow_downward),
+          Expanded(child: _buildMetricItem('Total Income (Credits)', '₹${totalCredit.toStringAsFixed(2)}', Colors.green.shade700, Icons.arrow_downward)),
           _buildMetricDivider(),
-          _buildMetricItem('Total Expense (Debits)', '₹${totalDebit.toStringAsFixed(2)}', Colors.red.shade700, Icons.arrow_outward),
+          Expanded(child: _buildMetricItem('Total Expense (Debits)', '₹${totalDebit.toStringAsFixed(2)}', Colors.red.shade700, Icons.arrow_outward)),
           _buildMetricDivider(),
-          _buildMetricItem(
-            'Net Movement',
-            '${balance >= 0 ? "+" : ""}₹${balance.toStringAsFixed(2)}',
-            balance >= 0 ? Colors.teal.shade800 : Colors.deepOrange.shade800,
-            Icons.swap_vert,
+          Expanded(
+            child: _buildMetricItem(
+              'Net Movement',
+              '${balance >= 0 ? "+" : ""}₹${balance.toStringAsFixed(2)}',
+              balance >= 0 ? Colors.teal.shade800 : Colors.deepOrange.shade800,
+              Icons.swap_vert,
+            ),
           ),
         ],
       ),
@@ -776,20 +781,34 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
   }
 
   Widget _buildMetricItem(String label, String value, Color color, IconData icon) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.center,
-      children: [
-        Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 14, color: color),
-            const SizedBox(width: 4),
-            Text(label, style: TextStyle(fontSize: 11, color: Colors.grey.shade700, fontWeight: FontWeight.w500)),
-          ],
-        ),
-        const SizedBox(height: 4),
-        Text(value, style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: color)),
-      ],
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, size: 14, color: color),
+              const SizedBox(width: 4),
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 11, color: Colors.grey.shade700, fontWeight: FontWeight.w500),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(value, style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: color)),
+          ),
+        ],
+      ),
     );
   }
 
@@ -904,249 +923,257 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // Header Row: Module Tag, Date, Purpose, Status Badge, and Actions
+              // Header Row: Module Tag, Status Badge, Governance Badge, Type & Actions
               Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
+                crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
-                  // Module Chip
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                    decoration: BoxDecoration(
-                      color: sourceDef.color.shade50,
-                      borderRadius: BorderRadius.circular(6),
-                      border: Border.all(color: sourceDef.color.shade200),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
+                  Expanded(
+                    child: Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
-                        Icon(sourceDef.icon, size: 14, color: sourceDef.color.shade800),
-                        const SizedBox(width: 4),
-                        Text(
-                          sourceDef.displayName,
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.bold,
-                            color: sourceDef.color.shade900,
+                        // Module Chip
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: sourceDef.color.shade50,
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(color: sourceDef.color.shade200),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(sourceDef.icon, size: 14, color: sourceDef.color.shade800),
+                              const SizedBox(width: 4),
+                              Text(
+                                sourceDef.displayName,
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.bold,
+                                  color: sourceDef.color.shade900,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
+                        // Status Badge
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: isReversed ? Colors.red.shade100 : Colors.green.shade50,
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          child: Text(
+                            status,
+                            style: TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.bold,
+                              color: isReversed ? Colors.red.shade900 : Colors.green.shade800,
+                            ),
+                          ),
+                        ),
+                        if (_isVerificationEnabled)
+                          GovernanceStatusBadge(
+                            state: _isTrue(txn['is_unlocked'])
+                                ? RecordLockState.unlocked
+                                : (_isTrue(txn['is_rejected'])
+                                    ? RecordLockState.rejected
+                                    : (_isTrue(txn['is_verified']) || _isTrue(txn['is_locked'])
+                                        ? RecordLockState.verified
+                                        : RecordLockState.unverified)),
+                          ),
                       ],
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  // Date and Purpose
-                  Expanded(
-                    child: Text(
-                      'Date: $date | $purpose',
-                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  // Status Badge
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                    decoration: BoxDecoration(
-                      color: isReversed ? Colors.red.shade100 : Colors.green.shade50,
-                      borderRadius: BorderRadius.circular(4),
-                    ),
-                    child: Text(
-                      status,
-                      style: TextStyle(
-                        fontSize: 10,
-                        fontWeight: FontWeight.bold,
-                        color: isReversed ? Colors.red.shade900 : Colors.green.shade800,
+                  const SizedBox(width: 6),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      // Debit/Credit Indicator
+                      Text(
+                        isDebit ? "DEBIT" : "CREDIT",
+                        style: TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 12,
+                          color: isDebit ? Colors.red : Colors.green,
+                        ),
                       ),
-                    ),
-                  ),
-                  if (_isVerificationEnabled) ...[
-                    const SizedBox(width: 6),
-                    // Phase 2 Governance & Lock Seal Badge
-                    GovernanceStatusBadge(
-                      state: _isTrue(txn['is_unlocked'])
-                          ? RecordLockState.unlocked
-                          : (_isTrue(txn['is_rejected'])
-                              ? RecordLockState.rejected
-                              : (_isTrue(txn['is_verified']) || _isTrue(txn['is_locked'])
-                                  ? RecordLockState.verified
-                                  : RecordLockState.unverified)),
-                    ),
-                  ],
-                  const SizedBox(width: 8),
-                  // Debit/Credit Indicator
-                  Text(
-                    isDebit ? "DEBIT" : "CREDIT",
-                    style: TextStyle(
-                      fontWeight: FontWeight.bold,
-                      fontSize: 12,
-                      color: isDebit ? Colors.red : Colors.green,
-                    ),
-                  ),
-                  // Open Source Icon Button
-                  IconButton(
-                    icon: Icon(Icons.open_in_new, size: 18, color: sourceDef.color.shade700),
-                    tooltip: 'View in ${sourceDef.displayName}',
-                    padding: const EdgeInsets.only(left: 6),
-                    constraints: const BoxConstraints(),
-                    onPressed: () => TransactionSourceRegistry.navigateToSourceRecord(context, txn, onRefresh: _loadData),
-                  ),
-                  // One-by-one Verify & Reject Actions for Verifiers
-                  if (_isVerificationEnabled &&
-                      _canCurrentUserVerify &&
-                      !_isTrue(txn['is_verified']) &&
-                      !_isTrue(txn['is_locked']) &&
-                      !_isTrue(txn['is_rejected'])) ...[
-                    const SizedBox(width: 4),
-                    IconButton(
-                      icon: const Icon(Icons.check_circle_outline, size: 18, color: Colors.indigo),
-                      tooltip: 'Verify & Seal Transaction #${txn['id']}',
-                      padding: EdgeInsets.zero,
-                      constraints: const BoxConstraints(),
-                      onPressed: () => _verifySingleTransaction(txn['id']),
-                    ),
-                    const SizedBox(width: 4),
-                    IconButton(
-                      icon: const Icon(Icons.cancel_outlined, size: 18, color: Colors.red),
-                      tooltip: 'Reject Transaction #${txn['id']}',
-                      padding: EdgeInsets.zero,
-                      constraints: const BoxConstraints(),
-                      onPressed: () => _rejectSingleTransaction(txn['id']),
-                    ),
-                  ],
-                  // Status-based Edit & Delete Action Handling (Rule A & Rule B)
-                  if (_isTrue(txn['is_verified']) || _isTrue(txn['is_locked'])) ...[
-                    if (companyProvider.hasPermission('ledger.vouchers', 'edit') ||
-                        companyProvider.hasPermission('ledger.daily_ledger', 'edit') ||
-                        companyProvider.hasPermission('ledger', 'edit') ||
-                        companyProvider.hasPermission('ledger', 'update') ||
-                        companyProvider.hasPermission('ledger', 'manage') ||
-                        companyProvider.hasPermission('ledger.vouchers', 'reverse') ||
-                        companyProvider.hasPermission('ledger.daily_ledger', 'delete') ||
-                        companyProvider.hasPermission('ledger', 'delete')) ...[
-                      const SizedBox(width: 4),
-                      PopupMenuButton<String>(
-                        icon: const Icon(Icons.more_vert, size: 18, color: Colors.blueGrey),
-                        tooltip: 'Request Actions',
-                        padding: EdgeInsets.zero,
-                        constraints: const BoxConstraints(),
-                        onSelected: (val) {
-                          final recId = int.tryParse(txn['id']?.toString() ?? '') ?? 0;
-                          if (val == 'request_edit') {
-                            showRequestEditDeleteDialog(
-                              context: context,
-                              targetTable: 'transactions',
-                              targetRecordId: recId,
-                              requestType: 'EDIT',
-                              onSubmitted: _loadData,
-                            );
-                          } else if (val == 'request_delete') {
-                            showRequestEditDeleteDialog(
-                              context: context,
-                              targetTable: 'transactions',
-                              targetRecordId: recId,
-                              requestType: 'DELETE',
-                              onSubmitted: _loadData,
-                            );
-                          }
-                        },
-                        itemBuilder: (ctx) {
-                          final canEdit = companyProvider.hasPermission('ledger.vouchers', 'edit') ||
-                              companyProvider.hasPermission('ledger.daily_ledger', 'edit') ||
-                              companyProvider.hasPermission('ledger', 'edit') ||
-                              companyProvider.hasPermission('ledger', 'update') ||
-                              companyProvider.hasPermission('ledger', 'manage');
-                          final canDelete = companyProvider.hasPermission('ledger.vouchers', 'reverse') ||
-                              companyProvider.hasPermission('ledger.daily_ledger', 'delete') ||
-                              companyProvider.hasPermission('ledger', 'delete') ||
-                              companyProvider.hasPermission('ledger', 'manage');
-                          return [
-                            if (canEdit)
-                              const PopupMenuItem(
-                                value: 'request_edit',
-                                child: Row(
-                                  children: [
-                                    Icon(Icons.edit_note, color: Colors.orange, size: 18),
-                                    SizedBox(width: 8),
-                                    Text('Request Edit'),
-                                  ],
-                                ),
-                              ),
-                            if (canDelete)
-                              const PopupMenuItem(
-                                value: 'request_delete',
-                                child: Row(
-                                  children: [
-                                    Icon(Icons.delete_outline, color: Colors.red, size: 18),
-                                    SizedBox(width: 8),
-                                    Text('Request Delete'),
-                                  ],
-                                ),
-                              ),
-                          ];
-                        },
-                      ),
-                    ],
-                  ] else if (_isTrue(txn['is_rejected'])) ...[
-                    // Rule B: Direct Edit and Direct Delete on rejected records without unlock request
-                    if (companyProvider.hasPermission('ledger.vouchers', 'edit') ||
-                        companyProvider.hasPermission('ledger.daily_ledger', 'edit') ||
-                        companyProvider.hasPermission('ledger', 'edit') ||
-                        companyProvider.hasPermission('ledger', 'update') ||
-                        companyProvider.hasPermission('ledger', 'manage')) ...[
-                      const SizedBox(width: 4),
+                      // Open Source Icon Button
                       IconButton(
-                        icon: const Icon(Icons.edit, size: 18, color: Colors.orange),
-                        tooltip: 'Edit Rejected Transaction #${txn['id']}',
-                        padding: EdgeInsets.zero,
+                        icon: Icon(Icons.open_in_new, size: 18, color: sourceDef.color.shade700),
+                        tooltip: 'View in ${sourceDef.displayName}',
+                        padding: const EdgeInsets.only(left: 6),
                         constraints: const BoxConstraints(),
-                        onPressed: () => _showEditTransactionDialog(txn),
+                        onPressed: () => TransactionSourceRegistry.navigateToSourceRecord(context, txn, onRefresh: _loadData),
                       ),
+                      // One-by-one Verify & Reject Actions for Verifiers
+                      if (_isVerificationEnabled &&
+                          _canCurrentUserVerify &&
+                          !_isTrue(txn['is_verified']) &&
+                          !_isTrue(txn['is_locked']) &&
+                          !_isTrue(txn['is_rejected'])) ...[
+                        const SizedBox(width: 4),
+                        IconButton(
+                          icon: const Icon(Icons.check_circle_outline, size: 18, color: Colors.indigo),
+                          tooltip: 'Verify & Seal Transaction #${txn['id']}',
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(),
+                          onPressed: () => _verifySingleTransaction(txn['id']),
+                        ),
+                        const SizedBox(width: 4),
+                        IconButton(
+                          icon: const Icon(Icons.cancel_outlined, size: 18, color: Colors.red),
+                          tooltip: 'Reject Transaction #${txn['id']}',
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(),
+                          onPressed: () => _rejectSingleTransaction(txn['id']),
+                        ),
+                      ],
+                      // Status-based Edit & Delete Action Handling (Rule A & Rule B)
+                      if (_isTrue(txn['is_verified']) || _isTrue(txn['is_locked'])) ...[
+                        if (companyProvider.hasPermission('ledger.vouchers', 'edit') ||
+                            companyProvider.hasPermission('ledger.daily_ledger', 'edit') ||
+                            companyProvider.hasPermission('ledger', 'edit') ||
+                            companyProvider.hasPermission('ledger', 'update') ||
+                            companyProvider.hasPermission('ledger', 'manage') ||
+                            companyProvider.hasPermission('ledger.vouchers', 'reverse') ||
+                            companyProvider.hasPermission('ledger.daily_ledger', 'delete') ||
+                            companyProvider.hasPermission('ledger', 'delete')) ...[
+                          const SizedBox(width: 4),
+                          PopupMenuButton<String>(
+                            icon: const Icon(Icons.more_vert, size: 18, color: Colors.blueGrey),
+                            tooltip: 'Request Actions',
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(),
+                            onSelected: (val) {
+                              final recId = int.tryParse(txn['id']?.toString() ?? '') ?? 0;
+                              if (val == 'request_edit') {
+                                showRequestEditDeleteDialog(
+                                  context: context,
+                                  targetTable: 'transactions',
+                                  targetRecordId: recId,
+                                  requestType: 'EDIT',
+                                  onSubmitted: _loadData,
+                                );
+                              } else if (val == 'request_delete') {
+                                showRequestEditDeleteDialog(
+                                  context: context,
+                                  targetTable: 'transactions',
+                                  targetRecordId: recId,
+                                  requestType: 'DELETE',
+                                  onSubmitted: _loadData,
+                                );
+                              }
+                            },
+                            itemBuilder: (ctx) {
+                              final canEdit = companyProvider.hasPermission('ledger.vouchers', 'edit') ||
+                                  companyProvider.hasPermission('ledger.daily_ledger', 'edit') ||
+                                  companyProvider.hasPermission('ledger', 'edit') ||
+                                  companyProvider.hasPermission('ledger', 'update') ||
+                                  companyProvider.hasPermission('ledger', 'manage');
+                              final canDelete = companyProvider.hasPermission('ledger.vouchers', 'reverse') ||
+                                  companyProvider.hasPermission('ledger.daily_ledger', 'delete') ||
+                                  companyProvider.hasPermission('ledger', 'delete') ||
+                                  companyProvider.hasPermission('ledger', 'manage');
+                              return [
+                                if (canEdit)
+                                  const PopupMenuItem(
+                                    value: 'request_edit',
+                                    child: Row(
+                                      children: [
+                                        Icon(Icons.edit_note, color: Colors.orange, size: 18),
+                                        SizedBox(width: 8),
+                                        Text('Request Edit'),
+                                      ],
+                                    ),
+                                  ),
+                                if (canDelete)
+                                  const PopupMenuItem(
+                                    value: 'request_delete',
+                                    child: Row(
+                                      children: [
+                                        Icon(Icons.delete_outline, color: Colors.red, size: 18),
+                                        SizedBox(width: 8),
+                                        Text('Request Delete'),
+                                      ],
+                                    ),
+                                  ),
+                              ];
+                            },
+                          ),
+                        ],
+                      ] else if (_isTrue(txn['is_rejected'])) ...[
+                        // Rule B: Direct Edit and Direct Delete on rejected records without unlock request
+                        if (companyProvider.hasPermission('ledger.vouchers', 'edit') ||
+                            companyProvider.hasPermission('ledger.daily_ledger', 'edit') ||
+                            companyProvider.hasPermission('ledger', 'edit') ||
+                            companyProvider.hasPermission('ledger', 'update') ||
+                            companyProvider.hasPermission('ledger', 'manage')) ...[
+                          const SizedBox(width: 4),
+                          IconButton(
+                            icon: const Icon(Icons.edit, size: 18, color: Colors.orange),
+                            tooltip: 'Edit Rejected Transaction #${txn['id']}',
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(),
+                            onPressed: () => _showEditTransactionDialog(txn),
+                          ),
+                        ],
+                        if (companyProvider.hasPermission('ledger.vouchers', 'reverse') ||
+                            companyProvider.hasPermission('ledger.daily_ledger', 'delete') ||
+                            companyProvider.hasPermission('ledger', 'delete') ||
+                            companyProvider.hasPermission('ledger', 'manage')) ...[
+                          const SizedBox(width: 4),
+                          IconButton(
+                            icon: const Icon(Icons.delete_outline, size: 18, color: Colors.red),
+                            tooltip: 'Delete Rejected Transaction #${txn['id']}',
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(),
+                            onPressed: () => _deleteTransaction(txn['id']),
+                          ),
+                        ],
+                      ] else ...[
+                        // Draft / Pending Unverified: Direct Edit & Delete
+                        if (companyProvider.hasPermission('ledger.vouchers', 'edit') ||
+                            companyProvider.hasPermission('ledger.daily_ledger', 'edit') ||
+                            companyProvider.hasPermission('ledger', 'edit') ||
+                            companyProvider.hasPermission('ledger', 'update') ||
+                            companyProvider.hasPermission('ledger', 'manage')) ...[
+                          const SizedBox(width: 4),
+                          IconButton(
+                            icon: const Icon(Icons.edit, size: 18, color: Colors.grey),
+                            tooltip: sourceDef.moduleKey != 'GENERAL'
+                                ? 'Edit in ${sourceDef.displayName}'
+                                : 'Edit General Transaction',
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(),
+                            onPressed: () => _showEditTransactionDialog(txn),
+                          ),
+                        ],
+                        if (companyProvider.hasPermission('ledger.vouchers', 'reverse') ||
+                            companyProvider.hasPermission('ledger.daily_ledger', 'delete') ||
+                            companyProvider.hasPermission('ledger', 'delete') ||
+                            companyProvider.hasPermission('ledger', 'manage')) ...[
+                          const SizedBox(width: 4),
+                          IconButton(
+                            icon: const Icon(Icons.delete_outline, size: 18, color: Colors.grey),
+                            tooltip: 'Delete Transaction',
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(),
+                            onPressed: () => _deleteTransaction(txn['id']),
+                          ),
+                        ],
+                      ],
                     ],
-                    if (companyProvider.hasPermission('ledger.vouchers', 'reverse') ||
-                        companyProvider.hasPermission('ledger.daily_ledger', 'delete') ||
-                        companyProvider.hasPermission('ledger', 'delete') ||
-                        companyProvider.hasPermission('ledger', 'manage')) ...[
-                      const SizedBox(width: 4),
-                      IconButton(
-                        icon: const Icon(Icons.delete_outline, size: 18, color: Colors.red),
-                        tooltip: 'Delete Rejected Transaction #${txn['id']}',
-                        padding: EdgeInsets.zero,
-                        constraints: const BoxConstraints(),
-                        onPressed: () => _deleteTransaction(txn['id']),
-                      ),
-                    ],
-                  ] else ...[
-                    // Draft / Pending Unverified: Direct Edit & Delete
-                    if (companyProvider.hasPermission('ledger.vouchers', 'edit') ||
-                        companyProvider.hasPermission('ledger.daily_ledger', 'edit') ||
-                        companyProvider.hasPermission('ledger', 'edit') ||
-                        companyProvider.hasPermission('ledger', 'update') ||
-                        companyProvider.hasPermission('ledger', 'manage')) ...[
-                      const SizedBox(width: 4),
-                      IconButton(
-                        icon: const Icon(Icons.edit, size: 18, color: Colors.grey),
-                        tooltip: sourceDef.moduleKey != 'GENERAL'
-                            ? 'Edit in ${sourceDef.displayName}'
-                            : 'Edit General Transaction',
-                        padding: EdgeInsets.zero,
-                        constraints: const BoxConstraints(),
-                        onPressed: () => _showEditTransactionDialog(txn),
-                      ),
-                    ],
-                    if (companyProvider.hasPermission('ledger.vouchers', 'reverse') ||
-                        companyProvider.hasPermission('ledger.daily_ledger', 'delete') ||
-                        companyProvider.hasPermission('ledger', 'delete') ||
-                        companyProvider.hasPermission('ledger', 'manage')) ...[
-                      const SizedBox(width: 4),
-                      IconButton(
-                        icon: const Icon(Icons.delete_outline, size: 18, color: Colors.grey),
-                        tooltip: 'Delete Transaction',
-                        padding: EdgeInsets.zero,
-                        constraints: const BoxConstraints(),
-                        onPressed: () => _deleteTransaction(txn['id']),
-                      ),
-                    ],
-                  ],
+                  ),
                 ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Date: $date | $purpose',
+                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
               ),
               const Divider(height: 16),
               // Sub Row: Account flow and Amount
@@ -1158,21 +1185,32 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                         ? 'From $account to $counterparty'
                         : 'From $counterparty to $account',
                       style: const TextStyle(color: Colors.black87, fontWeight: FontWeight.w500, fontSize: 13),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
                     ),
                   ),
-                  if (balanceAfter != null) ...[
-                    Text(
-                      'Bal: ₹${balanceAfter.toStringAsFixed(2)}',
-                      style: TextStyle(fontSize: 11, color: Colors.grey.shade600, fontStyle: FontStyle.italic),
-                    ),
-                    const Text(' | ', style: TextStyle(color: Colors.grey)),
-                  ],
-                  Text(
-                    isDebit ? '- ₹${amount.toStringAsFixed(2)}' : '+ ₹${amount.toStringAsFixed(2)}', 
-                    style: TextStyle(
-                      color: isDebit ? Colors.red.shade700 : Colors.green.shade700,
-                      fontWeight: FontWeight.bold,
-                      fontSize: 14,
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Wrap(
+                      alignment: WrapAlignment.end,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        if (balanceAfter != null) ...[
+                          Text(
+                            'Bal: ₹${balanceAfter.toStringAsFixed(2)}',
+                            style: TextStyle(fontSize: 11, color: Colors.grey.shade600, fontStyle: FontStyle.italic),
+                          ),
+                          const Text(' | ', style: TextStyle(color: Colors.grey)),
+                        ],
+                        Text(
+                          isDebit ? '- ₹${amount.toStringAsFixed(2)}' : '+ ₹${amount.toStringAsFixed(2)}', 
+                          style: TextStyle(
+                            color: isDebit ? Colors.red.shade700 : Colors.green.shade700,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 14,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 ],
@@ -1222,56 +1260,67 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                   ),
                   const SizedBox(height: 16),
                   // Header with Status & Type
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Row(
-                        children: [
-                          Icon(sourceDef.icon, color: sourceDef.color.shade800, size: 22),
-                          const SizedBox(width: 8),
-                          Text(
-                            '${sourceDef.displayName} Transaction',
-                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 17),
-                          ),
-                        ],
-                      ),
-                      Row(
-                        children: [
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                            decoration: BoxDecoration(
-                              color: isReversed ? Colors.red.shade100 : Colors.green.shade50,
-                              borderRadius: BorderRadius.circular(6),
-                            ),
-                            child: Text(
-                              isReversed ? 'REVERSED' : 'POSTED',
-                              style: TextStyle(
-                                fontWeight: FontWeight.bold,
-                                color: isReversed ? Colors.red.shade900 : Colors.green.shade800,
-                                fontSize: 11,
+                  SizedBox(
+                    width: double.infinity,
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      alignment: WrapAlignment.spaceBetween,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(sourceDef.icon, color: sourceDef.color.shade800, size: 22),
+                            const SizedBox(width: 8),
+                            Flexible(
+                              child: Text(
+                                '${sourceDef.displayName} Transaction',
+                                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 17),
+                                overflow: TextOverflow.ellipsis,
                               ),
                             ),
-                          ),
-                          const SizedBox(width: 8),
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                            decoration: BoxDecoration(
-                              color: isDebit ? Colors.red.shade50 : Colors.green.shade50,
-                              borderRadius: BorderRadius.circular(6),
-                              border: Border.all(color: isDebit ? Colors.red.shade200 : Colors.green.shade200),
-                            ),
-                            child: Text(
-                              isDebit ? 'DEBIT (-₹${amount.toStringAsFixed(2)})' : 'CREDIT (+₹${amount.toStringAsFixed(2)})',
-                              style: TextStyle(
-                                fontWeight: FontWeight.bold,
-                                color: isDebit ? Colors.red.shade700 : Colors.green.shade700,
-                                fontSize: 12,
+                          ],
+                        ),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: isReversed ? Colors.red.shade100 : Colors.green.shade50,
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Text(
+                                isReversed ? 'REVERSED' : 'POSTED',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  color: isReversed ? Colors.red.shade900 : Colors.green.shade800,
+                                  fontSize: 11,
+                                ),
                               ),
                             ),
-                          ),
-                        ],
-                      ),
-                    ],
+                            const SizedBox(width: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: isDebit ? Colors.red.shade50 : Colors.green.shade50,
+                                borderRadius: BorderRadius.circular(6),
+                                border: Border.all(color: isDebit ? Colors.red.shade200 : Colors.green.shade200),
+                              ),
+                              child: Text(
+                                isDebit ? 'DEBIT (-₹${amount.toStringAsFixed(2)})' : 'CREDIT (+₹${amount.toStringAsFixed(2)})',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  color: isDebit ? Colors.red.shade700 : Colors.green.shade700,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
                   ),
                   const SizedBox(height: 12),
                   const Divider(),
@@ -1566,18 +1615,32 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
           ),
           const SizedBox(height: 24),
           
-          // Details Row
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: _buildModuleBreakdownCard('Income by Module', incomeByModule, Colors.green.shade50),
-              ),
-              const SizedBox(width: 16),
-              Expanded(
-                child: _buildModuleBreakdownCard('Expense by Module', expenseByModule, Colors.red.shade50),
-              ),
-            ],
+          // Details Row (responsive stacking prevents narrow-screen overflow)
+          LayoutBuilder(
+            builder: (context, constraints) {
+              if (constraints.maxWidth < 560) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _buildModuleBreakdownCard('Income by Module', incomeByModule, Colors.green.shade50),
+                    const SizedBox(height: 16),
+                    _buildModuleBreakdownCard('Expense by Module', expenseByModule, Colors.red.shade50),
+                  ],
+                );
+              }
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: _buildModuleBreakdownCard('Income by Module', incomeByModule, Colors.green.shade50),
+                  ),
+                  const SizedBox(width: 16),
+                  Expanded(
+                    child: _buildModuleBreakdownCard('Expense by Module', expenseByModule, Colors.red.shade50),
+                  ),
+                ],
+              );
+            },
           ),
         ],
       ),
@@ -1635,8 +1698,11 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Text(e.key, style: const TextStyle(fontSize: 16)),
-                  Text('₹${e.value.toStringAsFixed(2)}', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                  Expanded(
+                    child: Text(e.key, style: const TextStyle(fontSize: 15), overflow: TextOverflow.ellipsis),
+                  ),
+                  const SizedBox(width: 8),
+                  Text('₹${e.value.toStringAsFixed(2)}', style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
                 ],
               ),
             )),
@@ -1799,12 +1865,22 @@ class _TransactionDialogState extends State<TransactionDialog> {
     try {
       final modes = await _apiService.getActivePaymentModes();
       if (modes.isNotEmpty && mounted) {
-        setState(() {
-          _paymentModes = modes;
-          if (!_paymentModes.contains(_selectedPaymentMode)) {
-            _paymentModes.insert(0, _selectedPaymentMode);
+        final seen = <String>{};
+        final deduped = <String>[];
+        for (final m in modes) {
+          final clean = m.trim();
+          if (clean.isNotEmpty && seen.add(clean.toLowerCase())) {
+            deduped.add(clean);
           }
-        });
+        }
+        if (deduped.isNotEmpty) {
+          setState(() {
+            _paymentModes = deduped;
+            if (!_paymentModes.any((m) => m.toLowerCase() == _selectedPaymentMode.toLowerCase())) {
+              _paymentModes.insert(0, _selectedPaymentMode);
+            }
+          });
+        }
       }
     } catch (e) {
       debugPrint('Error loading payment modes: $e');
@@ -1812,11 +1888,21 @@ class _TransactionDialogState extends State<TransactionDialog> {
   }
 
   Future<void> _initAccounts() async {
-    List<Map<String, dynamic>> list = [];
+    List<Map<String, dynamic>> rawList = [];
     if (widget.accountsList != null && widget.accountsList!.isNotEmpty) {
-      list = List<Map<String, dynamic>>.from(widget.accountsList!);
+      rawList = List<Map<String, dynamic>>.from(widget.accountsList!);
     } else {
-      list = await _txnService.getAccountsWithBalances();
+      rawList = await _txnService.getAccountsWithBalances();
+    }
+    final seenIds = <int>{};
+    final list = <Map<String, dynamic>>[];
+    for (final a in rawList) {
+      final pid = a['id'] is int ? a['id'] as int : int.tryParse(a['id']?.toString() ?? '');
+      if (pid != null && seenIds.add(pid)) {
+        final copy = Map<String, dynamic>.from(a);
+        copy['id'] = pid;
+        list.add(copy);
+      }
     }
     if (!mounted) return;
     setState(() {

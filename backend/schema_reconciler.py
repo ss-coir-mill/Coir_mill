@@ -35,13 +35,26 @@ def reconcile_schema(engine: Engine):
         existing_tables = set(inspector.get_table_names())
 
         with engine.connect() as conn:
+            # Optimize: In MySQL, fetch all columns across all tables in a single fast query
+            table_columns_map = {}
+            if engine.dialect.name == "mysql":
+                try:
+                    col_rows = conn.execute(text("SELECT TABLE_NAME, COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE()")).fetchall()
+                    for t_name, c_name in col_rows:
+                        table_columns_map.setdefault(t_name, set()).add(c_name)
+                except Exception as map_err:
+                    print(f"[SchemaReconciler] Note fast column scan: {map_err}")
+
             # Step 2: Compare each model table with database columns
             for table_name, table_obj in models.Base.metadata.tables.items():
                 if table_name not in existing_tables:
                     continue
 
                 try:
-                    existing_columns = {col["name"] for col in inspector.get_columns(table_name)}
+                    if table_name in table_columns_map:
+                        existing_columns = table_columns_map[table_name]
+                    else:
+                        existing_columns = {col["name"] for col in inspector.get_columns(table_name)}
                 except Exception as inspect_err:
                     print(f"[SchemaReconciler] Warning: Could not inspect columns for '{table_name}': {inspect_err}")
                     continue

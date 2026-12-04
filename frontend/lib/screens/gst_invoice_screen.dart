@@ -165,7 +165,9 @@ class _GstInvoiceListTabState extends State<GstInvoiceListTab> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  '₹${(inv['grand_total'] ?? 0).toStringAsFixed(0)}',
+                  invStatus == 'Partial' && pAmt > 0
+                      ? '₹${pAmt.toStringAsFixed(0)}'
+                      : '₹${(inv['grand_total'] ?? 0).toStringAsFixed(0)}',
                   style: const TextStyle(
                     fontWeight: FontWeight.bold,
                     color: Colors.green,
@@ -247,6 +249,9 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
 
   // Invoice meta
   String _invoiceNo = '';
+  final _invNoCtrl = TextEditingController();
+  double _previousPaid = 0.0;
+  double _previousDiscount = 0.0;
   DateTime _date = DateTime.now();
   int? _saleId;
 
@@ -317,6 +322,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
   final _remarksCtrl = TextEditingController();
   final _bankCtrl = TextEditingController();
   final _paidAmountCtrl = TextEditingController(text: '0');
+  final _discountCtrl = TextEditingController(text: '0');
   final _balanceAmountCtrl = TextEditingController(text: '0');
   List<Map<String, dynamic>> _paymentAccounts = [];
   List<Map<String, dynamic>> _paymentAccountTypes = [];
@@ -336,7 +342,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
     final api = Provider.of<ApiService>(context, listen: false);
     final company = await api.getCompanyProfile();
     final pAccs = await api.getAppConfigurations(category: 'Payment Account');
-    final pAccTypes = await api.getAppConfigurations(category: 'Payment Account Type');
+    final pAccTypes = await api.getAppConfigurations(category: 'Payment Mode', status: 'Active');
     if (mounted) setState(() { _paymentAccounts = pAccs; _paymentAccountTypes = pAccTypes; });
     _companyState = company?['state'] ?? company?['address'] ?? '';
     final bankInfo =
@@ -347,6 +353,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
       final inv = await _svc.getGstInvoiceById(widget.editInvoiceId!);
       if (inv != null) {
         _invoiceNo = inv['invoice_no'] ?? '';
+        _invNoCtrl.text = _invoiceNo;
         _saleId = inv['sale_id'] as int?;
         if (inv['date'] != null) {
           try {
@@ -409,8 +416,10 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
         }
         final pAmt = (inv['paid_amount'] as num?)?.toDouble() ?? 0.0;
         _paidAmountCtrl.text = pAmt > 0 ? pAmt.toString() : '0';
+        final dAmt = (inv['discount'] as num?)?.toDouble() ?? 0.0;
+        _discountCtrl.text = dAmt > 0 ? dAmt.toStringAsFixed(2) : '0';
         final grandTotVal = (inv['grand_total'] as num?)?.toDouble() ?? 0.0;
-        final bAmt = (inv['balance_amount'] as num?)?.toDouble() ?? (grandTotVal - pAmt).clamp(0.0, double.infinity);
+        final bAmt = (inv['balance_amount'] as num?)?.toDouble() ?? (grandTotVal - pAmt - dAmt).clamp(0.0, double.infinity);
         _balanceAmountCtrl.text = bAmt > 0 ? bAmt.toStringAsFixed(2) : '0';
         _declarationCtrl.text = inv['declaration'] ?? '';
         _status = inv['status'] ?? 'Draft';
@@ -449,17 +458,95 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
             inv['bank_details'].toString().isNotEmpty) {
           _bankCtrl.text = inv['bank_details'];
         }
+        if (_saleId != null) {
+          await _loadPreviousPayments(
+            excludeInvoiceId: widget.editInvoiceId,
+            populateTransportAndDiscount: false,
+          );
+        }
       }
     } else {
       _invoiceNo = await _svc.generateInvoiceNo();
+      _invNoCtrl.text = _invoiceNo;
       if (GstInvoiceFormTab.pendingSaleData != null) {
         final data = GstInvoiceFormTab.pendingSaleData!;
         GstInvoiceFormTab.pendingSaleData = null;
-        await _applyPendingSaleData(data);
+        await _loadPendingSaleData(data);
       }
     }
 
     if (mounted) setState(() {});
+  }
+
+  Future<void> _loadPendingSaleData(Map<String, dynamic> data) async {
+    await _applyPendingSaleData(data);
+    if (_saleId != null) {
+      await _loadPreviousPayments(populateTransportAndDiscount: true);
+    } else {
+      _recalculateBalanceFromInputs();
+    }
+  }
+
+  Future<void> _loadPreviousPayments({
+    int? excludeInvoiceId,
+    bool populateTransportAndDiscount = true,
+  }) async {
+    if (_saleId == null) {
+      _previousPaid = 0.0;
+      _previousDiscount = 0.0;
+      _recalculateBalanceFromInputs();
+      return;
+    }
+
+    final prev = await _svc.getCumulativePreviousPayments(
+      _saleId!,
+      excludeInvoiceId: excludeInvoiceId,
+    );
+    _previousPaid = (prev['previousPaid'] as num?)?.toDouble() ?? 0.0;
+    _previousDiscount = (prev['discount'] as num?)?.toDouble() ?? 0.0;
+
+    final lastPrev = prev['lastInvoice'] as Map<String, dynamic>?;
+    if (populateTransportAndDiscount && lastPrev != null) {
+      _vehicleCtrl.text = (lastPrev['vehicle_no'] ?? '').toString();
+      _lrCtrl.text = (lastPrev['lr_no'] ?? '').toString();
+      _transporterCtrl.text = (lastPrev['transporter'] ?? '').toString();
+      _freightCtrl.text =
+          ((lastPrev['freight_charges'] as num?)?.toDouble() ?? 0.0).toString();
+      _freightPaidBy = (lastPrev['freight_paid_by'] ?? _freightPaidBy).toString();
+      _loadingCtrl.text =
+          ((lastPrev['loading_charges'] as num?)?.toDouble() ?? 0.0).toString();
+      if (_previousDiscount > 0) {
+        _discountCtrl.text = _previousDiscount.toStringAsFixed(2);
+      }
+    }
+    _recalculateBalanceFromInputs(
+      fallbackGrandTotal: (prev['originalGrandTotal'] as num?)?.toDouble() ?? 0.0,
+    );
+  }
+
+  void _recalculateBalanceFromInputs({double fallbackGrandTotal = 0.0}) {
+    final gstGrand = _gst['grand_total'] ?? 0.0;
+    final origGrand = gstGrand > 0 ? gstGrand : fallbackGrandTotal;
+    final curPaid = double.tryParse(_paidAmountCtrl.text) ?? 0.0;
+    final curDisc = double.tryParse(_discountCtrl.text) ?? 0.0;
+    final cf = _freightPaidBy == 'Company'
+        ? (double.tryParse(_freightCtrl.text) ?? 0.0)
+        : 0.0;
+    final rem = (origGrand - _previousPaid - curPaid - curDisc - cf)
+        .clamp(0.0, double.infinity);
+    _balanceAmountCtrl.text = rem.toStringAsFixed(2);
+  }
+
+  void _recalculatePaidFromBalance() {
+    final origGrand = _gst['grand_total'] ?? 0.0;
+    final b = double.tryParse(_balanceAmountCtrl.text) ?? 0.0;
+    final curDisc = double.tryParse(_discountCtrl.text) ?? 0.0;
+    final cf = _freightPaidBy == 'Company'
+        ? (double.tryParse(_freightCtrl.text) ?? 0.0)
+        : 0.0;
+    final p = (origGrand - _previousPaid - b - curDisc - cf)
+        .clamp(0.0, double.infinity);
+    _paidAmountCtrl.text = p.toStringAsFixed(2);
   }
 
   Future<void> _applyPendingSaleData(Map<String, dynamic> data) async {
@@ -547,8 +634,11 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
     _lrCtrl.text = data['lr_no'] ?? '';
     _transporterCtrl.text = data['transporter'] ?? '';
     _freightCtrl.text = (data['freight_charges'] ?? 0.0).toString();
-    final pAmt = (data['paid_amount'] as num?)?.toDouble() ?? 0.0;
-    _paidAmountCtrl.text = pAmt > 0 ? pAmt.toString() : '0';
+    _previousPaid = 0.0;
+    _previousDiscount = 0.0;
+    _paidAmountCtrl.text = '0';
+    _discountCtrl.text = '0';
+    _balanceAmountCtrl.text = '0';
     if (data['payment_account'] != null && data['payment_account'].toString().isNotEmpty) {
       _selectedPaymentAccount = data['payment_account'].toString();
     }
@@ -752,6 +842,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
 
       if (_invoiceNo.trim().isEmpty) {
         _invoiceNo = await _svc.generateInvoiceNo();
+      _invNoCtrl.text = _invoiceNo;
       }
 
       final loading = double.tryParse(_loadingCtrl.text) ?? 0;
@@ -773,14 +864,18 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
       }
 
       final paidAmt = double.tryParse(_paidAmountCtrl.text) ?? 0.0;
+      final discAmt = double.tryParse(_discountCtrl.text) ?? 0.0;
+      final companyFreight = _freightPaidBy == 'Company'
+          ? (double.tryParse(_freightCtrl.text) ?? 0.0)
+          : 0.0;
       final grandTot = gstResult['grand_total'] ?? 0.0;
-      final balAmt = double.tryParse(_balanceAmountCtrl.text) ??
-          ((grandTot - paidAmt) > 0 ? (grandTot - paidAmt) : 0.0);
+      final cumulativePaid = _previousPaid + paidAmt;
+      final balAmt = (grandTot - cumulativePaid - discAmt - companyFreight).clamp(0.0, double.infinity);
 
       String computedStatus;
-      if (balAmt <= 0.01 || (grandTot > 0 && paidAmt >= grandTot - 0.01)) {
+      if (balAmt <= 0.01 || (grandTot > 0 && cumulativePaid + discAmt + companyFreight >= grandTot - 0.01)) {
         computedStatus = 'Paid';
-      } else if (paidAmt > 0.01) {
+      } else if (cumulativePaid > 0.01) {
         computedStatus = 'Partial';
       } else {
         computedStatus = 'Unpaid';
@@ -839,7 +934,9 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
         'remarks': _remarksCtrl.text.trim(),
         'bank_details': _bankCtrl.text.trim(),
         'paid_amount': paidAmt,
+        'discount': discAmt,
         'balance_amount': balAmt,
+        'payment_date': _date.toIso8601String(),
         'created_at': DateTime.now().toIso8601String(),
       };
 
@@ -974,7 +1071,8 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
         final data = GstInvoiceFormTab.pendingSaleData;
         if (data == null) return;
         GstInvoiceFormTab.pendingSaleData = null;
-        await _applyPendingSaleData(data);
+        await _loadPendingSaleData(data);
+        if (mounted) setState(() {});
       });
     }
 
@@ -1039,9 +1137,9 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                         size: 28,
                       ),
                       const SizedBox(width: 8),
-                      const Text(
-                        'Create GST Invoice',
-                        style: TextStyle(
+                      Text(
+                        _previousPaid > 0 ? 'Update GST Invoice' : 'Create GST Invoice',
+                        style: const TextStyle(
                           fontSize: 18,
                           fontWeight: FontWeight.bold,
                         ),
@@ -1061,30 +1159,42 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
             Row(
               children: [
                 Expanded(
-                  child: InputDecorator(
+                  child: TextFormField(
+                    controller: _invNoCtrl,
                     decoration: const InputDecoration(
                       labelText: 'Invoice No',
                       border: OutlineInputBorder(),
                       isDense: true,
                       contentPadding: EdgeInsets.all(10),
                     ),
-                    child: Text(
-                      _invoiceNo,
-                      style: const TextStyle(fontWeight: FontWeight.bold),
-                    ),
+                    style: const TextStyle(fontWeight: FontWeight.bold),
+                    onChanged: (v) => _invoiceNo = v.trim(),
                   ),
                 ),
                 const SizedBox(width: 10),
                 Expanded(
-                  child: InputDecorator(
-                    decoration: const InputDecoration(
-                      labelText: 'Invoice Date',
-                      border: OutlineInputBorder(),
-                      isDense: true,
-                      contentPadding: EdgeInsets.all(10),
-                      suffixIcon: Icon(Icons.calendar_today, size: 16),
+                  child: InkWell(
+                    onTap: () async {
+                      final picked = await showDatePicker(
+                        context: context,
+                        initialDate: _date,
+                        firstDate: DateTime(2000),
+                        lastDate: DateTime(2100),
+                      );
+                      if (picked != null) {
+                        setState(() => _date = picked);
+                      }
+                    },
+                    child: InputDecorator(
+                      decoration: const InputDecoration(
+                        labelText: 'Invoice Date',
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                        contentPadding: EdgeInsets.all(10),
+                        suffixIcon: Icon(Icons.calendar_today, size: 16),
+                      ),
+                      child: Text('${_date.day}/${_date.month}/${_date.year}'),
                     ),
-                    child: Text('${_date.day}/${_date.month}/${_date.year}'),
                   ),
                 ),
               ],
@@ -1351,6 +1461,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                     _loadingCtrl,
                     'Loading Charges ₹',
                     keyboard: TextInputType.number,
+                    onChanged: (_) => _recalculateBalanceFromInputs(),
                   ),
                 ),
                 const SizedBox(width: 10),
@@ -1359,6 +1470,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                     _freightCtrl,
                     'Freight Charges ₹',
                     keyboard: TextInputType.number,
+                    onChanged: (_) => _recalculateBalanceFromInputs(),
                   ),
                 ),
               ],
@@ -1374,7 +1486,10 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                     title: const Text('Buyer'),
                     value: 'Buyer',
                     groupValue: _freightPaidBy,
-                    onChanged: (v) => setState(() => _freightPaidBy = v!),
+                    onChanged: (v) => setState(() {
+                      _freightPaidBy = v!;
+                      _recalculateBalanceFromInputs();
+                    }),
                   ),
                 ),
                 Expanded(
@@ -1382,7 +1497,10 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                     title: const Text('Company'),
                     value: 'Company',
                     groupValue: _freightPaidBy,
-                    onChanged: (v) => setState(() => _freightPaidBy = v!),
+                    onChanged: (v) => setState(() {
+                      _freightPaidBy = v!;
+                      _recalculateBalanceFromInputs();
+                    }),
                   ),
                 ),
               ],
@@ -1456,6 +1574,20 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                         ),
                       ],
                     ),
+                    if (_previousPaid > 0) ...[
+                      const SizedBox(height: 6),
+                      _sumRow('Previous Paid Amount', -_previousPaid),
+                      _sumRow(
+                        'Previous Balance',
+                        (gstResult['grand_total']! -
+                                _previousPaid -
+                                (double.tryParse(_discountCtrl.text) ?? 0.0) -
+                                (_freightPaidBy == 'Company'
+                                    ? (double.tryParse(_freightCtrl.text) ?? 0.0)
+                                    : 0.0))
+                            .clamp(0.0, double.infinity),
+                      ),
+                    ],
                     const SizedBox(height: 10),
                     Row(
                       children: [
@@ -1464,11 +1596,21 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                             _paidAmountCtrl,
                             'Paid Amount ₹',
                             keyboard: TextInputType.number,
-                            onChanged: (v) {
-                              final p = double.tryParse(v) ?? 0.0;
-                              final tot = gstResult['grand_total'] ?? 0.0;
-                              final b = (tot - p).clamp(0.0, double.infinity);
-                              _balanceAmountCtrl.text = b.toStringAsFixed(2);
+                            onChanged: (_) {
+                              _recalculateBalanceFromInputs();
+                              setState(() {});
+                            },
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: _field(
+                            _discountCtrl,
+                            'Discount ₹',
+                            keyboard: TextInputType.number,
+                            onChanged: (_) {
+                              _recalculateBalanceFromInputs();
+                              setState(() {});
                             },
                           ),
                         ),
@@ -1478,22 +1620,65 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                             _balanceAmountCtrl,
                             'Balance Amount ₹',
                             keyboard: TextInputType.number,
-                            onChanged: (v) {
-                              final b = double.tryParse(v) ?? 0.0;
-                              final tot = gstResult['grand_total'] ?? 0.0;
-                              final p = (tot - b).clamp(0.0, double.infinity);
-                              _paidAmountCtrl.text = p.toStringAsFixed(2);
+                            onChanged: (_) {
+                              _recalculatePaidFromBalance();
+                              setState(() {});
                             },
                           ),
                         ),
                       ],
                     ),
-                    // Dummy row to replace the one we consumed
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        const SizedBox.shrink(), // Placeholder
-                      ],
+                    const SizedBox(height: 8),
+                    Builder(
+                      builder: (_) {
+                        final p = double.tryParse(_paidAmountCtrl.text) ?? 0.0;
+                        final d = double.tryParse(_discountCtrl.text) ?? 0.0;
+                        final cf = _freightPaidBy == 'Company' ? (double.tryParse(_freightCtrl.text) ?? 0.0) : 0.0;
+                        final origGrand = gstResult['grand_total'] ?? 0.0;
+                        final cumulativePaid = _previousPaid + p;
+                        final b = (origGrand - cumulativePaid - d - cf).clamp(0.0, double.infinity);
+                        final String st = (b <= 0.01 || (origGrand > 0 && cumulativePaid + d + cf >= origGrand - 0.01))
+                            ? 'Paid'
+                            : (cumulativePaid > 0.01 ? 'Partially Paid' : 'Unpaid');
+                        final Color stColor = st == 'Paid'
+                            ? Colors.green
+                            : (st == 'Partially Paid' ? Colors.orange : Colors.red);
+                        return Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                if (_previousPaid > 0) ...[
+                                  Text(
+                                    'Previous Paid: ₹${_previousPaid.toStringAsFixed(2)}',
+                                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.blueGrey.shade700),
+                                  ),
+                                  Text(
+                                    'Cumulative Paid: ₹${cumulativePaid.toStringAsFixed(2)}',
+                                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.teal.shade800),
+                                  ),
+                                ],
+                                Text(
+                                  'Remaining Balance: ₹${b.toStringAsFixed(2)}',
+                                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                                ),
+                              ],
+                            ),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: stColor.withValues(alpha: 0.12),
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: Text(
+                                'Status: $st',
+                                style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: stColor),
+                              ),
+                            ),
+                          ],
+                        );
+                      },
                     ),
                   ],
                 ),
@@ -1532,7 +1717,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                   }
                 }
                 if (typeList.isEmpty) {
-                  typeList.addAll(['Bank', 'Cash', 'Current Account', 'Savings Account', 'UPI']);
+                  typeList.addAll(['Cash', 'Bank Transfer', 'UPI', 'Cheque', 'NEFT/RTGS']);
                 }
                 if (_selectedPaymentAccountType != null && _selectedPaymentAccountType!.trim().isNotEmpty && !typeList.contains(_selectedPaymentAccountType!.trim())) {
                   typeList.insert(0, _selectedPaymentAccountType!.trim());
@@ -1563,8 +1748,8 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                       child: ContextualLookupDropdown(
                         value: currentTypeValue,
                         items: typeList,
-                        lookupCategory: 'Payment Account Type',
-                        labelText: 'Payment Account Type',
+                        lookupCategory: 'Payment Mode',
+                        labelText: 'Payment Mode',
                         isDense: true,
                         onChanged: (v) {
                           setState(() {
@@ -1702,6 +1887,50 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                       ),
                     ],
                   ),
+                  if ((double.tryParse(inv['paid_amount']?.toString() ?? '') ?? 0) > 0 ||
+                      (double.tryParse(inv['discount']?.toString() ?? '') ?? 0) > 0 ||
+                      (double.tryParse(inv['balance_amount']?.toString() ?? '') ?? 0) > 0) ...[
+                    const SizedBox(height: 6),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text('Paid Amount', style: TextStyle(color: Colors.grey)),
+                        Text(
+                          '₹${_fmtNumber(inv['paid_amount'] ?? 0)}',
+                          style: const TextStyle(fontWeight: FontWeight.w600, color: Colors.blueGrey),
+                        ),
+                      ],
+                    ),
+                    if ((double.tryParse(inv['discount']?.toString() ?? '') ?? 0) > 0) ...[
+                      const SizedBox(height: 4),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const Text('Discount', style: TextStyle(color: Colors.grey)),
+                          Text(
+                            '₹${_fmtNumber(inv['discount'] ?? 0)}',
+                            style: const TextStyle(fontWeight: FontWeight.w600, color: Colors.blueGrey),
+                          ),
+                        ],
+                      ),
+                    ],
+                    const SizedBox(height: 4),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text('Balance', style: TextStyle(fontWeight: FontWeight.w600)),
+                        Text(
+                          '₹${_fmtNumber(inv['balance_amount'] ?? 0)}',
+                          style: TextStyle(
+                            fontWeight: FontWeight.bold,
+                            color: (double.tryParse(inv['balance_amount']?.toString() ?? '') ?? 0) <= 0.01
+                                ? Colors.green.shade700
+                                : Colors.red.shade700,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
                 ],
               ),
               IconButton(
@@ -1862,6 +2091,50 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                       ),
                     ],
                   ),
+                  if ((double.tryParse(inv['paid_amount']?.toString() ?? '') ?? 0) > 0 ||
+                      (double.tryParse(inv['discount']?.toString() ?? '') ?? 0) > 0 ||
+                      (double.tryParse(inv['balance_amount']?.toString() ?? '') ?? 0) > 0) ...[
+                    const SizedBox(height: 6),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text('Paid Amount', style: TextStyle(color: Colors.grey)),
+                        Text(
+                          '₹${_fmtNumber(inv['paid_amount'] ?? 0)}',
+                          style: const TextStyle(fontWeight: FontWeight.w600, color: Colors.blueGrey),
+                        ),
+                      ],
+                    ),
+                    if ((double.tryParse(inv['discount']?.toString() ?? '') ?? 0) > 0) ...[
+                      const SizedBox(height: 4),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const Text('Discount', style: TextStyle(color: Colors.grey)),
+                          Text(
+                            '₹${_fmtNumber(inv['discount'] ?? 0)}',
+                            style: const TextStyle(fontWeight: FontWeight.w600, color: Colors.blueGrey),
+                          ),
+                        ],
+                      ),
+                    ],
+                    const SizedBox(height: 4),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text('Balance', style: TextStyle(fontWeight: FontWeight.w600)),
+                        Text(
+                          '₹${_fmtNumber(inv['balance_amount'] ?? 0)}',
+                          style: TextStyle(
+                            fontWeight: FontWeight.bold,
+                            color: (double.tryParse(inv['balance_amount']?.toString() ?? '') ?? 0) <= 0.01
+                                ? Colors.green.shade700
+                                : Colors.red.shade700,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
                 ],
               ),
             ),

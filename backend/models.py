@@ -334,9 +334,12 @@ class Employee(Base):
     name = Column(String(255), index=True)
     designation = Column(String(255))
     phone = Column(String(255))
-    wage_type = Column(String(255)) # Monthly, Daily, Per Unit, Hourly
+    wage_type = Column(String(255)) # Monthly, Weekly, Daily, Per Unit, Hourly
     wage_rate = Column(Float, default=0.0) # Base amount
-    permission_rate = Column(Float, default=0.0)
+    daily_working_hours = Column(Float, default=8.0, nullable=True) # Standard working hours/day
+    permission_rate = Column(Float, default=0.0) # Effective hourly conversion/permission rate
+    permission_rate_mode = Column(String(20), default="auto", nullable=True) # 'auto' or 'manual'
+    calculated_permission_rate = Column(Float, default=0.0, nullable=True) # Reference auto-calculated rate
     address = Column(String(255), nullable=True)
     joining_date = Column(String(255), nullable=True)
     blood_group = Column(String(50), nullable=True)
@@ -532,9 +535,33 @@ class Attendance(Base):
     notes = Column(String(255), nullable=True)
     permission_hours = Column(Float, default=0.0)
     permission_reason = Column(String(255), nullable=True)
+    salary_adjustment = Column(Float, default=0.0, nullable=True)
+    adjustment_reason = Column(String(255), nullable=True)
+    adjusted_by = Column(Integer, nullable=True)
+    adjusted_at = Column(DateTime, nullable=True)
+    calculated_daily_salary = Column(Float, default=0.0, nullable=True)
+    holiday_additional_pay = Column(Float, default=0.0, nullable=True)
+    payroll_id = Column(Integer, nullable=True)
     is_closed = Column(Integer, default=0, nullable=True)
 
     employee = relationship("Employee")
+
+
+class Holiday(Base):
+    """Configured holidays scoped either org-wide (company_id=None) or to a specific company."""
+    __tablename__ = "holidays"
+
+    id = Column(Integer, primary_key=True, index=True)
+    organization_id = Column(Integer, ForeignKey("organizations.organization_id"), nullable=False, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=True, index=True)
+    scope = Column(String(50), default="company", nullable=False)  # "organisation" or "company"
+    holiday_date = Column(String(20), nullable=False, index=True)  # Canonical YYYY-MM-DD
+    name = Column(String(255), nullable=False)
+    description = Column(String(500), nullable=True)
+    is_active = Column(Boolean, default=True, nullable=False)
+    created_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
 
 class AppConfiguration(Base):
     __tablename__ = "app_configurations"
@@ -561,7 +588,7 @@ class Payroll(Base):
     from_date = Column(String(255))
     to_date = Column(String(255))
     create_date = Column(String(255))
-    wage_type = Column(String(255)) # Hourly, Daily, Monthly
+    wage_type = Column(String(255)) # Hourly, Daily, Weekly, Monthly
     wage_rate = Column(Float, default=0.0)
     payable_hours = Column(Float, default=0.0)
     payable_days = Column(Float, default=0.0)
@@ -580,6 +607,17 @@ class Payroll(Base):
     permission_hours = Column(Float, default=0.0)
     hourly_based_salary = Column(Float, default=0.0)
     permission_deduction = Column(Float, default=0.0)
+    daily_working_hours = Column(Float, nullable=True)
+    effective_conversion_rate = Column(Float, nullable=True)
+    eligible_working_days = Column(Float, nullable=True)
+    actual_working_hours = Column(Float, nullable=True)
+    holiday_worked_days = Column(Float, nullable=True)
+    holiday_worked_hours = Column(Float, nullable=True)
+    holiday_additional_pay = Column(Float, nullable=True)
+    daily_salary_adjustments = Column(Float, nullable=True)
+    calculation_breakdown = Column(Text, nullable=True)
+    payment_account_id = Column(Integer, nullable=True)
+    payment_account = Column(String(255), nullable=True)
 
     employee = relationship("Employee")
 
@@ -709,6 +747,7 @@ class GstInvoice(Base):
     payment_account_id = Column(Integer)
     payment_method = Column(String(100))
     paid_amount = Column(Float, default=0.0)
+    discount = Column(Float, default=0.0)
     balance_amount = Column(Float, default=0.0)
     status = Column(String(50), default='Draft')
     due_date = Column(String(50))
@@ -757,6 +796,84 @@ class GstInvoiceItem(Base):
     unit_type = Column(String(50))
     secondary_quantity = Column(String(50))
     secondary_unit = Column(String(50))
+
+class PurchaseInvoice(Base):
+    __tablename__ = 'purchase_invoices'
+    company_id = Column(Integer, ForeignKey('companies.id'))
+    offline_id = Column(String(255), nullable=True, index=True)
+    id = Column(Integer, primary_key=True, index=True)
+    purchase_id = Column(Integer, ForeignKey('raw_material_purchases.id'), nullable=True)
+    invoice_no = Column(String(255), index=True)
+    invoice_date = Column(String(50))
+    purchase_date = Column(String(50))
+    vendor_id = Column(Integer, ForeignKey('vendors.id'), nullable=True)
+    vendor_snapshot = Column(Text)
+    same_as_vendor = Column(Integer, default=1)
+    delivery_name = Column(String(255))
+    delivery_address = Column(Text)
+    delivery_state = Column(String(100))
+    delivery_contact = Column(String(100))
+    delivery_phone = Column(String(50))
+    weight = Column(Float, default=0.0)
+    weight_adj = Column(Float, default=0.0)
+    total_weight = Column(Float, default=0.0)
+    loading_charges = Column(Float, default=0.0)
+    freight_charges = Column(Float, default=0.0)
+    freight_paid_by = Column(String(50), default='Buyer')
+    vehicle_no = Column(String(255))
+    lr_no = Column(String(255))
+    transporter = Column(String(255))
+    gst_rate = Column(Float, default=0.0)
+    is_inter_state = Column(Integer, default=0)
+    subtotal = Column(Float, default=0.0)
+    taxable_amount = Column(Float, default=0.0)
+    cgst_amount = Column(Float, default=0.0)
+    sgst_amount = Column(Float, default=0.0)
+    igst_amount = Column(Float, default=0.0)
+    round_off = Column(Float, default=0.0)
+    grand_total = Column(Float, default=0.0)
+    previous_paid = Column(Float, default=0.0)
+    paid_amount = Column(Float, default=0.0)
+    discount = Column(Float, default=0.0)
+    balance_amount = Column(Float, default=0.0)
+    status = Column(String(50), default='Unpaid')
+    payment_account = Column(String(255))
+    payment_account_type = Column(String(100))
+    payment_account_id = Column(Integer)
+    payment_method = Column(String(100))
+    payment_date = Column(String(50))
+    remarks = Column(Text)
+    bank_details = Column(Text)
+    vendor_bank_name = Column(String(255))
+    vendor_account_no = Column(String(100))
+    vendor_ifsc = Column(String(50))
+    vendor_account_type = Column(String(50))
+    vendor_bank_address = Column(String(255))
+    created_at = Column(String(255))
+
+class PurchaseInvoiceItem(Base):
+    __tablename__ = 'purchase_invoice_items'
+    company_id = Column(Integer, ForeignKey('companies.id'))
+    offline_id = Column(String(255), nullable=True, index=True)
+    id = Column(Integer, primary_key=True, index=True)
+    purchase_invoice_id = Column(Integer, ForeignKey('purchase_invoices.id'))
+    s_no = Column(Integer)
+    product_id = Column(Integer, nullable=True)
+    description = Column(String(255))
+    hsn = Column(String(100))
+    primary_qty = Column(Float, default=0.0)
+    secondary_qty = Column(Float, nullable=True)
+    primary_unit = Column(String(50))
+    secondary_unit = Column(String(50))
+    conversion_factor = Column(Float, default=1.0)
+    price_per_primary = Column(Float, default=0.0)
+    price_per_secondary = Column(Float, nullable=True)
+    gst_rate = Column(Float, default=0.0)
+    taxable_amount = Column(Float, default=0.0)
+    cgst_amount = Column(Float, default=0.0)
+    sgst_amount = Column(Float, default=0.0)
+    igst_amount = Column(Float, default=0.0)
+    amount = Column(Float, default=0.0)
 
 class VehicleDocument(Base):
     __tablename__ = 'vehicle_documents'

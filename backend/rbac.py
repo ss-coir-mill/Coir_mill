@@ -109,14 +109,55 @@ class RBACService:
                 return effective_set
             return {"*:*"}
 
-        target_company = registry_db.query(models.Company).filter(models.Company.id == company_id).first()
-        if not target_company or not getattr(target_company, "is_active", True) or getattr(target_company, "status", "Active") not in ("Active", None):
-            return set()
-
         now = datetime.datetime.now(datetime.timezone.utc)
         # Add 1-day timezone tolerance between server UTC and client local time (e.g. IST +05:30)
         time_buffer = datetime.timedelta(days=1)
         active_cond = (models.UserRole.is_active == True) | (models.UserRole.is_active.is_(None)) | (models.UserRole.status == "Active")
+
+        # When no specific company context is supplied (e.g. OrgAdmin, system user, or company_id=0/None)
+        if not company_id or company_id <= 0:
+            user_roles = registry_db.query(models.UserRole).filter(
+                models.UserRole.user_id == user_id,
+                active_cond,
+                (models.UserRole.start_date.is_(None) | (models.UserRole.start_date <= now + time_buffer)),
+                (models.UserRole.end_date.is_(None) | (models.UserRole.end_date >= now - time_buffer))
+            ).all()
+            caller_role_ids = {ur_item.role_id for ur_item in user_roles if ur_item.role_id}
+            if not caller_role_ids and user.role:
+                r_by_name = registry_db.query(models.Role).filter(models.Role.name == user.role).first()
+                if r_by_name:
+                    caller_role_ids.add(r_by_name.id)
+
+            if caller_role_ids:
+                rp_rows = registry_db.query(models.RolePermission.permission_id).filter(
+                    models.RolePermission.role_id.in_(caller_role_ids)
+                ).all()
+                perm_ids = {row[0] for row in rp_rows}
+                perms = registry_db.query(models.Permission).filter(
+                    models.Permission.id.in_(perm_ids),
+                    models.Permission.is_active == True
+                ).all()
+                effective_set = set()
+                for p in perms:
+                    if (getattr(p, "scope", "") or "").lower().strip() == "system":
+                        continue
+                    effective_set.add(f"{p.module.lower()}:{p.action.lower()}")
+                    if p.permission_code:
+                        code = p.permission_code.lower()
+                        effective_set.add(code)
+                        effective_set.add(code.replace('.', ':'))
+                    if p.page_name:
+                        clean_page = p.page_name.lower().replace(' ', '_')
+                        effective_set.add(f"{p.module.lower()}.{clean_page}:{p.action.lower()}")
+                        effective_set.add(f"{p.module.lower()}.{clean_page}.{p.action.lower()}")
+                with _CACHE_LOCK:
+                    _PERMISSIONS_CACHE[cache_key] = (effective_set, now_ts + _CACHE_TTL_SECONDS)
+                return effective_set
+            return set()
+
+        target_company = registry_db.query(models.Company).filter(models.Company.id == company_id).first()
+        if not target_company or not getattr(target_company, "is_active", True) or getattr(target_company, "status", "Active") not in ("Active", None):
+            return set()
 
         # 2. Check canonical UserRole assignment for this company
         ur = registry_db.query(models.UserRole).filter(
@@ -195,10 +236,10 @@ class RBACService:
         if not role_perms:
             return set()
 
-        # Scope boundary filtering: Organization roles cannot have System perms, Company roles cannot have System/Org perms
+        # Scope boundary filtering: Organization roles cannot have System perms, Company/ReadOnly roles cannot have System/Org perms
         if assigned_role_scope in ("organisation", "organization"):
             role_perms = [p for p in role_perms if (getattr(p, "scope", "") or "").lower() != "system"]
-        elif assigned_role_scope == "company":
+        elif assigned_role_scope in ("company", "read_only", "readonly"):
             role_perms = [
                 p for p in role_perms
                 if (getattr(p, "scope", "") or "").lower() not in ("system", "organisation", "organization")
@@ -253,6 +294,9 @@ class RBACService:
         if not user or not getattr(user, "is_active", True) or getattr(user, "status", "Active") != "Active":
             return False
         if cls.is_system_admin_user(registry_db, user):
+            return True
+        u_role_str = (getattr(user, "role", "") or "").lower().replace("_", "").replace(" ", "")
+        if u_role_str in ("superadmin", "admin", "orgadmin", "owner", "organizationadmin", "organisationadmin"):
             return True
         effective_perms = cls.get_user_effective_permissions(registry_db, user.id, company_id or 0)
         return any(

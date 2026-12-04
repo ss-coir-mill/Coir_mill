@@ -38,46 +38,14 @@ def init_db_safely():
     except Exception as e:
         print(f"[main] Note during schema reconciliation: {e}")
 
-    # 2. Sequential migrations
-    try:
-        import migrate_wage_payroll
-        migrate_wage_payroll.migrate()
-    except Exception:
-        pass
-
-    try:
-        import migrate_purchase_payment
-        migrate_purchase_payment.migrate()
-    except Exception:
-        pass
-
+    # 2. Synchronize Central Permission Registry safely
     try:
         import permission_registry
-        _sync_db = SessionLocal()
-        try:
-            permission_registry.sync_permissions(_sync_db)
-        finally:
-            _sync_db.close()
+        db = SessionLocal()
+        permission_registry.sync_permissions(db)
+        db.close()
     except Exception as e:
         print(f"[main] Permission sync notice: {e}")
-
-    try:
-        import migrate_consolidation
-        migrate_consolidation.migrate_consolidation()
-    except Exception:
-        pass
-
-    try:
-        import migrate_org_company_credentials
-        migrate_org_company_credentials.migrate()
-    except Exception:
-        pass
-
-    try:
-        import migrate_master_restructure
-        migrate_master_restructure.run_master_restructure_migration()
-    except Exception:
-        pass
 
     # 3. Create Default Admin safely
     try:
@@ -86,15 +54,6 @@ def init_db_safely():
         db.close()
     except Exception as e:
         print(f"[main] Note setting up default admin: {e}")
-
-    # 4. Synchronize Central Permission Registry
-    try:
-        import permission_registry
-        db = SessionLocal()
-        permission_registry.sync_permissions(db)
-        db.close()
-    except Exception as e:
-        print(f"[main] Note synchronizing permission registry: {e}")
 
     return True
 

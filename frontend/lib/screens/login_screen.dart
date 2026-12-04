@@ -6,7 +6,6 @@ import '../services/api_service.dart';
 import '../services/sync_service.dart';
 import '../providers/company_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'dashboard_screen.dart';
 import 'company_select_screen.dart';
 import 'admin/super_admin_landing_screen.dart';
 
@@ -56,13 +55,19 @@ class _LoginScreenState extends State<LoginScreen> {
       final enteredUsername = _usernameController.text.trim();
       final unameLower = enteredUsername.toLowerCase();
       final isSuperUser = (unameLower == 'admin');
+      final prefs = await SharedPreferences.getInstance();
       if (isSuperUser) {
         companyProvider.currentUsername = enteredUsername;
         companyProvider.isGlobalAdmin = true;
         companyProvider.userGlobalRole = 'SuperAdmin';
-        final prefs = await SharedPreferences.getInstance();
         await prefs.setBool('is_global_admin', true);
         await prefs.setString('user_global_role', 'SuperAdmin');
+      } else {
+        companyProvider.currentUsername = enteredUsername;
+        companyProvider.isGlobalAdmin = false;
+        companyProvider.userGlobalRole = null;
+        await prefs.remove('is_global_admin');
+        await prefs.remove('user_global_role');
       }
 
       try {
@@ -82,37 +87,26 @@ class _LoginScreenState extends State<LoginScreen> {
             userId: profile['id'] is int ? profile['id'] as int : int.tryParse(profile['id']?.toString() ?? ''),
           );
 
-          // Only auto-select single company for ordinary company-level users (never for SuperAdmin, OrgAdmin, or Organisation Level Users)
-          if (!companyProvider.isSuperAdmin &&
-              !isSuperUser &&
-              !companyProvider.isOrgAdmin &&
-              !companyProvider.isOrganisationLevelUser &&
-              companies.length == 1 &&
-              (companies.first['status'] == 'Active' || companies.first['status'] == null)) {
-            await companyProvider.setActiveCompany(
-              apiService,
-              Map<String, dynamic>.from(companies.first as Map),
-            );
-            if (mounted) {
-              SyncService.triggerAutoSync(debounceSeconds: 1);
-              Navigator.pushReplacement(
-                context,
-                MaterialPageRoute(builder: (context) => const DashboardScreen()),
-              );
-              return;
-            }
-          } else if (companyProvider.isSuperAdmin || isSuperUser) {
-            // For SuperAdmin, ensure context starts in clean Global state
+          if (companyProvider.isSystemLevelScope && companyProvider.hasSuperAdminAuthority) {
+            // For System-Level SuperAdmin, ensure context starts in clean Global state
             await companyProvider.clearActiveContext(apiService);
+          } else {
+            // Organization-Level and Company-Level users always land on Select Company first
+            await companyProvider.clearActiveCompany(apiService);
           }
+        } else if (!isSuperUser) {
+          await companyProvider.clearActiveCompany(apiService);
         }
       } catch (e) {
         debugPrint("[LoginScreen] Error resolving company profile: $e");
+        if (!isSuperUser) {
+          await companyProvider.clearActiveCompany(apiService);
+        }
       }
 
       if (mounted) {
         SyncService.triggerAutoSync(debounceSeconds: 1);
-        if (companyProvider.isSuperAdmin) {
+        if (companyProvider.isSystemLevelScope && companyProvider.hasSuperAdminAuthority) {
           Navigator.pushAndRemoveUntil(
             context,
             MaterialPageRoute(
@@ -121,18 +115,19 @@ class _LoginScreenState extends State<LoginScreen> {
             (route) => false,
           );
         } else {
-          Navigator.pushReplacement(
+          Navigator.pushAndRemoveUntil(
             context,
             MaterialPageRoute(
               builder: (context) => const CompanySelectScreen(isFirstLogin: true),
             ),
+            (route) => false,
           );
         }
       }
     } else if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(error ?? 'Login failed. Please check credentials.'),
+          content: Text(error),
           backgroundColor: Colors.red.shade700,
           duration: const Duration(seconds: 4),
         ),

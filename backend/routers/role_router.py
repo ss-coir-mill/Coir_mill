@@ -175,7 +175,19 @@ def _check_role_admin_authority(current_user: models.User, role: models.Role, re
             )
 
     # 2. System-level SuperAdmin Role protection
-    if role.id == 1 or (role.code or "").lower() in ("super_admin", "superadmin") or role.name == "SuperAdmin":
+    is_sys_role = (
+        role.id == 1 or 
+        (role.code or "").lower() in ("super_admin", "superadmin") or 
+        (role.name or "").lower() in ("superadmin", "super admin", "system admin") or
+        (getattr(role, "scope", "") or "").lower() == "system" or
+        bool(getattr(role, "is_system_role", False))
+    )
+    if is_sys_role:
+        if tier != "system":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access Denied: System Level Admin roles and permissions are restricted to System SuperAdmin."
+            )
         if "view" not in action_name.lower():
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
@@ -189,6 +201,13 @@ def _check_role_admin_authority(current_user: models.User, role: models.Role, re
     # 3. Hierarchy & Scope Boundaries (Issue 3 / Scenarios 6, 9, 17, 18)
     role_scope = (getattr(role, "scope", "") or "").lower().strip()
     role_org = role.organisation_id or getattr(role, "organization_id", None)
+
+    # Company Level user cannot view or modify Organization Level roles
+    if tier == "company" and role_scope in ("organisation", "organization"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access Denied: Company Level users cannot view or modify Organization Level roles."
+        )
 
     # System-level roles and platform template roles (where role_org is None) cannot be modified by non-system admins
     if "view" not in action_name.lower():
@@ -273,16 +292,30 @@ def list_roles(
     tier, org_ids = _require_role_admin_access(current_user, reg_db)
     query = reg_db.query(models.Role)
 
-    if tier in ("organisation", "company"):
-        # Organization administrators & authorized managers can see and configure roles
-        # for their organization, including all standard role templates (org_id is null)
-        # and custom roles created under their organization.
-        if org_ids:
-            query = query.filter(
-                or_(
-                    models.Role.organization_id.in_(org_ids),
-                    models.Role.organization_id.is_(None)
+    if tier != "system":
+        # Strictly hide system-level roles and SuperAdmin from all non-system users
+        query = query.filter(
+            models.Role.scope != "system",
+            func.lower(models.Role.name) != "superadmin",
+            func.lower(models.Role.name) != "super admin",
+            func.lower(models.Role.name) != "system admin",
+            func.lower(models.Role.code) != "superadmin",
+            func.lower(models.Role.code) != "super_admin",
+            models.Role.id != 1,
+            models.Role.is_system_role == False
+        )
+        if tier in ("organisation", "company"):
+            if org_ids:
+                query = query.filter(
+                    or_(
+                        models.Role.organization_id.in_(org_ids),
+                        and_(models.Role.organization_id.is_(None), models.Role.scope != "system")
+                    )
                 )
+        if tier == "company":
+            query = query.filter(
+                models.Role.scope != "organisation",
+                models.Role.scope != "organization"
             )
 
     if scope:
@@ -795,7 +828,7 @@ def update_role(
 
     # Update permissions if explicitly supplied
     if role_update.permission_ids is not None:
-        reg_db.query(models.RolePermission).filter(models.RolePermission.role_id == role.id).delete()
+        reg_db.query(models.RolePermission).filter(models.RolePermission.role_id == role.id).delete(synchronize_session=False)
         valid_perms = reg_db.query(models.Permission).filter(models.Permission.id.in_(role_update.permission_ids)).all()
         rp_list = []
         for p in valid_perms:
@@ -982,7 +1015,7 @@ def update_role_permissions(
                 detail=f"Privilege escalation detected: You cannot grant permissions {offending_names} because you do not hold these permissions yourself."
             )
 
-    reg_db.query(models.RolePermission).filter(models.RolePermission.role_id == role.id).delete()
+    reg_db.query(models.RolePermission).filter(models.RolePermission.role_id == role.id).delete(synchronize_session=False)
     rp_list = []
     for p in valid_perms:
         rp = models.RolePermission(

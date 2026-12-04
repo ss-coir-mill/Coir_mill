@@ -124,35 +124,112 @@ def delete_product_entry(db: Session, entry_id: int):
     return True
 
 # --- Invoices ---
-def create_invoice(db: Session, invoice: schemas.InvoiceCreate):
-    db_invoice = models.Invoice(client_id=invoice.client_id, total_amount=invoice.total_amount, additional_notes=invoice.additional_notes)
+def _resolve_invoice_item_values(item, product):
+    """Resolves primary/secondary quantities, unit prices, and line amount consistently."""
+    conv = float(getattr(product, "conversion_factor", 1.0) or 1.0) if product else 1.0
+    if conv <= 0:
+        conv = 1.0
+    sec_unit_prod = str(getattr(product, "secondary_unit", "") or "").strip() if product else ""
+    sec_unit = str(getattr(item, "secondary_unit", None) or sec_unit_prod or "").strip() or None
+    if sec_unit and sec_unit.lower() == "none":
+        sec_unit = None
+
+    qty = float(getattr(item, "quantity", 0.0) or 0.0)
+    sec_qty = getattr(item, "secondary_quantity", None)
+    sec_qty_f = float(sec_qty) if sec_qty is not None else None
+
+    if qty == 0.0 and sec_qty_f is not None and sec_qty_f > 0:
+        qty = round(sec_qty_f * conv, 4)
+    elif product and getattr(item, "unit_type", None) and product.secondary_unit and item.unit_type == product.secondary_unit:
+        if sec_qty_f is None:
+            sec_qty_f = round(qty, 4)
+        qty = round(qty * conv, 4)
+    elif sec_unit and sec_qty_f is None and conv > 0:
+        sec_qty_f = round(qty / conv, 4)
+
+    pri_price = float(getattr(item, "price_per_unit", 0.0) or 0.0)
+    sec_price = getattr(item, "secondary_price_per_unit", None)
+    sec_price_f = float(sec_price) if sec_price is not None else None
+
+    if pri_price == 0.0 and sec_price_f is not None and sec_price_f > 0 and conv > 0:
+        pri_price = round(sec_price_f / conv, 4)
+    elif sec_unit and sec_price_f is None and conv > 0:
+        sec_price_f = round(pri_price * conv, 4)
+
+    amount = float(getattr(item, "amount", 0.0) or 0.0)
+    if amount <= 0.0:
+        if sec_qty_f is not None and sec_price_f is not None and sec_qty_f > 0 and sec_price_f > 0:
+            amount = round(sec_qty_f * sec_price_f, 2)
+        else:
+            amount = round(qty * pri_price, 2)
+
+    unit_type = getattr(item, "unit_type", None)
+    if product and product.primary_unit and (not unit_type or unit_type == product.secondary_unit):
+        unit_type = product.primary_unit
+
+    return {
+        "quantity": qty,
+        "unit_type": unit_type or "Primary",
+        "price_per_unit": pri_price,
+        "amount": amount,
+        "secondary_unit": sec_unit,
+        "secondary_quantity": sec_qty_f,
+        "secondary_price_per_unit": sec_price_f,
+    }
+
+
+def _calc_invoice_item_primary_qty(item, product) -> float:
+    """Computes primary-unit stock quantity for deducting or reversing an InvoiceItem."""
+    if not product:
+        return float(getattr(item, "quantity", 0.0) or 0.0)
+    conv = float(getattr(product, "conversion_factor", 1.0) or 1.0)
+    if conv <= 0:
+        conv = 1.0
+    qty = float(getattr(item, "quantity", 0.0) or 0.0)
+    sec_qty = float(getattr(item, "secondary_quantity", 0.0) or 0.0)
+    if qty == 0.0 and sec_qty > 0.0:
+        return sec_qty * conv
+    if getattr(item, "unit_type", None) == getattr(product, "secondary_unit", None) and product.secondary_unit:
+        return qty * conv
+    return qty
+
+
+def create_invoice(db: Session, invoice: schemas.InvoiceCreate, company_id: int | None = None):
+    db_invoice = models.Invoice(
+        company_id=company_id,
+        client_id=invoice.client_id,
+        total_amount=invoice.total_amount,
+        additional_notes=invoice.additional_notes,
+    )
     db.add(db_invoice)
     db.commit()
     db.refresh(db_invoice)
-    
+
+    computed_total = 0.0
     for item in invoice.items:
+        product = get_product(db, item.product_id)
+        resolved = _resolve_invoice_item_values(item, product)
+        computed_total += resolved["amount"]
         db_item = models.InvoiceItem(
+            company_id=company_id,
             invoice_id=db_invoice.id,
             product_id=item.product_id,
-            quantity=item.quantity,
-            unit_type=item.unit_type,
-            price_per_unit=item.price_per_unit,
-            amount=item.amount,
-            secondary_unit=item.secondary_unit,
-            secondary_quantity=item.secondary_quantity,
-            secondary_price_per_unit=item.secondary_price_per_unit
+            quantity=resolved["quantity"],
+            unit_type=resolved["unit_type"],
+            price_per_unit=resolved["price_per_unit"],
+            amount=resolved["amount"],
+            secondary_unit=resolved["secondary_unit"],
+            secondary_quantity=resolved["secondary_quantity"],
+            secondary_price_per_unit=resolved["secondary_price_per_unit"],
         )
         db.add(db_item)
-        
-        # Deduct from product inventory
-        product = get_product(db, item.product_id)
+
         if product:
-            qty_primary = item.quantity
-            # If unit_type is the secondary unit, convert to primary
-            if item.unit_type == product.secondary_unit:
-                qty_primary = item.quantity * product.conversion_factor
-            product.stock_primary -= qty_primary
-            
+            product.stock_primary -= resolved["quantity"]
+
+    if float(db_invoice.total_amount or 0.0) <= 0.0 and computed_total > 0.0:
+        db_invoice.total_amount = round(computed_total, 2)
+
     db.commit()
     db.refresh(db_invoice)
     return db_invoice
@@ -166,10 +243,7 @@ def update_invoice(db: Session, invoice_id: int, invoice_update: schemas.Invoice
     for item in db_invoice.items:
         product = get_product(db, item.product_id)
         if product:
-            qty_primary = item.quantity
-            if item.unit_type == product.secondary_unit:
-                qty_primary = item.quantity * product.conversion_factor
-            product.stock_primary += qty_primary
+            product.stock_primary += _calc_invoice_item_primary_qty(item, product)
     
     # 2. Delete old items
     db.query(models.InvoiceItem).filter(models.InvoiceItem.invoice_id == invoice_id).delete()
@@ -180,23 +254,30 @@ def update_invoice(db: Session, invoice_id: int, invoice_update: schemas.Invoice
     db_invoice.additional_notes = invoice_update.additional_notes
     
     # 4. Add new items and apply stock deductions
+    computed_total = 0.0
     for item in invoice_update.items:
+        product = get_product(db, item.product_id)
+        resolved = _resolve_invoice_item_values(item, product)
+        computed_total += resolved["amount"]
         db_item = models.InvoiceItem(
+            company_id=db_invoice.company_id,
             invoice_id=db_invoice.id,
             product_id=item.product_id,
-            quantity=item.quantity,
-            unit_type=item.unit_type,
-            price_per_unit=item.price_per_unit,
-            amount=item.amount
+            quantity=resolved["quantity"],
+            unit_type=resolved["unit_type"],
+            price_per_unit=resolved["price_per_unit"],
+            amount=resolved["amount"],
+            secondary_unit=resolved["secondary_unit"],
+            secondary_quantity=resolved["secondary_quantity"],
+            secondary_price_per_unit=resolved["secondary_price_per_unit"],
         )
         db.add(db_item)
         
-        product = get_product(db, item.product_id)
         if product:
-            qty_primary = item.quantity
-            if item.unit_type == product.secondary_unit:
-                qty_primary = item.quantity * product.conversion_factor
-            product.stock_primary -= qty_primary
+            product.stock_primary -= resolved["quantity"]
+
+    if float(db_invoice.total_amount or 0.0) <= 0.0 and computed_total > 0.0:
+        db_invoice.total_amount = round(computed_total, 2)
             
     db.commit()
     db.refresh(db_invoice)
@@ -211,10 +292,7 @@ def delete_invoice(db: Session, invoice_id: int):
     for item in db_invoice.items:
         product = get_product(db, item.product_id)
         if product:
-            qty_primary = item.quantity
-            if item.unit_type == product.secondary_unit:
-                qty_primary = item.quantity * product.conversion_factor
-            product.stock_primary += qty_primary
+            product.stock_primary += _calc_invoice_item_primary_qty(item, product)
             
     db.delete(db_invoice)
     db.commit()

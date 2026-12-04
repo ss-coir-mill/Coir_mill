@@ -41,9 +41,9 @@ def _check_product_type_perm(db: Session, user: models.User, company_id: int, ac
             return True
 
     effective = RBACService.get_user_effective_permissions(db, user.id, company_id)
-    if "*:*" in effective or "*" in effective or "settings.lookups.manage" in effective:
+    if "*:*" in effective or "*" in effective or "settings.lookups.manage" in effective or "inventory.categories.manage" in effective:
         return True
-    if action in read_actions and "settings.lookups.view" in effective:
+    if action in read_actions and ("settings.lookups.view" in effective or "inventory.categories.view" in effective):
         return True
 
     clean_action = "update" if action == "edit" else action

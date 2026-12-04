@@ -97,27 +97,15 @@ class ConfigScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final company = Provider.of<CompanyProvider>(context);
     final isSys = company.isSuperAdmin;
-    final isOrg = company.isOrgAdmin || company.isOrganisationLevelUser;
 
     final canAccessWageBasedPay = isSys ||
-        isOrg ||
-        company.hasLookupPermission('Wage Type', 'view') ||
-        company.hasLookupPermission('Wage Type', 'read') ||
-        company.hasPermission('config', 'manage') ||
-        company.hasPermission('config', 'read') ||
-        company.hasPermission('hr', 'manage') ||
-        company.hasPermission('hr', 'read') ||
-        company.hasPermission('lookup.wage_type', 'view') ||
-        company.hasPermission('lookup.wage_type', 'read') ||
         company.hasPermission('hr.wage_based_pay', 'configure') ||
         company.hasPermission('hr.wages', 'configure') ||
-        company.hasPermission('hr.wages', 'read') ||
-        company.hasPermission('config.items', 'manage') ||
-        company.hasModuleAccess('config') ||
-        company.hasModuleAccess('hr');
+        company.hasLookupPermission('Wage Type', 'view') ||
+        company.hasLookupPermission('Wage Type', 'manage');
 
     final systemItems = <Widget>[
-      if (isSys || isOrg || company.isOrganisationLevelUser || company.hasPermission('organisation', 'read') || company.hasPermission('organisation', 'manage') || company.hasPermission('settings.organisation', 'view') || company.hasPermission('settings.organisation', 'manage'))
+      if (isSys || company.hasPermission('settings.organisation', 'view') || company.hasPermission('settings.organisation', 'manage') || company.hasPermission('organisation', 'read') || company.hasPermission('organisation', 'manage'))
         _buildConfigItem(
           'Organization',
           Icons.corporate_fare,
@@ -126,7 +114,7 @@ class ConfigScreen extends StatelessWidget {
             MaterialPageRoute(builder: (_) => const OrganizationManagementScreen()),
           ),
         ),
-      if (isSys || isOrg || company.isOrganisationLevelUser || company.isCompanyAdmin || company.canAddCompany || company.hasPermission('company', 'read') || company.hasPermission('company', 'manage') || company.hasPermission('settings.companies', 'view') || company.hasPermission('settings.companies', 'manage'))
+      if (isSys || company.hasPermission('settings.companies', 'view') || company.hasPermission('settings.companies', 'manage') || company.hasPermission('settings.companies', 'create') || company.hasPermission('company', 'read') || company.hasPermission('company', 'manage'))
         _buildConfigItem(
           'Companies',
           Icons.domain,
@@ -135,7 +123,7 @@ class ConfigScreen extends StatelessWidget {
             MaterialPageRoute(builder: (_) => const CompanyManagementScreen()),
           ),
         ),
-      if (isSys || isOrg || company.isCompanyAdmin || company.hasPermission('users', 'read') || company.hasPermission('users', 'manage') || company.hasPermission('settings.users', 'view') || company.hasPermission('settings.users', 'manage'))
+      if (isSys || company.hasPermission('settings.users', 'view') || company.hasPermission('settings.users', 'create') || company.hasPermission('settings.users', 'edit') || company.hasPermission('settings.users', 'manage') || company.hasPermission('settings.users', 'assign_role') || company.hasPermission('settings.users', 'delete') || company.hasPermission('users', 'read') || company.hasPermission('users', 'manage'))
         _buildConfigItem(
           'Users',
           Icons.people,
@@ -144,7 +132,7 @@ class ConfigScreen extends StatelessWidget {
             MaterialPageRoute(builder: (_) => const UserManagementScreen()),
           ),
         ),
-      if (isSys || isOrg || company.isCompanyAdmin || company.hasPermission('roles', 'read') || company.hasPermission('roles', 'manage') || company.hasPermission('settings.roles', 'view') || company.hasPermission('settings.roles', 'manage'))
+      if (isSys || company.hasPermission('settings.roles', 'view') || company.hasPermission('settings.roles', 'manage') || company.hasPermission('roles', 'read') || company.hasPermission('roles', 'manage'))
         _buildConfigItem(
           'Roles',
           Icons.admin_panel_settings,
@@ -153,7 +141,7 @@ class ConfigScreen extends StatelessWidget {
             MaterialPageRoute(builder: (_) => const RoleManagementScreen()),
           ),
         ),
-      if (isSys || isOrg || company.isCompanyAdmin || company.hasPermission('permissions', 'read') || company.hasPermission('settings.roles', 'view') || company.hasPermission('settings.roles', 'manage'))
+      if (isSys)
         _buildConfigItem(
           'Permissions',
           Icons.key,
@@ -162,7 +150,7 @@ class ConfigScreen extends StatelessWidget {
             MaterialPageRoute(builder: (_) => const PermissionManagementScreen()),
           ),
         ),
-      if (isSys || isOrg || company.isCompanyAdmin || company.hasPermission('roles', 'read') || company.hasPermission('roles', 'manage') || company.hasPermission('permissions', 'read') || company.hasPermission('roles.permissions', 'view') || company.hasPermission('settings.roles', 'view') || company.hasPermission('settings.roles', 'manage'))
+      if (isSys || company.hasPermission('settings.roles', 'view') || company.hasPermission('settings.roles', 'manage') || company.hasPermission('roles.permissions', 'view') || company.hasPermission('roles', 'manage'))
         _buildConfigItem(
           'Role Permissions',
           Icons.lock_person,
@@ -171,7 +159,7 @@ class ConfigScreen extends StatelessWidget {
             MaterialPageRoute(builder: (_) => const RolePermissionScreen()),
           ),
         ),
-      if (isSys || isOrg || company.isCompanyAdmin || company.hasPermission('users', 'manage') || company.hasPermission('settings.users', 'assign_role') || company.hasPermission('settings.roles', 'manage') || company.hasPermission('roles', 'manage') || company.hasPermission('settings.users', 'manage'))
+      if (isSys || company.hasPermission('settings.users', 'assign_role') || company.hasPermission('settings.users', 'manage') || company.hasPermission('users', 'manage') || company.hasPermission('settings.roles', 'manage'))
         _buildConfigItem(
           'User Roles',
           Icons.badge,
@@ -180,7 +168,7 @@ class ConfigScreen extends StatelessWidget {
             MaterialPageRoute(builder: (_) => const UserRoleAssignmentScreen()),
           ),
         ),
-      if (isSys || isOrg || company.isCompanyAdmin || company.hasPermission('audit', 'read') || company.hasPermission('system.audit', 'view') || company.hasPermission('system.audit', 'export'))
+      if (isSys || company.hasPermission('system.audit', 'view') || company.hasPermission('system.audit', 'export') || company.hasPermission('audit', 'read') || company.hasPermission('audit', 'view'))
         _buildConfigItem(
           'Audit Trail & Logs',
           Icons.history_edu,
@@ -190,7 +178,7 @@ class ConfigScreen extends StatelessWidget {
           ),
         ),
 
-      if (company.canSwitchCompany || isSys || isOrg)
+      if (isSys || company.canSwitchCompany)
         _buildConfigItem(
           'Switch Company',
           Icons.swap_horiz,
@@ -199,7 +187,7 @@ class ConfigScreen extends StatelessWidget {
             MaterialPageRoute(builder: (_) => const CompanySelectScreen(isFirstLogin: false)),
           ),
         ),
-      if (isSys || isOrg || company.hasPermission('settings.lookups', 'view') || company.hasPermission('config', 'read') || company.hasPermission('settings', 'read'))
+      if (isSys || company.hasPermission('config.display_prefs', 'manage') || company.hasPermission('config.items', 'view') || company.hasPermission('settings.lookups', 'view'))
         _buildConfigItem(
           'Display Prefs',
           Icons.settings_display,
@@ -214,7 +202,7 @@ class ConfigScreen extends StatelessWidget {
             MaterialPageRoute(builder: (_) => const NotificationProviderDashboardScreen()),
           ),
         ),
-      if (isSys || company.hasPermission('system.database', 'backup') || company.hasPermission('system.database', 'restore'))
+      if (isSys)
         _buildConfigItem(
           'Cloud Database & Sync',
           Icons.cloud_sync,
@@ -227,7 +215,7 @@ class ConfigScreen extends StatelessWidget {
     ];
 
     final assetItems = <Widget>[
-      if (isSys || isOrg || company.hasPermission('assets.config', 'manage') || company.hasPermission('assets', 'manage'))
+      if (isSys || company.hasPermission('assets.config', 'manage') || company.hasPermission('assets', 'manage'))
         _buildConfigItem(
           'Asset Category Configuration',
           Icons.category,
@@ -236,7 +224,7 @@ class ConfigScreen extends StatelessWidget {
             MaterialPageRoute(builder: (_) => const AssetConfigurationScreen(initialTabIndex: 0)),
           ),
         ),
-      if (isSys || isOrg || company.hasPermission('assets.config', 'manage') || company.hasPermission('assets', 'manage') || company.hasPermission('assets', 'read'))
+      if (isSys || company.hasPermission('assets.config', 'manage') || company.hasPermission('assets', 'manage') || company.hasPermission('assets.categories', 'view'))
         _buildConfigItem(
           'Field Lookup',
           Icons.tune,
@@ -248,13 +236,13 @@ class ConfigScreen extends StatelessWidget {
     ];
 
     final productItems = <Widget>[
-      if (isSys || isOrg || company.isCompanyAdmin || company.hasPermission('settings.lookups', 'view') || company.hasPermission('settings.lookups', 'manage') || company.hasPermission('inventory.items', 'manage') || company.hasPermission('inventory.items', 'view') || company.hasPermission('inventory.stock', 'view') || company.hasPermission('inventory', 'read') || company.hasLookupPermission('Product Type', 'view'))
+      if (isSys || company.hasPermission('inventory.categories', 'manage') || company.hasPermission('inventory.categories', 'view') || company.hasLookupPermission('Product Type', 'view') || company.hasLookupPermission('Product Type', 'manage'))
         _buildConfigItem(
           'Product Types',
           Icons.category,
           () => _push(context, 'Product Types', const ProductTypesTab()),
         ),
-      if (isSys || isOrg || company.hasPermission('inventory.items', 'manage') || company.hasPermission('inventory.stock', 'view') || company.hasPermission('inventory', 'read'))
+      if (isSys || company.hasPermission('inventory.products', 'view') || company.hasPermission('inventory.products', 'create') || company.hasPermission('inventory.products', 'edit') || company.hasPermission('inventory.products', 'manage') || company.hasPermission('inventory.items', 'manage'))
         _buildConfigItem(
           'Products',
           Icons.history,
@@ -263,13 +251,13 @@ class ConfigScreen extends StatelessWidget {
             MaterialPageRoute(builder: (_) => const ProductScreen()),
           ),
         ),
-      if (isSys || isOrg || company.hasPermission('settings.lookups', 'view') || company.hasPermission('settings.lookups', 'manage') || company.hasPermission('hr.job_work', 'view') || company.hasPermission('hr', 'read'))
+      if (isSys || company.hasPermission('hr.job_work', 'view') || company.hasPermission('hr.job_work', 'manage') || company.hasLookupPermission('Job Type', 'view') || company.hasLookupPermission('Job Type', 'manage'))
         _buildConfigItem(
           'Job Types',
           Icons.work_history,
           () => _push(context, 'Job Types', const JobTypesTab()),
         ),
-      if (isSys || isOrg || company.hasPermission('settings.lookups', 'manage') || company.hasPermission('production.batches', 'manage') || company.hasPermission('production', 'read'))
+      if (isSys || company.hasPermission('inventory.ratios', 'configure') || company.hasPermission('production.ratios', 'view') || company.hasPermission('production.batches', 'manage'))
         _buildConfigItem(
           'Production Ratios',
           Icons.calculate,
@@ -279,7 +267,7 @@ class ConfigScreen extends StatelessWidget {
             const ProductionRatiosTab(),
           ),
         ),
-      if (isSys || isOrg || company.hasPermission('settings.lookups', 'view') || company.hasPermission('settings.lookups', 'manage') || company.hasLookupPermission('Unit of Measurement', 'view'))
+      if (isSys || company.hasPermission('inventory.units', 'configure') || company.hasPermission('inventory.units', 'manage') || company.hasLookupPermission('Unit of Measurement', 'view') || company.hasLookupPermission('Unit of Measurement', 'manage'))
         _buildConfigItem(
           'Units of Measurement',
           Icons.straighten,
@@ -292,7 +280,7 @@ class ConfigScreen extends StatelessWidget {
     ];
 
     final contactItems = <Widget>[
-      if (isSys || isOrg || company.hasPermission('settings.lookups', 'view') || company.hasPermission('settings.lookups', 'manage') || company.hasPermission('sales.customers', 'view') || company.hasPermission('sales', 'read') || company.hasLookupPermission('Customer Group', 'view'))
+      if (isSys || company.hasPermission('sales.customers', 'view') || company.hasPermission('sales.customers', 'manage') || company.hasLookupPermission('Customer Group', 'view') || company.hasLookupPermission('Customer Group', 'manage'))
         _buildConfigItem(
           'Customer Groups',
           Icons.groups,
@@ -302,7 +290,7 @@ class ConfigScreen extends StatelessWidget {
             'Customer Group',
           ),
         ),
-      if (isSys || isOrg || company.hasPermission('settings.lookups', 'view') || company.hasPermission('settings.lookups', 'manage') || company.hasPermission('purchases.vendors', 'view') || company.hasPermission('purchases', 'read') || company.hasLookupPermission('Vendor Group', 'view'))
+      if (isSys || company.hasPermission('purchases.vendors', 'view') || company.hasPermission('purchases.vendors', 'manage') || company.hasLookupPermission('Vendor Group', 'view') || company.hasLookupPermission('Vendor Group', 'manage'))
         _buildConfigItem(
           'Vendor Groups',
           Icons.business_center,
@@ -315,7 +303,7 @@ class ConfigScreen extends StatelessWidget {
     ];
 
     final financeItems = <Widget>[
-      if (isSys || isOrg || company.hasPermission('ledger.accounts', 'view') || company.hasPermission('ledger.accounts', 'manage') || company.hasPermission('ledger', 'read'))
+      if (isSys || company.hasPermission('ledger.accounts', 'view') || company.hasPermission('ledger.accounts', 'manage') || company.hasPermission('ledger', 'manage'))
         _buildConfigItem(
           'Payment Accounts',
           Icons.account_balance_wallet,
@@ -325,7 +313,7 @@ class ConfigScreen extends StatelessWidget {
             const PaymentAccountScreen(),
           ),
         ),
-      if (isSys || isOrg || company.hasPermission('settings.lookups', 'view') || company.hasPermission('settings.lookups', 'manage') || company.hasPermission('ledger.accounts', 'view') || company.hasLookupPermission('Payment Account Type', 'view'))
+      if (isSys || company.hasPermission('ledger.accounts', 'view') || company.hasPermission('ledger.accounts', 'manage') || company.hasLookupPermission('Payment Account Type', 'view') || company.hasLookupPermission('Payment Account Type', 'manage'))
         _buildConfigItem(
           'Payment Account Types',
           Icons.credit_card,
@@ -335,7 +323,7 @@ class ConfigScreen extends StatelessWidget {
             'Payment Account Type',
           ),
         ),
-      if (isSys || isOrg || company.hasPermission('settings.lookups', 'view') || company.hasPermission('settings.lookups', 'manage') || company.hasPermission('ledger.daily', 'view') || company.hasLookupPermission('Payment Mode', 'view'))
+      if (isSys || company.hasPermission('ledger.daily', 'view') || company.hasPermission('ledger.daily', 'manage') || company.hasLookupPermission('Payment Mode', 'view') || company.hasLookupPermission('Payment Mode', 'manage'))
         _buildConfigItem(
           'Payment Mode',
           Icons.payments_outlined,
@@ -725,6 +713,12 @@ class _AppConfigListState extends State<AppConfigList> {
 
   @override
   Widget build(BuildContext context) {
+    final company = Provider.of<CompanyProvider>(context);
+    final canManage = company.isSuperAdmin ||
+        company.hasLookupPermission(widget.category, 'manage') ||
+        company.hasLookupPermission(widget.category, 'create') ||
+        company.hasPermission('settings.lookups', 'manage');
+
     final filtered = _configs
         .where(
           (c) => (c['name'] ?? '').toString().toLowerCase().contains(
@@ -750,12 +744,14 @@ class _AppConfigListState extends State<AppConfigList> {
                   onChanged: (v) => setState(() => _search = v),
                 ),
               ),
-              const SizedBox(width: 12),
-              ElevatedButton.icon(
-                onPressed: () => _showAddEditDialog(),
-                icon: const Icon(Icons.add),
-                label: const Text('Add'),
-              ),
+              if (canManage) ...[
+                const SizedBox(width: 12),
+                ElevatedButton.icon(
+                  onPressed: () => _showAddEditDialog(),
+                  icon: const Icon(Icons.add),
+                  label: const Text('Add'),
+                ),
+              ],
             ],
           ),
         ),
@@ -829,21 +825,23 @@ class _AppConfigListState extends State<AppConfigList> {
                             ),
                           ],
                         ),
-                        trailing: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            IconButton(
-                              icon: const Icon(Icons.edit, color: Colors.blue),
-                              onPressed: () => _showAddEditDialog(item),
-                              tooltip: 'Edit',
-                            ),
-                            IconButton(
-                              icon: const Icon(Icons.delete_outline, color: Colors.red),
-                              onPressed: () => _deleteConfig(item),
-                              tooltip: 'Delete',
-                            ),
-                          ],
-                        ),
+                        trailing: canManage
+                            ? Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  IconButton(
+                                    icon: const Icon(Icons.edit, color: Colors.blue),
+                                    onPressed: () => _showAddEditDialog(item),
+                                    tooltip: 'Edit',
+                                  ),
+                                  IconButton(
+                                    icon: const Icon(Icons.delete_outline, color: Colors.red),
+                                    onPressed: () => _deleteConfig(item),
+                                    tooltip: 'Delete',
+                                  ),
+                                ],
+                              )
+                            : null,
                       ),
                     );
                   },
@@ -1414,17 +1412,23 @@ class _ProductionRatiosTabState extends State<ProductionRatiosTab> {
   @override
   Widget build(BuildContext context) {
     if (_isLoading) return const Center(child: CircularProgressIndicator());
+    final company = Provider.of<CompanyProvider>(context);
+    final canManage = company.isSuperAdmin ||
+        company.hasPermission('inventory.ratios', 'configure') ||
+        company.hasPermission('production.batches', 'manage') ||
+        company.hasPermission('settings.lookups', 'manage');
 
     return Column(
       children: [
-        Padding(
-          padding: const EdgeInsets.all(16.0),
-          child: ElevatedButton.icon(
-            onPressed: () => _showAddEditDialog(),
-            icon: const Icon(Icons.add),
-            label: const Text("Define New Ratio"),
+        if (canManage)
+          Padding(
+            padding: const EdgeInsets.all(16.0),
+            child: ElevatedButton.icon(
+              onPressed: () => _showAddEditDialog(),
+              icon: const Icon(Icons.add),
+              label: const Text("Define New Ratio"),
+            ),
           ),
-        ),
         Expanded(
           child: ListView.builder(
             itemCount: _ratios.length,
@@ -1450,19 +1454,21 @@ class _ProductionRatiosTabState extends State<ProductionRatiosTab> {
                   subtitle: Text(
                     "${r['rm_qty']} $rmUnitLabel of ${rm['name'] ?? 'Unknown Material'} per ${r['fg_qty']} $fgUnitLabel",
                   ),
-                  trailing: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      IconButton(
-                        icon: const Icon(Icons.edit, color: Colors.blue),
-                        onPressed: () => _showAddEditDialog(r),
-                      ),
-                      IconButton(
-                        icon: const Icon(Icons.delete, color: Colors.red),
-                        onPressed: () => _deleteRatio(r['id']),
-                      ),
-                    ],
-                  ),
+                  trailing: canManage
+                      ? Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            IconButton(
+                              icon: const Icon(Icons.edit, color: Colors.blue),
+                              onPressed: () => _showAddEditDialog(r),
+                            ),
+                            IconButton(
+                              icon: const Icon(Icons.delete, color: Colors.red),
+                              onPressed: () => _deleteRatio(r['id']),
+                            ),
+                          ],
+                        )
+                      : null,
                 ),
               );
             },
@@ -1650,14 +1656,10 @@ class _ProductTypesTabState extends State<ProductTypesTab> {
     if (_isLoading) return const Center(child: CircularProgressIndicator());
     final company = Provider.of<CompanyProvider>(context);
     final isSys = company.isSuperAdmin;
-    final isOrg = company.isOrgAdmin;
     final canManage = isSys ||
-        isOrg ||
-        company.isCompanyAdmin ||
+        company.hasPermission('inventory.categories', 'manage') ||
         company.hasPermission('settings.lookups', 'manage') ||
-        company.hasPermission('inventory.items', 'manage') ||
-        company.hasPermission('settings', 'manage') ||
-        company.hasPermission('config', 'manage');
+        company.hasLookupPermission('Product Type', 'manage');
 
     if (_error != null) {
       return Center(
@@ -2257,6 +2259,18 @@ class _CloudSyncTabState extends State<CloudSyncTab> {
   Widget build(BuildContext context) {
     final api = Provider.of<ApiService>(context);
     final companyProvider = Provider.of<CompanyProvider>(context);
+    if (!companyProvider.isSuperAdmin) {
+      return const Center(
+        child: Padding(
+          padding: EdgeInsets.all(24.0),
+          child: Text(
+            'Access Denied: Cloud Database & Sync configuration is restricted to System Level Administrators.',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+          ),
+        ),
+      );
+    }
     final compName = companyProvider.companyName;
     final compId = companyProvider.currentCompanyId ?? 1;
 

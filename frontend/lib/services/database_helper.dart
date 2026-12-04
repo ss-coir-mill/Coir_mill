@@ -54,7 +54,8 @@ class DatabaseHelper {
     'inventory_ledger', 'invoice_items', 'invoices', 'job_types', 'job_work_entries',
     'organizations',
     'payrolls', 'permissions', 'product_entries', 'product_types', 'products', 'ratio_configs',
-    'raw_material_purchases', 'role_permissions', 'roles',
+    'raw_material_purchases', 'purchase_invoices', 'purchase_invoice_items',
+    'role_permissions', 'roles',
     'spare_part_categories', 'spare_parts', 'transactions',
     'unit_configs', 'user_roles', 'users', 'vehicle_documents',
     'vehicle_maintenance_documents', 'vehicle_maintenance_particulars',
@@ -224,9 +225,9 @@ class DatabaseHelper {
       case 'Product Type':
         return ['Raw Material', 'Finished Good', 'By-Product', 'Waste'];
       case 'Wage Type':
-        return ['Monthly', 'Daily', 'Per Unit', 'Hourly'];
+        return ['Monthly', 'Weekly', 'Daily', 'Per Unit', 'Hourly'];
       case 'Payment Account':
-        return ['Petty Cash', 'Cash', 'Bank Account'];
+        return ['Petty Cash'];
       case 'Payment Account Type':
         return ['Cash', 'Bank Account', 'Petty Cash', 'Current Account', 'Savings Account'];
       case 'Payment Mode':
@@ -272,7 +273,7 @@ class DatabaseHelper {
       case 'Machine Document Type':
         return ['Invoice', 'Warranty Card', 'AMC Contract', 'Service Manual', 'Test Certificate'];
       case 'System Settings':
-        return ['Standard Working Hours/Day', 'Working Days/Month'];
+        return ['Standard Working Hours/Day', 'Working Days/Month', 'Working Days/Week'];
       case 'Customer Group':
         return ['Wholesale', 'Retail', 'Interstate', 'Export', 'Corporate'];
       case 'Vendor Group':

@@ -4,6 +4,7 @@ import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
 import '../services/api_service.dart';
+import '../services/calculation_service.dart';
 import '../services/sync_service.dart';
 import '../providers/company_provider.dart';
 import '../widgets/contextual_lookup_dropdown.dart';
@@ -17,6 +18,8 @@ String getWageRateUnit(String wageType) {
       return '/ Hour';
     case 'Daily':
       return '/ Day';
+    case 'Weekly':
+      return '/ Week';
     case 'Monthly':
       return '/ Month';
     default:
@@ -51,7 +54,34 @@ class _EmployeesTabState extends State<EmployeesTab> {
   bool _isTrue(dynamic val) => val == true || val == 1 || val == '1' || val == 'true';
   List<dynamic> _employees = [];
   bool _isLoading = true;
+  String _selectedCategory = 'ALL';
   VoidCallback? _syncListener;
+
+  String _normalizeWageType(dynamic raw) {
+    final s = raw?.toString().trim() ?? '';
+    return s.isEmpty ? 'Daily' : s;
+  }
+
+  List<String> _getCategoryOptions(ApiService api) {
+    const base = ['ALL', 'Monthly', 'Weekly', 'Daily', 'Hourly'];
+    final seen = base.map((e) => e.toLowerCase()).toSet();
+    final result = List<String>.from(base);
+    for (final wt in api.getConfigList('Wage Type', const ['Monthly', 'Weekly', 'Daily', 'Hourly'])) {
+      final t = wt.trim();
+      if (t.isNotEmpty && !seen.contains(t.toLowerCase())) {
+        seen.add(t.toLowerCase());
+        result.add(t);
+      }
+    }
+    for (final emp in _employees) {
+      final t = _normalizeWageType(emp['wage_type']);
+      if (!seen.contains(t.toLowerCase())) {
+        seen.add(t.toLowerCase());
+        result.add(t);
+      }
+    }
+    return result;
+  }
 
   Future<void> _rejectSingleEmployee(dynamic empId) async {
     final id = int.tryParse(empId.toString());
@@ -230,6 +260,7 @@ class _EmployeesTabState extends State<EmployeesTab> {
     List<String> wageTypes = api.getConfigList('Wage Type', [
       'Hourly',
       'Daily',
+      'Weekly',
       'Monthly',
     ]);
 
@@ -237,6 +268,15 @@ class _EmployeesTabState extends State<EmployeesTab> {
     final desigCtrl = TextEditingController();
     final phoneCtrl = TextEditingController();
     final wageRateCtrl = TextEditingController();
+    final settings = await api.getHrScheduleSettings();
+    final double defaultStdHours = (settings['std_hours_per_day'] as num?)?.toDouble() ?? 8.0;
+    final double weekWorkingDays = (settings['working_days_per_week'] as num?)?.toDouble() ?? 6.0;
+    final String? weeklyOffStr = settings['weekly_off_days_str']?.toString();
+    final dailyHoursCtrl = TextEditingController(
+      text: defaultStdHours == defaultStdHours.roundToDouble()
+          ? defaultStdHours.toInt().toString()
+          : defaultStdHours.toString(),
+    );
     final permissionRateCtrl = TextEditingController();
     final addressCtrl = TextEditingController();
     final joiningDateCtrl = TextEditingController(
@@ -247,7 +287,34 @@ class _EmployeesTabState extends State<EmployeesTab> {
     final aadhaarCtrl = TextEditingController();
 
     String selectedWageType = wageTypes.isNotEmpty ? wageTypes.first : 'Daily';
+    String conversionMode = 'auto';
+    double autoConversionRate = 0.0;
     String? errorMessage;
+
+    if (!mounted) return;
+    final cp = Provider.of<CompanyProvider>(context, listen: false);
+    final bool canOverrideRate = cp.isSuperAdmin || cp.hasPermission('hr.employees', 'override_conversion_rate');
+
+    void recomputeAddAutoRate(StateSetter setDialogState) {
+      final wr = double.tryParse(wageRateCtrl.text.trim()) ?? 0.0;
+      final dh = double.tryParse(dailyHoursCtrl.text.trim()) ?? 0.0;
+      if (wr > 0 && dh > 0) {
+        autoConversionRate = CalculationService.computeAutoConversionRate(
+          wageType: selectedWageType,
+          wageRate: wr,
+          dailyWorkingHours: dh,
+          workingDaysPerWeek: weekWorkingDays,
+          referenceDate: DateTime.now(),
+          weeklyOffDaysStr: weeklyOffStr,
+        );
+      } else {
+        autoConversionRate = 0.0;
+      }
+      if (conversionMode == 'auto') {
+        permissionRateCtrl.text = autoConversionRate > 0 ? autoConversionRate.toStringAsFixed(2) : '';
+      }
+      setDialogState(() {});
+    }
 
     showDialog(
       context: context,
@@ -389,8 +456,22 @@ class _EmployeesTabState extends State<EmployeesTab> {
                             selectedWageType = val;
                             errorMessage = null;
                           });
+                          recomputeAddAutoRate(setDialogState);
                         }
                       },
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: dailyHoursCtrl,
+                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      onChanged: (_) => recomputeAddAutoRate(setDialogState),
+                      decoration: const InputDecoration(
+                        labelText: 'Daily Working Hours *',
+                        border: OutlineInputBorder(),
+                        suffixText: 'hrs / day',
+                        helperText: 'Standard working hours per day (must be > 0)',
+                        isDense: true,
+                      ),
                     ),
                     const SizedBox(height: 12),
                     TextField(
@@ -398,102 +479,101 @@ class _EmployeesTabState extends State<EmployeesTab> {
                       keyboardType: const TextInputType.numberWithOptions(
                         decimal: true,
                       ),
+                      onChanged: (_) => recomputeAddAutoRate(setDialogState),
                       decoration: InputDecoration(
-                        labelText: 'Wage Rate *',
+                        labelText: 'Salary / Wage Rate *',
                         border: const OutlineInputBorder(),
                         prefixText: '₹ ',
                         suffixText: unit,
                         helperText: selectedWageType == 'Hourly'
-                            ? 'e.g. 150 (₹150 / Hour)'
+                            ? 'Salary for 1 hour (e.g. 150)'
                             : selectedWageType == 'Daily'
-                            ? 'e.g. 800 (₹800 / Day)'
-                            : 'e.g. 25000 (₹25,000 / Month)',
+                            ? 'Salary for 1 day (e.g. 800)'
+                            : selectedWageType == 'Weekly'
+                            ? 'Salary for 1 week (e.g. 4800)'
+                            : 'Salary for 1 calendar month (e.g. 25000)',
                         isDense: true,
                       ),
                     ),
                     const SizedBox(height: 12),
-                    TextField(
-
-                      controller: permissionRateCtrl,
-
-                      readOnly: true,
-
-                      decoration: const InputDecoration(
-
-                        labelText: 'Permission Rate',
-
-                        border: OutlineInputBorder(),
-
-                        isDense: true,
-
-                        prefixText: '₹ ',
-
-                        suffixIcon: Icon(Icons.calculate),
-
-                        helperText: 'Tap to calculate from wage rate',
-
-                      ),
-
-                      onTap: () async {
-
-                        final wrText = wageRateCtrl.text.trim();
-
-                        if (wrText.isEmpty) return;
-
-                        final wr = double.tryParse(wrText);
-
-                        if (wr == null || wr <= 0) return;
-
-                        final convertCtrl = TextEditingController();
-
-                        final result = await showDialog<String>(
-
-                          context: context,
-
-                          builder: (ctx) => AlertDialog(
-
-                            title: const Text('Calculate Permission Rate'),
-
-                            content: TextField(
-
-                              controller: convertCtrl,
-
-                              keyboardType: TextInputType.number,
-
-                              decoration: const InputDecoration(labelText: 'Conversion Rate (e.g. 8)'),
-
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          'Conversion Rate Mode:',
+                          style: TextStyle(fontSize: 12, color: Colors.grey.shade700, fontWeight: FontWeight.w500),
+                        ),
+                        Row(
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: conversionMode == 'manual' ? Colors.amber.shade100 : Colors.teal.shade50,
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(
+                                  color: conversionMode == 'manual' ? Colors.amber.shade400 : Colors.teal.shade300,
+                                ),
+                              ),
+                              child: Text(
+                                conversionMode == 'manual' ? 'Manual Override' : 'Auto-Calculated',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.bold,
+                                  color: conversionMode == 'manual' ? Colors.amber.shade900 : Colors.teal.shade800,
+                                ),
+                              ),
                             ),
-
-                            actions: [
-
-                              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-
-                              FilledButton(onPressed: () => Navigator.pop(ctx, convertCtrl.text), child: const Text('Calculate')),
-
+                            if (conversionMode == 'manual') ...[
+                              const SizedBox(width: 6),
+                              TextButton(
+                                style: TextButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 0),
+                                  minimumSize: const Size(0, 24),
+                                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                ),
+                                onPressed: () {
+                                  conversionMode = 'auto';
+                                  recomputeAddAutoRate(setDialogState);
+                                },
+                                child: Text('Use Auto (₹${autoConversionRate.toStringAsFixed(2)})', style: const TextStyle(fontSize: 11)),
+                              ),
                             ],
-
-                          ),
-
-                        );
-
-                        if (result != null && result.isNotEmpty) {
-
-                          final cr = double.tryParse(result);
-
-                          if (cr != null && cr > 0) {
-
-                            setDialogState(() {
-
-                              permissionRateCtrl.text = (wr / cr).toStringAsFixed(2);
-
-                            });
-
-                          }
-
+                          ],
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    TextField(
+                      controller: permissionRateCtrl,
+                      readOnly: !canOverrideRate,
+                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      onChanged: (val) {
+                        if (!canOverrideRate) return;
+                        final parsed = double.tryParse(val.trim());
+                        if (parsed != null && (parsed - autoConversionRate).abs() > 0.01) {
+                          setDialogState(() => conversionMode = 'manual');
+                        } else {
+                          setDialogState(() => conversionMode = 'auto');
                         }
-
                       },
-
+                      decoration: InputDecoration(
+                        labelText: 'Conversion Rate (Permission Rate)',
+                        border: const OutlineInputBorder(),
+                        isDense: true,
+                        prefixText: '₹ ',
+                        suffixText: '/ hr',
+                        suffixIcon: IconButton(
+                          icon: const Icon(Icons.calculate),
+                          tooltip: 'Recalculate Auto Conversion Rate',
+                          onPressed: () {
+                            conversionMode = 'auto';
+                            recomputeAddAutoRate(setDialogState);
+                          },
+                        ),
+                        helperText: canOverrideRate
+                            ? 'Auto = ₹${autoConversionRate.toStringAsFixed(2)}/hr (editable override)'
+                            : 'Auto = ₹${autoConversionRate.toStringAsFixed(2)}/hr (override restricted)',
+                      ),
                     ),
                   ],
                 ),
@@ -518,10 +598,24 @@ class _EmployeesTabState extends State<EmployeesTab> {
                       );
                       return;
                     }
+                    final dailyHrs = double.tryParse(dailyHoursCtrl.text.trim());
+                    if (dailyHrs == null || dailyHrs <= 0) {
+                      setDialogState(
+                        () => errorMessage = 'Daily Working Hours must be greater than 0',
+                      );
+                      return;
+                    }
                     final rate = double.tryParse(wageRateCtrl.text.trim());
                     if (rate == null || rate <= 0) {
                       setDialogState(
                         () => errorMessage = 'Wage Rate must be greater than 0',
+                      );
+                      return;
+                    }
+                    final parsedConv = double.tryParse(permissionRateCtrl.text.trim());
+                    if (parsedConv != null && parsedConv < 0) {
+                      setDialogState(
+                        () => errorMessage = 'Conversion Rate cannot be negative',
                       );
                       return;
                     }
@@ -534,7 +628,10 @@ class _EmployeesTabState extends State<EmployeesTab> {
                         'phone': phoneCtrl.text.trim(),
                         'wage_type': selectedWageType,
                         'wage_rate': rate,
-                        'permission_rate': double.tryParse(permissionRateCtrl.text.trim()),
+                        'daily_working_hours': dailyHrs,
+                        'permission_rate': conversionMode == 'manual' ? parsedConv : autoConversionRate,
+                        'permission_rate_mode': conversionMode,
+                        'calculated_permission_rate': autoConversionRate,
                         'address': addressCtrl.text.trim(),
                         'joining_date': joiningDateCtrl.text.trim(),
                         'blood_group': bloodGroupCtrl.text.trim(),
@@ -575,45 +672,123 @@ class _EmployeesTabState extends State<EmployeesTab> {
   @override
   Widget build(BuildContext context) {
     final companyProvider = Provider.of<CompanyProvider>(context);
+    final api = Provider.of<ApiService>(context, listen: false);
     final canCreate = companyProvider.hasPermission('hr', 'create') ||
         companyProvider.hasPermission('hr', 'manage');
+    final categories = _getCategoryOptions(api);
+    final activeCategory = categories.any((c) => c.toLowerCase() == _selectedCategory.toLowerCase())
+        ? categories.firstWhere((c) => c.toLowerCase() == _selectedCategory.toLowerCase())
+        : 'ALL';
+    final filteredEmployees = activeCategory == 'ALL'
+        ? _employees
+        : _employees.where((emp) {
+            return _normalizeWageType(emp['wage_type']).toLowerCase() ==
+                activeCategory.toLowerCase();
+          }).toList();
 
     return _isLoading
         ? const Center(child: CircularProgressIndicator())
         : Column(
             children: [
               Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                padding: const EdgeInsets.fromLTRB(10, 8, 10, 4),
+                child: SizedBox(
+                  width: double.infinity,
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      if (canCreate)
+                        ElevatedButton.icon(
+                          onPressed: _showAddDialog,
+                          icon: const Icon(Icons.person_add),
+                          label: const Text('Add Employee'),
+                        ),
+                      if (_isVerificationEnabled && _canCurrentUserVerify)
+                        OutlinedButton.icon(
+                          onPressed: _verifyAllEmployees,
+                          icon: const Icon(Icons.verified_user, color: Colors.indigo),
+                          label: const Text('Verify All Employees'),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(10, 4, 10, 8),
                 child: Row(
                   children: [
-                    if (canCreate)
-                      ElevatedButton.icon(
-                        onPressed: _showAddDialog,
-                        icon: const Icon(Icons.person_add),
-                        label: const Text('Add Employee'),
+                    const Text(
+                      'Category:',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w600,
+                        fontSize: 13,
+                        color: Colors.black87,
                       ),
-                    if (_isVerificationEnabled && _canCurrentUserVerify) ...[
-                      const SizedBox(width: 8),
-                      OutlinedButton.icon(
-                        onPressed: _verifyAllEmployees,
-                        icon: const Icon(Icons.verified_user, color: Colors.indigo),
-                        label: const Text('Verify All Employees'),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: categories.map((cat) {
+                          final isSelected = cat == activeCategory;
+                          final count = cat == 'ALL'
+                              ? _employees.length
+                              : _employees
+                                  .where((e) =>
+                                      _normalizeWageType(e['wage_type']).toLowerCase() ==
+                                      cat.toLowerCase())
+                                  .length;
+                          return ChoiceChip(
+                            label: Text('$cat ($count)'),
+                            selected: isSelected,
+                            visualDensity: VisualDensity.compact,
+                            selectedColor: Theme.of(context).primaryColor.withValues(alpha: 0.16),
+                            labelStyle: TextStyle(
+                              fontSize: 12,
+                              fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
+                              color: isSelected
+                                  ? Theme.of(context).primaryColor
+                                  : Colors.black87,
+                            ),
+                            onSelected: (_) {
+                              setState(() => _selectedCategory = cat);
+                            },
+                          );
+                        }).toList(),
                       ),
-                    ],
+                    ),
                   ],
                 ),
               ),
               Expanded(
-                child: _employees.isEmpty
-                    ? const Center(
-                        child: Text('No employees found. Add one above.'),
+                child: filteredEmployees.isEmpty
+                    ? Center(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              _employees.isEmpty
+                                  ? 'No employees found. Add one above.'
+                                  : 'No $activeCategory employees found.',
+                            ),
+                            if (_employees.isNotEmpty && activeCategory != 'ALL') ...[
+                              const SizedBox(height: 8),
+                              TextButton(
+                                onPressed: () => setState(() => _selectedCategory = 'ALL'),
+                                child: const Text('Show ALL'),
+                              ),
+                            ],
+                          ],
+                        ),
                       )
                     : ListView.builder(
-                        itemCount: _employees.length,
+                        itemCount: filteredEmployees.length,
                         itemBuilder: (context, idx) {
-                          final emp = _employees[idx];
-                          final wageType =
-                              emp['wage_type']?.toString() ?? 'Daily';
+                          final emp = filteredEmployees[idx];
+                          final wageType = _normalizeWageType(emp['wage_type']);
                           final wageRate = emp['wage_rate'];
 
                           Color badgeColor;
@@ -776,8 +951,13 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
   late TextEditingController _desigCtrl;
   late TextEditingController _phoneCtrl;
   late TextEditingController _wageRateCtrl;
+  late TextEditingController _dailyHoursCtrl;
   late TextEditingController _permissionRateCtrl;
   late String _selectedWageType;
+  String _permissionRateMode = 'auto';
+  double _autoCalculatedRate = 0.0;
+  double _weekWorkingDays = 6.0;
+  String? _weeklyOffStr;
   late TextEditingController _addressCtrl;
   late TextEditingController _joiningDateCtrl;
   late TextEditingController _bloodGroupCtrl;
@@ -803,6 +983,23 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
     _loadAccountData();
   }
 
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _desigCtrl.dispose();
+    _phoneCtrl.dispose();
+    _wageRateCtrl.dispose();
+    _dailyHoursCtrl.dispose();
+    _permissionRateCtrl.dispose();
+    _addressCtrl.dispose();
+    _joiningDateCtrl.dispose();
+    _bloodGroupCtrl.dispose();
+    _emergencyContactCtrl.dispose();
+    _aadhaarCtrl.dispose();
+    _advanceAmountCtrl.dispose();
+    super.dispose();
+  }
+
   void _initEditForm() {
     final emp = _empData;
     _nameCtrl = TextEditingController(text: emp['name']?.toString() ?? '');
@@ -812,13 +1009,32 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
     _phoneCtrl = TextEditingController(text: emp['phone']?.toString() ?? '');
     final wt = emp['wage_type']?.toString() ?? 'Daily';
     _selectedWageType = (wt == 'Per Unit' || wt.isEmpty) ? 'Daily' : wt;
+    final dh = (emp['daily_working_hours'] as num?)?.toDouble() ?? 8.0;
+    _dailyHoursCtrl = TextEditingController(
+      text: dh > 0 ? dh.toStringAsFixed(dh == dh.roundToDouble() ? 0 : 2) : '8',
+    );
     final wr = (emp['wage_rate'] as num?)?.toDouble() ?? 0.0;
     _wageRateCtrl = TextEditingController(
       text: wr > 0 ? wr.toStringAsFixed(wr == wr.roundToDouble() ? 0 : 2) : '',
     );
+    _autoCalculatedRate = CalculationService.computeAutoConversionRate(
+      wageType: _selectedWageType,
+      wageRate: wr,
+      dailyWorkingHours: dh > 0 ? dh : 8.0,
+      workingDaysPerWeek: _weekWorkingDays,
+      referenceDate: DateTime.now(),
+      weeklyOffDaysStr: _weeklyOffStr,
+    );
     final pr = (emp['permission_rate'] as num?)?.toDouble() ?? 0.0;
+    final storedMode = (emp['permission_rate_mode']?.toString() ?? '').trim().toLowerCase();
+    if (storedMode == 'manual' || (storedMode.isEmpty && pr > 0 && (pr - _autoCalculatedRate).abs() > 0.05)) {
+      _permissionRateMode = 'manual';
+    } else {
+      _permissionRateMode = 'auto';
+    }
+    final effPr = (_permissionRateMode == 'manual' && pr > 0) ? pr : _autoCalculatedRate;
     _permissionRateCtrl = TextEditingController(
-      text: pr > 0 ? pr.toStringAsFixed(pr == pr.roundToDouble() ? 0 : 2) : '',
+      text: effPr > 0 ? effPr.toStringAsFixed(2) : '',
     );
     _addressCtrl = TextEditingController(
       text: emp['address']?.toString() ?? '',
@@ -835,6 +1051,38 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
     _aadhaarCtrl = TextEditingController(
       text: emp['aadhaar_number']?.toString() ?? '',
     );
+    // Load company schedule settings asynchronously for exact weekly off / working days
+    Future.microtask(() async {
+      if (!mounted) return;
+      final api = Provider.of<ApiService>(context, listen: false);
+      final s = await api.getHrScheduleSettings();
+      if (!mounted) return;
+      setState(() {
+        _weekWorkingDays = (s['working_days_per_week'] as num?)?.toDouble() ?? 6.0;
+        _weeklyOffStr = s['weekly_off_days_str']?.toString();
+        _recomputeEditAutoRate();
+      });
+    });
+  }
+
+  void _recomputeEditAutoRate() {
+    final wr = double.tryParse(_wageRateCtrl.text.trim()) ?? 0.0;
+    final dh = double.tryParse(_dailyHoursCtrl.text.trim()) ?? 0.0;
+    if (wr > 0 && dh > 0) {
+      _autoCalculatedRate = CalculationService.computeAutoConversionRate(
+        wageType: _selectedWageType,
+        wageRate: wr,
+        dailyWorkingHours: dh,
+        workingDaysPerWeek: _weekWorkingDays,
+        referenceDate: DateTime.now(),
+        weeklyOffDaysStr: _weeklyOffStr,
+      );
+    } else {
+      _autoCalculatedRate = 0.0;
+    }
+    if (_permissionRateMode == 'auto') {
+      _permissionRateCtrl.text = _autoCalculatedRate > 0 ? _autoCalculatedRate.toStringAsFixed(2) : '';
+    }
   }
 
   Future<void> _loadAccountData() async {
@@ -875,6 +1123,13 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
   }
 
   Future<void> _saveEmployeeInfo() async {
+    final dailyHours = double.tryParse(_dailyHoursCtrl.text.trim());
+    if (dailyHours == null || dailyHours <= 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Daily Working Hours must be greater than 0')),
+      );
+      return;
+    }
     final rate = double.tryParse(_wageRateCtrl.text.trim());
     if (rate == null || rate <= 0) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -884,17 +1139,66 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
       );
       return;
     }
+
+    // If source salary settings changed while conversion rate is manually overridden, confirm with user
+    final oldWt = (_empData['wage_type']?.toString() ?? 'Daily').trim();
+    final oldWr = (_empData['wage_rate'] as num?)?.toDouble() ?? 0.0;
+    final oldDh = (_empData['daily_working_hours'] as num?)?.toDouble() ?? 8.0;
+    final sourceChanged = (_selectedWageType != oldWt) ||
+        (rate - oldWr).abs() > 0.01 ||
+        (dailyHours - oldDh).abs() > 0.01;
+    if (sourceChanged && _permissionRateMode == 'manual' && mounted) {
+      final cp = Provider.of<CompanyProvider>(context, listen: false);
+      final canOverride = cp.isSuperAdmin ||
+          cp.isCompanyAdmin ||
+          cp.hasPermission('hr', 'manage') ||
+          cp.hasPermission('hr.employees', 'override_conversion_rate');
+      if (canOverride) {
+        final choice = await showDialog<String>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Update Conversion Rate?'),
+            content: Text(
+              'Salary or Daily Working Hours changed while Conversion Rate is manually overridden '
+              '(₹${_permissionRateCtrl.text}/hr).\n\n'
+              'Would you like to update it to the new Auto-Calculated rate (₹${_autoCalculatedRate.toStringAsFixed(2)}/hr) or keep your manual override?',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, 'keep'),
+                child: const Text('Keep Manual Override'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, 'auto'),
+                child: const Text('Update to Auto Rate'),
+              ),
+            ],
+          ),
+        );
+        if (choice == 'auto') {
+          setState(() {
+            _permissionRateMode = 'auto';
+            _recomputeEditAutoRate();
+          });
+        }
+      }
+    }
+
     setState(() => _isSaving = true);
     try {
       final api = Provider.of<ApiService>(context, listen: false);
       final empId = int.tryParse(_empData['id'].toString()) ?? _empData['id'] as int;
+      final parsedConv = double.tryParse(_permissionRateCtrl.text.trim()) ?? _autoCalculatedRate;
       final updatedData = {
         'name': _nameCtrl.text.trim(),
         'designation': _desigCtrl.text.trim(),
         'phone': _phoneCtrl.text.trim(),
         'wage_type': _selectedWageType,
         'wage_rate': rate,
-        'permission_rate': double.tryParse(_permissionRateCtrl.text.trim()) ?? 0.0,
+        'daily_working_hours': dailyHours,
+        'permission_rate': _permissionRateMode == 'manual' ? parsedConv : _autoCalculatedRate,
+        'permission_rate_mode': _permissionRateMode,
+        'calculated_permission_rate': _autoCalculatedRate,
         'address': _addressCtrl.text.trim(),
         'joining_date': _joiningDateCtrl.text.trim(),
         'blood_group': _bloodGroupCtrl.text.trim(),
@@ -902,7 +1206,14 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
         'aadhaar_number': _aadhaarCtrl.text.trim(),
       };
       await api.updateEmployee(empId, updatedData);
-      _empData.addAll(updatedData);
+      if (mounted) {
+        setState(() {
+          _empData.addAll(updatedData);
+          _recomputeEditAutoRate();
+        });
+      } else {
+        _empData.addAll(updatedData);
+      }
       widget.onEmployeeUpdated();
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -981,6 +1292,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
     List<String> wageTypes = api.getConfigList('Wage Type', [
       'Hourly',
       'Daily',
+      'Weekly',
       'Monthly',
     ]);
     // Ensure the current wage type is in the list
@@ -1094,113 +1406,158 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                     setState(() {
                       if (!wageTypes.contains(val)) wageTypes.add(val);
                       _selectedWageType = val;
+                      _recomputeEditAutoRate();
                     });
                     setTabState(() {});
                   }
                 },
               ),
               const SizedBox(height: 12),
-              TextField(
-                controller: _wageRateCtrl,
-                keyboardType: const TextInputType.numberWithOptions(
-                  decimal: true,
-                ),
-                decoration: InputDecoration(
-                  labelText: 'Wage Rate',
-                  border: const OutlineInputBorder(),
-                  prefixText: '₹ ',
-                  suffixText: unit,
-                  helperText: _selectedWageType == 'Hourly'
-                      ? 'e.g. 150 (₹150 / Hour)'
-                      : _selectedWageType == 'Daily'
-                      ? 'e.g. 800 (₹800 / Day)'
-                      : 'e.g. 25000 (₹25,000 / Month)',
-                  isDense: true,
-                ),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-
-                controller: _permissionRateCtrl,
-
-                readOnly: true,
-
-                decoration: const InputDecoration(
-
-                  labelText: 'Permission Rate',
-
-                  border: OutlineInputBorder(),
-
-                  isDense: true,
-
-                  prefixText: '₹ ',
-
-                  suffixIcon: Icon(Icons.calculate),
-
-                  helperText: 'Tap to calculate from wage rate',
-
-                ),
-
-                onTap: () async {
-
-                  final wrText = _wageRateCtrl.text.trim();
-
-                  if (wrText.isEmpty) return;
-
-                  final wr = double.tryParse(wrText);
-
-                  if (wr == null || wr <= 0) return;
-
-                  final convertCtrl = TextEditingController();
-
-                  final result = await showDialog<String>(
-
-                    context: context,
-
-                    builder: (ctx) => AlertDialog(
-
-                      title: const Text('Calculate Permission Rate'),
-
-                      content: TextField(
-
-                        controller: convertCtrl,
-
-                        keyboardType: TextInputType.number,
-
-                        decoration: const InputDecoration(labelText: 'Conversion Rate (e.g. 8)'),
-
+              Builder(
+                builder: (context) {
+                  final cp = Provider.of<CompanyProvider>(context, listen: false);
+                  final bool isVerifLocked =
+                      (_empData['is_verified'] == true || _empData['is_locked'] == true) &&
+                      !cp.isCompanyAdmin &&
+                      !cp.hasPermission('hr', 'manage');
+                  final bool canEditComp = !cp.isReadOnly &&
+                      !isVerifLocked &&
+                      (cp.isSuperAdmin ||
+                       cp.isCompanyAdmin ||
+                       cp.hasPermission('hr', 'manage') ||
+                       cp.hasPermission('hr.employees', 'configure_compensation') ||
+                       cp.hasPermission('hr.employees', 'edit') ||
+                       cp.hasPermission('hr', 'update'));
+                  final bool canOverrideConv = !cp.isReadOnly &&
+                      !isVerifLocked &&
+                      (cp.isSuperAdmin ||
+                       cp.isCompanyAdmin ||
+                       cp.hasPermission('hr', 'manage') ||
+                       cp.hasPermission('hr.employees', 'override_conversion_rate'));
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      TextField(
+                        controller: _dailyHoursCtrl,
+                        enabled: canEditComp,
+                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                        onChanged: (_) => setTabState(() => _recomputeEditAutoRate()),
+                        decoration: const InputDecoration(
+                          labelText: 'Daily Working Hours *',
+                          border: OutlineInputBorder(),
+                          suffixText: 'hrs / day',
+                          helperText: 'Standard working hours per day (> 0)',
+                          isDense: true,
+                        ),
                       ),
-
-                      actions: [
-
-                        TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-
-                        FilledButton(onPressed: () => Navigator.pop(ctx, convertCtrl.text), child: const Text('Calculate')),
-
-                      ],
-
-                    ),
-
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: _wageRateCtrl,
+                        enabled: canEditComp,
+                        keyboardType: const TextInputType.numberWithOptions(
+                          decimal: true,
+                        ),
+                        onChanged: (_) => setTabState(() => _recomputeEditAutoRate()),
+                        decoration: InputDecoration(
+                          labelText: 'Salary / Wage Rate',
+                          border: const OutlineInputBorder(),
+                          prefixText: '₹ ',
+                          suffixText: unit,
+                          helperText: _selectedWageType == 'Hourly'
+                              ? 'Salary for 1 hour (e.g. 150)'
+                              : _selectedWageType == 'Daily'
+                              ? 'Salary for 1 day (e.g. 800)'
+                              : _selectedWageType == 'Weekly'
+                              ? 'Salary for 1 week (e.g. 4800)'
+                              : 'Salary for 1 calendar month (e.g. 25000)',
+                          isDense: true,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(
+                            'Conversion Rate Mode:',
+                            style: TextStyle(fontSize: 12, color: Colors.grey.shade700, fontWeight: FontWeight.w500),
+                          ),
+                          Row(
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: _permissionRateMode == 'manual' ? Colors.amber.shade100 : Colors.teal.shade50,
+                                  borderRadius: BorderRadius.circular(10),
+                                  border: Border.all(
+                                    color: _permissionRateMode == 'manual' ? Colors.amber.shade400 : Colors.teal.shade300,
+                                  ),
+                                ),
+                                child: Text(
+                                  _permissionRateMode == 'manual' ? 'Manual Override' : 'Auto-Calculated',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.bold,
+                                    color: _permissionRateMode == 'manual' ? Colors.amber.shade900 : Colors.teal.shade800,
+                                  ),
+                                ),
+                              ),
+                              if (_permissionRateMode == 'manual' && canEditComp) ...[
+                                const SizedBox(width: 6),
+                                TextButton(
+                                  style: TextButton.styleFrom(
+                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 0),
+                                    minimumSize: const Size(0, 24),
+                                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                  ),
+                                  onPressed: () => setTabState(() {
+                                    _permissionRateMode = 'auto';
+                                    _recomputeEditAutoRate();
+                                  }),
+                                  child: Text('Reset to Auto (₹${_autoCalculatedRate.toStringAsFixed(2)})', style: const TextStyle(fontSize: 11)),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      TextField(
+                        controller: _permissionRateCtrl,
+                        readOnly: !canOverrideConv,
+                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                        onChanged: (val) {
+                          if (!canOverrideConv) return;
+                          final parsed = double.tryParse(val.trim());
+                          setTabState(() {
+                            if (parsed != null && (parsed - _autoCalculatedRate).abs() > 0.01) {
+                              _permissionRateMode = 'manual';
+                            } else {
+                              _permissionRateMode = 'auto';
+                            }
+                          });
+                        },
+                        decoration: InputDecoration(
+                          labelText: 'Conversion Rate (Permission Rate)',
+                          border: const OutlineInputBorder(),
+                          isDense: true,
+                          prefixText: '₹ ',
+                          suffixText: '/ hr',
+                          suffixIcon: IconButton(
+                            icon: const Icon(Icons.calculate),
+                            tooltip: 'Recalculate Auto Rate',
+                            onPressed: canEditComp
+                                ? () => setTabState(() {
+                                      _permissionRateMode = 'auto';
+                                      _recomputeEditAutoRate();
+                                    })
+                                : null,
+                          ),
+                          helperText: 'Auto = ₹${_autoCalculatedRate.toStringAsFixed(2)}/hr (${_permissionRateMode == 'manual' ? 'Manual override active' : 'Synced automatically'})',
+                        ),
+                      ),
+                    ],
                   );
-
-                  if (result != null && result.isNotEmpty) {
-
-                    final cr = double.tryParse(result);
-
-                    if (cr != null && cr > 0) {
-
-                      setTabState(() {
-
-                        _permissionRateCtrl.text = (wr / cr).toStringAsFixed(2);
-
-                      });
-
-                    }
-
-                  }
-
                 },
-
               ),
               const SizedBox(height: 20),
               if (_empData['is_verified'] == true || _empData['is_locked'] == true) ...[
@@ -1240,8 +1597,13 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                     child: const Text('Cancel'),
                   ),
                   const SizedBox(width: 12),
-                  if (Provider.of<CompanyProvider>(context, listen: false).hasPermission('hr', 'update') ||
-                      Provider.of<CompanyProvider>(context, listen: false).hasPermission('hr', 'manage'))
+                  if (!Provider.of<CompanyProvider>(context, listen: false).isReadOnly &&
+                      (Provider.of<CompanyProvider>(context, listen: false).isSuperAdmin ||
+                       Provider.of<CompanyProvider>(context, listen: false).isCompanyAdmin ||
+                       Provider.of<CompanyProvider>(context, listen: false).hasPermission('hr', 'update') ||
+                       Provider.of<CompanyProvider>(context, listen: false).hasPermission('hr', 'manage') ||
+                       Provider.of<CompanyProvider>(context, listen: false).hasPermission('hr.employees', 'edit') ||
+                       Provider.of<CompanyProvider>(context, listen: false).hasPermission('hr.employees', 'configure_compensation')))
                     if (!((_empData['is_verified'] == true || _empData['is_locked'] == true) &&
                           !Provider.of<CompanyProvider>(context, listen: false).isCompanyAdmin &&
                           !Provider.of<CompanyProvider>(context, listen: false).hasPermission('hr', 'manage')))

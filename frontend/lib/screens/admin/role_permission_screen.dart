@@ -148,7 +148,7 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
   Set<int> _authorizedVerifierUserIds = {};
 
   // Selected Role & User State
-  String _selectorMode = 'user'; // 'user' (User with Role) or 'role' (Role only)
+  String _selectorMode = 'role'; // 'role' (Role only) or 'user' (User with Role)
   int? _selectedUserId;
   Map<String, dynamic>? _selectedUser;
   int? _selectedRoleId;
@@ -298,9 +298,18 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
       // Hierarchical delegation: non-superadmin users can only view and delegate permissions they currently possess
       if (!mounted) return;
       final cp = Provider.of<CompanyProvider>(context, listen: false);
-      if (!cp.isSuperAdmin && !cp.isSystemLevelScope && !cp.isGlobalAdmin) {
+      final isSuper = cp.isSuperAdmin || cp.isSystemLevelScope || cp.isGlobalAdmin;
+      final userOrgId = cp.currentOrgId;
+      final currentCompanyId = cp.currentCompanyId;
+      final isCompanyLevel = !isSuper && (cp.isCompanyLevelUser || currentCompanyId != null);
+
+      if (!isSuper) {
+        // 1. Filter permissions to authorized scope (caller possesses and not system-scoped)
         final userPerms = cp.permissions;
         _allPermissions = _allPermissions.where((p) {
+          final pScope = (p['scope'] ?? '').toString().toLowerCase();
+          if (pScope == 'system') return false;
+          if (isCompanyLevel && (pScope == 'organisation' || pScope == 'organization')) return false;
           final code = (p['permission_code'] ?? '').toString().toLowerCase();
           final mod = (p['module'] ?? '').toString().toLowerCase();
           final act = (p['action'] ?? '').toString().toLowerCase();
@@ -309,10 +318,56 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
               userPerms.contains('$mod:$act') ||
               userPerms.contains('$mod.$act');
         }).toList();
+
+        // 2. Filter roles: strictly hide system-level roles and foreign org roles
+        _roles = _roles.where((r) {
+          if (_isSystemRole(r)) return false;
+          final rScope = (r['scope'] ?? '').toString().toLowerCase();
+          final rOrgId = r['organisation_id'] ?? r['organization_id'];
+          if (userOrgId != null && rOrgId != null && rOrgId != userOrgId) return false;
+          if (isCompanyLevel && (rScope == 'organisation' || rScope == 'organization')) return false;
+          return true;
+        }).toList();
+
+        // 3. Filter users: strictly hide admin (System Level User), SuperAdmins, and foreign users
+        _users = _users.where((u) {
+          if (u is! Map) return false;
+          if (_isSystemUser(u)) return false;
+          final uName = (u['username'] ?? '').toString().toLowerCase();
+          if (uName == 'admin') return false;
+          final uid = u['id'];
+          if (uid == 1 || uid == 16) return false;
+          final uOrgId = u['organization_id'] ?? u['organisation_id'];
+          if (userOrgId != null && uOrgId != null && uOrgId != userOrgId) return false;
+          if (isCompanyLevel) {
+            final uCompId = u['company_id'];
+            if (currentCompanyId != null && uCompId != null && uCompId != currentCompanyId) return false;
+            final rStr = (u['role'] ?? '').toString().toLowerCase();
+            if (rStr.contains('org')) return false;
+          }
+          return true;
+        }).toList();
+
+        // 4. Filter companies to authorized tenant scope
+        if (userOrgId != null) {
+          _companies = _companies.where((c) {
+            final cOrgId = c['organization_id'] ?? c['organisation_id'];
+            return cOrgId == userOrgId;
+          }).toList();
+        }
+        if (isCompanyLevel && currentCompanyId != null) {
+          _companies = _companies.where((c) => c['id'] == currentCompanyId).toList();
+        }
       }
 
-      // Select initial user with role, or fallback to initial role
-      if (_users.isNotEmpty) {
+      // Select initial role (Role Only mode default) or fallback to initial user with role
+      if (_roles.isNotEmpty) {
+        int targetId = widget.initialRoleId ?? _roles.first['id'] as int;
+        final match = _roles.firstWhere((r) => r['id'] == targetId, orElse: () => _roles.first);
+        _selectedUserId = null;
+        _selectedUser = null;
+        await _selectRole(match['id'] as int);
+      } else if (_users.isNotEmpty) {
         final firstValidUser = _users.firstWhere(
           (u) => _findRoleForUser(u) != null,
           orElse: () => null,
@@ -327,12 +382,6 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
             await _selectRole(matched['id'] as int);
           }
         }
-      }
-
-      if (_selectedRoleId == null && _roles.isNotEmpty) {
-        int targetId = widget.initialRoleId ?? _roles.first['id'] as int;
-        final match = _roles.firstWhere((r) => r['id'] == targetId, orElse: () => _roles.first);
-        await _selectRole(match['id'] as int);
       }
     } catch (e) {
       _errorMessage = 'Failed to load access control registry: $e';
@@ -350,216 +399,80 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
     return _authorizedVerifierUserIds.contains(userId);
   }
 
-  bool _isSystemRole(Map<String, dynamic>? role) {
-    if (role == null) return false;
+  bool _isSystemRole(dynamic role) {
+    if (role == null || role is! Map) return false;
     final scope = (role['scope'] ?? '').toString().toLowerCase();
     final name = (role['name'] ?? '').toString().toLowerCase();
-    final code = (role['code'] ?? '').toString().toLowerCase();
+    final code = (role['code'] ?? role['role_code'] ?? '').toString().toLowerCase();
     final isSys = role['is_system_role'] == true;
     final rid = role['id'];
     return scope == 'system' ||
         isSys ||
-        name == 'superadmin' ||
-        name == 'super_admin' ||
-        code == 'super_admin' ||
-        code == 'superadmin' ||
+        name.contains('superadmin') ||
+        name.contains('super admin') ||
+        name.contains('system admin') ||
+        code.contains('superadmin') ||
+        code.contains('super_admin') ||
+        code.contains('system_admin') ||
         rid == 1;
   }
 
-  bool _isSystemUser(Map<String, dynamic>? user) {
-    if (user == null) return false;
+  bool _isSystemUser(dynamic user) {
+    if (user == null || user is! Map) return false;
     final isGlobalAdmin = user['is_global_admin'] == true;
     final roleStr = (user['role'] ?? '').toString().toLowerCase();
     final uname = (user['username'] ?? '').toString().toLowerCase();
     final uid = user['id'];
-    if (isGlobalAdmin || roleStr == 'superadmin' || roleStr == 'super_admin' || uname == 'admin' || uid == 1 || uid == 16) {
+    if (isGlobalAdmin ||
+        roleStr.contains('super') ||
+        roleStr.contains('system') ||
+        uname == 'admin' ||
+        uid == 1 ||
+        uid == 16) {
       return true;
     }
     final matchedRole = _findRoleForUser(user);
     return _isSystemRole(matchedRole);
   }
 
-  bool _isSystemContext(Map<String, dynamic>? role, Map<String, dynamic>? user) {
-    if (_selectorMode == 'role' || user == null) {
-      return _isSystemRole(role);
-    }
-    return _isSystemUser(user);
-  }
-
-  bool _isOrgContext(Map<String, dynamic>? role, Map<String, dynamic>? user) {
-    if (_isSystemContext(role, user)) return false;
-    if (_selectorMode == 'role' || user == null) {
-      final scope = (role?['scope'] ?? '').toString().toLowerCase();
-      return scope == 'organisation' || scope == 'organization';
-    }
-    final uRole = _findRoleForUser(user);
-    final uScope = (uRole?['scope'] ?? '').toString().toLowerCase();
-    final uRoleName = (user['role'] ?? '').toString().toLowerCase();
-    if (uScope == 'organisation' || uScope == 'organization' || uRoleName.contains('org') || uRoleName == 'owner' || uRoleName == 'ceo') {
-      return true;
-    }
-    final scope = (role?['scope'] ?? '').toString().toLowerCase();
-    return scope == 'organisation' || scope == 'organization';
-  }
-
-  bool _isCompanyContext(Map<String, dynamic>? role, Map<String, dynamic>? user) {
-    if (_isSystemContext(role, user) || _isOrgContext(role, user)) return false;
-    return true;
-  }
-
   Future<void> _selectRole(int roleId) async {
+    final cp = Provider.of<CompanyProvider>(context, listen: false);
+    final isSuper = cp.isSuperAdmin || cp.isSystemLevelScope || cp.isGlobalAdmin;
+    final role = _roles.firstWhere((r) => r['id'] == roleId, orElse: () => <String, dynamic>{});
+
+    if (!isSuper && _isSystemRole(role)) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Access Denied: System Level Admin roles are restricted to System SuperAdmin.')),
+        );
+      }
+      return;
+    }
+
     if (_hasUnsavedChanges) {
       final discard = await _showDiscardChangesDialog();
       if (!discard) return;
     }
-
-    final role = _roles.firstWhere((r) => r['id'] == roleId, orElse: () => <String, dynamic>{});
-    final isSystemLevel = _isSystemContext(role, _selectedUser);
-    final isOrgLevel = _isOrgContext(role, _selectedUser);
-    final isCompanyLevel = _isCompanyContext(role, _selectedUser);
-    final isVerifier = _isUserAuthorizedVerifier(_selectedUserId);
 
     setState(() {
       _selectedRoleId = roleId;
       _selectedRole = role;
       _selectedPermissionIds.clear();
       _initialPermissionIds.clear();
-
-      // System Level User has ALL permissions by default in Role Permission
-      if (isSystemLevel) {
-        final allPermIds = _allPermissions.map<int>((p) => p['id'] as int).toSet();
-        _selectedPermissionIds.addAll(allPermIds);
-        _initialPermissionIds.addAll(allPermIds);
-      }
     });
 
     try {
       final grantedIds = await _api.fetchRolePermissions(roleId);
       if (mounted) {
         setState(() {
-          if (isSystemLevel) {
-            // Guarantee all permissions remain enabled by default for System-level user
-            final allPermIds = _allPermissions.map<int>((p) => p['id'] as int).toSet();
-            _selectedPermissionIds.clear();
-            _selectedPermissionIds.addAll(allPermIds);
-            _initialPermissionIds.clear();
-            _initialPermissionIds.addAll(allPermIds);
-          } else if (isOrgLevel) {
-            // Organization Level User:
-            // 1. System-level permissions are strictly excluded
-            final sysPermIds = _allPermissions
-                .where((p) => (p['scope'] ?? '').toString().toLowerCase() == 'system')
-                .map<int>((p) => p['id'] as int)
-                .toSet();
-
-            Set<int> resolvedIds = grantedIds.toSet();
-            // If role has no permissions configured yet, default based on organization level
-            if (resolvedIds.isEmpty) {
-              final defaultOrgPerms = _allPermissions
-                  .where((p) {
-                    final sc = (p['scope'] ?? '').toString().toLowerCase();
-                    if (sc == 'system') return false;
-                    if (sc == 'organisation' || sc == 'organization') return true;
-                    final act = (p['action'] ?? '').toString().toLowerCase();
-                    return act == 'view' || act == 'read' || act == 'list' || act == 'manage' || act == 'export';
-                  })
-                  .map<int>((p) => p['id'] as int)
-                  .toSet();
-              resolvedIds.addAll(defaultOrgPerms);
-            } else {
-              resolvedIds.removeAll(sysPermIds);
-            }
-
-            _selectedPermissionIds.clear();
-            _selectedPermissionIds.addAll(resolvedIds);
-            _initialPermissionIds.clear();
-            _initialPermissionIds.addAll(resolvedIds);
-          } else if (isCompanyLevel) {
-            // Company Level User:
-            // 1. System permissions are strictly excluded
-            // 2. Organisation permissions are strictly excluded
-            final nonCompanyPermIds = _allPermissions
-                .where((p) {
-                  final sc = (p['scope'] ?? '').toString().toLowerCase();
-                  return sc == 'system' || sc == 'organisation' || sc == 'organization';
-                })
-                .map<int>((p) => p['id'] as int)
-                .toSet();
-
-            // 3. Verification Management is ALWAYS OFF for company level
-            final verifMgmtIds = _allPermissions
-                .where((p) => (p['permission_code'] ?? '').toString().toLowerCase() == 'system.verification.manage')
-                .map<int>((p) => p['id'] as int)
-                .toSet();
-
-            // 4. Governance & Verification:
-            // Automatically ON if designated as authorized person in verification management, otherwise OFF
-            final govVerifIds = _allPermissions
-                .where((p) {
-                  final code = (p['permission_code'] ?? '').toString().toLowerCase();
-                  return code.startsWith('governance.verification') || code.startsWith('governance.requests');
-                })
-                .map<int>((p) => p['id'] as int)
-                .toSet();
-
-            Set<int> resolvedIds = grantedIds.toSet();
-            // If company role has no permissions configured yet, default based on company level
-            if (resolvedIds.isEmpty) {
-              final roleNameLower = (role['name'] ?? '').toString().toLowerCase();
-              final isSupervisor = roleNameLower.contains('supervisor');
-              final isManager = roleNameLower.contains('manager');
-
-              final defaultCoPerms = _allPermissions
-                  .where((p) {
-                    final sc = (p['scope'] ?? '').toString().toLowerCase();
-                    if (sc != 'company') return false;
-                    final code = (p['permission_code'] ?? '').toString().toLowerCase();
-                    if (code == 'system.verification.manage' || code.startsWith('governance.')) return false;
-                    final act = (p['action'] ?? '').toString().toLowerCase();
-                    if (isManager) {
-                      return act == 'view' || act == 'read' || act == 'create' || act == 'edit' || act == 'mark';
-                    } else if (isSupervisor) {
-                      return act == 'view' || act == 'read' || act == 'create' || act == 'mark';
-                    } else {
-                      return act == 'view' || act == 'read' || act == 'list';
-                    }
-                  })
-                  .map<int>((p) => p['id'] as int)
-                  .toSet();
-              resolvedIds.addAll(defaultCoPerms);
-            }
-
-            resolvedIds.removeAll(nonCompanyPermIds);
-
-            // By default Verification Management is NOT ALLOWED (OFF) until allowed by an authorized user
-            if (!grantedIds.any((id) => verifMgmtIds.contains(id))) {
-              resolvedIds.removeAll(verifMgmtIds);
-            }
-
-            if (isVerifier) {
-              // When user is set as authorized person for verification configuration in verification management,
-              // automatically set Governance & Verification to ALLOW to access and view
-              resolvedIds.addAll(govVerifIds);
-            } else if (!grantedIds.any((id) => govVerifIds.contains(id))) {
-              // Otherwise, Governance & Verification is NOT ALLOWED (OFF) until allowed by an authorized user
-              resolvedIds.removeAll(govVerifIds);
-            }
-
-            _selectedPermissionIds.clear();
-            _selectedPermissionIds.addAll(resolvedIds);
-            _initialPermissionIds.clear();
-            _initialPermissionIds.addAll(resolvedIds);
-          } else {
-            // Fallback for custom or unassigned roles
-            _selectedPermissionIds.clear();
-            _selectedPermissionIds.addAll(grantedIds);
-            _initialPermissionIds.clear();
-            _initialPermissionIds.addAll(grantedIds);
-          }
+          _selectedPermissionIds.clear();
+          _selectedPermissionIds.addAll(grantedIds);
+          _initialPermissionIds.clear();
+          _initialPermissionIds.addAll(grantedIds);
         });
       }
     } catch (e) {
-      if (mounted && !isSystemLevel) {
+      if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Failed to load permissions for role: $e')),
         );
@@ -653,31 +566,12 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
       _isSaving = true;
     });
 
-    final isComp = _isCompanyContext(_selectedRole, _selectedUser);
-
     final Set<int> toPersist = Set<int>.from(_selectedPermissionIds);
     final cp = Provider.of<CompanyProvider>(context, listen: false);
     if (!cp.isSuperAdmin) {
       // Hierarchical delegation: only allow persisting permissions within the user's available set
       final availableIds = _allPermissions.map<int>((p) => p['id'] as int).toSet();
       toPersist.retainAll(availableIds);
-    }
-
-    if (isComp) {
-      final isVerifier = _isUserAuthorizedVerifier(_selectedUserId);
-      final govVerifIds = _allPermissions
-          .where((p) {
-            final code = (p['permission_code'] ?? '').toString().toLowerCase();
-            return code.startsWith('governance.verification') || code.startsWith('governance.requests');
-          })
-          .map<int>((p) => p['id'] as int)
-          .toSet();
-
-      // If user is a verifier in "User with Role" mode, do not pollute the generic company role in DB
-      // unless explicitly configured in role mode.
-      if (isVerifier && _selectorMode == 'user') {
-        toPersist.removeAll(govVerifIds);
-      }
     }
 
     try {
@@ -950,17 +844,21 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
 
   Widget _buildRoleDropdownSelector() {
     final cp = Provider.of<CompanyProvider>(context, listen: false);
-    final isSuper = cp.isSuperAdmin;
+    final isSuper = cp.isSuperAdmin || cp.isSystemLevelScope || cp.isGlobalAdmin;
     final userOrgId = cp.currentOrgId;
 
     // Filter available users based on scope/permissions
     final availableUsers = _users.where((u) {
       if (u is! Map) return false;
       final roleStr = (u['role'] ?? '').toString().toLowerCase();
+      final uname = (u['username'] ?? '').toString().toLowerCase();
       final uOrgId = u['organization_id'] ?? u['organisation_id'];
 
       // Non-superadmin cannot view or configure system/superadmin users
-      if (!isSuper && (roleStr == 'superadmin' || roleStr == 'super_admin')) {
+      if (!isSuper && (_isSystemUser(u) || uname == 'admin' || roleStr == 'superadmin' || roleStr == 'super_admin' || u['is_global_admin'] == true)) {
+        return false;
+      }
+      if (cp.isCompanyLevelUser && (roleStr.contains('org') || roleStr.contains('ceo'))) {
         return false;
       }
       if (!isSuper && userOrgId != null && uOrgId != null && uOrgId != userOrgId) {
@@ -979,14 +877,14 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
               child: SegmentedButton<String>(
                 segments: const [
                   ButtonSegment<String>(
-                    value: 'user',
-                    icon: Icon(Icons.person, size: 16),
-                    label: Text('User with Role', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                  ),
-                  ButtonSegment<String>(
                     value: 'role',
                     icon: Icon(Icons.shield_outlined, size: 16),
-                    label: Text('Role Only', style: TextStyle(fontSize: 13)),
+                    label: Text('Role Only', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                  ),
+                  ButtonSegment<String>(
+                    value: 'user',
+                    icon: Icon(Icons.person, size: 16),
+                    label: Text('User with Role', style: TextStyle(fontSize: 13)),
                   ),
                 ],
                 selected: {_selectorMode},
@@ -1085,7 +983,12 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
               border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
               contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
             ),
-            items: _roles.map((r) {
+            items: _roles.where((r) {
+              if (!isSuper && _isSystemRole(r)) return false;
+              if (!isSuper && (r['scope'] ?? '').toString().toLowerCase() == 'system') return false;
+              if (cp.isCompanyLevelUser && ((r['scope'] ?? '').toString().toLowerCase() == 'organisation' || (r['scope'] ?? '').toString().toLowerCase() == 'organization')) return false;
+              return true;
+            }).map((r) {
               final name = r['name'] ?? 'Role ${r['id']}';
               final scope = (r['scope'] ?? 'company').toString().toUpperCase();
               return DropdownMenuItem<int>(
@@ -1110,7 +1013,7 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
 
   Widget _buildRoleDirectorySidebar() {
     final cp = Provider.of<CompanyProvider>(context, listen: false);
-    final isSuper = cp.isSuperAdmin;
+    final isSuper = cp.isSuperAdmin || cp.isSystemLevelScope || cp.isGlobalAdmin;
     final userOrgId = cp.currentOrgId;
     final currentRole = cp.currentRole;
     final userGlobalRole = cp.userGlobalRole;
@@ -1122,7 +1025,12 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
       final roleOrgId = r['organisation_id'] ?? r['organization_id'];
 
       // Non-superadmin cannot view or modify system-scoped roles
-      if (!isSuper && (scope == 'system' || roleOrgId == null)) {
+      if (!isSuper && (_isSystemRole(r) || scope == 'system' || roleOrgId == null)) {
+        return false;
+      }
+
+      // Company-level user cannot view or modify organisation-level roles
+      if (cp.isCompanyLevelUser && (scope == 'organisation' || scope == 'organization')) {
         return false;
       }
 
@@ -1150,7 +1058,12 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
       final uOrgId = u['organization_id'] ?? u['organisation_id'];
 
       // Non-superadmin cannot view or modify system-scoped users
-      if (!isSuper && (roleStr == 'superadmin' || roleStr == 'super_admin')) {
+      if (!isSuper && (_isSystemUser(u) || uUsername == 'admin' || roleStr == 'superadmin' || roleStr == 'super_admin' || u['is_global_admin'] == true)) {
+        return false;
+      }
+
+      // Company-level users cannot view organisation-level users
+      if (cp.isCompanyLevelUser && (roleStr.contains('org') || roleStr.contains('ceo'))) {
         return false;
       }
 
@@ -1191,14 +1104,14 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
               child: SegmentedButton<String>(
                 segments: const [
                   ButtonSegment<String>(
-                    value: 'user',
-                    icon: Icon(Icons.person, size: 15),
-                    label: Text('User with Role', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
-                  ),
-                  ButtonSegment<String>(
                     value: 'role',
                     icon: Icon(Icons.shield_outlined, size: 15),
-                    label: Text('All Roles', style: TextStyle(fontSize: 12)),
+                    label: Text('Role Only', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
+                  ),
+                  ButtonSegment<String>(
+                    value: 'user',
+                    icon: Icon(Icons.person, size: 15),
+                    label: Text('User with Role', style: TextStyle(fontSize: 12)),
                   ),
                 ],
                 selected: {_selectorMode},
@@ -1244,10 +1157,14 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                     child: Row(
                       children: [
                         _buildUserScopeFilterChip('all', 'All'),
-                        const SizedBox(width: 4),
-                        _buildUserScopeFilterChip('system', 'System'),
-                        const SizedBox(width: 4),
-                        _buildUserScopeFilterChip('organisation', 'Org'),
+                        if (isSuper) ...[
+                          const SizedBox(width: 4),
+                          _buildUserScopeFilterChip('system', 'System'),
+                        ],
+                        if (isSuper || !cp.isCompanyLevelUser) ...[
+                          const SizedBox(width: 4),
+                          _buildUserScopeFilterChip('organisation', 'Org'),
+                        ],
                         const SizedBox(width: 4),
                         _buildUserScopeFilterChip('company', 'Company'),
                       ],
@@ -1431,10 +1348,14 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                     child: Row(
                       children: [
                         _buildScopeFilterChip('all', 'All'),
-                        const SizedBox(width: 4),
-                        _buildScopeFilterChip('system', 'System'),
-                        const SizedBox(width: 4),
-                        _buildScopeFilterChip('organisation', 'Org'),
+                        if (isSuper) ...[
+                          const SizedBox(width: 4),
+                          _buildScopeFilterChip('system', 'System'),
+                        ],
+                        if (isSuper || !cp.isCompanyLevelUser) ...[
+                          const SizedBox(width: 4),
+                          _buildScopeFilterChip('organisation', 'Org'),
+                        ],
                         const SizedBox(width: 4),
                         _buildScopeFilterChip('company', 'Company'),
                         const SizedBox(width: 4),
@@ -1625,45 +1546,33 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
 
   Widget _buildRoleHeaderControls(Map<String, dynamic> role) {
     final hasSelectedUser = _selectedUser != null;
-    final isSystemLevel = _isSystemContext(role, _selectedUser);
-    final isOrgLevel = _isOrgContext(role, _selectedUser);
-    final isCompanyLevel = _isCompanyContext(role, _selectedUser);
-    final isVerifier = _isUserAuthorizedVerifier(_selectedUserId);
+    final roleName = role['name'] ?? 'Role';
+    final roleScope = (role['scope'] ?? 'company').toString().toUpperCase();
     final uName = (_selectedUser?['name'] ?? _selectedUser?['full_name'] ?? '').toString().trim();
     final uUsername = (_selectedUser?['username'] ?? '').toString().trim();
     final userDisplayName = uName.isNotEmpty ? uName : (uUsername.isNotEmpty ? uUsername : 'User ${_selectedUser?['id']}');
 
-    Color badgeBgColor;
-    Color badgeBorderColor;
-    Color badgeTextColor;
-    String badgeText;
-    String explanationText;
-
-    if (isSystemLevel) {
+    Color badgeBgColor = Colors.blueGrey.shade50;
+    Color badgeBorderColor = Colors.blueGrey.shade300;
+    Color badgeTextColor = Colors.blueGrey.shade900;
+    if (roleScope == 'SYSTEM') {
       badgeBgColor = Colors.purple.shade50;
       badgeBorderColor = Colors.purple.shade300;
       badgeTextColor = Colors.purple.shade900;
-      badgeText = 'SYSTEM LEVEL • ALL PERMISSIONS';
-      explanationText = 'System Level User has universal full access granted across all modules, Verification Management, and Governance.';
-    } else if (isOrgLevel) {
-      badgeBgColor = Colors.indigo.shade50;
-      badgeBorderColor = Colors.indigo.shade300;
-      badgeTextColor = Colors.indigo.shade900;
-      badgeText = 'ORGANIZATION LEVEL • CONFIGURABLE';
-      explanationText = 'Organization Level role. Verification Management and Governance & Verification are independently configurable by System Admin.';
-    } else if (isCompanyLevel && isVerifier) {
+    } else if (roleScope == 'ORGANISATION' || roleScope == 'ORGANIZATION') {
+      badgeBgColor = Colors.blue.shade50;
+      badgeBorderColor = Colors.blue.shade300;
+      badgeTextColor = Colors.blue.shade900;
+    } else if (roleScope == 'READ_ONLY' || roleScope == 'READONLY') {
       badgeBgColor = Colors.teal.shade50;
       badgeBorderColor = Colors.teal.shade300;
       badgeTextColor = Colors.teal.shade900;
-      badgeText = 'COMPANY LEVEL • AUTHORIZED VERIFIER (GOVERNANCE AUTO-ALLOWED)';
-      explanationText = 'Designated as an Authorized Verifier in Verification Management. Governance & Verification view & access is automatically set to ALLOW. Verification Management is not allowed by default.';
-    } else {
-      badgeBgColor = Colors.blueGrey.shade50;
-      badgeBorderColor = Colors.blueGrey.shade300;
-      badgeTextColor = Colors.blueGrey.shade900;
-      badgeText = 'COMPANY LEVEL USER (DEFAULT NOT ALLOWED)';
-      explanationText = 'Company Level: Verification Management and Governance & Verification are set as not allowed (OFF) by default until allowed by an authorized administrator. When assigned as an authorized person in Verification Management, Governance & Verification is automatically turned ON.';
     }
+
+    final String badgeText = '$roleScope SCOPE';
+    final String explanationText = hasSelectedUser
+        ? 'Configuring permissions for role "$roleName" (Assigned to $userDisplayName). Tree shows permissions for this role.'
+        : 'Configuring permissions for role "$roleName". Tree shows permissions for this role.';
 
     return Container(
       padding: const EdgeInsets.all(16.0),
@@ -1683,19 +1592,8 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
               children: [
                 CircleAvatar(
                   radius: 18,
-                  backgroundColor: isSystemLevel
-                      ? Colors.purple.shade700
-                      : (isVerifier
-                          ? Colors.teal.shade700
-                          : (isOrgLevel ? Colors.indigo.shade700 : Colors.blue.shade700)),
-                  child: isSystemLevel
-                      ? const Icon(Icons.shield, color: Colors.white, size: 20)
-                      : (isVerifier
-                          ? const Icon(Icons.verified, color: Colors.white, size: 20)
-                          : Text(
-                              (userDisplayName.isNotEmpty ? userDisplayName[0] : 'U').toUpperCase(),
-                              style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16),
-                            )),
+                  backgroundColor: badgeBorderColor,
+                  child: Icon(hasSelectedUser ? Icons.person : Icons.shield, color: badgeTextColor, size: 20),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
@@ -1708,7 +1606,7 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                         crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
                           Text(
-                            hasSelectedUser ? userDisplayName : (role['name'] ?? 'Role Permissions'),
+                            hasSelectedUser ? '$userDisplayName — $roleName' : roleName,
                             style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
                           ),
                           if (hasSelectedUser && uUsername.isNotEmpty)
@@ -2315,6 +2213,8 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
       final total = node.totalCount();
       final granted = node.grantedCount(_selectedPermissionIds);
       final rootColor = node.color ?? Theme.of(context).primaryColor;
+      final isFully = node.isFullyGranted(_selectedPermissionIds);
+      final hasAny = granted > 0;
 
       return Card(
         margin: const EdgeInsets.only(bottom: 12),
@@ -2387,20 +2287,28 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                     padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                     margin: const EdgeInsets.only(right: 8),
                     decoration: BoxDecoration(
-                      color: isGranted ? Colors.green.shade50 : Colors.grey.shade100,
+                      color: isFully
+                          ? Colors.green.shade50
+                          : (hasAny ? Colors.amber.shade50 : Colors.grey.shade100),
                       borderRadius: BorderRadius.circular(4),
-                      border: Border.all(color: isGranted ? Colors.green.shade400 : Colors.grey.shade400),
+                      border: Border.all(
+                        color: isFully
+                            ? Colors.green.shade400
+                            : (hasAny ? Colors.amber.shade500 : Colors.grey.shade400),
+                      ),
                     ),
                     child: Text(
-                      isGranted ? 'ACTIVE' : 'OFF',
+                      isFully ? 'ACTIVE' : (hasAny ? 'PARTIAL' : 'OFF'),
                       style: TextStyle(
                         fontSize: 10,
                         fontWeight: FontWeight.bold,
-                        color: isGranted ? Colors.green.shade800 : Colors.grey.shade600,
+                        color: isFully
+                            ? Colors.green.shade800
+                            : (hasAny ? Colors.amber.shade900 : Colors.grey.shade600),
                       ),
                     ),
                   ),
-                  _buildNodeSwitch(node, isGranted, rootColor),
+                  _buildNodeSwitch(node, isFully || hasAny, isFully ? rootColor : Colors.amber.shade800),
                 ],
               ),
             ),
@@ -2421,6 +2329,8 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
     if (isGroup) {
       final total = node.totalCount();
       final granted = node.grantedCount(_selectedPermissionIds);
+      final isFully = node.isFullyGranted(_selectedPermissionIds);
+      final hasAny = granted > 0;
 
       return Container(
         margin: const EdgeInsets.only(bottom: 8),
@@ -2486,11 +2396,36 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                             '($granted / $total)',
                             style: TextStyle(fontSize: 11, color: Colors.grey.shade600),
                           ),
+                          const SizedBox(width: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: isFully
+                                  ? Colors.green.shade50
+                                  : (hasAny ? Colors.amber.shade50 : Colors.grey.shade100),
+                              borderRadius: BorderRadius.circular(4),
+                              border: Border.all(
+                                color: isFully
+                                    ? Colors.green.shade400
+                                    : (hasAny ? Colors.amber.shade500 : Colors.grey.shade300),
+                              ),
+                            ),
+                            child: Text(
+                              isFully ? 'ACTIVE' : (hasAny ? 'PARTIAL' : 'OFF'),
+                              style: TextStyle(
+                                fontSize: 9,
+                                fontWeight: FontWeight.bold,
+                                color: isFully
+                                    ? Colors.green.shade800
+                                    : (hasAny ? Colors.amber.shade900 : Colors.grey.shade600),
+                              ),
+                            ),
+                          ),
                         ],
                       ),
                     ),
                   ),
-                  _buildNodeSwitch(node, isGranted, Theme.of(context).primaryColor),
+                  _buildNodeSwitch(node, isFully || hasAny, isFully ? Theme.of(context).primaryColor : Colors.amber.shade800),
                 ],
               ),
             ),
@@ -2510,6 +2445,11 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
 
     // Level 2 (Section with children)
     if (hasChildren) {
+      final total = node.totalCount();
+      final granted = node.grantedCount(_selectedPermissionIds);
+      final isFully = node.isFullyGranted(_selectedPermissionIds);
+      final hasAny = granted > 0;
+
       return Container(
         margin: const EdgeInsets.only(left: 12, bottom: 6),
         decoration: BoxDecoration(
@@ -2534,12 +2474,48 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                   ),
                   const SizedBox(width: 4),
                   Expanded(
-                    child: Text(
-                      node.title,
-                      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            node.title,
+                            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                        Text(
+                          '($granted / $total)',
+                          style: TextStyle(fontSize: 11, color: Colors.grey.shade600),
+                        ),
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1.5),
+                          decoration: BoxDecoration(
+                            color: isFully
+                                ? Colors.green.shade50
+                                : (hasAny ? Colors.amber.shade50 : Colors.grey.shade100),
+                            borderRadius: BorderRadius.circular(4),
+                            border: Border.all(
+                              color: isFully
+                                  ? Colors.green.shade400
+                                  : (hasAny ? Colors.amber.shade500 : Colors.grey.shade300),
+                            ),
+                          ),
+                          child: Text(
+                            isFully ? 'ACTIVE' : (hasAny ? 'PARTIAL' : 'OFF'),
+                            style: TextStyle(
+                              fontSize: 8,
+                              fontWeight: FontWeight.bold,
+                              color: isFully
+                                  ? Colors.green.shade800
+                                  : (hasAny ? Colors.amber.shade900 : Colors.grey.shade600),
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-                  _buildNodeSwitch(node, isGranted, Theme.of(context).primaryColor),
+                  const SizedBox(width: 4),
+                  _buildNodeSwitch(node, isFully || hasAny, isFully ? Theme.of(context).primaryColor : Colors.amber.shade800),
                 ],
               ),
             ),
@@ -2656,10 +2632,15 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
 
   List<PermissionTreeNode> _buildPermissionTree() {
     final permsByCode = <String, Map<String, dynamic>>{};
+    final permsById = <int, Map<String, dynamic>>{};
     for (final p in _allPermissions) {
       final code = p['permission_code'] as String?;
       if (code != null) permsByCode[code] = p;
+      final id = p['id'] as int?;
+      if (id != null) permsById[id] = p;
     }
+
+    final usedPermissionIds = <int>{};
 
     PermissionTreeNode leaf(
       String code, {
@@ -2671,6 +2652,7 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
     }) {
       final p = permsByCode[code];
       final id = p?['id'] as int?;
+      if (id != null) usedPermissionIds.add(id);
       final title = customTitle ?? p?['name'] ?? code;
       final subtitle = customSubtitle ?? p?['description'];
       final derivedRisk = risk ?? (p != null ? _deriveRiskLevel(p) : 'standard');
@@ -2698,6 +2680,7 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
     }) {
       final p = permissionCode != null ? permsByCode[permissionCode] : null;
       final id = p?['id'] as int?;
+      if (id != null) usedPermissionIds.add(id);
       final derivedRisk = risk ?? (p != null ? _deriveRiskLevel(p) : 'standard');
       return PermissionTreeNode(
         key: key,
@@ -2714,192 +2697,289 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
     }
 
     final rawTree = [
-      // 1. HR & Employees
+      // 1. HR & Employee
       branch(
         'mod_hr',
-        'HR & Employees',
-        icon: Icons.people_alt_outlined,
-        color: Colors.blue.shade700,
+        'HR & Employee',
+        icon: Icons.people_outline,
+        color: Colors.indigo,
         children: [
           branch(
             'hr_emp_directory_branch',
-            'Employee Directory & Staff Records',
+            'Employees',
             children: [
-              leaf('hr.employees.view', customTitle: 'View Employee Directory'),
-              leaf('hr.employees.create', customTitle: 'Add New Employee'),
-              leaf('hr.employees.edit', customTitle: 'Edit Employee Details'),
-              leaf('hr.employees.delete', customTitle: 'Deactivate / Delete Employee', risk: 'critical', sensitive: true),
+              leaf('hr.employees.view', customTitle: 'View Employees List'),
+              leaf('hr.employees.create', customTitle: 'Add Employee'),
+              leaf('hr.employees.delete', customTitle: 'Delete Employee', sensitive: true),
+              branch(
+                'hr_emp_details_branch',
+                'View Employee Details',
+                children: [
+                  branch(
+                    'hr_emp_ledger_branch',
+                    'Account Ledger',
+                    children: [
+                      leaf('hr.advances.view', customTitle: 'View Employee Account Ledger'),
+                      leaf('hr.advances.disburse', customTitle: 'Pay Employee Advance'),
+                    ],
+                  ),
+                  branch(
+                    'hr_emp_payroll_hist_branch',
+                    'Payroll History',
+                    children: [
+                      leaf('hr.payroll.view', customTitle: 'View'),
+                    ],
+                  ),
+                  branch(
+                    'hr_emp_info_branch',
+                    'Employee Info',
+                    children: [
+                      leaf('hr.employees.view_sensitive', customTitle: 'View Employee Info', sensitive: true),
+                      leaf('hr.employees.edit', customTitle: 'Edit & Update Employee Info'),
+                    ],
+                  ),
+                ],
+              ),
             ],
           ),
           branch(
             'hr_attendance_branch',
-            'Attendance Tracking',
+            'Attendance',
             children: [
-              leaf('hr.attendance.view', customTitle: 'View Attendance Calendar & Records'),
-              leaf('hr.attendance.mark', customTitle: 'Mark / Update Daily Attendance'),
+              branch(
+                'hr_att_view_branch',
+                'View Employees Attendance',
+                children: [
+                  leaf('hr.attendance.view', customTitle: 'View All Employees Attendance'),
+                  leaf('hr.attendance.view_hourly', customTitle: 'View Only Hourly Employees'),
+                  leaf('hr.attendance.view_daily', customTitle: 'View Only Daily Employees'),
+                  leaf('hr.attendance.view_monthly', customTitle: 'View Only Monthly Employees'),
+                ],
+              ),
+              branch(
+                'hr_att_update_branch',
+                'Update Employee Attendance',
+                children: [
+                  leaf('hr.attendance.mark', customTitle: 'Update All Wage Type'),
+                  leaf('hr.attendance.edit_hourly', customTitle: 'Update Only Hourly Wage Type'),
+                  leaf('hr.attendance.edit_daily', customTitle: 'Update Only Daily Wage Type'),
+                  leaf('hr.attendance.edit_monthly', customTitle: 'Update Only Monthly Wage Type'),
+                ],
+              ),
+              branch(
+                'hr_att_holidays_branch',
+                'Holidays',
+                children: [
+                  leaf('hr.holidays.view', customTitle: 'View Holidays'),
+                  leaf('hr.holidays.create', customTitle: 'Add Holiday'),
+                  leaf('hr.holidays.edit', customTitle: 'Edit Holiday'),
+                  leaf('hr.holidays.delete', customTitle: 'Delete Holiday', sensitive: true),
+                ],
+              ),
             ],
           ),
           branch(
             'hr_job_work_branch',
-            'Job Work Logs',
+            'Job Work',
             children: [
-              leaf('hr.job_work.view', customTitle: 'View Job Work Logs'),
-              leaf('hr.job_work.create', customTitle: 'Record Job Work Entry'),
-              leaf('hr.job_work.edit', customTitle: 'Edit Job Work Entry'),
-              leaf('hr.job_work.delete', customTitle: 'Delete Job Work Entry', risk: 'critical'),
-            ],
-          ),
-          branch(
-            'hr_advances_branch',
-            'Salary Advances',
-            children: [
-              leaf('hr.advances.view', customTitle: 'View Salary Advances'),
-              leaf('hr.advances.create', customTitle: 'Record Advance Request'),
-              leaf('hr.advances.disburse', customTitle: 'Disburse Salary Advance Funds', risk: 'financial'),
+              leaf('hr.job_work.view', customTitle: 'View Job Work'),
+              leaf('hr.job_work.create', customTitle: 'Add Job Work Entry'),
+              leaf('hr.job_work.edit', customTitle: 'Edit Job Work'),
+              leaf('hr.job_work.delete', customTitle: 'Delete Job Work', sensitive: true),
             ],
           ),
           branch(
             'hr_payroll_branch',
-            'Payroll Processing',
+            'Payroll',
             children: [
-              leaf('hr.payroll.view', customTitle: 'View Payroll Runs & Slips'),
-              leaf('hr.payroll.calculate', customTitle: 'Calculate Monthly Payroll', risk: 'financial'),
-              leaf('hr.payroll.disburse', customTitle: 'Disburse Salary Payments', risk: 'financial', sensitive: true),
+              leaf('hr.payroll.view', key: 'hr_payroll_view_leaf', customTitle: 'View Payroll'),
+              leaf('hr.payroll.calculate', customTitle: 'Create Payroll'),
+              leaf('hr.payroll.disburse', customTitle: 'Access and Make Payment to Employees in Payroll List', sensitive: true),
+              leaf('hr.payroll.delete', customTitle: 'Delete Payroll', sensitive: true),
+              leaf('hr.payroll.clear', customTitle: 'Clear Payroll Data', sensitive: true),
             ],
           ),
         ],
       ),
 
-      // 2. Inventory & Stock
+      // 2. Inventory Status
       branch(
         'mod_inventory',
-        'Inventory & Stock',
+        'Inventory Status',
         icon: Icons.inventory_2_outlined,
-        color: Colors.teal.shade700,
+        color: Colors.teal,
         children: [
-          leaf('inventory.stock.view', customTitle: 'View Real-Time Stock Balances'),
-          leaf('inventory.items.manage', customTitle: 'Manage Inventory Items & Catalog', risk: 'config'),
-          leaf('inventory.movements.view', customTitle: 'View Stock Movement Ledger'),
-          leaf('inventory.adjustments.view', customTitle: 'View Stock Adjustment History'),
-          leaf('inventory.adjustments.create', customTitle: 'Record Stock Adjustment', risk: 'financial'),
-          leaf('inventory.transfers.manage', customTitle: 'Manage Inter-Branch Transfers', risk: 'financial'),
-          leaf('inventory.valuation.view', customTitle: 'View Financial Stock Valuation'),
+          branch(
+            'inv_stock_branch',
+            'Stock',
+            children: [
+              leaf('inventory.stock.view', customTitle: 'View Current Stock List'),
+              leaf('inventory.movements.view', customTitle: 'View Historical Stock As Of Date'),
+              leaf('inventory.adjustments.create', customTitle: 'Adjust Stock & Reconcile'),
+              leaf('inventory.adjustments.view', customTitle: 'Sync Stock'),
+            ],
+          ),
         ],
       ),
 
-      // 3. Purchases, Sales & Production
+      // 3. Billing & Operations
       branch(
         'mod_billing',
-        'Purchases, Sales & Production',
-        icon: Icons.point_of_sale_outlined,
-        color: Colors.indigo.shade700,
+        'Billing & Operations',
+        icon: Icons.receipt_long_outlined,
+        color: Colors.blue,
         children: [
           branch(
-            'ops_purchases_branch',
-            'Purchases & Vendors',
+            'bill_purchases_branch',
+            'Purchases',
             children: [
-              leaf('purchases.vendors.view', customTitle: 'View Vendor Directory'),
-              leaf('purchases.vendors.create', customTitle: 'Add Supplier / Vendor'),
-              leaf('purchases.vendors.edit', customTitle: 'Edit Supplier Details & Terms'),
-              leaf('purchases.orders.view', customTitle: 'View Purchase Inward Orders'),
-              leaf('purchases.orders.create', customTitle: 'Record Raw Material Purchase Order', risk: 'financial'),
-              leaf('purchases.orders.edit', customTitle: 'Edit Purchase Order', risk: 'financial'),
-              leaf('purchases.orders.cancel', customTitle: 'Cancel / Reverse Purchase Order', risk: 'critical', sensitive: true),
-              leaf('purchases.payments.disburse', customTitle: 'Disburse Vendor Payment', risk: 'financial', sensitive: true),
+              branch(
+                'bill_purch_orders_branch',
+                'Purchases',
+                children: [
+                  leaf('purchases.orders.view', customTitle: 'View Purchases List'),
+                  leaf('purchases.orders.create', customTitle: 'Add Purchase Entry'),
+                  leaf('purchases.details.view', customTitle: 'View Purchase Details'),
+                  leaf('purchases.orders.edit', customTitle: 'Edit Purchase Entry'),
+                  leaf('purchases.payments.disburse', customTitle: 'Pay Vendor', sensitive: true),
+                  leaf('purchases.orders.cancel', customTitle: 'Delete Purchase Entry', sensitive: true),
+                ],
+              ),
+              branch(
+                'bill_purch_invoices_branch',
+                'Purchases Invoices',
+                children: [
+                  leaf('purchases.invoices.view', customTitle: 'View Purchase Invoices List'),
+                  leaf('purchases.invoices.view_details', customTitle: 'View Purchase Invoice Details'),
+                  leaf('purchases.invoices.print', customTitle: 'Print/PDF Purchase Invoice'),
+                  leaf('purchases.invoices.edit', customTitle: 'Edit Purchase Invoice'),
+                  leaf('purchases.invoices.delete', customTitle: 'Delete Purchase Invoice', sensitive: true),
+                ],
+              ),
+              branch(
+                'bill_purch_vendors_branch',
+                'Vendors',
+                children: [
+                  leaf('purchases.vendors.view', customTitle: 'View Vendors List'),
+                  leaf('purchases.vendors.create', customTitle: 'Add Vendor'),
+                  leaf('purchases.vendors.view_details', customTitle: 'View Vendor Info'),
+                  leaf('purchases.vendors.edit', customTitle: 'Edit & Update Vendor Info'),
+                  leaf('purchases.vendors.delete', customTitle: 'Delete Vendor', sensitive: true),
+                ],
+              ),
             ],
           ),
           branch(
-            'ops_sales_branch',
-            'Sales & Customers',
+            'bill_production_branch',
+            'Production',
             children: [
-              leaf('sales.customers.view', customTitle: 'View Customer Directory'),
-              leaf('sales.customers.create', customTitle: 'Add Customer'),
-              leaf('sales.customers.edit', customTitle: 'Edit Customer Details & Credit Limits'),
-              leaf('sales.invoices.view', customTitle: 'View Sales Invoices & Orders'),
-              leaf('sales.invoices.create', customTitle: 'Create Sales Invoice & Dispatch', risk: 'financial'),
-              leaf('sales.invoices.edit', customTitle: 'Edit Sales Invoice', risk: 'financial'),
-              leaf('sales.invoices.cancel', customTitle: 'Cancel Sales Invoice / Issue Credit Note', risk: 'critical', sensitive: true),
-              leaf('sales.receipts.collect', customTitle: 'Collect Customer Payment Receipt', risk: 'financial'),
-            ],
-          ),
-          branch(
-            'ops_production_branch',
-            'Production Operations',
-            children: [
-              leaf('production.logs.view', customTitle: 'View Daily Production Yield Logs'),
-              leaf('production.logs.create', customTitle: 'Record Daily Processing Batch'),
+              leaf('production.logs.view', customTitle: 'View Production Batches'),
+              leaf('production.logs.create', customTitle: 'Add Production Batch Entry'),
               leaf('production.logs.edit', customTitle: 'Edit Production Batch Entry'),
-              leaf('production.logs.delete', customTitle: 'Delete Production Batch Entry', risk: 'critical'),
-              leaf('production.reports.view', customTitle: 'View Yield & Wastage Analytics'),
+              leaf('production.logs.delete', customTitle: 'Delete Production Batch Entry', sensitive: true),
+            ],
+          ),
+          branch(
+            'bill_sales_branch',
+            'Sales',
+            children: [
+              branch(
+                'bill_sales_orders_branch',
+                'Sales Order',
+                children: [
+                  leaf('sales.invoices.view', customTitle: 'View Sales Orders List'),
+                  leaf('sales.invoices.create', customTitle: 'Add Sales Entry'),
+                  leaf('sales.invoice.details.view', customTitle: 'View Sales Details'),
+                  leaf('sales.invoices.edit', customTitle: 'Edit Sales Entry'),
+                  leaf('sales.receipts.collect', customTitle: 'Create GST Invoice'),
+                  leaf('sales.invoices.cancel', customTitle: 'Delete Sales Entry', sensitive: true),
+                ],
+              ),
+              branch(
+                'bill_sales_invoices_branch',
+                'Sales Invoices',
+                children: [
+                  leaf('sales.gst_invoices.view', customTitle: 'View Sales Invoices List'),
+                  leaf('sales.gst_invoices.print', customTitle: 'View / Print GST Tax Invoice'),
+                  leaf('sales.gst_invoices.edit', customTitle: 'Edit GST Tax Invoice'),
+                  leaf('sales.gst_invoices.delete', customTitle: 'Delete GST Tax Invoice', sensitive: true),
+                ],
+              ),
+              branch(
+                'bill_sales_clients_branch',
+                'Clients',
+                children: [
+                  leaf('sales.customers.view', customTitle: 'View Clients List'),
+                  leaf('sales.customers.create', customTitle: 'Add Client'),
+                  leaf('sales.customers.view_details', customTitle: 'View Client Info'),
+                  leaf('sales.customers.edit', customTitle: 'Edit & Update Client Info'),
+                  leaf('sales.clients.delete', customTitle: 'Delete Client', sensitive: true),
+                ],
+              ),
             ],
           ),
         ],
       ),
 
-      // 4. Plant & Asset Management
+      // 4. Asset Management
       branch(
         'mod_assets',
-        'Plant & Asset Management',
+        'Asset Management',
         icon: Icons.precision_manufacturing_outlined,
-        color: Colors.deepOrange.shade700,
+        color: Colors.deepOrange,
         children: [
           branch(
-            'ast_registry_branch',
-            'Asset Register & Lifecycle',
+            'asset_list_branch',
+            'Asset List',
             children: [
-              leaf('assets.registry.view', customTitle: 'View Plant Asset Register'),
-              leaf('assets.registry.create', customTitle: 'Register New Asset', risk: 'config'),
-              leaf('assets.registry.edit', customTitle: 'Edit Asset Details', risk: 'config'),
-              leaf('assets.registry.delete', customTitle: 'Decommission / Retire Asset', risk: 'critical', sensitive: true),
+              leaf('assets.registry.view', customTitle: 'View Assets List'),
+              leaf('assets.registry.create', customTitle: 'Add Asset'),
+              leaf('assets.registry.edit', customTitle: 'Edit Asset'),
+              leaf('assets.registry.delete', customTitle: 'Delete Asset', sensitive: true),
+              leaf('assets.registry.view_details', customTitle: 'View Asset Details'),
             ],
           ),
           branch(
-            'ast_maint_branch',
-            'Maintenance & Service',
+            'asset_maint_branch',
+            'Asset Maintenance / Log Maint',
             children: [
-              leaf('assets.maintenance.view', customTitle: 'View Maintenance Records & History'),
-              leaf('assets.maintenance.create', customTitle: 'Log Maintenance Ticket & Service'),
+              leaf('assets.maintenance.view', customTitle: 'View Maintenance Records'),
+              leaf('assets.maintenance.create', customTitle: 'Add Maintenance Ticket'),
               leaf('assets.maintenance.edit', customTitle: 'Edit Maintenance Ticket'),
-              leaf('assets.maintenance.pay', customTitle: 'Pay Maintenance Bills', risk: 'financial'),
+              leaf('assets.maintenance.delete', customTitle: 'Delete Maintenance Record', sensitive: true),
+              leaf('assets.maintenance.pay', customTitle: 'Pay Maintenance Bill', sensitive: true),
             ],
           ),
           branch(
-            'ast_documents_branch',
-            'Asset Documents & Compliance',
+            'asset_overview_branch',
+            'Overview',
             children: [
-              leaf('assets.documents.view', customTitle: 'View Asset Documents & Bills'),
-              leaf('assets.documents.upload', customTitle: 'Upload Compliance / Service Document'),
-              leaf('assets.documents.delete', customTitle: 'Delete Asset Document', risk: 'critical'),
-            ],
-          ),
-          branch(
-            'ast_config_branch',
-            'Asset Configuration & Categories',
-            children: [
-              leaf('assets.config.view', customTitle: 'View Dynamic Category Schemas'),
-              leaf('assets.config.manage', customTitle: 'Configure Dynamic Category Schemas', risk: 'config'),
+              leaf('assets.overview.view', customTitle: 'View Asset Overview & Metrics'),
+              leaf('assets.reminders.view', customTitle: 'View Statutory Compliance Reminders'),
+              leaf('assets.reports.export', customTitle: 'Export Asset Register Report'),
             ],
           ),
         ],
       ),
 
-      // 5. Daily Ledger & Financial Accounts
+      // 5. Daily Ledger
       branch(
         'mod_ledger',
-        'Daily Ledger & Accounts',
+        'Daily Ledger',
         icon: Icons.account_balance_wallet_outlined,
-        color: Colors.purple.shade700,
+        color: Colors.green,
         children: [
-          leaf('ledger.daily.view', customTitle: 'View Daily Ledger & Cash Book'),
-          leaf('ledger.vouchers.create', customTitle: 'Post Financial Voucher', risk: 'financial'),
-          leaf('ledger.vouchers.edit', customTitle: 'Edit Financial Voucher', risk: 'financial'),
-          leaf('ledger.vouchers.reverse', customTitle: 'Reverse Financial Voucher', risk: 'critical', sensitive: true),
-          leaf('ledger.accounts.view', customTitle: 'View Payment Accounts & Balances'),
-          leaf('ledger.accounts.manage', customTitle: 'Manage Bank Accounts & Opening Balances', risk: 'config'),
-          leaf('ledger.transfers.create', customTitle: 'Transfer Liquidity Between Accounts', risk: 'financial'),
-          leaf('ledger.reconciliation.perform', customTitle: 'Reconcile Daily Cash & Bank Books', risk: 'financial'),
-          leaf('ledger.balance.recalculate', customTitle: 'Force Balance Synchronization (CTE)', risk: 'critical'),
-          leaf('ledger.reports.export', customTitle: 'Export Ledger & Cash Books'),
+          branch(
+            'ledger_main_branch',
+            'Ledger',
+            children: [
+              leaf('ledger.daily.view', customTitle: 'View Daily Ledger Entries'),
+              leaf('ledger.vouchers.view', customTitle: 'View Transaction Details'),
+              leaf('ledger.vouchers.create', customTitle: 'Add Transaction & Available Transaction Modules Based on Respective Section Permission'),
+              leaf('ledger.vouchers.edit', customTitle: 'Edit Transaction'),
+              leaf('ledger.vouchers.reverse', customTitle: 'Delete / Reverse Transaction', sensitive: true),
+            ],
+          ),
         ],
       ),
 
@@ -2907,100 +2987,444 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
       branch(
         'mod_settings',
         'Settings & Config',
-        icon: Icons.tune_outlined,
-        color: Colors.cyan.shade800,
+        icon: Icons.settings_outlined,
+        color: Colors.blueGrey,
         children: [
           branch(
-            'set_org_branch',
-            'Organization Management',
+            'set_system_branch',
+            'System',
             children: [
-              leaf('settings.organisation.view', customTitle: 'View Organization Profile'),
-              leaf('settings.organisation.manage', customTitle: 'Manage Organization Settings & Profile', risk: 'config'),
+              branch(
+                'set_orgs_branch',
+                'Organization (System Level User only)',
+                children: [
+                  leaf('settings.organisation.view', customTitle: 'View & Access Organization'),
+                  leaf('settings.organisation.create', customTitle: 'Add Organization'),
+                  leaf('settings.organisation.manage', customTitle: 'Edit & Update Organization'),
+                  leaf('settings.organisation.status', customTitle: 'Active and Deactive Organization'),
+                  leaf('settings.organisation.delete', customTitle: 'Delete Organization', sensitive: true),
+                ],
+              ),
+              branch(
+                'set_companies_branch',
+                'Companies (Own Org Related)',
+                children: [
+                  leaf('settings.companies.view', customTitle: 'View & Access Companies'),
+                  leaf('settings.companies.create', customTitle: 'Add Company'),
+                  leaf('settings.companies.manage', customTitle: 'Edit & Update Company'),
+                  leaf('settings.companies.status', customTitle: 'Active and Deactive Company'),
+                  leaf('settings.companies.delete', customTitle: 'Delete Company', sensitive: true),
+                ],
+              ),
+              branch(
+                'set_users_branch',
+                'Users',
+                children: [
+                  leaf('settings.users.view', customTitle: 'View & Access Users'),
+                  leaf('settings.users.create', customTitle: 'Add User'),
+                  leaf('settings.users.edit', customTitle: 'Edit User'),
+                  leaf('settings.users.delete', customTitle: 'Delete User', sensitive: true),
+                ],
+              ),
+              branch(
+                'set_roles_branch',
+                'Role',
+                children: [
+                  leaf('settings.roles.view', customTitle: 'View Roles'),
+                  leaf('settings.roles.create', customTitle: 'Create Role'),
+                  leaf('settings.roles.edit', customTitle: 'Edit Role'),
+                  leaf('settings.roles.delete', customTitle: 'Delete Role', sensitive: true),
+                ],
+              ),
+              branch(
+                'set_role_perms_branch',
+                'Role Permissions',
+                children: [
+                  leaf('permissions.view', customTitle: 'View Role Permission'),
+                  leaf('settings.roles.manage', customTitle: 'Update or Edit Role Permission', sensitive: true),
+                ],
+              ),
+              branch(
+                'set_user_roles_branch',
+                'User Roles',
+                children: [
+                  leaf('settings.users.view_roles', customTitle: 'View Roles'),
+                  leaf('settings.users.assign_role', customTitle: 'Assign Role'),
+                  leaf('settings.users.edit_role', customTitle: 'Edit Role'),
+                  leaf('settings.users.toggle_role', customTitle: 'Active/Deactive User Role'),
+                  leaf('settings.users.delete_role', customTitle: 'Delete Role', sensitive: true),
+                ],
+              ),
+              branch(
+                'set_audit_branch',
+                'Audit Trail & Logs',
+                children: [
+                  leaf('system.audit.view', customTitle: 'View Audit Trail & Logs'),
+                ],
+              ),
+              branch(
+                'set_switch_company_branch',
+                'Switch Company',
+                children: [
+                  leaf('settings.companies.switch', customTitle: 'Switch Company'),
+                ],
+              ),
+              branch(
+                'set_display_prefs_branch',
+                'Display Prefs',
+                children: [
+                  leaf('settings.display.view', customTitle: 'View Display Preferences'),
+                  leaf('settings.display.edit', customTitle: 'Update Default Inventory Unit'),
+                ],
+              ),
+              branch(
+                'set_notifications_branch',
+                'Notification Providers',
+                children: [
+                  leaf('system.notifications.providers.view', customTitle: 'View Notification Providers'),
+                  leaf('system.notifications.providers.manage', customTitle: 'Add Notification Provider', key: 'notif_add'),
+                  leaf('system.notifications.providers.edit', customTitle: 'Edit Notification Provider'),
+                  leaf('system.notifications.providers.status', customTitle: 'Active and Deactive Notification Provider'),
+                  leaf('system.notifications.providers.delete', customTitle: 'Delete Notification Provider', sensitive: true),
+                  leaf('system.notifications.recovery.manage', customTitle: 'Test Provider Channel'),
+                ],
+              ),
+              branch(
+                'set_cloud_sync_branch',
+                'Cloud Database & Sync',
+                children: [
+                  leaf('database.status.view', customTitle: 'View Cloud Database Status'),
+                  leaf('sync.status.view', customTitle: 'Test Connection'),
+                  leaf('database.provision', customTitle: 'Update Server Base URL', sensitive: true),
+                  leaf('sync.manage', customTitle: 'Sync All Data'),
+                ],
+              ),
             ],
           ),
           branch(
-            'set_comp_branch',
-            'Operating Companies Management',
+            'set_asset_config_branch',
+            'Asset Configuration',
             children: [
-              leaf('settings.companies.view', customTitle: 'View Operating Companies & Branches'),
-              leaf('settings.companies.create', customTitle: 'Provision New Operating Company', risk: 'config'),
-              leaf('settings.companies.manage', customTitle: 'Manage Operating Company Profile & Details', risk: 'config'),
+              branch(
+                'set_asset_categories_branch',
+                'Asset Categories',
+                children: [
+                  leaf('assets.config.view', customTitle: 'View Asset Categories'),
+                  leaf('assets.config.create', customTitle: 'Add Asset Category'),
+                  leaf('assets.config.manage', customTitle: 'Edit Asset Category'),
+                  leaf('assets.config.status', customTitle: 'Active and Deactive Asset Category'),
+                  leaf('assets.config.delete', customTitle: 'Delete Asset Category', sensitive: true),
+                ],
+              ),
+              branch(
+                'set_field_lookup_branch',
+                'Field Lookup',
+                children: [
+                  leaf('assets.lookup.view', customTitle: 'View Field Lookups'),
+                  leaf('assets.lookup.create', customTitle: 'Add Custom Field'),
+                  leaf('assets.lookup.edit', customTitle: 'Edit Custom Field'),
+                  leaf('assets.lookup.status', customTitle: 'Active and Deactive Custom Field'),
+                ],
+              ),
             ],
           ),
           branch(
-            'set_users_branch',
-            'User Accounts Directory',
+            'set_product_branch',
+            'Product',
             children: [
-              leaf('settings.users.view', customTitle: 'View User Accounts Directory'),
-              leaf('settings.users.create', customTitle: 'Add New System User', risk: 'config'),
-              leaf('settings.users.edit', customTitle: 'Edit User Credentials & Reset Password', risk: 'config'),
-              leaf('settings.users.delete', customTitle: 'Deactivate / Delete User', risk: 'critical', sensitive: true),
+              branch(
+                'set_product_types_branch',
+                'Product Types',
+                children: [
+                  leaf('lookup.product_type.view', customTitle: 'View Product Types'),
+                  leaf('lookup.product_type.create', customTitle: 'Add Product Type'),
+                  leaf('lookup.product_type.edit', customTitle: 'Edit Product Type'),
+                  leaf('lookup.product_type.delete', customTitle: 'Delete Product Type', sensitive: true),
+                ],
+              ),
+              branch(
+                'set_products_list_branch',
+                'Products',
+                children: [
+                  leaf('inventory.items.view', customTitle: 'View Products List'),
+                  leaf('inventory.items.create', customTitle: 'Add Product'),
+                  leaf('inventory.items.manage', customTitle: 'Edit Product'),
+                  leaf('inventory.items.delete', customTitle: 'Delete Product', sensitive: true),
+                ],
+              ),
+              branch(
+                'set_job_types_branch',
+                'Job Types',
+                children: [
+                  leaf('lookup.job_type.view', customTitle: 'View Job Types'),
+                  leaf('lookup.job_type.create', customTitle: 'Add Job Type'),
+                  leaf('lookup.job_type.edit', customTitle: 'Edit Job Type'),
+                  leaf('lookup.job_type.delete', customTitle: 'Delete Job Type', sensitive: true),
+                ],
+              ),
+              branch(
+                'set_prod_ratios_branch',
+                'Production Ratios',
+                children: [
+                  leaf('production.ratios.view', customTitle: 'View Production Ratios'),
+                  leaf('production.ratios.create', customTitle: 'Add Production Ratio'),
+                  leaf('production.ratios.edit', customTitle: 'Edit Production Ratio'),
+                  leaf('production.ratios.delete', customTitle: 'Delete Production Ratio', sensitive: true),
+                ],
+              ),
+              branch(
+                'set_uom_branch',
+                'Units of Measurement',
+                children: [
+                  leaf('lookup.unit_of_measurement.view', customTitle: 'View Units of Measurement'),
+                  leaf('lookup.unit_of_measurement.create', customTitle: 'Add Unit of Measurement'),
+                  leaf('lookup.unit_of_measurement.edit', customTitle: 'Edit Unit of Measurement'),
+                  leaf('lookup.unit_of_measurement.status', customTitle: 'Active and Deactive Unit of Measurement'),
+                  leaf('lookup.unit_of_measurement.delete', customTitle: 'Delete Unit of Measurement', sensitive: true),
+                ],
+              ),
             ],
           ),
           branch(
-            'set_roles_branch',
-            'Roles Management',
+            'set_contacts_parties_branch',
+            'Contacts & Parties',
             children: [
-              leaf('settings.roles.view', customTitle: 'View System Roles & Permissions Matrix'),
-              leaf('settings.roles.manage', customTitle: 'Manage Roles & Permission Definitions', risk: 'critical', sensitive: true),
+              branch(
+                'set_cust_groups_branch',
+                'Customer Groups',
+                children: [
+                  leaf('lookup.customer_group.view', customTitle: 'View Customer Groups'),
+                  leaf('lookup.customer_group.create', customTitle: 'Add Customer Group'),
+                  leaf('lookup.customer_group.edit', customTitle: 'Edit Customer Group'),
+                  leaf('lookup.customer_group.status', customTitle: 'Active and Deactive Customer Group'),
+                  leaf('lookup.customer_group.delete', customTitle: 'Delete Customer Group', sensitive: true),
+                ],
+              ),
+              branch(
+                'set_vend_groups_branch',
+                'Vendor Groups',
+                children: [
+                  leaf('lookup.vendor_group.view', customTitle: 'View Vendor Groups'),
+                  leaf('lookup.vendor_group.create', customTitle: 'Add Vendor Group'),
+                  leaf('lookup.vendor_group.edit', customTitle: 'Edit Vendor Group'),
+                  leaf('lookup.vendor_group.status', customTitle: 'Active and Deactive Vendor Group'),
+                  leaf('lookup.vendor_group.delete', customTitle: 'Delete Vendor Group', sensitive: true),
+                ],
+              ),
             ],
           ),
           branch(
-            'set_user_roles_branch',
-            'User Role Assignment',
+            'set_finance_branch',
+            'Finance',
             children: [
-              leaf('settings.users.assign_role', customTitle: 'Assign or Change User Roles', risk: 'critical'),
+              branch(
+                'set_pay_accounts_branch',
+                'Payment Accounts',
+                children: [
+                  leaf('ledger.accounts.view', customTitle: 'View Payment Accounts'),
+                  leaf('ledger.accounts.create', customTitle: 'Add Payment Account'),
+                  leaf('ledger.accounts.manage', customTitle: 'Edit Payment Account'),
+                  leaf('ledger.accounts.delete', customTitle: 'Delete Payment Account', sensitive: true),
+                ],
+              ),
+              branch(
+                'set_pay_acc_types_branch',
+                'Payment Account Types',
+                children: [
+                  leaf('lookup.payment_account_type.view', customTitle: 'View Payment Account Types'),
+                  leaf('lookup.payment_account_type.create', customTitle: 'Add Payment Account Type'),
+                  leaf('lookup.payment_account_type.edit', customTitle: 'Edit Payment Account Type'),
+                  leaf('lookup.payment_account_type.status', customTitle: 'Active and Deactive Payment Account Type'),
+                  leaf('lookup.payment_account_type.delete', customTitle: 'Delete Payment Account Type', sensitive: true),
+                ],
+              ),
+              branch(
+                'set_pay_modes_branch',
+                'Payment Modes',
+                children: [
+                  leaf('lookup.payment_mode.view', customTitle: 'View Payment Modes'),
+                  leaf('lookup.payment_mode.create', customTitle: 'Add Payment Mode'),
+                  leaf('lookup.payment_mode.edit', customTitle: 'Edit Payment Mode'),
+                  leaf('lookup.payment_mode.status', customTitle: 'Active and Deactive Payment Mode'),
+                  leaf('lookup.payment_mode.delete', customTitle: 'Delete Payment Mode', sensitive: true),
+                ],
+              ),
             ],
           ),
           branch(
-            'set_audit_branch',
-            'Audit Trail & Security Logs',
+            'set_hr_payroll_branch',
+            'HR & Payroll',
             children: [
-              leaf('system.audit.view', customTitle: 'View System Audit Logs'),
-              leaf('system.audit.export', customTitle: 'Export Security Audit Trail'),
-            ],
-          ),
-          branch(
-            'set_reports_analytics_branch',
-            'Executive Dashboard & Reports',
-            children: [
-              leaf('system.dashboard.view', customTitle: 'View Executive Dashboard & KPIs'),
-              leaf('system.reports.view', customTitle: 'View Analytical Business Reports'),
-              leaf('system.reports.export', customTitle: 'Export Analytical Business Reports'),
-            ],
-          ),
-          branch(
-            'set_system_health_branch',
-            'Database Backup & Maintenance',
-            children: [
-              leaf('system.database.backup', customTitle: 'Create Database Snapshot Backup', risk: 'critical', sensitive: true),
-              leaf('system.database.restore', customTitle: 'Restore Database Snapshot', risk: 'critical', sensitive: true),
-            ],
-          ),
-          branch(
-            'set_lookups_branch',
-            'Dropdown Lookups & Master Data',
-            children: [
-              leaf('settings.lookups.view', customTitle: 'View Dropdown Lookups & Master Units'),
-              leaf('settings.lookups.manage', customTitle: 'Manage Dropdown Lookups, Master Data & Conversion Ratios', risk: 'config'),
+              branch(
+                'set_wage_types_branch',
+                'Wage Types',
+                children: [
+                  leaf('lookup.wage_type.view', customTitle: 'View Wage Types'),
+                  leaf('lookup.wage_type.create', customTitle: 'Add Wage Type'),
+                  leaf('lookup.wage_type.edit', customTitle: 'Edit Wage Type'),
+                  leaf('lookup.wage_type.status', customTitle: 'Active and Deactive Wage Type'),
+                  leaf('lookup.wage_type.delete', customTitle: 'Delete Wage Type', sensitive: true),
+                ],
+              ),
             ],
           ),
         ],
       ),
-
     ];
+
+    // Helper: Find branch recursively by predicate
+    PermissionTreeNode? findBranch(List<PermissionTreeNode> nodes, bool Function(PermissionTreeNode) predicate) {
+      for (final n in nodes) {
+        if (predicate(n)) return n;
+        final found = findBranch(n.children, predicate);
+        if (found != null) return found;
+      }
+      return null;
+    }
+
+    // Dynamic Catch-All: Collect any unmapped permissions from _allPermissions
+    // and intelligently merge into matching canonical sections or add new branches
+    final unmappedByModuleScreen = <String, Map<String, List<Map<String, dynamic>>>>{};
+    for (final p in _allPermissions) {
+      final pid = p['id'] as int?;
+      if (pid != null && !usedPermissionIds.contains(pid)) {
+        final mod = (p['module'] ?? 'general').toString().toLowerCase();
+        // Billing & Operations (purchases, sales, production) hierarchy is explicitly defined above.
+        if (mod == 'purchases' || mod == 'sales' || mod == 'production') {
+          continue;
+        }
+        final screen = (p['screen'] ?? p['page_name'] ?? 'General').toString();
+        unmappedByModuleScreen.putIfAbsent(mod, () => <String, List<Map<String, dynamic>>>{});
+        unmappedByModuleScreen[mod]!.putIfAbsent(screen, () => <Map<String, dynamic>>[]);
+        unmappedByModuleScreen[mod]![screen]!.add(p);
+      }
+    }
+
+    // Helper map of module roots in rawTree
+    final rootMap = <String, PermissionTreeNode>{
+      for (final r in rawTree) r.key: r,
+    };
+
+    unmappedByModuleScreen.forEach((mod, screenMap) {
+      String rootKey = 'mod_$mod';
+      if (mod == 'settings' || mod == 'config' || mod == 'system' || mod == 'company' || mod == 'roles' || mod == 'users' || mod == 'audit' || mod == 'database' || mod == 'sync' || mod == 'documents' || mod == 'organisation' || mod == 'permissions' || mod == 'notifications') {
+        rootKey = 'mod_settings';
+      } else if (mod == 'purchases' || mod == 'sales' || mod == 'production') {
+        rootKey = 'mod_billing';
+      } else if (mod == 'hr' || mod == 'payroll') {
+        rootKey = 'mod_hr';
+      }
+
+      PermissionTreeNode? targetRoot = rootMap[rootKey];
+      if (targetRoot == null) {
+        targetRoot = branch(
+          rootKey,
+          mod.toUpperCase(),
+          icon: Icons.extension_outlined,
+          color: Colors.blueGrey,
+          children: [],
+        );
+        rawTree.add(targetRoot);
+        rootMap[rootKey] = targetRoot;
+      }
+
+      screenMap.forEach((screenName, pList) {
+        final leaves = <PermissionTreeNode>[];
+        for (final p in pList) {
+          final id = p['id'] as int;
+          if (usedPermissionIds.contains(id)) continue;
+          usedPermissionIds.add(id);
+          final code = (p['permission_code'] ?? 'perm_${p['id']}').toString();
+          leaves.add(PermissionTreeNode(
+            key: code,
+            title: p['name'] ?? code,
+            subtitle: p['description'],
+            permissionCode: code,
+            permissionId: id,
+            riskLevel: _deriveRiskLevel(p),
+          ));
+        }
+        if (leaves.isEmpty) return;
+
+        final normScreen = screenName.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
+
+        // Check if an existing branch in targetRoot already matches this screen/topic
+        PermissionTreeNode? existingBranch = findBranch(targetRoot!.children, (b) {
+          final normTitle = b.title.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
+          final normKey = b.key.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
+          return normTitle == normScreen ||
+              normKey.contains(normScreen) ||
+              (normScreen.length > 4 && normTitle.contains(normScreen)) ||
+              (normTitle.length > 4 && normScreen.contains(normTitle));
+        });
+
+        if (existingBranch != null) {
+          existingBranch.children.addAll(leaves);
+        } else {
+          final branchKey = '${rootKey}_${screenName.toLowerCase().replaceAll(' ', '_')}_branch';
+          targetRoot.children.add(
+            branch(branchKey, screenName, children: leaves),
+          );
+        }
+      });
+    });
+
+    // Dynamic Scope & Delegation Pruning
+    final cp = Provider.of<CompanyProvider>(context, listen: false);
+    final isSuper = cp.isSuperAdmin || cp.isSystemLevelScope || cp.isGlobalAdmin;
+    final isCompanyLevel = !isSuper && cp.currentCompanyId != null;
+    final availableIds = _allPermissions.map<int>((p) => p['id'] as int).toSet();
+
+    final systemOnlyBranches = {'set_orgs_branch', 'set_cloud_sync_branch', 'set_system_health_branch', 'set_notifications_branch'};
+    final systemOnlyCodes = {
+      'permissions.manage',
+      'permissions.view',
+      'database.provision',
+      'database.status.view',
+      'company.database.provision',
+      'sync.manage',
+      'sync.status.view',
+      'system.database.backup',
+      'system.database.restore',
+      'company.migration.status.view',
+      'system.notifications.providers.view',
+      'system.notifications.providers.manage',
+      'system.notifications.recovery.manage',
+    };
 
     List<PermissionTreeNode> pruneTree(List<PermissionTreeNode> nodes) {
       final pruned = <PermissionTreeNode>[];
       for (final n in nodes) {
+        if (!isSuper) {
+          if (systemOnlyBranches.contains(n.key)) continue;
+          if (n.permissionCode != null && systemOnlyCodes.contains(n.permissionCode)) continue;
+        }
+        if (isCompanyLevel || !cp.isOrgAdmin) {
+          if (n.key == 'set_orgs_branch') continue;
+        }
+
         if (n.children.isEmpty) {
-          // Leaf node: keep ONLY if it has an authorized permissionId in _allPermissions
-          if (n.permissionId != null) {
+          // Leaf node: keep ONLY if authorized in availableIds (caller possesses and can delegate)
+          if (n.permissionId != null && (isSuper || availableIds.contains(n.permissionId))) {
+            final p = permsById[n.permissionId];
+            final pScope = (p?['scope'] ?? '').toString().toLowerCase();
+
+            // Organization-level user: omit System-level only permissions
+            if (!isSuper && (pScope == 'system' || (n.permissionCode != null && systemOnlyCodes.contains(n.permissionCode)))) {
+              continue;
+            }
+
+            // Company-level user: omit System-level and Organization-level administrative permissions
+            if ((isCompanyLevel || !cp.isOrgAdmin) && (pScope == 'organisation' || pScope == 'organization')) {
+              continue;
+            }
+
             pruned.add(n);
           }
         } else {
-          // Branch / Module node: keep ONLY if it has valid children remaining
+          // Branch node: prune children recursively
           final validChildren = pruneTree(n.children);
+          // If a section or subsection has no authorized child permissions remaining, hide it completely!
           if (validChildren.isNotEmpty) {
             pruned.add(PermissionTreeNode(
               key: n.key,
@@ -3024,6 +3448,9 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
   }
 
   Widget _buildPresetDropdown() {
+    final cp = Provider.of<CompanyProvider>(context, listen: false);
+    final isSuper = cp.isSuperAdmin || cp.isSystemLevelScope || cp.isGlobalAdmin;
+
     return PopupMenuButton<String>(
       tooltip: 'Apply Baseline Preset Template',
       child: Container(
@@ -3048,14 +3475,16 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
       ),
       onSelected: (preset) => _applyRolePreset(preset),
       itemBuilder: (ctx) => [
-        const PopupMenuItem(
-          value: 'super_admin',
-          child: Text('System Level: SuperAdmin (All 88 permissions)'),
-        ),
-        const PopupMenuItem(
-          value: 'ceo',
-          child: Text('Organisation Level: CEO / OrgAdmin (41 permissions)'),
-        ),
+        if (isSuper)
+          const PopupMenuItem(
+            value: 'super_admin',
+            child: Text('System Level: SuperAdmin (All 88 permissions)'),
+          ),
+        if (isSuper || !cp.isCompanyLevelUser)
+          const PopupMenuItem(
+            value: 'ceo',
+            child: Text('Organisation Level: CEO / OrgAdmin (41 permissions)'),
+          ),
         const PopupMenuItem(
           value: 'admin',
           child: Text('Company Level: Company Admin (73 permissions)'),
@@ -3197,6 +3626,21 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
   // ══════════════════════════════════════════════════════════════════════════
 
   Widget _buildUserEffectiveTab() {
+    final cp = Provider.of<CompanyProvider>(context, listen: false);
+    final isSuper = cp.isSuperAdmin || cp.isSystemLevelScope || cp.isGlobalAdmin;
+    final effectiveUsers = _users.where((u) {
+      if (u is! Map) return false;
+      final roleStr = (u['role'] ?? '').toString().toLowerCase();
+      final uname = (u['username'] ?? '').toString().toLowerCase();
+      if (!isSuper && (_isSystemUser(u) || uname == 'admin' || roleStr == 'superadmin' || roleStr == 'super_admin' || u['is_global_admin'] == true)) {
+        return false;
+      }
+      if (cp.isCompanyLevelUser && (roleStr.contains('org') || roleStr.contains('ceo'))) {
+        return false;
+      }
+      return true;
+    }).toList();
+
     return SingleChildScrollView(
       physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.all(16),
@@ -3222,7 +3666,7 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                             initialValue: _effUserId,
                             isExpanded: true,
                             decoration: const InputDecoration(labelText: 'Select User', border: OutlineInputBorder()),
-                            items: _users.map<DropdownMenuItem<int>>((u) {
+                            items: effectiveUsers.map<DropdownMenuItem<int>>((u) {
                               final uid = u['id'] as int;
                               final uname = u['username'] ?? 'User $uid';
                               final role = u['role'] ?? 'No role';
@@ -3264,7 +3708,7 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                             initialValue: _effUserId,
                             isExpanded: true,
                             decoration: const InputDecoration(labelText: 'Select User', border: OutlineInputBorder()),
-                            items: _users.map<DropdownMenuItem<int>>((u) {
+                            items: effectiveUsers.map<DropdownMenuItem<int>>((u) {
                               final uid = u['id'] as int;
                               final uname = u['username'] ?? 'User $uid';
                               final role = u['role'] ?? 'No role';

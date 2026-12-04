@@ -263,6 +263,8 @@ def read_users(
                     ),
                     models.User.is_global_admin == False,
                     models.User.id != current_user.id,
+                    models.User.id.notin_([1, 16]),
+                    func.lower(models.User.username) != "admin",
                     ~models.User.role.in_(["SuperAdmin", "Admin", "Owner", "OrgAdmin"])
                 )
             if company_id is not None:
@@ -279,7 +281,11 @@ def read_users(
                 or_(
                     models.User.company_id.in_(allowed_comps),
                     models.User.id.in_(user_ids_in_comp_roles)
-                )
+                ),
+                models.User.is_global_admin == False,
+                models.User.id.notin_([1, 16]),
+                func.lower(models.User.username) != "admin",
+                ~models.User.role.in_(["SuperAdmin", "Admin", "Owner", "OrgAdmin"])
             )
 
     users = query.order_by(models.User.id.asc()).offset(skip).limit(limit).all()

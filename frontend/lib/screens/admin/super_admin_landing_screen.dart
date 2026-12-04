@@ -43,6 +43,24 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
   @override
   void initState() {
     super.initState();
+    final cp = Provider.of<CompanyProvider>(context, listen: false);
+    if (!cp.hasSuperAdminAuthority || !cp.isSystemLevelScope) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          Navigator.pushAndRemoveUntil(
+            context,
+            MaterialPageRoute(
+              builder: (_) => cp.currentCompanyId != null
+                  ? const DashboardScreen()
+                  : const CompanySelectScreen(isFirstLogin: true),
+            ),
+            (route) => false,
+          );
+        }
+      });
+      _isLoading = false;
+      return;
+    }
     if (widget.initialOrganisations != null) {
       _organisations = List<Map<String, dynamic>>.from(widget.initialOrganisations!);
       _allCompanies = List<Map<String, dynamic>>.from(widget.initialCompanies ?? []);
@@ -70,6 +88,20 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
     try {
       final companyProvider = Provider.of<CompanyProvider>(context, listen: false);
 
+      // Only System Super Admin is authorized to access the Super Admin Landing Page
+      if ((!companyProvider.hasSuperAdminAuthority || !companyProvider.isSystemLevelScope) && mounted) {
+        Navigator.pushAndRemoveUntil(
+          context,
+          MaterialPageRoute(
+            builder: (_) => companyProvider.currentCompanyId != null
+                ? const DashboardScreen()
+                : const CompanySelectScreen(isFirstLogin: true),
+          ),
+          (route) => false,
+        );
+        return;
+      }
+
       // Refresh user profile if available to ensure latest permissions and roles
       try {
         final profile = await _api.fetchUserProfile();
@@ -81,10 +113,25 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
             companies: comps,
             userRole: profile['role']?.toString(),
             isGlobalAdmin: profile['is_global_admin'] == true,
+            permissions: profile['permissions'] as List<dynamic>?,
           );
         }
       } catch (e) {
         debugPrint('[SuperAdminLanding] Error fetching user profile: $e');
+      }
+
+      // Re-verify strictly after authoritative profile refresh
+      if ((!companyProvider.hasSuperAdminAuthority || !companyProvider.isSystemLevelScope) && mounted) {
+        Navigator.pushAndRemoveUntil(
+          context,
+          MaterialPageRoute(
+            builder: (_) => companyProvider.currentCompanyId != null
+                ? const DashboardScreen()
+                : const CompanySelectScreen(isFirstLogin: true),
+          ),
+          (route) => false,
+        );
+        return;
       }
 
       // Fetch all organizations
@@ -159,6 +206,7 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
 
   Future<void> _actAsOrgAdminOrgWide(Map<String, dynamic> org) async {
     final companyProvider = Provider.of<CompanyProvider>(context, listen: false);
+    if (!companyProvider.hasSuperAdminAuthority) return;
     final orgId = org['id'] is int ? org['id'] as int : int.tryParse(org['id']?.toString() ?? '0') ?? 0;
     final orgName = (org['name'] ?? org['org_name'] ?? 'Organization').toString();
 
@@ -181,6 +229,7 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
 
   Future<void> _actAsOrgAdminInCompany(Map<String, dynamic> org, Map<String, dynamic> company) async {
     final companyProvider = Provider.of<CompanyProvider>(context, listen: false);
+    if (!companyProvider.hasSuperAdminAuthority) return;
     final orgId = org['id'] is int ? org['id'] as int : int.tryParse(org['id']?.toString() ?? '0') ?? 0;
     final orgName = (org['name'] ?? org['org_name'] ?? 'Organization').toString();
     final companyName = (company['name'] ?? 'Company').toString();
@@ -242,6 +291,43 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
   @override
   Widget build(BuildContext context) {
     final companyProvider = Provider.of<CompanyProvider>(context);
+    if (!companyProvider.hasSuperAdminAuthority || !companyProvider.isSystemLevelScope) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Access Denied')),
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24.0),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.lock_outline, size: 56, color: Colors.redAccent),
+                const SizedBox(height: 16),
+                const Text(
+                  'System-Level Super Admin access required.',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 16),
+                ElevatedButton(
+                  onPressed: () {
+                    Navigator.pushAndRemoveUntil(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => companyProvider.currentCompanyId != null
+                            ? const DashboardScreen()
+                            : const CompanySelectScreen(isFirstLogin: true),
+                      ),
+                      (route) => false,
+                    );
+                  },
+                  child: const Text('Go to Home'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
     final isDesktop = MediaQuery.of(context).size.width >= 900;
 
     final filteredOrgs = _organisations.where((o) {
@@ -1573,6 +1659,7 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
           const SizedBox(height: 16),
 
           // Primary Action: Act as Org Admin Org-Wide
+          if (Provider.of<CompanyProvider>(context).hasSuperAdminAuthority)
           Container(
             padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(
@@ -1931,6 +2018,24 @@ class _SuperAdminOrganizationsPageState extends State<SuperAdminOrganizationsPag
   @override
   void initState() {
     super.initState();
+    final cp = Provider.of<CompanyProvider>(context, listen: false);
+    if (!cp.hasSuperAdminAuthority) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          Navigator.pushAndRemoveUntil(
+            context,
+            MaterialPageRoute(
+              builder: (_) => cp.currentCompanyId != null
+                  ? const DashboardScreen()
+                  : const CompanySelectScreen(isFirstLogin: true),
+            ),
+            (route) => false,
+          );
+        }
+      });
+      _isLoading = false;
+      return;
+    }
     if (widget.initialOrganisations != null && widget.initialOrganisations!.isNotEmpty) {
       _organisations = List<Map<String, dynamic>>.from(widget.initialOrganisations!);
       _allCompanies = List<Map<String, dynamic>>.from(widget.initialCompanies ?? []);
@@ -1981,6 +2086,12 @@ class _SuperAdminOrganizationsPageState extends State<SuperAdminOrganizationsPag
 
   @override
   Widget build(BuildContext context) {
+    final cp = Provider.of<CompanyProvider>(context);
+    if (!cp.hasSuperAdminAuthority) {
+      return const Scaffold(
+        body: Center(child: Text('System-Level Super Admin access required.')),
+      );
+    }
     final filteredOrgs = _organisations.where((org) {
       if (_searchQuery.trim().isEmpty) return true;
       final q = _searchQuery.toLowerCase();
@@ -2355,6 +2466,24 @@ class _SuperAdminOrgCompaniesPageState extends State<SuperAdminOrgCompaniesPage>
   @override
   void initState() {
     super.initState();
+    final cp = Provider.of<CompanyProvider>(context, listen: false);
+    if (!cp.hasSuperAdminAuthority) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          Navigator.pushAndRemoveUntil(
+            context,
+            MaterialPageRoute(
+              builder: (_) => cp.currentCompanyId != null
+                  ? const DashboardScreen()
+                  : const CompanySelectScreen(isFirstLogin: true),
+            ),
+            (route) => false,
+          );
+        }
+      });
+      _isLoading = false;
+      return;
+    }
     if (widget.allCompanies != null && widget.allCompanies!.isNotEmpty) {
       _companies = widget.allCompanies!.where((c) {
         final rawOid = c['organization_id'] ?? c['organisation_id'];
@@ -2385,6 +2514,7 @@ class _SuperAdminOrgCompaniesPageState extends State<SuperAdminOrgCompaniesPage>
 
   Future<void> _actAsOrgAdminOrgWide() async {
     final companyProvider = Provider.of<CompanyProvider>(context, listen: false);
+    if (!companyProvider.hasSuperAdminAuthority) return;
     await companyProvider.actAsOrgAdmin(_api, orgId: _orgId, orgName: _orgName);
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -2404,6 +2534,7 @@ class _SuperAdminOrgCompaniesPageState extends State<SuperAdminOrgCompaniesPage>
 
   Future<void> _actAsOrgAdminInCompany(Map<String, dynamic> company) async {
     final companyProvider = Provider.of<CompanyProvider>(context, listen: false);
+    if (!companyProvider.hasSuperAdminAuthority) return;
     final companyName = (company['name'] ?? 'Company').toString();
     await companyProvider.actAsOrgAdmin(
       _api,
@@ -2429,6 +2560,12 @@ class _SuperAdminOrgCompaniesPageState extends State<SuperAdminOrgCompaniesPage>
 
   @override
   Widget build(BuildContext context) {
+    final cp = Provider.of<CompanyProvider>(context);
+    if (!cp.hasSuperAdminAuthority) {
+      return const Scaffold(
+        body: Center(child: Text('System-Level Super Admin access required.')),
+      );
+    }
     final filtered = _companies.where((c) {
       if (_searchQuery.trim().isEmpty) return true;
       final q = _searchQuery.toLowerCase();
@@ -2565,21 +2702,22 @@ class _SuperAdminOrgCompaniesPageState extends State<SuperAdminOrgCompaniesPage>
                     ],
                   ),
                   const SizedBox(height: 14),
-                  ElevatedButton.icon(
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.white,
-                      foregroundColor: Colors.teal.shade900,
-                      elevation: 1,
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                  if (Provider.of<CompanyProvider>(context).hasSuperAdminAuthority)
+                    ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.white,
+                        foregroundColor: Colors.teal.shade900,
+                        elevation: 1,
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                      ),
+                      onPressed: _actAsOrgAdminOrgWide,
+                      icon: const Icon(Icons.public, size: 16),
+                      label: const Text(
+                        'Work Org-Wide as Org Admin',
+                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                      ),
                     ),
-                    onPressed: _actAsOrgAdminOrgWide,
-                    icon: const Icon(Icons.public, size: 16),
-                    label: const Text(
-                      'Work Org-Wide as Org Admin',
-                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
-                    ),
-                  ),
                 ],
               ),
             ),
@@ -2843,6 +2981,24 @@ class _SuperAdminCompaniesPageState extends State<SuperAdminCompaniesPage> {
   @override
   void initState() {
     super.initState();
+    final cp = Provider.of<CompanyProvider>(context, listen: false);
+    if (!cp.hasSuperAdminAuthority) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          Navigator.pushAndRemoveUntil(
+            context,
+            MaterialPageRoute(
+              builder: (_) => cp.currentCompanyId != null
+                  ? const DashboardScreen()
+                  : const CompanySelectScreen(isFirstLogin: true),
+            ),
+            (route) => false,
+          );
+        }
+      });
+      _isLoading = false;
+      return;
+    }
     if (widget.initialCompanies != null && widget.initialCompanies!.isNotEmpty) {
       _allCompanies = List<Map<String, dynamic>>.from(widget.initialCompanies!);
       _organisations = List<Map<String, dynamic>>.from(widget.initialOrganisations ?? []);
@@ -2888,6 +3044,7 @@ class _SuperAdminCompaniesPageState extends State<SuperAdminCompaniesPage> {
 
   Future<void> _openCompany(Map<String, dynamic> company) async {
     final companyProvider = Provider.of<CompanyProvider>(context, listen: false);
+    if (!companyProvider.hasSuperAdminAuthority) return;
     final rawOid = company['organization_id'] ?? company['organisation_id'];
     final orgId = rawOid is int ? rawOid : (int.tryParse(rawOid?.toString() ?? '1') ?? 1);
     final orgName = _getOrgName(orgId);
@@ -2918,6 +3075,12 @@ class _SuperAdminCompaniesPageState extends State<SuperAdminCompaniesPage> {
 
   @override
   Widget build(BuildContext context) {
+    final cp = Provider.of<CompanyProvider>(context);
+    if (!cp.hasSuperAdminAuthority) {
+      return const Scaffold(
+        body: Center(child: Text('System-Level Super Admin access required.')),
+      );
+    }
     final filtered = _allCompanies.where((c) {
       final rawOid = c['organization_id'] ?? c['organisation_id'];
       final oid = rawOid is int ? rawOid : int.tryParse(rawOid?.toString() ?? '');

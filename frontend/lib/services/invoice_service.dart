@@ -342,35 +342,139 @@ class InvoiceService {
     return inv;
   }
 
+  static bool isExcludedGstInvoice(Map<String, dynamic> row) {
+    final st = (row['status'] ?? '').toString().trim().toLowerCase();
+    return st == 'cancelled' || st == 'void' || st == 'reversed' || st == 'deleted';
+  }
+
+  /// Single source of truth for aggregating all active GST invoice split payments
+  /// linked to a Sales Order (`sale_id`).
+  static Map<String, dynamic> summarizeSalesOrderPayments({
+    required dynamic saleOrder,
+    required List<Map<String, dynamic>> gstInvoices,
+    double? overrideTotal,
+  }) {
+    final int? saleId = saleOrder?['id'] is int
+        ? saleOrder['id'] as int
+        : int.tryParse(saleOrder?['id']?.toString() ?? '');
+
+    final List<Map<String, dynamic>> matching = [];
+    if (saleId != null) {
+      for (final gi in gstInvoices) {
+        if (isExcludedGstInvoice(gi)) continue;
+        final giSaleId = gi['sale_id'] is int
+            ? gi['sale_id'] as int
+            : int.tryParse(gi['sale_id']?.toString() ?? '');
+        if (giSaleId == saleId) {
+          matching.add(gi);
+        }
+      }
+      matching.sort((a, b) {
+        final ai = (a['id'] as num?)?.toInt() ?? 0;
+        final bi = (b['id'] as num?)?.toInt() ?? 0;
+        return ai.compareTo(bi);
+      });
+    }
+
+    double cumulativePaid = 0.0;
+    double fixedDiscount = 0.0;
+    double maxGrandTotal = 0.0;
+
+    for (final gi in matching) {
+      final p = (gi['paid_amount'] as num?)?.toDouble() ?? 0.0;
+      if (p > 0) cumulativePaid += p;
+      final d = (gi['discount'] as num?)?.toDouble() ?? 0.0;
+      if (d > 0) fixedDiscount = d;
+      final g = (gi['grand_total'] as num?)?.toDouble() ?? 0.0;
+      if (g > maxGrandTotal) maxGrandTotal = g;
+    }
+
+    final double fallbackOrderTotal =
+        (saleOrder?['total_amount'] as num?)?.toDouble() ?? 0.0;
+    final double originalGrandTotal = maxGrandTotal > 0
+        ? maxGrandTotal
+        : (overrideTotal != null && overrideTotal > 0
+            ? overrideTotal
+            : fallbackOrderTotal);
+
+    final latestGst = matching.isNotEmpty ? matching.last : null;
+    final double companyFreight =
+        (latestGst != null && latestGst['freight_paid_by'] == 'Company')
+            ? ((latestGst['freight_charges'] as num?)?.toDouble() ?? 0.0)
+            : 0.0;
+
+    final double remainingBalance = (originalGrandTotal -
+            cumulativePaid -
+            fixedDiscount -
+            companyFreight)
+        .clamp(0.0, double.infinity);
+
+    String status = 'Unpaid';
+    if (remainingBalance <= 0.01 && originalGrandTotal > 0) {
+      status = 'Paid';
+    } else if (cumulativePaid > 0.01) {
+      status = 'Partial';
+    }
+
+    return {
+      'matchingGst': matching,
+      'latestGst': latestGst,
+      'cumulativePaid': cumulativePaid,
+      'discount': fixedDiscount,
+      'companyFreight': companyFreight,
+      'originalGrandTotal': originalGrandTotal,
+      'remainingBalance': remainingBalance,
+      'status': status,
+    };
+  }
+
+  /// Queries all active previous GST invoices for `saleId` (optionally excluding `excludeInvoiceId`
+  /// when editing an existing invoice so the current payment is never double-counted).
+  Future<Map<String, dynamic>> getCumulativePreviousPayments(
+    int saleId, {
+    int? excludeInvoiceId,
+  }) async {
+    final db = await _db.database;
+    await _ensureSaleIdColumn(db);
+    final rows = await db.query(
+      'gst_invoices',
+      where: excludeInvoiceId != null ? 'sale_id = ? AND id != ?' : 'sale_id = ?',
+      whereArgs: excludeInvoiceId != null ? [saleId, excludeInvoiceId] : [saleId],
+      orderBy: 'id ASC',
+    );
+
+    final activeRows = <Map<String, dynamic>>[];
+    double sumPaid = 0.0;
+    double fixedDisc = 0.0;
+    double maxGrandTotal = 0.0;
+
+    for (final r in rows) {
+      final row = Map<String, dynamic>.from(r);
+      if (isExcludedGstInvoice(row)) continue;
+      activeRows.add(row);
+      final p = (row['paid_amount'] as num?)?.toDouble() ?? 0.0;
+      if (p > 0) sumPaid += p;
+      final d = (row['discount'] as num?)?.toDouble() ?? 0.0;
+      if (d > 0) fixedDisc = d;
+      final g = (row['grand_total'] as num?)?.toDouble() ?? 0.0;
+      if (g > maxGrandTotal) maxGrandTotal = g;
+    }
+
+    return {
+      'rows': activeRows,
+      'previousPaid': sumPaid,
+      'discount': fixedDisc,
+      'originalGrandTotal': maxGrandTotal,
+      'lastInvoice': activeRows.isNotEmpty ? activeRows.last : null,
+    };
+  }
+
   Future<int> saveGstInvoice({
     required Map<String, dynamic> invoiceData,
     required List<Map<String, dynamic>> items,
   }) async {
     final db = await _db.database;
     await _ensureSaleIdColumn(db);
-
-    // Prevent duplicate invoice records for the same sales record
-    if (invoiceData['sale_id'] != null) {
-      final existing = await db.query(
-        'gst_invoices',
-        columns: ['id', 'invoice_no'],
-        where: 'sale_id = ?',
-        whereArgs: [invoiceData['sale_id']],
-      );
-      if (existing.isNotEmpty) {
-        final existingId = existing.first['id'] as int;
-        final existingNo = existing.first['invoice_no'] as String?;
-        if (existingNo != null && existingNo.isNotEmpty) {
-          invoiceData['invoice_no'] = existingNo;
-        }
-        await updateGstInvoice(
-          existingId,
-          invoiceData: invoiceData,
-          items: items,
-        );
-        return existingId;
-      }
-    }
 
     final String invNo = (invoiceData['invoice_no'] as String? ?? '').trim();
     if (invNo.isEmpty) {
@@ -485,33 +589,55 @@ class InvoiceService {
 
       if (saleId == null) return;
 
-      final paidAmt = (invoiceData['paid_amount'] as num?)?.toDouble() ??
-          double.tryParse(invoiceData['paid_amount']?.toString() ?? '0') ?? 0.0;
-      final grandTot = (invoiceData['grand_total'] as num?)?.toDouble() ??
-          double.tryParse(invoiceData['grand_total']?.toString() ?? '0') ?? 0.0;
-      final balAmt = (invoiceData['balance_amount'] as num?)?.toDouble() ??
-          double.tryParse(invoiceData['balance_amount']?.toString() ?? '0') ??
-          ((grandTot - paidAmt) > 0 ? (grandTot - paidAmt) : 0.0);
-
-      String status = 'Unpaid';
-      if (balAmt <= 0.01 || (grandTot > 0 && paidAmt >= grandTot - 0.01)) {
-        status = 'Paid';
-      } else if (paidAmt > 0.01) {
-        status = 'Partial';
-      }
-
-      final updateMap = <String, dynamic>{
-        'paid_amount': paidAmt,
-        'payment_status': status,
-        'payment_date': DateTime.now().toIso8601String(),
-      };
-      if (invoiceData['payment_account'] != null && invoiceData['payment_account'].toString().isNotEmpty) {
-        updateMap['payment_account'] = invoiceData['payment_account'];
-      }
-      await db.update('invoices', updateMap, where: 'id = ?', whereArgs: [saleId]);
+      await syncSaleOrderFromGstInvoices(
+        saleId,
+        fallbackGrandTotal: (invoiceData['grand_total'] as num?)?.toDouble() ??
+            double.tryParse(invoiceData['grand_total']?.toString() ?? '0') ??
+            0.0,
+        paymentDate: invoiceData['payment_date']?.toString(),
+        paymentAccount: invoiceData['payment_account']?.toString(),
+      );
     } catch (e) {
       debugPrint('Error syncing GST invoice to sales order: $e');
     }
+  }
+
+  /// Recalculates a Sales Order's cumulative `paid_amount`, `discount`, and `payment_status`
+  /// from all active `gst_invoices` linked to `saleId`.
+  Future<void> syncSaleOrderFromGstInvoices(
+    int saleId, {
+    double fallbackGrandTotal = 0.0,
+    String? paymentDate,
+    String? paymentAccount,
+  }) async {
+    final db = await _db.database;
+    await _ensureSaleIdColumn(db);
+    final saleRows = await db.query('invoices', where: 'id = ?', whereArgs: [saleId], limit: 1);
+    final saleOrder = saleRows.isNotEmpty ? saleRows.first : {'id': saleId, 'total_amount': fallbackGrandTotal};
+    final linkedRows = await db.query(
+      'gst_invoices',
+      where: 'sale_id = ?',
+      whereArgs: [saleId],
+      orderBy: 'id ASC',
+    );
+    final summary = summarizeSalesOrderPayments(
+      saleOrder: saleOrder,
+      gstInvoices: linkedRows.map((e) => Map<String, dynamic>.from(e)).toList(),
+      overrideTotal: fallbackGrandTotal,
+    );
+
+    final updateMap = <String, dynamic>{
+      'paid_amount': summary['cumulativePaid'],
+      'discount': summary['discount'],
+      'payment_status': summary['status'],
+    };
+    if (paymentDate != null && paymentDate.isNotEmpty) {
+      updateMap['payment_date'] = paymentDate;
+    }
+    if (paymentAccount != null && paymentAccount.isNotEmpty) {
+      updateMap['payment_account'] = paymentAccount;
+    }
+    await db.update('invoices', updateMap, where: 'id = ?', whereArgs: [saleId]);
   }
 
   Future<void> _syncGstInvoiceToLedger(int invoiceId, Map<String, dynamic> invoiceData) async {
@@ -519,6 +645,16 @@ class InvoiceService {
       final txnSvc = TransactionService();
       final double paidAmt = (invoiceData['paid_amount'] as num?)?.toDouble() ?? 
                              double.tryParse(invoiceData['paid_amount']?.toString() ?? '0') ?? 0.0;
+      final double discAmt = (invoiceData['discount'] as num?)?.toDouble() ??
+                             double.tryParse(invoiceData['discount']?.toString() ?? '0') ?? 0.0;
+      final double grandTot = (invoiceData['grand_total'] as num?)?.toDouble() ??
+                              double.tryParse(invoiceData['grand_total']?.toString() ?? '0') ?? 0.0;
+      final double balAmt = (invoiceData['balance_amount'] as num?)?.toDouble() ??
+                            double.tryParse(invoiceData['balance_amount']?.toString() ?? '0') ??
+                            ((grandTot - paidAmt - discAmt) > 0 ? (grandTot - paidAmt - discAmt) : 0.0);
+      final String statusLabel = (invoiceData['status']?.toString() == 'Paid' || balAmt <= 0.01)
+          ? 'Paid'
+          : 'Partially Paid';
       
       final String? paymentAccount = invoiceData['payment_account']?.toString() ?? 
                                      invoiceData['payment_method']?.toString();
@@ -538,24 +674,38 @@ class InvoiceService {
         txnDateStr = rawDate.split('T')[0];
       }
 
+      final int? linkedSaleId = invoiceData['sale_id'] is int
+          ? invoiceData['sale_id'] as int
+          : int.tryParse(invoiceData['sale_id']?.toString() ?? '');
+      final bool isLinkedToSale = linkedSaleId != null && linkedSaleId > 0;
+
+      const String targetModule = 'GST_INVOICE';
+      const String targetSection = 'GST_INVOICE';
+      final int targetRecordId = invoiceId;
+      const String targetTxnType = 'GST_INVOICE_PAYMENT';
+
       if (paidAmt > 0 && paymentAccount != null && paymentAccount.trim().isNotEmpty) {
+        final discNote = discAmt > 0 ? ' | Discount: ₹${discAmt.toStringAsFixed(2)}' : '';
+        final desc = 'Payment for GST Invoice ${invoiceData['invoice_no'] ?? ''} ($statusLabel)$discNote'.trim();
+        final detailText = 'Account: ${paymentAccount.trim()} | Status: $statusLabel$discNote';
         await txnSvc.saveTransaction(
           txnDate: txnDateStr,
           txnType: 'Credit',
           module: 'Sales',
-          category: 'Invoice Payment',
-          subcategory: 'GST Invoice',
+          category: isLinkedToSale ? 'Sale Payment' : 'Invoice Payment',
+          subcategory: isLinkedToSale ? 'Sales Order' : 'GST Invoice',
           paymentAccount: paymentAccount.trim(),
           amount: paidAmt,
-          relatedRecordId: invoiceId,
-          description: 'Payment for GST Invoice ${invoiceData['invoice_no'] ?? ''}'.trim(),
-          sourceModule: 'GST_INVOICE',
-          sourceSection: 'GST_INVOICE',
-          sourceRecordId: invoiceId,
-          sourceTransactionType: 'GST_INVOICE_PAYMENT',
+          relatedRecordId: targetRecordId,
+          description: desc,
+          detail: detailText,
+          sourceModule: targetModule,
+          sourceSection: targetSection,
+          sourceRecordId: targetRecordId,
+          sourceTransactionType: targetTxnType,
         );
       } else {
-        // If paid amount is 0 or account is empty, remove any existing transaction
+        // If paid amount is 0 or account is empty, remove this invoice's ledger transaction
         final existing = await txnSvc.getTransactionBySource('GST_INVOICE', invoiceId, 'GST_INVOICE_PAYMENT');
         if (existing != null && existing['id'] is int) {
           await txnSvc.deleteTransaction(existing['id'] as int);
@@ -568,6 +718,16 @@ class InvoiceService {
 
   Future<void> deleteGstInvoice(int id) async {
     final db = await _db.database;
+    int? linkedSaleId;
+    try {
+      final invRow = await _db.queryById('gst_invoices', id);
+      if (invRow != null && invRow['sale_id'] != null) {
+        linkedSaleId = invRow['sale_id'] is int
+            ? invRow['sale_id'] as int
+            : int.tryParse(invRow['sale_id'].toString());
+      }
+    } catch (_) {}
+
     final items = await db.query('gst_invoice_items', where: 'invoice_id = ?', whereArgs: [id]);
     for (final it in items) {
       if (it['id'] is int) {
@@ -576,18 +736,22 @@ class InvoiceService {
     }
     await _db.delete('gst_invoices', id);
 
-    // Delete linked ledger transaction if any
+    // Delete linked ledger transaction(s) and reset linked Sales Order payment status
     try {
       final txnSvc = TransactionService();
       final existing = await txnSvc.getTransactionBySource('GST_INVOICE', id, 'GST_INVOICE_PAYMENT');
       if (existing != null && existing['id'] is int) {
         await txnSvc.deleteTransaction(existing['id'] as int);
       }
+      if (linkedSaleId != null && linkedSaleId > 0) {
+        await syncSaleOrderFromGstInvoices(linkedSaleId);
+      }
     } catch (e) {
       debugPrint('Error deleting ledger transaction for GST invoice: $e');
     }
 
     gstInvoiceUpdateNotifier.value++;
+    SyncService.notifyDataChanged();
     SyncService.triggerAutoSync(debounceSeconds: 2);
   }
 }

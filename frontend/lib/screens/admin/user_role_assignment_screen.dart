@@ -1171,7 +1171,13 @@ class _UserRoleAssignmentScreenState extends State<UserRoleAssignmentScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final cp = Provider.of<CompanyProvider>(context, listen: false);
+    final cp = Provider.of<CompanyProvider>(context);
+    final canAssignRole = cp.isSuperAdmin ||
+        cp.hasPermission('settings.users', 'assign_role') ||
+        cp.hasPermission('settings.users', 'manage') ||
+        cp.hasPermission('users', 'manage') ||
+        cp.hasPermission('settings.roles', 'manage');
+
     final visibleUsers = _users.where((u) {
       if (cp.isSuperAdmin || cp.currentOrgId == null) return true;
       final uid = u['id'] is int ? u['id'] as int : int.tryParse(u['id']?.toString() ?? '');
@@ -1265,18 +1271,20 @@ class _UserRoleAssignmentScreenState extends State<UserRoleAssignmentScreen> {
                                   ),
                                 ),
                               ),
-                              const SizedBox(width: 8),
-                              ElevatedButton.icon(
-                                style: ElevatedButton.styleFrom(
-                                  backgroundColor: Colors.teal,
-                                  foregroundColor: Colors.white,
-                                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                              if (canAssignRole) ...[
+                                const SizedBox(width: 8),
+                                ElevatedButton.icon(
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: Colors.teal,
+                                    foregroundColor: Colors.white,
+                                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                                  ),
+                                  onPressed: () => _showAddEditAssignmentDialog(),
+                                  icon: const Icon(Icons.assignment_ind, size: 18),
+                                  label: const Text('Assign User Role'),
                                 ),
-                                onPressed: () => _showAddEditAssignmentDialog(),
-                                icon: const Icon(Icons.assignment_ind, size: 18),
-                                label: const Text('Assign User Role'),
-                              ),
+                              ],
                             ],
                           ),
                           const SizedBox(height: 8),
@@ -1382,13 +1390,15 @@ class _UserRoleAssignmentScreenState extends State<UserRoleAssignmentScreen> {
                                         : 'No user role assignments found.',
                                     style: TextStyle(color: Colors.grey.shade600, fontSize: 15),
                                   ),
-                                  const SizedBox(height: 12),
-                                  ElevatedButton.icon(
-                                    style: ElevatedButton.styleFrom(backgroundColor: Colors.teal, foregroundColor: Colors.white),
-                                    onPressed: () => _showAddEditAssignmentDialog(),
-                                    icon: const Icon(Icons.add),
-                                    label: const Text('Assign User Role'),
-                                  ),
+                                  if (canAssignRole) ...[
+                                    const SizedBox(height: 12),
+                                    ElevatedButton.icon(
+                                      style: ElevatedButton.styleFrom(backgroundColor: Colors.teal, foregroundColor: Colors.white),
+                                      onPressed: () => _showAddEditAssignmentDialog(),
+                                      icon: const Icon(Icons.add),
+                                      label: const Text('Assign User Role'),
+                                    ),
+                                  ],
                                 ],
                               ),
                             )
@@ -1588,41 +1598,43 @@ class _UserRoleAssignmentScreenState extends State<UserRoleAssignmentScreen> {
                                             ],
                                           ),
                                         ),
-                                        const PopupMenuItem(
-                                          value: 'edit',
-                                          child: Row(
-                                            children: [
-                                              Icon(Icons.edit, color: Colors.blue, size: 18),
-                                              SizedBox(width: 8),
-                                              Text('Edit Assignment'),
-                                            ],
+                                        if (canAssignRole) ...[
+                                          const PopupMenuItem(
+                                            value: 'edit',
+                                            child: Row(
+                                              children: [
+                                                Icon(Icons.edit, color: Colors.blue, size: 18),
+                                                SizedBox(width: 8),
+                                                Text('Edit Assignment'),
+                                              ],
+                                            ),
                                           ),
-                                        ),
-                                        PopupMenuItem(
-                                          value: 'status',
-                                          child: Row(
-                                            children: [
-                                              Icon(
-                                                isActive ? Icons.toggle_on : Icons.toggle_off,
-                                                color: isActive ? Colors.orange : Colors.green,
-                                                size: 18,
-                                              ),
-                                              SizedBox(width: 8),
-                                              Text(isActive ? 'Deactivate' : 'Activate'),
-                                            ],
+                                          PopupMenuItem(
+                                            value: 'status',
+                                            child: Row(
+                                              children: [
+                                                Icon(
+                                                  isActive ? Icons.toggle_on : Icons.toggle_off,
+                                                  color: isActive ? Colors.orange : Colors.green,
+                                                  size: 18,
+                                                ),
+                                                SizedBox(width: 8),
+                                                Text(isActive ? 'Deactivate' : 'Activate'),
+                                              ],
+                                            ),
                                           ),
-                                        ),
-                                        const PopupMenuDivider(),
-                                        const PopupMenuItem(
-                                          value: 'delete',
-                                          child: Row(
-                                            children: [
-                                              Icon(Icons.delete, color: Colors.red, size: 18),
-                                              SizedBox(width: 8),
-                                              Text('Revoke Assignment'),
-                                            ],
+                                          const PopupMenuDivider(),
+                                          const PopupMenuItem(
+                                            value: 'delete',
+                                            child: Row(
+                                              children: [
+                                                Icon(Icons.delete, color: Colors.red, size: 18),
+                                                SizedBox(width: 8),
+                                                Text('Revoke Assignment'),
+                                              ],
+                                            ),
                                           ),
-                                        ),
+                                        ],
                                       ],
                                     ),
                                   ),

@@ -6,7 +6,6 @@ import '../services/sync_service.dart';
 import '../providers/company_provider.dart';
 import 'dashboard_screen.dart';
 import 'login_screen.dart';
-import 'access_specifier_screen.dart';
 import 'admin/organization_management_screen.dart';
 import 'admin/super_admin_landing_screen.dart';
 import 'admin/company_management_screen.dart';
@@ -44,17 +43,6 @@ class _CompanySelectScreenState extends State<CompanySelectScreen> {
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) {
-        final compProvider = Provider.of<CompanyProvider>(context, listen: false);
-        if (compProvider.isSuperAdmin && widget.isFirstLogin) {
-          Navigator.pushReplacement(
-            context,
-            MaterialPageRoute(builder: (_) => const SuperAdminLandingScreen()),
-          );
-        }
-      }
-    });
     _loadEntities();
   }
 
@@ -80,10 +68,11 @@ class _CompanySelectScreenState extends State<CompanySelectScreen> {
           permissions: profile['permissions'] as List<dynamic>?,
         );
 
-        if (companyProvider.isSuperAdmin && mounted) {
-          Navigator.pushReplacement(
+        if (companyProvider.isSystemLevelScope && companyProvider.hasSuperAdminAuthority && mounted) {
+          Navigator.pushAndRemoveUntil(
             context,
             MaterialPageRoute(builder: (_) => const SuperAdminLandingScreen()),
+            (route) => false,
           );
           return;
         }
@@ -451,7 +440,9 @@ class _CompanySelectScreenState extends State<CompanySelectScreen> {
             : allCompanies);
 
     final canAddCompany = companyProvider.canAddCompany;
-    final canViewOrgSelector = companyProvider.isSuperAdmin ||
+    final isVerifiedSystemSuperAdmin =
+        companyProvider.isSystemLevelScope && companyProvider.hasSuperAdminAuthority;
+    final canViewOrgSelector = isVerifiedSystemSuperAdmin ||
         companyProvider.hasPermission('organisation', 'read') ||
         companyProvider.hasPermission('organisation', 'manage');
 
@@ -460,7 +451,7 @@ class _CompanySelectScreenState extends State<CompanySelectScreen> {
         title: const Text("Select Company"),
         centerTitle: true,
         actions: [
-          if (companyProvider.isSuperAdmin)
+          if (isVerifiedSystemSuperAdmin)
             IconButton(
               icon: const Icon(Icons.shield, color: Colors.amber),
               tooltip: "Super Admin Command Center",
@@ -471,7 +462,7 @@ class _CompanySelectScreenState extends State<CompanySelectScreen> {
                 );
               },
             ),
-          if (companyProvider.isSuperAdmin || companyProvider.hasPermission('organisation', 'manage')) ...[
+          if (isVerifiedSystemSuperAdmin)
             IconButton(
               icon: const Icon(Icons.add_business, color: Colors.tealAccent),
               tooltip: "Create Organization",
@@ -482,6 +473,7 @@ class _CompanySelectScreenState extends State<CompanySelectScreen> {
                 );
               },
             ),
+          if (isVerifiedSystemSuperAdmin)
             IconButton(
               icon: const Icon(Icons.corporate_fare, color: Colors.teal),
               tooltip: "Manage Organisations",
@@ -492,7 +484,6 @@ class _CompanySelectScreenState extends State<CompanySelectScreen> {
                 ).then((_) => _loadEntities());
               },
             ),
-          ],
           if (canAddCompany) ...[
             IconButton(
               icon: const Icon(Icons.domain, color: Colors.teal),
@@ -510,11 +501,12 @@ class _CompanySelectScreenState extends State<CompanySelectScreen> {
               onPressed: _showAddCompanyDialog,
             ),
           ],
-          IconButton(
-            icon: const Icon(Icons.dns, color: Colors.teal),
-            tooltip: "Server Settings",
-            onPressed: _showServerSettingsDialog,
-          ),
+          if (companyProvider.hasSuperAdminAuthority)
+            IconButton(
+              icon: const Icon(Icons.dns, color: Colors.teal),
+              tooltip: "Server Settings",
+              onPressed: _showServerSettingsDialog,
+            ),
           IconButton(
             icon: const Icon(Icons.refresh, color: Colors.teal),
             tooltip: "Refresh List",
@@ -595,7 +587,7 @@ class _CompanySelectScreenState extends State<CompanySelectScreen> {
                     padding: const EdgeInsets.all(16),
                     children: [
                       // Show Super Admin Context Control ONLY for verified system SuperAdmin
-                      if (companyProvider.isSuperAdmin && companyProvider.isGlobalAdmin) ...[
+                      if (isVerifiedSystemSuperAdmin) ...[
                         Card(
                           elevation: 1,
                           shape: RoundedRectangleBorder(
@@ -710,7 +702,7 @@ class _CompanySelectScreenState extends State<CompanySelectScreen> {
                       ],
 
                       // Organisation selector if multiple or SuperAdmin (only when user has organisation permissions)
-                      if (canViewOrgSelector && orgs.isNotEmpty && (orgs.length > 1 || companyProvider.isSuperAdmin)) ...[
+                      if (canViewOrgSelector && orgs.isNotEmpty && (orgs.length > 1 || isVerifiedSystemSuperAdmin)) ...[
                         Card(
                           elevation: 0,
                           color: Colors.teal.shade50,
@@ -727,7 +719,7 @@ class _CompanySelectScreenState extends State<CompanySelectScreen> {
                                     isExpanded: true,
                                     underline: const SizedBox.shrink(),
                                     items: [
-                                      if (companyProvider.isSuperAdmin)
+                                      if (isVerifiedSystemSuperAdmin)
                                         const DropdownMenuItem<int?>(
                                           value: null,
                                           child: Text("All Organisations"),
@@ -818,7 +810,7 @@ class _CompanySelectScreenState extends State<CompanySelectScreen> {
                                   style: const TextStyle(fontWeight: FontWeight.bold),
                                 ),
                                 const SizedBox(height: 6),
-                                if (orgs.isEmpty && (companyProvider.isSuperAdmin || companyProvider.hasPermission('organisation', 'manage'))) ...[
+                                if (orgs.isEmpty && isVerifiedSystemSuperAdmin) ...[
                                   const Text(
                                     "Create your first organisation to get started.",
                                     textAlign: TextAlign.center,

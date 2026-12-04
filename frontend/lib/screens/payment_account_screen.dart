@@ -4,7 +4,6 @@ import 'package:provider/provider.dart';
 import '../services/api_service.dart';
 import '../services/transaction_service.dart';
 import '../services/sync_service.dart';
-import '../services/database_helper.dart';
 
 class PaymentAccountScreen extends StatefulWidget {
   final bool autoOpenAdd;
@@ -49,6 +48,7 @@ class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
   }
 
   Future<void> _loadData() async {
+    if (!mounted) return;
     setState(() => _isLoading = true);
     final api = Provider.of<ApiService>(context, listen: false);
     final data = await api.getAppConfigurations(category: 'Payment Account');
@@ -108,196 +108,19 @@ class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
   Future<String?> _showAddEditDialog([Map<String, dynamic>? item]) async {
     final api = Provider.of<ApiService>(context, listen: false);
     final activeAccountTypes = await api.getActivePaymentAccountTypes();
-
-    final nameCtrl = TextEditingController(text: item?['name']);
-    bool isActive = (item?['status'] ?? 'Active') == 'Active';
-
-    Map<String, dynamic> extraData = {};
-    if (item != null && item['extra_data'] != null) {
-      try {
-        extraData = jsonDecode(item['extra_data']);
-      } catch (e) {
-        // Handle json error
-      }
-    }
-
-    final holderNameCtrl = TextEditingController(text: extraData['holder_name']);
-    final bankNameCtrl = TextEditingController(text: extraData['bank_name']);
-    final accNumberCtrl = TextEditingController(text: extraData['account_number']);
-    final ifscCtrl = TextEditingController(text: extraData['ifsc']);
-    final branchCtrl = TextEditingController(text: extraData['branch']);
-    final double initialOpeningBal = (extraData['opening_balance'] as num?)?.toDouble() ??
-        (item?['opening_balance'] as num?)?.toDouble() ??
-        0.0;
-    final openingBalanceCtrl = TextEditingController(text: initialOpeningBal.toStringAsFixed(2));
-    
-    String accType = extraData['account_type'] ??
-        (item?['name']?.toString().toLowerCase().contains('cash') == true
-            ? 'Petty Cash'
-            : (activeAccountTypes.isNotEmpty ? activeAccountTypes.first : 'Cash'));
-
-    // Preserve historical account type if not in active types, preventing crashes
-    final availableTypes = {
-      ...activeAccountTypes,
-      if (accType.isNotEmpty) accType,
-    }.toList();
-    if (!availableTypes.contains(accType) && availableTypes.isNotEmpty) {
-      accType = availableTypes.first;
-    }
+    if (!mounted) return null;
 
     final res = await showDialog<String>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          title: Text(item == null ? 'Add Payment Account' : 'Edit Payment Account'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextField(
-                  controller: nameCtrl,
-                  decoration: const InputDecoration(labelText: 'Account Alias (Name)', border: OutlineInputBorder()),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: openingBalanceCtrl,
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                  decoration: const InputDecoration(labelText: 'Opening Balance (₹)', border: OutlineInputBorder()),
-                ),
-                const SizedBox(height: 12),
-                DropdownButtonFormField<String>(
-                  value: accType,
-                  items: availableTypes.map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(),
-                  onChanged: (val) => setDialogState(() => accType = val ?? accType),
-                  decoration: const InputDecoration(labelText: 'Account Type', border: OutlineInputBorder()),
-                ),
-                const SizedBox(height: 12),
-                if (accType != 'Petty Cash' && accType != 'Cash') ...[
-                  TextField(
-                    controller: holderNameCtrl,
-                    decoration: const InputDecoration(labelText: 'Account Holder Name', border: OutlineInputBorder()),
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: bankNameCtrl,
-                    decoration: const InputDecoration(labelText: 'Bank Name', border: OutlineInputBorder()),
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: accNumberCtrl,
-                    decoration: const InputDecoration(labelText: 'Account Number', border: OutlineInputBorder()),
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: ifscCtrl,
-                    decoration: const InputDecoration(labelText: 'IFSC Code', border: OutlineInputBorder()),
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: branchCtrl,
-                    decoration: const InputDecoration(labelText: 'Branch Name', border: OutlineInputBorder()),
-                  ),
-                  const SizedBox(height: 12),
-                ],
-                const SizedBox(height: 12),
-                SwitchListTile(
-                  title: const Text('Status (Active / Inactive)'),
-                  value: isActive,
-                  onChanged: (val) => setDialogState(() => isActive = val),
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, null),
-              child: const Text('Cancel'),
-            ),
-            ElevatedButton(
-              onPressed: () async {
-                if (nameCtrl.text.trim().isEmpty) return;
-                final api = Provider.of<ApiService>(context, listen: false);
-
-                final newExtraData = {
-                  'holder_name': holderNameCtrl.text.trim(),
-                  'bank_name': bankNameCtrl.text.trim(),
-                  'account_number': accNumberCtrl.text.trim(),
-                  'ifsc': ifscCtrl.text.trim(),
-                  'branch': branchCtrl.text.trim(),
-                  'account_type': accType,
-                  'opening_balance': double.tryParse(openingBalanceCtrl.text.trim()) ?? 0.0,
-                };
-
-                final data = {
-                  'category': 'Payment Account',
-                  'name': nameCtrl.text.trim(),
-                  'status': isActive ? 'Active' : 'Inactive',
-                  'extra_data': jsonEncode(newExtraData),
-                };
-
-                try {
-                  if (item == null) {
-                    await api.addAppConfiguration(data);
-                  } else {
-                    await api.updateAppConfiguration(item['id'], data);
-                  }
-
-                  final newOpening = double.tryParse(openingBalanceCtrl.text.trim()) ?? 0.0;
-                  final dbHelper = DatabaseHelper();
-                  final db = await dbHelper.database;
-                  final compId = db.companyId;
-                  final existingAcc = await db.query(
-                    'accounts',
-                    where: compId != null ? 'name = ? AND (company_id = ? OR company_id IS NULL)' : 'name = ?',
-                    whereArgs: compId != null ? [nameCtrl.text.trim(), compId] : [nameCtrl.text.trim()],
-                    limit: 1,
-                  );
-                  if (existingAcc.isNotEmpty) {
-                    await db.update(
-                      'accounts',
-                      {
-                        'type': accType,
-                        'opening_balance': newOpening,
-                        'updated_at': DateTime.now().toIso8601String(),
-                        'is_dirty': 1,
-                      },
-                      where: 'id = ?',
-                      whereArgs: [existingAcc.first['id']],
-                    );
-                  } else {
-                    await db.insert('accounts', {
-                      'company_id': compId,
-                      'name': nameCtrl.text.trim(),
-                      'type': accType,
-                      'opening_balance': newOpening,
-                      'current_balance': newOpening,
-                      'active': isActive ? 1 : 0,
-                      'created_at': DateTime.now().toIso8601String(),
-                      'is_dirty': 1,
-                    });
-                  }
-                  
-                  final txnService = TransactionService();
-                  await txnService.recalculatePaymentAccountBalance(nameCtrl.text.trim());
-                  
-                  if (context.mounted) Navigator.pop(ctx, nameCtrl.text.trim());
-                } catch (e) {
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text('Error saving: $e\n\nPlease try a full app restart!')),
-                    );
-                  }
-                }
-              },
-              child: const Text('Save'),
-            ),
-          ],
-        ),
+      barrierDismissible: false,
+      builder: (_) => _PaymentAccountAddEditDialog(
+        item: item,
+        activeAccountTypes: activeAccountTypes,
       ),
     );
 
-    if (res != null) {
-      _loadData();
+    if (res != null && mounted) {
+      await _loadData();
       return res;
     }
     return null;
@@ -390,7 +213,7 @@ class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
               ),
               const SizedBox(width: 8),
               ElevatedButton.icon(
-                onPressed: () async { final res = await _showAddEditDialog(); if (res == true) _loadData(); },
+                onPressed: () => _showAddEditDialog(),
                 icon: const Icon(Icons.add),
                 label: const Text('Add Account'),
               ),
@@ -494,7 +317,7 @@ class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
                                     IconButton(
                                       icon: const Icon(Icons.edit, color: Colors.blue),
                                       tooltip: 'Edit Account',
-                                      onPressed: () async { final res = await _showAddEditDialog(item); if (res == true) _loadData(); },
+                                      onPressed: () => _showAddEditDialog(item),
                                     ),
                                     IconButton(
                                       icon: const Icon(Icons.delete, color: Colors.red),
@@ -591,6 +414,227 @@ class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
                         );
                       },
                     ),
+        ),
+      ],
+    );
+  }
+}
+
+class _PaymentAccountAddEditDialog extends StatefulWidget {
+  final Map<String, dynamic>? item;
+  final List<String> activeAccountTypes;
+
+  const _PaymentAccountAddEditDialog({
+    required this.item,
+    required this.activeAccountTypes,
+  });
+
+  @override
+  State<_PaymentAccountAddEditDialog> createState() => _PaymentAccountAddEditDialogState();
+}
+
+class _PaymentAccountAddEditDialogState extends State<_PaymentAccountAddEditDialog> {
+  late TextEditingController _nameCtrl;
+  late TextEditingController _holderNameCtrl;
+  late TextEditingController _bankNameCtrl;
+  late TextEditingController _accNumberCtrl;
+  late TextEditingController _ifscCtrl;
+  late TextEditingController _branchCtrl;
+  late TextEditingController _openingBalanceCtrl;
+  late bool _isActive;
+  late String _accType;
+  late List<String> _availableTypes;
+  bool _isSaving = false;
+  String? _dialogError;
+
+  @override
+  void initState() {
+    super.initState();
+    final item = widget.item;
+    _nameCtrl = TextEditingController(text: item?['name']?.toString() ?? '');
+    _isActive = (item?['status'] ?? 'Active') == 'Active';
+
+    Map<String, dynamic> extraData = {};
+    if (item != null && item['extra_data'] != null) {
+      try {
+        extraData = item['extra_data'] is Map
+            ? Map<String, dynamic>.from(item['extra_data'])
+            : jsonDecode(item['extra_data'].toString());
+      } catch (_) {}
+    }
+
+    _holderNameCtrl = TextEditingController(text: extraData['holder_name']?.toString() ?? '');
+    _bankNameCtrl = TextEditingController(text: extraData['bank_name']?.toString() ?? '');
+    _accNumberCtrl = TextEditingController(text: extraData['account_number']?.toString() ?? '');
+    _ifscCtrl = TextEditingController(text: extraData['ifsc']?.toString() ?? '');
+    _branchCtrl = TextEditingController(text: extraData['branch']?.toString() ?? '');
+    final initialOpeningBal = (extraData['opening_balance'] as num?)?.toDouble() ??
+        (item?['opening_balance'] as num?)?.toDouble() ??
+        0.0;
+    _openingBalanceCtrl = TextEditingController(text: initialOpeningBal.toStringAsFixed(2));
+
+    _accType = extraData['account_type']?.toString() ??
+        (item?['name']?.toString().toLowerCase().contains('cash') == true
+            ? 'Petty Cash'
+            : (widget.activeAccountTypes.isNotEmpty ? widget.activeAccountTypes.first : 'Cash'));
+    _availableTypes = {
+      ...widget.activeAccountTypes,
+      if (_accType.isNotEmpty) _accType,
+    }.toList();
+    if (!_availableTypes.contains(_accType) && _availableTypes.isNotEmpty) {
+      _accType = _availableTypes.first;
+    }
+  }
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _holderNameCtrl.dispose();
+    _bankNameCtrl.dispose();
+    _accNumberCtrl.dispose();
+    _ifscCtrl.dispose();
+    _branchCtrl.dispose();
+    _openingBalanceCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    final trimmedName = _nameCtrl.text.trim();
+    if (trimmedName.isEmpty) {
+      setState(() => _dialogError = 'Account Alias (Name) is required.');
+      return;
+    }
+    setState(() {
+      _isSaving = true;
+      _dialogError = null;
+    });
+
+    final api = Provider.of<ApiService>(context, listen: false);
+    final newExtraData = {
+      'holder_name': _holderNameCtrl.text.trim(),
+      'bank_name': _bankNameCtrl.text.trim(),
+      'account_number': _accNumberCtrl.text.trim(),
+      'ifsc': _ifscCtrl.text.trim(),
+      'branch': _branchCtrl.text.trim(),
+      'account_type': _accType,
+      'opening_balance': double.tryParse(_openingBalanceCtrl.text.trim()) ?? 0.0,
+    };
+
+    final data = {
+      'category': 'Payment Account',
+      'name': trimmedName,
+      'status': _isActive ? 'Active' : 'Inactive',
+      'extra_data': jsonEncode(newExtraData),
+    };
+
+    try {
+      if (widget.item == null) {
+        await api.addAppConfiguration(data);
+      } else {
+        final itemId = int.tryParse(widget.item!['id'].toString()) ?? widget.item!['id'] as int;
+        await api.updateAppConfiguration(itemId, data);
+      }
+      if (mounted) {
+        Navigator.of(context).pop(trimmedName);
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _isSaving = false;
+          _dialogError = 'Error saving: ${e.toString().replaceFirst("Exception: ", "")}';
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text(widget.item == null ? 'Add Payment Account' : 'Edit Payment Account'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: _nameCtrl,
+              decoration: const InputDecoration(labelText: 'Account Alias (Name)', border: OutlineInputBorder()),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _openingBalanceCtrl,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              decoration: const InputDecoration(labelText: 'Opening Balance (₹)', border: OutlineInputBorder()),
+            ),
+            const SizedBox(height: 12),
+            DropdownButtonFormField<String>(
+              value: _accType,
+              items: _availableTypes.map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(),
+              onChanged: (val) => setState(() => _accType = val ?? _accType),
+              decoration: const InputDecoration(labelText: 'Account Type', border: OutlineInputBorder()),
+            ),
+            const SizedBox(height: 12),
+            if (_accType != 'Petty Cash' && _accType != 'Cash') ...[
+              TextField(
+                controller: _holderNameCtrl,
+                decoration: const InputDecoration(labelText: 'Account Holder Name', border: OutlineInputBorder()),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _bankNameCtrl,
+                decoration: const InputDecoration(labelText: 'Bank Name', border: OutlineInputBorder()),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _accNumberCtrl,
+                decoration: const InputDecoration(labelText: 'Account Number', border: OutlineInputBorder()),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _ifscCtrl,
+                decoration: const InputDecoration(labelText: 'IFSC Code', border: OutlineInputBorder()),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _branchCtrl,
+                decoration: const InputDecoration(labelText: 'Branch Name', border: OutlineInputBorder()),
+              ),
+              const SizedBox(height: 12),
+            ],
+            const SizedBox(height: 12),
+            SwitchListTile(
+              title: const Text('Status (Active / Inactive)'),
+              value: _isActive,
+              onChanged: (val) => setState(() => _isActive = val),
+            ),
+            if (_dialogError != null) ...[
+              const SizedBox(height: 8),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: Colors.red.shade50,
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(color: Colors.red.shade300),
+                ),
+                child: Text(
+                  _dialogError!,
+                  style: TextStyle(color: Colors.red.shade800, fontSize: 12),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _isSaving ? null : () => Navigator.of(context).pop(null),
+          child: const Text('Cancel'),
+        ),
+        ElevatedButton(
+          onPressed: _isSaving ? null : _save,
+          child: _isSaving
+              ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+              : const Text('Save'),
         ),
       ],
     );

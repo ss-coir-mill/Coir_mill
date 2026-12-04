@@ -29,7 +29,7 @@ def require_system_super_admin(
     is_super = bool(
         (getattr(current_user, "is_global_admin", False) and current_user.role in ("SuperAdmin", "Admin")) or
         (current_user.role == "SuperAdmin" and (getattr(current_user, "is_global_admin", False) or current_user.id in (1, 16, 130))) or
-        ((current_user.username or "").lower() in ("admin", "saravanan", "scope_super_admin"))
+        ((current_user.username or "").lower() in ("admin", "scope_super_admin"))
     )
     if not is_super:
         raise HTTPException(

@@ -6,8 +6,10 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:file_picker/file_picker.dart';
 import '../services/asset_service.dart';
+import '../services/asset_config_service.dart';
 import '../services/transaction_service.dart';
 import '../services/api_service.dart';
+import '../services/sync_service.dart';
 import 'maintenance_payment_dialog.dart';
 
 class MaintenanceFormDialog extends StatefulWidget {
@@ -395,11 +397,79 @@ class _MaintenanceFormDialogState extends State<MaintenanceFormDialog> {
         _assetService.getAssetMaintenanceConfig(assetId),
         _assetService.getAssetDetail(assetId),
       ]);
-      final cfg = results[0] as Map<String, dynamic>?;
-      final detail = results[1] as Map<String, dynamic>?;
+      final cfg = results[0];
+      final detail = results[1];
+
+      // Always prefer live category maintenance-config so edits made in
+      // Setting & Config -> Asset Configuration -> Asset Category Configuration
+      // reflect immediately for existing assets as well.
+      Map<String, dynamic>? effectiveCfg = cfg;
+      final dynamic rawTypeId = _selectedAsset?['asset_type_id'] ?? detail?['asset_type_id'] ?? cfg?['category_id'];
+      final int? typeId = rawTypeId is int ? rawTypeId : int.tryParse(rawTypeId?.toString() ?? '');
+      if (typeId != null) {
+        final liveCfg = await AssetConfigService().getCategoryMaintenanceConfig(typeId);
+        if (liveCfg != null) {
+          effectiveCfg = {
+            ...?cfg,
+            ...liveCfg,
+            if (cfg?['asset_code'] != null) 'asset_code': cfg!['asset_code'],
+            if (cfg?['asset_name'] != null) 'asset_name': cfg!['asset_name'],
+          };
+        }
+      }
+
+      final fieldsList = (effectiveCfg?['fields'] as List? ?? []);
+      for (final rawF in fieldsList) {
+        if (rawF is! Map) continue;
+        final fCode = (rawF['field_code'] ?? '').toString();
+        if (fCode.isEmpty || (_dynamicFieldValues[fCode] != null && _dynamicFieldValues[fCode].toString().isNotEmpty)) {
+          continue;
+        }
+        if (_isEdit) {
+          switch (fCode) {
+            case 'maintenance_type':
+              _dynamicFieldValues[fCode] = _maintType;
+              break;
+            case 'maintenance_date':
+              _dynamicFieldValues[fCode] = _dateFormat.format(_maintDate);
+              break;
+            case 'service_center':
+              if (_serviceCenterController.text.trim().isNotEmpty) {
+                _dynamicFieldValues[fCode] = _serviceCenterController.text.trim();
+              }
+              break;
+            case 'technician_name':
+              if (_technicianController.text.trim().isNotEmpty) {
+                _dynamicFieldValues[fCode] = _technicianController.text.trim();
+              }
+              break;
+            case 'work_order_number':
+              if (_workOrderController.text.trim().isNotEmpty) {
+                _dynamicFieldValues[fCode] = _workOrderController.text.trim();
+              }
+              break;
+            case 'next_service_date':
+              if (_nextServiceDate != null) {
+                _dynamicFieldValues[fCode] = _dateFormat.format(_nextServiceDate!);
+              }
+              break;
+            case 'maintenance_remarks':
+            case 'notes':
+              if (_notesController.text.trim().isNotEmpty) {
+                _dynamicFieldValues[fCode] = _notesController.text.trim();
+              }
+              break;
+          }
+        } else if (rawF['default_value'] != null && rawF['default_value'].toString().isNotEmpty) {
+          _dynamicFieldValues[fCode] = rawF['default_value'];
+        } else if (fCode == 'maintenance_date') {
+          _dynamicFieldValues[fCode] = _dateFormat.format(_maintDate);
+        }
+      }
+
       if (!mounted) return;
       setState(() {
-        _maintConfig = cfg;
+        _maintConfig = effectiveCfg;
         _selectedAssetDetail = detail;
         _isLoadingConfig = false;
       });
@@ -799,19 +869,29 @@ class _MaintenanceFormDialogState extends State<MaintenanceFormDialog> {
         return;
       }
 
+      String? resolvedDyn(String code) {
+        final v = _dynamicFieldValues[code]?.toString().trim();
+        return (v != null && v.isNotEmpty) ? v : null;
+      }
+
+      final resolvedMaintDate = DateTime.tryParse(resolvedDyn('maintenance_date') ?? '') ?? _maintDate;
+      final resolvedNextDate = DateTime.tryParse(resolvedDyn('next_service_date') ?? '') ?? _nextServiceDate;
+      final resolvedWorkOrder = resolvedDyn('work_order_number') ?? (_workOrderController.text.trim().isNotEmpty ? _workOrderController.text.trim() : null);
+      final resolvedNotes = resolvedDyn('maintenance_remarks') ?? resolvedDyn('notes') ?? (_notesController.text.trim().isNotEmpty ? _notesController.text.trim() : null);
+
       final payload = {
         'asset_id': _selectedAssetId,
         'maintenance_code': _codeController.text.trim(),
-        'maintenance_type': _maintType,
-        'maintenance_date': _maintDate.toIso8601String(),
+        'maintenance_type': resolvedDyn('maintenance_type') ?? _maintType,
+        'maintenance_date': resolvedMaintDate.toIso8601String(),
         'status': _status,
         'priority': _priority,
-        'service_center': _serviceCenterController.text.trim().isNotEmpty ? _serviceCenterController.text.trim() : null,
-        'technician_name': _technicianController.text.trim().isNotEmpty ? _technicianController.text.trim() : null,
-        'work_order_number': _workOrderController.text.trim().isNotEmpty ? _workOrderController.text.trim() : null,
+        'service_center': resolvedDyn('service_center') ?? (_serviceCenterController.text.trim().isNotEmpty ? _serviceCenterController.text.trim() : null),
+        'technician_name': resolvedDyn('technician_name') ?? (_technicianController.text.trim().isNotEmpty ? _technicianController.text.trim() : null),
+        'work_order_number': resolvedWorkOrder,
         'invoice_number': _invoiceNumController.text.trim().isNotEmpty ? _invoiceNumController.text.trim() : null,
-        'next_service_date': _nextServiceDate?.toIso8601String(),
-        'notes': _notesController.text.trim().isNotEmpty ? _notesController.text.trim() : null,
+        'next_service_date': resolvedNextDate?.toIso8601String(),
+        'notes': resolvedNotes,
         'custom_fields': _dynamicFieldValues,
         'particulars': partsPayload,
         if (!_isEdit && enteredAmount > 0)
@@ -844,14 +924,20 @@ class _MaintenanceFormDialogState extends State<MaintenanceFormDialog> {
       }
 
       if (savedResult != null && savedResult['id'] != null) {
-        final int maintId = savedResult['id'] as int;
+        final int maintId = savedResult['id'] is int
+            ? savedResult['id'] as int
+            : int.parse(savedResult['id'].toString());
 
-        // Post initial payment voucher to local Central Daily Ledger if present
+        String? ledgerSyncError;
+        // Post payment vouchers to Central Daily Ledger if present
         if (savedResult['payments'] is List && (savedResult['payments'] as List).isNotEmpty) {
           for (final pv in savedResult['payments']) {
             final amt = (pv['amount'] as num?)?.toDouble() ?? 0.0;
             if (amt > 0) {
               try {
+                final pvId = pv['id'] is int
+                    ? pv['id'] as int
+                    : int.tryParse(pv['id']?.toString() ?? '');
                 await _txnService.saveTransaction(
                   txnDate: pv['payment_date'] != null
                       ? pv['payment_date'].toString().split('T')[0]
@@ -862,17 +948,18 @@ class _MaintenanceFormDialogState extends State<MaintenanceFormDialog> {
                   subcategory: _maintType,
                   detail: 'Voucher: ${pv['voucher_number'] ?? 'V-$maintId'} | Asset: ${_selectedAsset?['asset_code'] ?? _selectedAssetId}',
                   amount: amt,
-                  paymentAccount: pv['payment_account'] ?? _selectedPaymentAccount ?? 'Cash',
+                  paymentAccount: pv['payment_account']?.toString() ?? _selectedPaymentAccount ?? 'Cash',
                   relatedRecordId: maintId,
                   sourceModule: 'ASSET_MAINTENANCE',
                   sourceSection: 'MAINTENANCE_VOUCHER',
-                  sourceRecordId: pv['id'] as int?,
-                  sourceTransactionType: pv['payment_type'] ?? 'Advance',
-                  reference: pv['reference_number'] ?? _payRefController.text.trim(),
+                  sourceRecordId: pvId,
+                  sourceTransactionType: pv['payment_type']?.toString() ?? 'Advance',
+                  reference: pv['reference_number']?.toString() ?? _payRefController.text.trim(),
                   description: 'Asset Maintenance Payment - ${_codeController.text.trim()} - ${pv['payment_type'] ?? 'Payment'}',
                 );
               } catch (ledgerErr) {
                 debugPrint('[MaintenanceFormDialog] Local ledger sync error: $ledgerErr');
+                ledgerSyncError = ledgerErr.toString().replaceAll('Exception:', '').trim();
               }
             }
           }
@@ -902,12 +989,17 @@ class _MaintenanceFormDialogState extends State<MaintenanceFormDialog> {
         }
 
         if (!mounted) return;
+        SyncService.notifyDataChanged();
         Navigator.pop(context);
         widget.onSaved();
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(_isEdit ? 'Maintenance record "${_codeController.text.trim()}" updated successfully!' : 'Maintenance record "${_codeController.text.trim()}" logged successfully!'),
-            backgroundColor: Colors.green,
+            content: Text(
+              ledgerSyncError != null
+                  ? 'Maintenance saved, but Daily Ledger sync failed: $ledgerSyncError'
+                  : (_isEdit ? 'Maintenance record "${_codeController.text.trim()}" updated successfully!' : 'Maintenance record "${_codeController.text.trim()}" logged successfully!'),
+            ),
+            backgroundColor: ledgerSyncError != null ? Colors.orange.shade800 : Colors.green,
           ),
         );
       } else {
@@ -940,6 +1032,170 @@ class _MaintenanceFormDialogState extends State<MaintenanceFormDialog> {
           Text('$label: ', style: TextStyle(fontSize: 11, color: Colors.grey.shade700, fontWeight: FontWeight.w500)),
           Text(value, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.black87)),
         ],
+      ),
+    );
+  }
+
+  List<String> _parseDropdownOptions(dynamic raw) {
+    if (raw == null) return [];
+    if (raw is List) {
+      return raw.map((e) => e.toString().trim()).where((s) => s.isNotEmpty).toList();
+    }
+    final text = raw.toString().trim();
+    if (text.isEmpty) return [];
+    if (text.startsWith('[')) {
+      try {
+        final decoded = jsonDecode(text);
+        if (decoded is List) {
+          return decoded.map((e) => e.toString().trim()).where((s) => s.isNotEmpty).toList();
+        }
+      } catch (_) {}
+    }
+    return text.split(',').map((s) => s.trim()).where((s) => s.isNotEmpty).toList();
+  }
+
+  Widget _buildDynamicMaintField(Map<String, dynamic> f) {
+    final String fName = (f['field_name'] ?? '').toString();
+    final String fCode = (f['field_code'] ?? '').toString();
+    final String fType = (f['field_type'] ?? 'text').toString().toLowerCase().trim();
+    final bool isReq = f['is_required'] == true;
+    final String unit = (f['unit'] != null && f['unit'].toString().trim().isNotEmpty) ? ' (${f['unit']})' : '';
+    final String label = '$fName$unit${isReq ? " *" : ""}';
+
+    if (fType == 'dropdown') {
+      final opts = _parseDropdownOptions(f['options_json']);
+      final curStr = _dynamicFieldValues[fCode]?.toString();
+      if (curStr != null && curStr.isNotEmpty && !opts.contains(curStr)) {
+        opts.add(curStr);
+      }
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 8),
+        child: DropdownButtonFormField<String>(
+          key: ValueKey('maint_dd_${_selectedAssetId}_$fCode'),
+          initialValue: (curStr != null && opts.contains(curStr)) ? curStr : null,
+          decoration: InputDecoration(
+            labelText: label,
+            isDense: true,
+            border: const OutlineInputBorder(),
+          ),
+          items: opts.map((o) => DropdownMenuItem<String>(value: o, child: Text(o))).toList(),
+          validator: isReq ? (v) => v == null || v.isEmpty ? 'Required' : null : null,
+          onChanged: (val) {
+            setState(() {
+              _dynamicFieldValues[fCode] = val;
+              if (fCode == 'maintenance_type' && val != null) {
+                _maintType = val;
+              }
+            });
+          },
+        ),
+      );
+    }
+
+    if (fType == 'date') {
+      final curStr = _dynamicFieldValues[fCode]?.toString();
+      final DateTime? parsed = (curStr != null && curStr.isNotEmpty) ? DateTime.tryParse(curStr) : null;
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 8),
+        child: FormField<String>(
+          key: ValueKey('maint_date_${_selectedAssetId}_$fCode'),
+          initialValue: curStr,
+          validator: isReq ? (v) => (v == null || v.trim().isEmpty) ? 'Required' : null : null,
+          builder: (state) {
+            return InkWell(
+              onTap: () async {
+                final picked = await showDatePicker(
+                  context: context,
+                  initialDate: parsed ?? DateTime.now(),
+                  firstDate: DateTime(2000),
+                  lastDate: DateTime(2040),
+                );
+                if (picked != null) {
+                  final formatted = _dateFormat.format(picked);
+                  setState(() {
+                    _dynamicFieldValues[fCode] = formatted;
+                    if (fCode == 'maintenance_date') _maintDate = picked;
+                    if (fCode == 'next_service_date') _nextServiceDate = picked;
+                  });
+                  state.didChange(formatted);
+                }
+              },
+              child: InputDecorator(
+                decoration: InputDecoration(
+                  labelText: label,
+                  errorText: state.errorText,
+                  isDense: true,
+                  border: const OutlineInputBorder(),
+                  suffixIcon: (!isReq && parsed != null)
+                      ? IconButton(
+                          icon: const Icon(Icons.clear, size: 16),
+                          onPressed: () {
+                            setState(() {
+                              _dynamicFieldValues.remove(fCode);
+                              if (fCode == 'next_service_date') _nextServiceDate = null;
+                            });
+                            state.didChange(null);
+                          },
+                        )
+                      : const Icon(Icons.calendar_today, size: 16),
+                ),
+                child: Text(
+                  parsed != null ? _dateFormat.format(parsed) : 'Select $fName',
+                  style: TextStyle(fontSize: 12, color: parsed != null ? Colors.black87 : Colors.grey.shade600),
+                ),
+              ),
+            );
+          },
+        ),
+      );
+    }
+
+    if (fType == 'boolean' || fType == 'checkbox' || fType == 'switch') {
+      final rawVal = _dynamicFieldValues[fCode];
+      final bool isChecked = rawVal == true || rawVal?.toString().toLowerCase() == 'true' || rawVal == 1;
+      return Container(
+        margin: const EdgeInsets.only(bottom: 8),
+        decoration: BoxDecoration(
+          border: Border.all(color: Colors.grey.shade400),
+          borderRadius: BorderRadius.circular(4),
+          color: Colors.white,
+        ),
+        child: SwitchListTile(
+          key: ValueKey('maint_bool_${_selectedAssetId}_$fCode'),
+          dense: true,
+          contentPadding: const EdgeInsets.symmetric(horizontal: 10),
+          title: Text(label, style: const TextStyle(fontSize: 12)),
+          value: isChecked,
+          onChanged: (v) => setState(() => _dynamicFieldValues[fCode] = v),
+        ),
+      );
+    }
+
+    final isNumeric = fType == 'number' || fType == 'decimal' || fType == 'currency';
+    final isTextarea = fType == 'textarea';
+    final hint = (f['placeholder'] != null && f['placeholder'].toString().trim().isNotEmpty)
+        ? f['placeholder'].toString()
+        : 'Enter $fName';
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: TextFormField(
+        key: ValueKey('maint_field_${_selectedAssetId}_$fCode'),
+        controller: _getDynamicController(fCode, _dynamicFieldValues[fCode]),
+        focusNode: _getDynamicFocusNode(fCode),
+        minLines: isTextarea ? 2 : 1,
+        maxLines: isTextarea ? 4 : 1,
+        keyboardType: isNumeric
+            ? const TextInputType.numberWithOptions(decimal: true)
+            : (isTextarea ? TextInputType.multiline : TextInputType.text),
+        decoration: InputDecoration(
+          labelText: label,
+          hintText: hint,
+          isDense: true,
+          border: const OutlineInputBorder(),
+        ),
+        validator: isReq ? (v) => v == null || v.trim().isEmpty ? 'Required' : null : null,
+        onChanged: (val) => _dynamicFieldValues[fCode] = val.trim(),
       ),
     );
   }
@@ -1152,7 +1408,7 @@ class _MaintenanceFormDialogState extends State<MaintenanceFormDialog> {
                                 _buildRegisteredAssetFields(),
                                 const SizedBox(height: 12),
 
-                                // Subtle subgroup 2: Standard Maintenance Work Order Fields
+                                // Subtle subgroup 2: Ticket Header & Legacy Fallback Fields
                                 Row(
                                   children: [
                                     Icon(Icons.assignment_outlined, size: 14, color: Colors.grey.shade700),
@@ -1165,15 +1421,53 @@ class _MaintenanceFormDialogState extends State<MaintenanceFormDialog> {
                                 ),
                                 const SizedBox(height: 8),
                                 LayoutBuilder(builder: (context, constraints) {
+                                  final hasCatFields = (_maintConfig?['fields'] as List? ?? []).isNotEmpty;
                                   final isNarrow = constraints.maxWidth < 450;
+                                  final codeField = TextFormField(
+                                    controller: _codeController,
+                                    decoration: const InputDecoration(labelText: 'Maintenance Code *', isDense: true, border: OutlineInputBorder()),
+                                    validator: (v) => v == null || v.trim().isEmpty ? 'Required' : null,
+                                  );
+                                  final statusField = DropdownButtonFormField<String>(
+                                    value: _status,
+                                    decoration: const InputDecoration(labelText: 'Status', isDense: true, border: OutlineInputBorder()),
+                                    items: _statuses.map((s) => DropdownMenuItem(value: s, child: Text(s))).toList(),
+                                    onChanged: (v) => setState(() => _status = v ?? 'Scheduled'),
+                                  );
+                                  final priorityField = DropdownButtonFormField<String>(
+                                    value: _priority,
+                                    decoration: const InputDecoration(labelText: 'Priority', isDense: true, border: OutlineInputBorder()),
+                                    items: _priorities.map((p) => DropdownMenuItem(value: p, child: Text(p))).toList(),
+                                    onChanged: (v) => setState(() => _priority = v ?? 'Medium'),
+                                  );
+                                  if (hasCatFields) {
+                                    if (isNarrow) {
+                                      return Column(
+                                        children: [
+                                          codeField,
+                                          const SizedBox(height: 8),
+                                          Row(children: [
+                                            Expanded(child: statusField),
+                                            const SizedBox(width: 8),
+                                            Expanded(child: priorityField),
+                                          ]),
+                                        ],
+                                      );
+                                    }
+                                    return Row(
+                                      children: [
+                                        Expanded(flex: 4, child: codeField),
+                                        const SizedBox(width: 8),
+                                        Expanded(flex: 3, child: statusField),
+                                        const SizedBox(width: 8),
+                                        Expanded(flex: 3, child: priorityField),
+                                      ],
+                                    );
+                                  }
                                   if (isNarrow) {
                                     return Column(
                                       children: [
-                                        TextFormField(
-                                          controller: _codeController,
-                                          decoration: const InputDecoration(labelText: 'Maintenance Code *', isDense: true, border: OutlineInputBorder()),
-                                          validator: (v) => v == null || v.trim().isEmpty ? 'Required' : null,
-                                        ),
+                                        codeField,
                                         const SizedBox(height: 8),
                                         DropdownButtonFormField<String>(
                                           value: _maintType,
@@ -1182,25 +1476,13 @@ class _MaintenanceFormDialogState extends State<MaintenanceFormDialog> {
                                           onChanged: (v) => setState(() => _maintType = v ?? 'Periodic Service'),
                                         ),
                                         const SizedBox(height: 8),
-                                        DropdownButtonFormField<String>(
-                                          value: _status,
-                                          decoration: const InputDecoration(labelText: 'Status', isDense: true, border: OutlineInputBorder()),
-                                          items: _statuses.map((s) => DropdownMenuItem(value: s, child: Text(s))).toList(),
-                                          onChanged: (v) => setState(() => _status = v ?? 'Scheduled'),
-                                        ),
+                                        statusField,
                                       ],
                                     );
                                   }
                                   return Row(
                                     children: [
-                                      Expanded(
-                                        flex: 4,
-                                        child: TextFormField(
-                                          controller: _codeController,
-                                          decoration: const InputDecoration(labelText: 'Maintenance Code *', isDense: true, border: OutlineInputBorder()),
-                                          validator: (v) => v == null || v.trim().isEmpty ? 'Required' : null,
-                                        ),
-                                      ),
+                                      Expanded(flex: 4, child: codeField),
                                       const SizedBox(width: 8),
                                       Expanded(
                                         flex: 3,
@@ -1212,71 +1494,63 @@ class _MaintenanceFormDialogState extends State<MaintenanceFormDialog> {
                                         ),
                                       ),
                                       const SizedBox(width: 8),
-                                      Expanded(
-                                        flex: 3,
-                                        child: DropdownButtonFormField<String>(
-                                          value: _status,
-                                          decoration: const InputDecoration(labelText: 'Status', isDense: true, border: OutlineInputBorder()),
-                                          items: _statuses.map((s) => DropdownMenuItem(value: s, child: Text(s))).toList(),
-                                          onChanged: (v) => setState(() => _status = v ?? 'Scheduled'),
-                                        ),
-                                      ),
+                                      Expanded(flex: 3, child: statusField),
                                     ],
                                   );
                                 }),
-                                const SizedBox(height: 10),
-
-                                Row(
-                                  children: [
-                                    Expanded(
-                                      child: InkWell(
-                                        onTap: () async {
-                                          final p = await showDatePicker(
-                                            context: context,
-                                            initialDate: _maintDate,
-                                            firstDate: DateTime(2000),
-                                            lastDate: DateTime(2040),
-                                          );
-                                          if (p != null) setState(() => _maintDate = p);
-                                        },
-                                        child: InputDecorator(
-                                          decoration: const InputDecoration(labelText: 'Maintenance Date *', isDense: true, border: OutlineInputBorder()),
-                                          child: Text(_dateFormat.format(_maintDate), style: const TextStyle(fontSize: 12)),
+                                if ((_maintConfig?['fields'] as List? ?? []).isEmpty) ...[
+                                  const SizedBox(height: 10),
+                                  Row(
+                                    children: [
+                                      Expanded(
+                                        child: InkWell(
+                                          onTap: () async {
+                                            final p = await showDatePicker(
+                                              context: context,
+                                              initialDate: _maintDate,
+                                              firstDate: DateTime(2000),
+                                              lastDate: DateTime(2040),
+                                            );
+                                            if (p != null) setState(() => _maintDate = p);
+                                          },
+                                          child: InputDecorator(
+                                            decoration: const InputDecoration(labelText: 'Maintenance Date *', isDense: true, border: OutlineInputBorder()),
+                                            child: Text(_dateFormat.format(_maintDate), style: const TextStyle(fontSize: 12)),
+                                          ),
                                         ),
                                       ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    Expanded(
-                                      child: DropdownButtonFormField<String>(
-                                        value: _priority,
-                                        decoration: const InputDecoration(labelText: 'Priority', isDense: true, border: OutlineInputBorder()),
-                                        items: _priorities.map((p) => DropdownMenuItem(value: p, child: Text(p))).toList(),
-                                        onChanged: (v) => setState(() => _priority = v ?? 'Medium'),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: DropdownButtonFormField<String>(
+                                          value: _priority,
+                                          decoration: const InputDecoration(labelText: 'Priority', isDense: true, border: OutlineInputBorder()),
+                                          items: _priorities.map((p) => DropdownMenuItem(value: p, child: Text(p))).toList(),
+                                          onChanged: (v) => setState(() => _priority = v ?? 'Medium'),
+                                        ),
                                       ),
-                                    ),
-                                  ],
-                                ),
-                                const SizedBox(height: 10),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 10),
+                                  Row(
+                                    children: [
+                                      Expanded(
+                                        child: TextFormField(
+                                          controller: _serviceCenterController,
+                                          decoration: const InputDecoration(labelText: 'Service Center / Workshop', isDense: true, border: OutlineInputBorder()),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: TextFormField(
+                                          controller: _technicianController,
+                                          decoration: const InputDecoration(labelText: 'Technician Name', isDense: true, border: OutlineInputBorder()),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ],
 
-                                Row(
-                                  children: [
-                                    Expanded(
-                                      child: TextFormField(
-                                        controller: _serviceCenterController,
-                                        decoration: const InputDecoration(labelText: 'Service Center / Workshop', isDense: true, border: OutlineInputBorder()),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    Expanded(
-                                      child: TextFormField(
-                                        controller: _technicianController,
-                                        decoration: const InputDecoration(labelText: 'Technician Name', isDense: true, border: OutlineInputBorder()),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-
-                                // Subtle subgroup 3: Category-specific Dynamic Maintenance Fields
+                                // Subtle subgroup 3: Category-configured Maintenance Fields
                                 if ((_maintConfig?['fields'] as List? ?? []).isNotEmpty) ...[
                                   const SizedBox(height: 12),
                                   const Divider(height: 16),
@@ -1285,60 +1559,15 @@ class _MaintenanceFormDialogState extends State<MaintenanceFormDialog> {
                                       Icon(Icons.tune, size: 14, color: Colors.orange.shade800),
                                       const SizedBox(width: 6),
                                       Text(
-                                        'Category Dynamic Maintenance Fields (${(_maintConfig!['fields'] as List).length})',
+                                        'Category Maintenance Fields (${(_maintConfig!['fields'] as List).length})',
                                         style: TextStyle(fontWeight: FontWeight.w600, fontSize: 11, color: Colors.orange.shade900),
                                       ),
                                     ],
                                   ),
                                   const SizedBox(height: 10),
-                                  ...(_maintConfig!['fields'] as List).map((f) {
-                                    final fName = f['field_name'] ?? '';
-                                    final fCode = f['field_code'] ?? '';
-                                    final fType = f['field_type'] ?? 'text';
-                                    final isReq = f['is_required'] == true;
-                                    final unit = f['unit'] != null ? ' (${f['unit']})' : '';
-
-                                    if (fType == 'dropdown' && f['options_json'] != null) {
-                                      List<dynamic> opts = [];
-                                      try {
-                                        opts = jsonDecode(f['options_json']);
-                                      } catch (_) {}
-                                      return Padding(
-                                        padding: const EdgeInsets.only(bottom: 8),
-                                        child: DropdownButtonFormField<String>(
-                                          value: opts.contains(_dynamicFieldValues[fCode]) ? _dynamicFieldValues[fCode] : null,
-                                          decoration: InputDecoration(
-                                            labelText: '$fName$unit${isReq ? " *" : ""}',
-                                            isDense: true,
-                                            border: const OutlineInputBorder(),
-                                          ),
-                                          items: opts.map((o) => DropdownMenuItem(value: o.toString(), child: Text(o.toString()))).toList(),
-                                          validator: isReq ? (v) => v == null || v.isEmpty ? 'Required' : null : null,
-                                          onChanged: (val) => _dynamicFieldValues[fCode] = val,
-                                        ),
-                                      );
-                                    }
-
-                                    return Padding(
-                                      padding: const EdgeInsets.only(bottom: 8),
-                                      child: TextFormField(
-                                        key: ValueKey('maint_field_$fCode'),
-                                        controller: _getDynamicController(fCode, _dynamicFieldValues[fCode]),
-                                        focusNode: _getDynamicFocusNode(fCode),
-                                        keyboardType: (fType == 'number' || fType == 'decimal' || fType == 'currency')
-                                            ? TextInputType.number
-                                            : TextInputType.text,
-                                        decoration: InputDecoration(
-                                          labelText: '$fName$unit${isReq ? " *" : ""}',
-                                          hintText: 'Enter $fName',
-                                          isDense: true,
-                                          border: const OutlineInputBorder(),
-                                        ),
-                                        validator: isReq ? (v) => v == null || v.trim().isEmpty ? 'Required' : null : null,
-                                        onChanged: (val) => _dynamicFieldValues[fCode] = val.trim(),
-                                      ),
-                                    );
-                                  }),
+                                  ...(_maintConfig!['fields'] as List).map(
+                                    (f) => _buildDynamicMaintField(Map<String, dynamic>.from(f as Map)),
+                                  ),
                                 ],
 
                                 // Category Document Requirements (if any)
@@ -1992,7 +2221,7 @@ class _MaintenanceFormDialogState extends State<MaintenanceFormDialog> {
                                         : (uniqueAccounts.isNotEmpty ? uniqueAccounts.first['name']?.toString() : null);
 
                                     return DropdownButtonFormField<String>(
-                                      value: selectedAccValue,
+                                      initialValue: selectedAccValue,
                                       isExpanded: true,
                                       decoration: const InputDecoration(
                                         labelText: 'Paid From Account *',
@@ -2002,11 +2231,13 @@ class _MaintenanceFormDialogState extends State<MaintenanceFormDialog> {
                                       ),
                                       items: uniqueAccounts.map((acc) {
                                         final name = acc['name']?.toString() ?? 'Account';
-                                        final type = acc['type']?.toString() ?? 'Account';
-                                        final bal = (acc['current_balance'] as num?)?.toDouble() ?? 0.0;
                                         return DropdownMenuItem<String>(
                                           value: name,
-                                          child: Text(' •  (₹)', overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12)),
+                                          child: Text(
+                                            TransactionService.formatAccountLabel(acc),
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(fontSize: 12),
+                                          ),
                                         );
                                       }).toList(),
                                       onChanged: (v) => setState(() => _selectedPaymentAccount = v),
@@ -2252,12 +2483,16 @@ class _MaintenanceFormDialogState extends State<MaintenanceFormDialog> {
                               ],
                             ),
                           ),
-                          const SizedBox(height: 12),
-                          TextFormField(
-                            controller: _notesController,
-                            maxLines: 2,
-                            decoration: const InputDecoration(labelText: 'Notes / Remarks (Optional)', isDense: true, border: OutlineInputBorder()),
-                          ),
+                          if (!((_maintConfig?['fields'] as List? ?? []).any(
+                            (f) => ['maintenance_remarks', 'notes'].contains((f['field_code'] ?? '').toString()),
+                          ))) ...[
+                            const SizedBox(height: 12),
+                            TextFormField(
+                              controller: _notesController,
+                              maxLines: 2,
+                              decoration: const InputDecoration(labelText: 'Notes / Remarks (Optional)', isDense: true, border: OutlineInputBorder()),
+                            ),
+                          ],
                         ],
                       ],
                     ),

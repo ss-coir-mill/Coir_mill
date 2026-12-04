@@ -56,7 +56,10 @@ class EmployeeBase(BaseModel):
     phone: Optional[str] = ""
     wage_type: str = "Daily"
     wage_rate: float = 0.0
+    daily_working_hours: Optional[float] = 8.0
     permission_rate: Optional[float] = 0.0
+    permission_rate_mode: Optional[str] = None
+    calculated_permission_rate: Optional[float] = 0.0
     address: Optional[str] = None
     joining_date: Optional[str] = None
     blood_group: Optional[str] = None
@@ -78,7 +81,10 @@ class EmployeeUpdate(BaseModel):
     phone: Optional[str] = None
     wage_type: Optional[str] = None
     wage_rate: Optional[float] = None
+    daily_working_hours: Optional[float] = None
     permission_rate: Optional[float] = None
+    permission_rate_mode: Optional[str] = None
+    calculated_permission_rate: Optional[float] = None
     address: Optional[str] = None
     joining_date: Optional[str] = None
     blood_group: Optional[str] = None
@@ -150,6 +156,7 @@ class RawMaterialPurchaseCreate(RawMaterialPurchaseBase):
 class RawMaterialPurchaseUpdate(BaseModel):
     product_id: Optional[int] = None
     quantity_primary: Optional[float] = None
+    quantity_secondary: Optional[float] = None
     unit_type: Optional[str] = None
     price_per_unit: Optional[float] = None
     handled_by_employee_id: Optional[int] = None
@@ -322,6 +329,14 @@ class AttendanceBase(BaseModel):
     notes: Optional[str] = None
     permission_hours: float = 0.0
     permission_reason: Optional[str] = None
+    salary_adjustment: Optional[float] = 0.0
+    adjustment_reason: Optional[str] = None
+    adjusted_by: Optional[int] = None
+    adjusted_at: Optional[datetime] = None
+    calculated_daily_salary: Optional[float] = 0.0
+    holiday_additional_pay: Optional[float] = 0.0
+    payroll_id: Optional[int] = None
+    allow_excess_permission: Optional[bool] = False
 
 class AttendanceCreate(AttendanceBase):
     pass
@@ -330,6 +345,40 @@ class Attendance(AttendanceBase):
     id: int
     date: datetime
     employee: Optional[Employee] = None
+
+    class Config:
+        from_attributes = True
+
+
+class HolidayBase(BaseModel):
+    holiday_date: str
+    name: str
+    description: Optional[str] = None
+    scope: Optional[str] = "company"  # "company" or "organisation"
+    company_id: Optional[int] = None
+    organization_id: Optional[int] = None
+
+
+class HolidayCreate(HolidayBase):
+    pass
+
+
+class HolidayUpdate(BaseModel):
+    holiday_date: Optional[str] = None
+    name: Optional[str] = None
+    description: Optional[str] = None
+    scope: Optional[str] = None
+
+
+class HolidayOut(HolidayBase):
+    id: int
+    is_active: bool = True
+    created_by: Optional[int] = None
+    created_by_name: Optional[str] = None
+    created_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None
+    company_name: Optional[str] = None
+    organization_name: Optional[str] = None
 
     class Config:
         from_attributes = True
@@ -376,10 +425,31 @@ class PayrollBase(BaseModel):
     permission_hours: Optional[float] = 0.0
     hourly_based_salary: Optional[float] = 0.0
     permission_deduction: Optional[float] = 0.0
+    daily_working_hours: Optional[float] = None
+    effective_conversion_rate: Optional[float] = None
+    eligible_working_days: Optional[float] = None
+    actual_working_hours: Optional[float] = None
+    holiday_worked_days: Optional[float] = None
+    holiday_worked_hours: Optional[float] = None
+    holiday_additional_pay: Optional[float] = None
+    daily_salary_adjustments: Optional[float] = None
+    calculation_breakdown: Optional[str] = None
+    payment_account_id: Optional[int] = None
+    payment_account: Optional[str] = None
 
 class PayrollCreate(BaseModel):
     from_date: str
     to_date: str
+    wage_types: Optional[List[str]] = None
+    employee_ids: Optional[List[int]] = None
+    allow_duplicate_period: Optional[bool] = False
+
+class PayrollPaymentRequest(BaseModel):
+    advance_deduction: float = 0.0
+    paid_amount: float = 0.0
+    payment_date: Optional[str] = None
+    payment_account_id: Optional[int] = None
+    payment_account: Optional[str] = None
 
 class Payroll(PayrollBase):
     id: int

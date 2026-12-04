@@ -308,7 +308,10 @@ class TransactionSourceRegistry {
     }
 
     // 2. Purchase resolution
-    if (rawSourceModule == 'PURCHASE' || rawModule == 'PURCHASE' || rawCategory.contains('PURCHASE')) {
+    if (rawSourceModule == 'PURCHASE' ||
+        rawSourceModule == 'PURCHASE_INVOICE' ||
+        rawModule == 'PURCHASE' ||
+        rawCategory.contains('PURCHASE')) {
       return getSource('PURCHASE')!;
     }
 

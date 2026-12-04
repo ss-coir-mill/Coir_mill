@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'database_helper.dart';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
@@ -26,8 +27,11 @@ class PdfInvoiceService {
     final pdf = pw.Document();
 
     final invoiceId = invoice['id'] ?? 0;
+    final bool isPurchase =
+        (invoice['invoice_type']?.toString().toUpperCase() ?? '') == 'PURCHASE';
     final invoiceNo =
-        invoice['invoice_no'] ?? 'INV-${invoiceId.toString().padLeft(4, '0')}';
+        invoice['invoice_no'] ??
+        '${isPurchase ? 'PUR' : 'INV'}-${invoiceId.toString().padLeft(4, '0')}';
 
     // Parse Date
     String dateStr = '';
@@ -185,7 +189,7 @@ class PdfInvoiceService {
                             borderRadius: pw.BorderRadius.circular(4),
                           ),
                           child: pw.Text(
-                            'SALES INVOICE',
+                            isPurchase ? 'PURCHASE INVOICE' : 'SALES INVOICE',
                             style: pw.TextStyle(
                               fontSize: 14,
                               fontWeight: pw.FontWeight.bold,
@@ -263,7 +267,7 @@ class PdfInvoiceService {
                         crossAxisAlignment: pw.CrossAxisAlignment.start,
                         children: [
                           pw.Text(
-                            'BILLED TO:',
+                            isPurchase ? 'VENDOR:' : 'BILLED TO:',
                             style: pw.TextStyle(
                               fontSize: 9,
                               fontWeight: pw.FontWeight.bold,
@@ -636,8 +640,11 @@ class PdfInvoiceService {
     );
 
     final invoiceId = invoice['id'] ?? 0;
+    final bool isPurchase =
+        (invoice['invoice_type']?.toString().toUpperCase() ?? '') == 'PURCHASE';
     final invoiceNo =
-        invoice['invoice_no'] ?? 'INV-${invoiceId.toString().padLeft(4, '0')}';
+        invoice['invoice_no'] ??
+        '${isPurchase ? 'PUR' : 'INV'}-${invoiceId.toString().padLeft(4, '0')}';
     final jobName = 'Invoice_${invoiceNo.replaceAll(RegExp(r'[^\w\-]'), '_')}';
 
     await Printing.layoutPdf(
@@ -681,6 +688,28 @@ class PdfInvoiceService {
     final vehicleNo = (invoice['vehicle_no'] ?? '').toString();
     final lrNo = (invoice['lr_no'] ?? '').toString();
     final transporter = (invoice['transporter'] ?? '').toString();
+
+    // Fetch all active payment records for this sale (if linked) so every payment with date is listed
+    List<Map<String, dynamic>> paymentHistory = [invoice];
+    final saleIdVal = invoice['sale_id'];
+    if (saleIdVal != null) {
+      try {
+        final db = await DatabaseHelper().database;
+        final rows = await db.query(
+          'gst_invoices',
+          where: 'sale_id = ?',
+          whereArgs: [saleIdVal],
+          orderBy: 'id ASC',
+        );
+        final activeRows = rows.where((r) {
+          final st = (r['status'] ?? '').toString().trim().toLowerCase();
+          return st != 'cancelled' && st != 'void' && st != 'reversed' && st != 'deleted';
+        }).toList();
+        if (activeRows.isNotEmpty) {
+          paymentHistory = activeRows;
+        }
+      } catch (_) {}
+    }
 
     // Customer
     Map<String, dynamic> customer = {};
@@ -1197,6 +1226,38 @@ class PdfInvoiceService {
                             ],
                           ),
                         ),
+                        if (paymentHistory.any((p) => ((p['paid_amount'] as num?)?.toDouble() ?? 0.0) > 0) ||
+                            ((invoice['discount'] as num?)?.toDouble() ?? 0.0) > 0 ||
+                            ((invoice['balance_amount'] as num?)?.toDouble() ?? 0.0) > 0) ...[
+                          pw.SizedBox(height: 4),
+                          ...paymentHistory
+                              .where((p) => ((p['paid_amount'] as num?)?.toDouble() ?? 0.0) > 0)
+                              .map((p) {
+                            final pDate = (p['date'] ?? '').toString();
+                            final pAmt = (p['paid_amount'] as num?)?.toDouble() ?? 0.0;
+                            return _summaryRow(
+                              pDate.isNotEmpty ? 'Paid ($pDate)' : 'Paid Amount',
+                              'Rs. ${_fmt(pAmt)}',
+                            );
+                          }),
+                          ...() {
+                            double sumPaid = 0.0;
+                            double fixedDisc = (invoice['discount'] as num?)?.toDouble() ?? 0.0;
+                            for (final p in paymentHistory) {
+                              final pa = (p['paid_amount'] as num?)?.toDouble() ?? 0.0;
+                              if (pa > 0) sumPaid += pa;
+                              final d = (p['discount'] as num?)?.toDouble() ?? 0.0;
+                              if (d > 0) fixedDisc = d;
+                            }
+                            final cf = freightPaidBy == 'Company' ? freightCharges : 0.0;
+                            final remBal = (grandTotal - sumPaid - fixedDisc - cf).clamp(0.0, double.infinity);
+                            return <pw.Widget>[
+                              if (fixedDisc > 0)
+                                _summaryRow('Discount', 'Rs. ${_fmt(fixedDisc)}'),
+                              _summaryRow('Balance', 'Rs. ${_fmt(remBal)}'),
+                            ];
+                          }(),
+                        ],
                       ],
                     ),
                   ),
@@ -1809,5 +1870,464 @@ class PdfInvoiceService {
       onLayout: (PdfPageFormat format) async => bytes,
       name: name,
     );
+  }
+
+  /// Generate PDF bytes for a Purchase Invoice (Supplier/Vendor Bill — distinct from Sales Tax Invoice)
+  Future<Uint8List> generatePurchaseInvoicePdf({
+    required Map<String, dynamic> invoice,
+    required Map<String, dynamic> company,
+  }) async {
+    final pdf = pw.Document();
+    final invoiceNo = (invoice['invoice_no'] ?? 'PINV-${invoice['id'] ?? 0}').toString();
+    final invoiceDate = (invoice['invoice_date'] ?? invoice['date'] ?? '').toString();
+    final purchaseDate = (invoice['purchase_date'] ?? '').toString();
+    final purchaseId = invoice['purchase_id'];
+    final vehicleNo = (invoice['vehicle_no'] ?? '').toString().trim();
+    final lrNo = (invoice['lr_no'] ?? '').toString().trim();
+    final transporter = (invoice['transporter'] ?? '').toString().trim();
+
+    // Split payment history linked to the same purchase_id (if present)
+    List<Map<String, dynamic>> paymentHistory = [invoice];
+    if (purchaseId != null) {
+      try {
+        final db = await DatabaseHelper().database;
+        final rows = await db.query(
+          'purchase_invoices',
+          where: 'purchase_id = ?',
+          whereArgs: [purchaseId],
+          orderBy: 'id ASC',
+        );
+        final activeRows = rows.where((r) {
+          final st = (r['status'] ?? '').toString().trim().toLowerCase();
+          return st != 'cancelled' && st != 'void' && st != 'reversed' && st != 'deleted';
+        }).toList();
+        if (activeRows.isNotEmpty) {
+          paymentHistory = activeRows;
+        }
+      } catch (_) {}
+    }
+
+    // Vendor Snapshot
+    Map<String, dynamic> vendor = {};
+    if (invoice['vendor'] is Map) {
+      vendor = Map<String, dynamic>.from(invoice['vendor']);
+    } else if (invoice['vendor_snapshot'] != null && invoice['vendor_snapshot'].toString().isNotEmpty) {
+      try {
+        final parsed = jsonDecode(invoice['vendor_snapshot'].toString());
+        if (parsed is Map) vendor = Map<String, dynamic>.from(parsed);
+      } catch (_) {}
+    }
+    final vendorName = (vendor['name'] ?? invoice['vendor_name'] ?? 'Vendor').toString().trim();
+    final vendorAddress = (vendor['address'] ?? '').toString().trim();
+    final vendorPhone = (vendor['phone'] ?? '').toString().trim();
+    final vendorGstin = (vendor['gstin'] ?? '').toString().trim();
+    final vendorState = (vendor['state'] ?? '').toString().trim();
+    final vendorContact = (vendor['contact_person'] ?? '').toString().trim();
+
+    // Delivery Details
+    final deliveryName = (invoice['delivery_name'] ?? company['company_name'] ?? '').toString().trim();
+    final deliveryAddress = (invoice['delivery_address'] ?? '').toString().trim();
+    final deliveryState = (invoice['delivery_state'] ?? '').toString().trim();
+    final deliveryContact = (invoice['delivery_contact'] ?? '').toString().trim();
+    final deliveryPhone = (invoice['delivery_phone'] ?? '').toString().trim();
+
+    // Company (Buyer)
+    final companyName = (company['company_name'] ?? 'SS Coir Mill').toString().trim();
+    final companyAddress = (company['address'] ?? '').toString().trim();
+    final companyPhone = (company['phone'] ?? '').toString().trim();
+    final companyGstin = (company['gstin'] ?? company['gst'] ?? '').toString().trim();
+    final companyState = (company['state'] ?? '').toString().trim();
+
+    final items = (invoice['items'] as List?) ?? [];
+    final double subtotal = (invoice['subtotal'] as num?)?.toDouble() ?? 0.0;
+    final double loadingCharges = (invoice['loading_charges'] as num?)?.toDouble() ?? 0.0;
+    final double freightCharges = (invoice['freight_charges'] as num?)?.toDouble() ?? 0.0;
+    final String freightPaidBy = (invoice['freight_paid_by'] ?? 'Buyer').toString();
+    final bool freightBilled = freightPaidBy == 'Buyer';
+    final double taxableAmount = (invoice['taxable_amount'] as num?)?.toDouble() ?? subtotal;
+    final bool isInterState = (invoice['is_inter_state'] ?? 0) == 1 || (invoice['is_inter_state'] == true);
+    final double cgst = (invoice['cgst_amount'] as num?)?.toDouble() ?? 0.0;
+    final double sgst = (invoice['sgst_amount'] as num?)?.toDouble() ?? 0.0;
+    final double igst = (invoice['igst_amount'] as num?)?.toDouble() ?? 0.0;
+    final double roundOff = (invoice['round_off'] as num?)?.toDouble() ?? 0.0;
+    final double grandTotal = (invoice['grand_total'] as num?)?.toDouble() ??
+        (taxableAmount + cgst + sgst + igst + roundOff);
+
+    final double weight = (invoice['weight'] as num?)?.toDouble() ?? 0.0;
+    final double weightAdj = (invoice['weight_adj'] as num?)?.toDouble() ?? 0.0;
+    final double totalWeight = (invoice['total_weight'] as num?)?.toDouble() ?? (weight + weightAdj);
+
+    final vendorBankName = (invoice['vendor_bank_name'] ?? '').toString().trim();
+    final vendorAcNo = (invoice['vendor_account_no'] ?? '').toString().trim();
+    final vendorIfsc = (invoice['vendor_ifsc'] ?? '').toString().trim();
+    final vendorAcType = (invoice['vendor_account_type'] ?? '').toString().trim();
+    final vendorBankAddr = (invoice['vendor_bank_address'] ?? '').toString().trim();
+    final bankDetails = (invoice['bank_details'] ?? '').toString().trim();
+    final remarks = (invoice['remarks'] ?? '').toString().trim();
+    final paymentAccount = (invoice['payment_account'] ?? '').toString().trim();
+    final paymentMode = (invoice['payment_account_type'] ?? invoice['payment_method'] ?? '').toString().trim();
+    final amountInWordsText = _invSvc.amountInWords(grandTotal);
+
+    pdf.addPage(
+      pw.Page(
+        pageFormat: PdfPageFormat.a4,
+        margin: const pw.EdgeInsets.all(28),
+        build: (pw.Context context) {
+          return pw.Column(
+            crossAxisAlignment: pw.CrossAxisAlignment.start,
+            children: [
+              // Header
+              pw.Row(
+                crossAxisAlignment: pw.CrossAxisAlignment.start,
+                mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                children: [
+                  pw.Expanded(
+                    flex: 6,
+                    child: pw.Column(
+                      crossAxisAlignment: pw.CrossAxisAlignment.start,
+                      children: [
+                        pw.Text(
+                          companyName,
+                          style: pw.TextStyle(fontSize: 16, fontWeight: pw.FontWeight.bold, color: PdfColors.teal900),
+                        ),
+                        if (companyAddress.isNotEmpty)
+                          pw.Text(companyAddress, style: const pw.TextStyle(fontSize: 8.5, color: PdfColors.grey800)),
+                        if (companyPhone.isNotEmpty)
+                          pw.Text('Phone: $companyPhone', style: const pw.TextStyle(fontSize: 8.5, color: PdfColors.grey800)),
+                        if (companyGstin.isNotEmpty)
+                          pw.Text('GSTIN: $companyGstin', style: const pw.TextStyle(fontSize: 8.5, color: PdfColors.grey800)),
+                        if (companyState.isNotEmpty)
+                          pw.Text('State: $companyState', style: const pw.TextStyle(fontSize: 8.5, color: PdfColors.grey800)),
+                      ],
+                    ),
+                  ),
+                  pw.Expanded(
+                    flex: 4,
+                    child: pw.Column(
+                      crossAxisAlignment: pw.CrossAxisAlignment.end,
+                      children: [
+                        pw.Container(
+                          padding: const pw.EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                          decoration: pw.BoxDecoration(
+                            color: PdfColors.teal800,
+                            borderRadius: pw.BorderRadius.circular(4),
+                          ),
+                          child: pw.Text(
+                            'PURCHASE INVOICE',
+                            style: pw.TextStyle(fontSize: 13, fontWeight: pw.FontWeight.bold, color: PdfColors.white),
+                          ),
+                        ),
+                        pw.SizedBox(height: 5),
+                        pw.Text('Invoice No: $invoiceNo', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 10)),
+                        pw.Text('Invoice Date: $invoiceDate', style: const pw.TextStyle(fontSize: 9)),
+                        if (purchaseDate.isNotEmpty)
+                          pw.Text('Purchase Date: $purchaseDate', style: const pw.TextStyle(fontSize: 9)),
+                        if (purchaseId != null)
+                          pw.Text('Purchase Ref: PUR-$purchaseId', style: const pw.TextStyle(fontSize: 9)),
+                        if (vehicleNo.isNotEmpty)
+                          pw.Text('Vehicle No: $vehicleNo', style: const pw.TextStyle(fontSize: 8.5, color: PdfColors.grey800)),
+                        if (lrNo.isNotEmpty)
+                          pw.Text('LR/RR No: $lrNo', style: const pw.TextStyle(fontSize: 8.5, color: PdfColors.grey800)),
+                        if (transporter.isNotEmpty)
+                          pw.Text('Transporter: $transporter', style: const pw.TextStyle(fontSize: 8.5, color: PdfColors.grey800)),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              pw.SizedBox(height: 8),
+              pw.Divider(color: PdfColors.grey400, thickness: 1),
+              pw.SizedBox(height: 6),
+
+              // Supplier (Vendor) & Delivery Box
+              pw.Container(
+                padding: const pw.EdgeInsets.all(8),
+                decoration: pw.BoxDecoration(
+                  color: PdfColors.grey100,
+                  borderRadius: pw.BorderRadius.circular(4),
+                ),
+                child: pw.Row(
+                  crossAxisAlignment: pw.CrossAxisAlignment.start,
+                  children: [
+                    pw.Expanded(
+                      child: pw.Column(
+                        crossAxisAlignment: pw.CrossAxisAlignment.start,
+                        children: [
+                          pw.Text(
+                            'SUPPLIER / VENDOR DETAILS:',
+                            style: pw.TextStyle(fontSize: 8.5, fontWeight: pw.FontWeight.bold, color: PdfColors.teal900),
+                          ),
+                          pw.SizedBox(height: 2),
+                          pw.Text(vendorName, style: pw.TextStyle(fontSize: 10.5, fontWeight: pw.FontWeight.bold)),
+                          if (vendorAddress.isNotEmpty) pw.Text(vendorAddress, style: const pw.TextStyle(fontSize: 8.5)),
+                          if (vendorContact.isNotEmpty) pw.Text('Contact: $vendorContact', style: const pw.TextStyle(fontSize: 8.5)),
+                          if (vendorPhone.isNotEmpty) pw.Text('Phone: $vendorPhone', style: const pw.TextStyle(fontSize: 8.5)),
+                          if (vendorGstin.isNotEmpty)
+                            pw.Text('GSTIN: $vendorGstin', style: pw.TextStyle(fontSize: 8.5, fontWeight: pw.FontWeight.bold)),
+                          if (vendorState.isNotEmpty) pw.Text('State: $vendorState', style: const pw.TextStyle(fontSize: 8.5)),
+                        ],
+                      ),
+                    ),
+                    pw.SizedBox(width: 12),
+                    pw.Expanded(
+                      child: pw.Column(
+                        crossAxisAlignment: pw.CrossAxisAlignment.start,
+                        children: [
+                          pw.Text(
+                            'DELIVERY DETAILS:',
+                            style: pw.TextStyle(fontSize: 8.5, fontWeight: pw.FontWeight.bold, color: PdfColors.teal900),
+                          ),
+                          pw.SizedBox(height: 2),
+                          if (deliveryName.isNotEmpty)
+                            pw.Text(deliveryName, style: pw.TextStyle(fontSize: 10, fontWeight: pw.FontWeight.bold)),
+                          if (deliveryAddress.isNotEmpty) pw.Text(deliveryAddress, style: const pw.TextStyle(fontSize: 8.5)),
+                          if (deliveryContact.isNotEmpty) pw.Text('Contact: $deliveryContact', style: const pw.TextStyle(fontSize: 8.5)),
+                          if (deliveryPhone.isNotEmpty) pw.Text('Phone: $deliveryPhone', style: const pw.TextStyle(fontSize: 8.5)),
+                          if (deliveryState.isNotEmpty) pw.Text('State: $deliveryState', style: const pw.TextStyle(fontSize: 8.5)),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              pw.SizedBox(height: 10),
+
+              // Purchase Items Table
+              pw.Table(
+                border: pw.TableBorder.all(color: PdfColors.grey300, width: 0.5),
+                columnWidths: {
+                  0: const pw.FixedColumnWidth(24),
+                  1: const pw.FlexColumnWidth(3.2),
+                  2: const pw.FlexColumnWidth(1.3),
+                  3: const pw.FlexColumnWidth(2.1),
+                  4: const pw.FlexColumnWidth(2.0),
+                  5: const pw.FlexColumnWidth(1.0),
+                  6: const pw.FlexColumnWidth(1.7),
+                },
+                children: [
+                  pw.TableRow(
+                    decoration: const pw.BoxDecoration(color: PdfColors.teal50),
+                    children: [
+                      _th('#', align: pw.TextAlign.center),
+                      _th('Material'),
+                      _th('HSN', align: pw.TextAlign.center),
+                      _th('Quantity', align: pw.TextAlign.right),
+                      _th('Rate', align: pw.TextAlign.right),
+                      _th('GST%', align: pw.TextAlign.right),
+                      _th('Amount', align: pw.TextAlign.right),
+                    ],
+                  ),
+                  ...items.asMap().entries.map((entry) {
+                    final idx = entry.key + 1;
+                    final it = entry.value;
+                    final desc = (it['description'] ?? 'Material $idx').toString();
+                    final hsn = (it['hsn'] ?? '').toString();
+                    final double pq = (it['primary_qty'] as num?)?.toDouble() ?? 0.0;
+                    final double? sq = (it['secondary_qty'] as num?)?.toDouble();
+                    final String pu = (it['primary_unit'] ?? '').toString();
+                    final String su = (it['secondary_unit'] ?? '').toString();
+                    final double pp = (it['price_per_primary'] as num?)?.toDouble() ?? 0.0;
+                    final double? sp = (it['price_per_secondary'] as num?)?.toDouble();
+                    final double gRate = (it['gst_rate'] as num?)?.toDouble() ?? 0.0;
+                    final double amt = (it['amount'] as num?)?.toDouble() ?? (pq * pp);
+
+                    final qtyText = (sq != null && su.isNotEmpty)
+                        ? '${_fmtQty(pq)} $pu\n(${_fmtQty(sq)} $su)'
+                        : '${_fmtQty(pq)} $pu';
+                    final rateText = (sp != null && su.isNotEmpty)
+                        ? 'Rs.${_fmt(pp)}/$pu\n(Rs.${_fmt(sp)}/$su)'
+                        : 'Rs.${_fmt(pp)}/$pu';
+
+                    return pw.TableRow(
+                      children: [
+                        _td('${it['s_no'] ?? idx}', align: pw.TextAlign.center),
+                        _td(desc),
+                        _td(hsn.isEmpty ? '-' : hsn, align: pw.TextAlign.center),
+                        _td(qtyText.trim(), align: pw.TextAlign.right),
+                        _td(rateText.trim(), align: pw.TextAlign.right),
+                        _td('${_fmtQty(gRate)}%', align: pw.TextAlign.right),
+                        _td('Rs. ${_fmt(amt)}', align: pw.TextAlign.right, isBold: true),
+                      ],
+                    );
+                  }),
+                ],
+              ),
+              pw.SizedBox(height: 10),
+
+              // Summary & Bank Details
+              pw.Row(
+                crossAxisAlignment: pw.CrossAxisAlignment.start,
+                children: [
+                  pw.Expanded(
+                    flex: 6,
+                    child: pw.Column(
+                      crossAxisAlignment: pw.CrossAxisAlignment.start,
+                      children: [
+                        pw.Container(
+                          padding: const pw.EdgeInsets.all(6),
+                          decoration: pw.BoxDecoration(
+                            color: PdfColors.grey100,
+                            borderRadius: pw.BorderRadius.circular(3),
+                          ),
+                          child: pw.Column(
+                            crossAxisAlignment: pw.CrossAxisAlignment.start,
+                            children: [
+                              pw.Text('Amount in Words:', style: pw.TextStyle(fontSize: 8, fontWeight: pw.FontWeight.bold, color: PdfColors.grey700)),
+                              pw.Text(amountInWordsText, style: pw.TextStyle(fontSize: 8.5, fontStyle: pw.FontStyle.italic, fontWeight: pw.FontWeight.bold)),
+                            ],
+                          ),
+                        ),
+                        if (totalWeight != 0 || weight > 0) ...[
+                          pw.SizedBox(height: 5),
+                          pw.Text(
+                            'Weight: ${_fmt(weight)} kg | Adj: ${_fmt(weightAdj)} kg | Total Weight: ${_fmt(totalWeight)} kg',
+                            style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey800),
+                          ),
+                        ],
+                        if (paymentAccount.isNotEmpty || paymentMode.isNotEmpty) ...[
+                          pw.SizedBox(height: 4),
+                          pw.Text(
+                            'Payment Account: ${paymentAccount.isEmpty ? '-' : paymentAccount}${paymentMode.isNotEmpty ? ' ($paymentMode)' : ''}',
+                            style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey800),
+                          ),
+                        ],
+                        if (vendorBankName.isNotEmpty || vendorAcNo.isNotEmpty || bankDetails.isNotEmpty) ...[
+                          pw.SizedBox(height: 5),
+                          pw.Text('Vendor Bank Details:', style: pw.TextStyle(fontSize: 8, fontWeight: pw.FontWeight.bold)),
+                          if (vendorBankName.isNotEmpty || vendorAcNo.isNotEmpty)
+                            pw.Text(
+                              'Bank: $vendorBankName${vendorAcType.isNotEmpty ? ' ($vendorAcType)' : ''} | A/C: $vendorAcNo | IFSC: $vendorIfsc${vendorBankAddr.isNotEmpty ? '\nAddress: $vendorBankAddr' : ''}',
+                              style: const pw.TextStyle(fontSize: 8),
+                            )
+                          else
+                            pw.Text(bankDetails, style: const pw.TextStyle(fontSize: 8)),
+                        ],
+                        if (remarks.isNotEmpty) ...[
+                          pw.SizedBox(height: 5),
+                          pw.Text('Remarks: $remarks', style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey800)),
+                        ],
+                      ],
+                    ),
+                  ),
+                  pw.SizedBox(width: 14),
+                  pw.Expanded(
+                    flex: 4,
+                    child: pw.Column(
+                      children: [
+                        _summaryRow('Item Subtotal', 'Rs. ${_fmt(subtotal)}'),
+                        if (loadingCharges > 0)
+                          _summaryRow(
+                            freightBilled ? 'Loading Charges' : 'Loading (Direct)',
+                            'Rs. ${_fmt(loadingCharges)}',
+                            color: freightBilled ? null : PdfColors.grey600,
+                          ),
+                        if (freightCharges > 0)
+                          _summaryRow(
+                            freightBilled ? 'Freight Charges (Billed)' : 'Freight (Direct/Vendor)',
+                            'Rs. ${_fmt(freightCharges)}',
+                            color: freightBilled ? null : PdfColors.grey600,
+                          ),
+                        _summaryRow('Taxable Amount', 'Rs. ${_fmt(taxableAmount)}', isBold: true),
+                        pw.Divider(color: PdfColors.grey300, thickness: 0.5),
+                        if (isInterState)
+                          _summaryRow('IGST', 'Rs. ${_fmt(igst)}')
+                        else ...[
+                          _summaryRow('CGST', 'Rs. ${_fmt(cgst)}'),
+                          _summaryRow('SGST', 'Rs. ${_fmt(sgst)}'),
+                        ],
+                        if (roundOff.abs() > 0.001) _summaryRow('Round Off', 'Rs. ${_fmt(roundOff)}'),
+                        pw.Divider(color: PdfColors.grey400, thickness: 0.5),
+                        pw.Container(
+                          padding: const pw.EdgeInsets.symmetric(vertical: 4, horizontal: 6),
+                          decoration: pw.BoxDecoration(
+                            color: PdfColors.teal50,
+                            borderRadius: pw.BorderRadius.circular(3),
+                            border: pw.Border.all(color: PdfColors.teal300, width: 0.5),
+                          ),
+                          child: pw.Row(
+                            mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                            children: [
+                              pw.Text('Grand Total', style: pw.TextStyle(fontSize: 10.5, fontWeight: pw.FontWeight.bold, color: PdfColors.teal900)),
+                              pw.Text('Rs. ${_fmt(grandTotal)}', style: pw.TextStyle(fontSize: 11, fontWeight: pw.FontWeight.bold, color: PdfColors.teal900)),
+                            ],
+                          ),
+                        ),
+                        pw.SizedBox(height: 4),
+                        ...paymentHistory
+                            .where((p) => ((p['paid_amount'] as num?)?.toDouble() ?? 0.0) > 0)
+                            .map((p) {
+                          final pDate = (p['payment_date'] ?? p['invoice_date'] ?? '').toString().split('T').first;
+                          final pAmt = (p['paid_amount'] as num?)?.toDouble() ?? 0.0;
+                          return _summaryRow(pDate.isNotEmpty ? 'Paid ($pDate)' : 'Paid Amount', 'Rs. ${_fmt(pAmt)}');
+                        }),
+                        ...() {
+                          double sumPaid = 0.0;
+                          double fixedDisc = (invoice['discount'] as num?)?.toDouble() ?? 0.0;
+                          for (final p in paymentHistory) {
+                            final pa = (p['paid_amount'] as num?)?.toDouble() ?? 0.0;
+                            if (pa > 0) sumPaid += pa;
+                            final d = (p['discount'] as num?)?.toDouble() ?? 0.0;
+                            if (d > 0) fixedDisc = d;
+                          }
+                          final remBal = CalculationService.calculatePurchaseInvoiceBalance(
+                            grandTotal: grandTotal,
+                            previousPaid: 0.0,
+                            currentPaid: sumPaid,
+                            discount: fixedDisc,
+                          );
+                          return <pw.Widget>[
+                            if (fixedDisc > 0) _summaryRow('Discount', 'Rs. ${_fmt(fixedDisc)}'),
+                            _summaryRow('Cumulative Paid', 'Rs. ${_fmt(sumPaid)}'),
+                            _summaryRow('Balance Payable', 'Rs. ${_fmt(remBal)}', isBold: true),
+                          ];
+                        }(),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              pw.Spacer(),
+              pw.Row(
+                mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                crossAxisAlignment: pw.CrossAxisAlignment.end,
+                children: [
+                  pw.Text('Generated electronically by SSMS Account Manager', style: const pw.TextStyle(fontSize: 7.5, color: PdfColors.grey600)),
+                  pw.Column(
+                    crossAxisAlignment: pw.CrossAxisAlignment.center,
+                    children: [
+                      pw.Container(width: 120, height: 0.5, color: PdfColors.black),
+                      pw.SizedBox(height: 3),
+                      pw.Text('Authorized Signatory ($companyName)', style: const pw.TextStyle(fontSize: 8)),
+                    ],
+                  ),
+                ],
+              ),
+            ],
+          );
+        },
+      ),
+    );
+
+    return pdf.save();
+  }
+
+  Future<void> printPurchaseInvoice({
+    required Map<String, dynamic> invoice,
+    required Map<String, dynamic> company,
+  }) async {
+    final bytes = await generatePurchaseInvoicePdf(invoice: invoice, company: company);
+    final invoiceNo = (invoice['invoice_no'] ?? 'PUR_INV').toString();
+    final jobName = 'PurchaseInvoice_${invoiceNo.replaceAll(RegExp(r'[^\w\-]'), '_')}';
+    await Printing.layoutPdf(onLayout: (PdfPageFormat format) async => bytes, name: jobName);
+  }
+
+  Future<String> savePurchaseInvoicePdf({
+    required Map<String, dynamic> invoice,
+    required Map<String, dynamic> company,
+  }) async {
+    final bytes = await generatePurchaseInvoicePdf(invoice: invoice, company: company);
+    final invoiceNo = (invoice['invoice_no'] ?? 'PUR_INV').toString();
+    final cleanNo = invoiceNo.replaceAll(RegExp(r'[^\w\-]'), '_');
+    return await savePdfBytes(bytes: bytes, baseFilename: 'PurchaseInvoice_$cleanNo');
   }
 }

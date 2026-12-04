@@ -657,6 +657,11 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
                 padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
                 child: LayoutBuilder(
                   builder: (context, constraints) {
+                    final cpNav = Provider.of<CompanyProvider>(context, listen: false);
+                    final canManageRoles = cpNav.isSuperAdmin ||
+                        cpNav.hasPermission('settings.roles', 'manage') ||
+                        cpNav.hasPermission('roles', 'manage');
+
                     if (constraints.maxWidth < 600) {
                       return Column(
                         children: [
@@ -672,11 +677,14 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
                           Row(
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
-                              ElevatedButton.icon(
-                                icon: const Icon(Icons.add_moderator),
-                                label: const Text('Create Role'),
-                                onPressed: _showCreateRoleDialog,
-                              ),
+                              if (canManageRoles)
+                                ElevatedButton.icon(
+                                  icon: const Icon(Icons.add_moderator),
+                                  label: const Text('Create Role'),
+                                  onPressed: _showCreateRoleDialog,
+                                )
+                              else
+                                const SizedBox.shrink(),
                               IconButton(
                                 icon: const Icon(Icons.refresh),
                                 tooltip: 'Refresh',
@@ -699,12 +707,14 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
                             onChanged: (val) => setState(() => _searchQuery = val),
                           ),
                         ),
-                        ElevatedButton.icon(
-                          icon: const Icon(Icons.add_moderator),
-                          label: const Text('Create Role'),
-                          onPressed: _showCreateRoleDialog,
-                        ),
-                        const SizedBox(width: 8),
+                        if (canManageRoles) ...[
+                          ElevatedButton.icon(
+                            icon: const Icon(Icons.add_moderator),
+                            label: const Text('Create Role'),
+                            onPressed: _showCreateRoleDialog,
+                          ),
+                          const SizedBox(width: 8),
+                        ],
                         IconButton(
                           icon: const Icon(Icons.refresh),
                           tooltip: 'Refresh',
@@ -884,7 +894,10 @@ class _RoleManagementScreenState extends State<RoleManagementScreen> {
                                           roleName.toLowerCase() == (cp.currentRole ?? '').toLowerCase() ||
                                           roleName.toLowerCase() == (cp.userGlobalRole ?? '').toLowerCase()
                                         );
-                                        final canModifyThisRole = isSuper || (!isSystemRole && !isSelfRole && !cp.isReadOnly);
+                                        final canManageRoles = isSuper ||
+                                          cp.hasPermission('settings.roles', 'manage') ||
+                                          cp.hasPermission('roles', 'manage');
+                                        final canModifyThisRole = canManageRoles && (!isSystemRole && !isSelfRole && !cp.isReadOnly);
 
                                         final actions = Wrap(
                                           spacing: 6,
