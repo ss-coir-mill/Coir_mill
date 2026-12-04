@@ -461,7 +461,9 @@ def get_attendance(
     current_user: models.User = Depends(require_permission("hr.attendance", "view")),
     db: Session = Depends(get_tenant_db),
 ):
-    query = db.query(models.Attendance).filter(models.Attendance.company_id == company_id)
+    query = db.query(models.Attendance).filter(
+        or_(models.Attendance.company_id == company_id, models.Attendance.company_id.is_(None))
+    )
     if date_str:
         clean = date_str.strip()
         try:
@@ -502,7 +504,7 @@ def get_daily_attendance_summary(
     end_dt = start_dt + timedelta(days=1)
     emps = db.query(models.Employee).filter(models.Employee.company_id == company.id).order_by(models.Employee.name.asc()).all()
     att_rows = db.query(models.Attendance).filter(
-        models.Attendance.company_id == company.id,
+        or_(models.Attendance.company_id == company.id, models.Attendance.company_id.is_(None)),
         models.Attendance.date >= start_dt,
         models.Attendance.date < end_dt,
     ).all()
@@ -539,7 +541,7 @@ def get_daily_attendance_summary(
             "date": target_d.isoformat(),
             "status": default_status,
             "has_record": att is not None,
-            "is_closed": bool(att and (att.is_closed == 1 or att.payroll_id is not None)),
+            "is_closed": bool(att and ((att.is_closed or 0) == 1 or (att.payroll_id or 0) > 0)),
             "is_holiday": is_hol,
             "holiday_names": holiday_names,
             "permission_reason": att.permission_reason if att else None,
@@ -586,7 +588,7 @@ def create_attendance(
     ).order_by(models.Attendance.id.desc()).first()
 
     if existing:
-        if (existing.is_closed or 0) == 1 or existing.payroll_id is not None:
+        if (existing.is_closed or 0) == 1 or (existing.payroll_id or 0) > 0:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"Attendance for {emp.name} on {target_d.isoformat()} is already locked inside a saved payroll batch.",
@@ -619,7 +621,15 @@ def create_attendance(
 
     # Granular permission checks for Permission Hours & Daily Salary Adjustments
     old_perm_hrs = float(existing.permission_hours or 0.0) if existing else 0.0
-    if raw_perm_hrs > 0 or (existing and abs(raw_perm_hrs - old_perm_hrs) > 0.001) or (raw_perm_reason and raw_perm_reason != (existing.permission_reason if existing else None)):
+    old_perm_reason = (existing.permission_reason or "").strip() or None if existing else None
+    perm_changed = bool(
+        existing
+        and (
+            abs(raw_perm_hrs - old_perm_hrs) > 0.001
+            or (raw_perm_reason is not None and raw_perm_reason != old_perm_reason)
+        )
+    )
+    if (not existing and (raw_perm_hrs > 0 or raw_perm_reason)) or perm_changed:
         if not RBACService.has_permission(reg_db, current_user, company_id, "hr.attendance", "permission_entry"):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
@@ -959,7 +969,7 @@ def _build_company_payroll_previews(
         calc["has_overlapping_payroll"] = len(overlaps) > 0
         calc["overlapping_periods"] = [f"{p.from_date} to {p.to_date}" for p in overlaps]
         calc["already_closed_attendance_count"] = sum(
-            1 for a in attendances if (a.is_closed or 0) == 1 or a.payroll_id is not None
+            1 for a in attendances if (a.is_closed or 0) == 1 or (a.payroll_id or 0) > 0
         )
         previews.append(calc)
 

@@ -5881,9 +5881,9 @@ class ApiService {
 
       FROM attendances
 
-      JOIN employees ON (attendances.employee_id = employees.id AND employees.company_id = ?)
+      JOIN employees ON (attendances.employee_id = employees.id AND (employees.company_id = ? OR employees.company_id IS NULL))
 
-      WHERE attendances.company_id = ? AND attendances.date LIKE ?
+      WHERE (attendances.company_id = ? OR attendances.company_id IS NULL) AND attendances.date LIKE ?
 
     ''', [compId, compId, '$dateStr%']);
 
@@ -5903,9 +5903,9 @@ class ApiService {
 
       FROM attendances
 
-      JOIN employees ON (attendances.employee_id = employees.id AND employees.company_id = ?)
+      JOIN employees ON (attendances.employee_id = employees.id AND (employees.company_id = ? OR employees.company_id IS NULL))
 
-      WHERE attendances.company_id = ?
+      WHERE (attendances.company_id = ? OR attendances.company_id IS NULL)
 
       ORDER BY attendances.date DESC, employees.name ASC
 

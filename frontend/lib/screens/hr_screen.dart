@@ -2651,9 +2651,14 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
     final dateStr = date.toIso8601String().split('T').first;
     final existingRecord = _attendanceMap[emp['id']]?[dateStr];
     final bool isRecordLocked = existingRecord != null &&
-        (existingRecord['is_verified'] == 1 || existingRecord['is_verified'] == true ||
-         existingRecord['is_locked'] == 1 || existingRecord['is_locked'] == true ||
-         existingRecord['is_closed'] == 1) &&
+        ((existingRecord['is_closed'] == 1 ||
+                existingRecord['is_closed'] == true ||
+                ((existingRecord['payroll_id'] as num?)?.toInt() ?? 0) > 0) ||
+            (_isAttendanceVerificationEnabled &&
+                (existingRecord['is_verified'] == 1 ||
+                    existingRecord['is_verified'] == true ||
+                    existingRecord['is_locked'] == 1 ||
+                    existingRecord['is_locked'] == true))) &&
         existingRecord['is_unlocked'] != true;
     final cp = Provider.of<CompanyProvider>(context, listen: false);
     final bool canEnterPerm = !cp.isReadOnly &&
@@ -3040,13 +3045,17 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                         await _loadData();
                       }
                     } catch (e) {
+                      final errText = e.toString().replaceFirst('Exception: ', '');
                       if (dialogCtx.mounted) {
-                        setDialogState(() => isSaving = false);
+                        setDialogState(() {
+                          isSaving = false;
+                          validationError = 'Failed to save attendance: $errText';
+                        });
                       }
                       if (mounted) {
                         ScaffoldMessenger.of(context).showSnackBar(
                           SnackBar(
-                            content: Text('Failed to save attendance: ${e.toString().replaceFirst("Exception: ", "")}'),
+                            content: Text('Failed to save attendance: $errText'),
                             backgroundColor: Colors.red,
                           ),
                         );
@@ -3084,7 +3093,9 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
     Color color = Colors.green.shade50;
     bool isClosed = false;
     if (record!= null) {
-      isClosed = (record['is_closed'] as int? ?? 0) == 1;
+      isClosed = (record['is_closed'] == 1 ||
+          record['is_closed'] == true ||
+          ((record['payroll_id'] as num?)?.toInt() ?? 0) > 0);
       final status = record['status'];
       if (status == 'Present') {
         if (wageType == 'Hourly') {
@@ -3115,7 +3126,7 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
             : (text == '✗' ? Colors.red.shade800 : (text.startsWith('✓') || text.contains('h') ? Colors.green.shade900 : Colors.black87)));
 
     final cell = InkWell(
-      onTap: isClosed ? null : () => _showEditAttendanceDialog(date, emp),
+      onTap: () => _showEditAttendanceDialog(date, emp),
       child: Container(
         width: 40,
         height: 40,

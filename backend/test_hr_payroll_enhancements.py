@@ -995,5 +995,51 @@ def test_11_update_marked_attendance_no_wage_dup_and_delete_null_company_payroll
     assert legacy_pid in del_res.json()["deleted_ids"]
 
 
+def test_12_sync_query_registry_tables_without_company1_and_payroll_id_zero_attendance_update(hr_env):
+    # /sync/query for registry tables (organizations, companies) must succeed even if X-Company-ID=1 does not exist
+    bad_comp_hdrs = {"Authorization": hr_env["admin_hdrs"]["Authorization"], "X-Company-ID": "1"}
+    q_org = client.post("/sync/query", json={"table": "organizations"}, headers=bad_comp_hdrs)
+    assert q_org.status_code == 200, q_org.text
+    assert any(o.get("organization_id") == 9801 for o in q_org.json())
+
+    q_comp = client.post("/sync/query", json={"table": "companies"}, headers=bad_comp_hdrs)
+    assert q_comp.status_code == 200, q_comp.text
+    assert any(c.get("id") == 9901 for c in q_comp.json())
+
+    # Attendance row with payroll_id=0 and is_closed=0 must still be editable (not falsely treated as payrolled)
+    hdrs = hr_env["admin_hdrs"]
+    emp = client.post(
+        "/hr/employees",
+        json={"name": "ZeroPid Emp", "designation": "Helper", "wage_type": "Daily", "wage_rate": 800.0, "daily_working_hours": 8.0},
+        headers=hdrs,
+    ).json()
+
+    created = client.post(
+        "/hr/attendance",
+        json={"employee_id": emp["id"], "date": "2026-11-12T09:00:00", "status": "Present", "hours_worked": 8.0},
+        headers=hdrs,
+    )
+    assert created.status_code == 200, created.text
+
+    db = database.SessionLocal()
+    try:
+        att = db.query(models.Attendance).filter(models.Attendance.id == created.json()["id"]).first()
+        att.payroll_id = 0
+        att.is_closed = 0
+        db.commit()
+    finally:
+        db.close()
+
+    upd = client.post(
+        "/hr/attendance",
+        json={"employee_id": emp["id"], "date": "2026-11-12T09:00:00", "status": "Half Day", "hours_worked": 4.0},
+        headers=hdrs,
+    )
+    assert upd.status_code == 200, upd.text
+    assert upd.json()["status"] == "Half Day"
+    assert upd.json()["hours_worked"] == pytest.approx(4.0)
+
+
+
 
 

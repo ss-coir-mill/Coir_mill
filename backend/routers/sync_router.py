@@ -1,11 +1,12 @@
 import re
+from contextlib import contextmanager
 from datetime import datetime
-from fastapi import APIRouter, Depends, HTTPException, Body
+from fastapi import APIRouter, Depends, HTTPException, Body, Header
 from sqlalchemy.orm import Session
 from sqlalchemy import text, inspect
 from typing import Optional, List, Dict, Any
 import models, auth, database
-from tenant_db_manager import get_tenant_db, get_registry_db
+from tenant_db_manager import get_tenant_db, get_registry_db, get_current_company, TenantDatabaseManager
 from rbac import require_permission, RBACService
 from services.governance_guard import VerificationLockGuard
 
@@ -918,12 +919,73 @@ def _inject_governance_states(db: Session, company_id: int, table_name: str, row
     return rows
 
 
+REGISTRY_SYNC_TABLES = {
+    "organizations",
+    "organisations",
+    "companies",
+    "users",
+    "roles",
+    "permissions",
+    "role_permissions",
+    "user_roles",
+    "holidays",
+    "audit_logs",
+}
+
+
+@contextmanager
+def _open_sync_read_session(
+    table_name: Optional[str],
+    x_company_id: Optional[int],
+    current_user: models.User,
+    reg_db: Session,
+):
+    """Uses the central registry DB for global/registry tables and tenant DB for company tables."""
+    clean_tbl = (table_name or "").strip().lower()
+    if clean_tbl in REGISTRY_SYNC_TABLES:
+        yield reg_db, 0
+        return
+
+    import main
+    if database.get_db in main.app.dependency_overrides:
+        company = get_current_company(
+            x_company_id=x_company_id,
+            reg_db=reg_db,
+            current_user=current_user,
+        )
+        override = main.app.dependency_overrides[database.get_db]
+        gen = override()
+        if hasattr(gen, "__next__"):
+            session = next(gen)
+            try:
+                yield session, company.id
+            finally:
+                try:
+                    next(gen)
+                except (StopIteration, Exception):
+                    pass
+        else:
+            yield gen, company.id
+        return
+
+    company = get_current_company(
+        x_company_id=x_company_id,
+        reg_db=reg_db,
+        current_user=current_user,
+    )
+    session = TenantDatabaseManager.get_company_session(company)
+    try:
+        yield session, company.id
+    finally:
+        session.close()
+
+
 @router.post("/query")
 def db_query(
     payload: dict = Body(...),
-    company_id: int = Depends(auth.get_current_company_id),
+    x_company_id: Optional[int] = Header(None),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(get_tenant_db)
+    reg_db: Session = Depends(get_registry_db),
 ):
     table = payload.get("table", "").strip().replace("`", "")
     if not table:
@@ -956,27 +1018,31 @@ def db_query(
     if offset is not None:
         sql += f" OFFSET {int(offset)}"
 
-    try:
-        rows = db.execute(text(sql), params).mappings().all()
-        result = []
-        for r in rows:
-            d = dict(r)
-            for k, v in d.items():
-                if hasattr(v, "isoformat"):
-                    d[k] = v.isoformat()
-            result.append(d)
-        result = _inject_governance_states(db, company_id, table, result)
-        return result
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Query failed: {str(e)}")
+    with _open_sync_read_session(table, x_company_id, current_user, reg_db) as (db, resolved_comp_id):
+        try:
+            rows = db.execute(text(sql), params).mappings().all()
+            result = []
+            for r in rows:
+                d = dict(r)
+                for k, v in d.items():
+                    if hasattr(v, "isoformat"):
+                        d[k] = v.isoformat()
+                result.append(d)
+            if table.lower() not in REGISTRY_SYNC_TABLES:
+                result = _inject_governance_states(db, resolved_comp_id, table, result)
+            return result
+        except HTTPException:
+            raise
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"Query failed: {str(e)}")
 
 
 @router.post("/raw-query")
 def db_raw_query(
     payload: dict = Body(...),
-    company_id: int = Depends(auth.get_current_company_id),
+    x_company_id: Optional[int] = Header(None),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(get_tenant_db)
+    reg_db: Session = Depends(get_registry_db),
 ):
     sql = payload.get("sql", "").strip()
     args = payload.get("args", [])
@@ -987,27 +1053,32 @@ def db_raw_query(
     if not (upper_sql.startswith("SELECT") or upper_sql.startswith("SHOW") or upper_sql.startswith("DESCRIBE") or upper_sql.startswith("EXPLAIN")):
         raise HTTPException(status_code=403, detail="raw-query is restricted to read-only statements")
 
+    match = re.search(r'\bFROM\s+[`"]?([a-zA-Z0-9_]+)[`"]?', sql, re.IGNORECASE)
+    detected_table = match.group(1).lower() if match else None
+    if detected_table == "organisations":
+        detected_table = "organizations"
+
     # Convert ? placeholders to :p0, :p1
     converted_sql, params = _convert_positional_to_named(sql, args)
-    try:
-        rows = db.execute(text(converted_sql), params).mappings().all()
-        result = []
-        for r in rows:
-            d = dict(r)
-            for k, v in d.items():
-                if hasattr(v, "isoformat"):
-                    d[k] = v.isoformat()
-            result.append(d)
+    with _open_sync_read_session(detected_table, x_company_id, current_user, reg_db) as (db, resolved_comp_id):
+        try:
+            rows = db.execute(text(converted_sql), params).mappings().all()
+            result = []
+            for r in rows:
+                d = dict(r)
+                for k, v in d.items():
+                    if hasattr(v, "isoformat"):
+                        d[k] = v.isoformat()
+                result.append(d)
 
-        # Detect primary table from SQL statement
-        match = re.search(r'\bFROM\s+[`"]?([a-zA-Z0-9_]+)[`"]?', sql, re.IGNORECASE)
-        if match:
-            detected_table = match.group(1).lower()
-            result = _inject_governance_states(db, company_id, detected_table, result)
+            if detected_table and detected_table not in REGISTRY_SYNC_TABLES:
+                result = _inject_governance_states(db, resolved_comp_id, detected_table, result)
 
-        return result
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Raw query failed: {str(e)}")
+            return result
+        except HTTPException:
+            raise
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"Raw query failed: {str(e)}")
 
 
 def _recalculate_account_balance_sync(db: Session, company_id: int, account_name: str, account_id: Optional[int] = None):

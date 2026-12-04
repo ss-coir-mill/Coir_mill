@@ -625,9 +625,10 @@ class CompanyProvider extends ChangeNotifier {
     ApiService api,
     Map<String, dynamic> comp,
   ) async {
-    currentCompanyId = comp['id'] is int
-        ? comp['id']
-        : int.tryParse(comp['id']?.toString() ?? '1') ?? 1;
+    final int resolvedCompanyId = comp['id'] is int
+        ? comp['id'] as int
+        : (int.tryParse(comp['id']?.toString() ?? '1') ?? 1);
+    currentCompanyId = resolvedCompanyId;
     companyName = comp['name']?.toString() ??
         comp['company_name']?.toString() ??
         "Account Manager";
@@ -670,14 +671,14 @@ class CompanyProvider extends ChangeNotifier {
     }
 
     // Dynamic resolution fallback: If permissions are empty for non-superadmin, resolve directly
-    if (_permissions.isEmpty && !isSuperAdmin && currentCompanyId != null) {
+    if (_permissions.isEmpty && !isSuperAdmin) {
       try {
         final profile = await api.fetchUserProfile();
         final userId = profile?['id'] is int
             ? profile!['id'] as int
             : (int.tryParse(profile?['id']?.toString() ?? '1') ?? 1);
         final resolved = await api.fetchUserEffectivePermissions(
-          currentCompanyId!,
+          resolvedCompanyId,
           userId,
           currentRole ?? 'User',
         );
@@ -691,8 +692,9 @@ class CompanyProvider extends ChangeNotifier {
       }
     }
 
+    currentCompanyId = resolvedCompanyId;
     await api.setActiveCompany(
-      id: currentCompanyId!,
+      id: resolvedCompanyId,
       name: companyName,
       code: currentCompanyCode,
       role: currentRole,
