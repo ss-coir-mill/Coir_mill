@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 import '../../providers/company_provider.dart';
 import '../../services/api_service.dart';
 import '../../services/sync_service.dart';
+import '../../widgets/app_update_dialog.dart';
 import '../dashboard_screen.dart';
 import '../login_screen.dart';
 import '../company_select_screen.dart';
@@ -77,6 +78,9 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
     } else {
       _loadInitialData();
     }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) checkAndPromptForAppUpdate(context);
+    });
   }
 
   Future<void> _loadInitialData() async {
@@ -537,6 +541,7 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
+                        const AppUpdateBanner(),
                         _buildHeroBanner(companyProvider),
                         const SizedBox(height: 20),
                         _buildKpiStatsRow(),

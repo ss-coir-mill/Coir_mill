@@ -11,6 +11,7 @@ import 'assets/universal_asset_home_screen.dart';
 import 'daily_ledger_screen.dart';
 import '../providers/company_provider.dart';
 import '../services/asset_report_service.dart';
+import '../widgets/app_update_dialog.dart';
 import '../widgets/expiry_notifications_panel.dart';
 
 class DashboardScreen extends StatefulWidget {
@@ -35,6 +36,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
       if (mounted) _loadExpiryNotifications();
     };
     SyncService.dataChangeNotifier.addListener(_syncListener!);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) checkAndPromptForAppUpdate(context);
+    });
   }
 
   @override
@@ -148,6 +152,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  const AppUpdateBanner(),
                   _buildSyncDatabaseBanner(context),
                   if (canViewAssets && totalAlerts > 0) ...[
                     const SizedBox(height: 12),

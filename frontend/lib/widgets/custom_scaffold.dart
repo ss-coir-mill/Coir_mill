@@ -3,7 +3,9 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 import '../services/api_service.dart';
+import '../services/app_update_service.dart';
 import '../services/sync_service.dart';
+import 'app_update_dialog.dart';
 import '../providers/company_provider.dart';
 import '../screens/dashboard_screen.dart';
 import '../screens/config_screen.dart';
@@ -1197,6 +1199,40 @@ class _UserInfoButtonState extends State<_UserInfoButton> {
                     ),
                   if (company.hasSuperAdminAuthority) const SizedBox(height: 8),
                   if (company.canSwitchCompany || company.hasSuperAdminAuthority) const SizedBox(height: 8),
+                  // ── Check for App Updates ────────────────────────────────
+                  ValueListenableBuilder<AppUpdateInfo?>(
+                    valueListenable: AppUpdateService.availableUpdate,
+                    builder: (_, updateInfo, __) {
+                      final hasUpdate = updateInfo != null;
+                      return SizedBox(
+                        width: double.infinity,
+                        child: OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: hasUpdate ? Colors.teal.shade800 : Colors.indigo.shade700,
+                            backgroundColor: hasUpdate ? Colors.teal.shade50 : null,
+                            side: BorderSide(
+                              color: hasUpdate ? Colors.teal.shade400 : Colors.indigo.shade200,
+                            ),
+                          ),
+                          onPressed: () {
+                            Navigator.pop(ctx);
+                            checkAndPromptForAppUpdate(
+                              context,
+                              forceCheck: true,
+                              showUpToDateToast: true,
+                            );
+                          },
+                          icon: Icon(hasUpdate ? Icons.system_update : Icons.update),
+                          label: Text(
+                            hasUpdate
+                                ? 'Update Available (v${updateInfo.latestVersion})'
+                                : 'Check for App Updates',
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                  const SizedBox(height: 8),
                   // ── Logout ────────────────────────────────────────────────
                   SizedBox(
                     width: double.infinity,

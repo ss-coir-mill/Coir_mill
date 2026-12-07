@@ -1,0 +1,9 @@
+{
+  "latest_version": "1.0.8",
+  "build_number": 9,
+  "tag": "v1.0.8",
+  "release_notes": "Bidirectional Daily Ledger update/delete sync, Employee Advance edit/delete, high-contrast Top Bar action buttons, and In-App Android Auto-Updater.",
+  "apk_url": "https://github.com/ss-coir-mill/Coir_mill/releases/download/v1.0.8/SSMS_Account_Manager.apk",
+  "repo_releases_url": "https://github.com/ss-coir-mill/Coir_mill/releases",
+  "mandatory": false
+}

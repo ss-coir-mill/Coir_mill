@@ -1,0 +1,149 @@
+import io
+import os
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+from fastapi.testclient import TestClient
+
+SCRATCH_DB = Path(os.environ.get("TEST_APP_UPDATE_DB", Path(__file__).parent / ".pytest_app_update.db"))
+if SCRATCH_DB.exists():
+    SCRATCH_DB.unlink()
+
+os.environ["DATABASE_URL"] = f"sqlite:///{SCRATCH_DB.as_posix()}"
+os.environ["ALLOW_SQLITE"] = "1"
+os.environ["ENV"] = "testing"
+
+sys.path.insert(0, os.path.dirname(__file__))
+
+import auth
+import database
+import models
+from main import app
+from routers import app_update_router
+
+client = TestClient(app)
+
+
+class _DummyUpstreamResponse:
+    def __init__(self, body: bytes, content_type: str = "application/vnd.android.package-archive"):
+        self._buf = io.BytesIO(body)
+        self.status = 200
+        self.headers = {
+            "Content-Type": content_type,
+            "Content-Length": str(len(body)),
+        }
+
+    def read(self, size: int = -1) -> bytes:
+        return self._buf.read(size)
+
+    def close(self) -> None:
+        self._buf.close()
+
+
+@pytest.fixture(scope="module")
+def update_env():
+    models.Base.metadata.create_all(bind=database.engine)
+    db = database.SessionLocal()
+    try:
+        admin_user = models.User(
+            username="updater_superadmin",
+            email="updater_superadmin@test.local",
+            hashed_password=auth.get_password_hash("AdminPass123!"),
+            role="SuperAdmin",
+            is_global_admin=True,
+            is_active=True,
+        )
+        regular_user = models.User(
+            username="updater_staff",
+            email="updater_staff@test.local",
+            hashed_password=auth.get_password_hash("StaffPass123!"),
+            role="Accountant",
+            is_global_admin=False,
+            is_active=True,
+        )
+        db.add(admin_user)
+        db.add(regular_user)
+        db.commit()
+        db.refresh(admin_user)
+        db.refresh(regular_user)
+
+        admin_token = auth.create_access_token(data={"sub": admin_user.username})
+        staff_token = auth.create_access_token(data={"sub": regular_user.username})
+        yield {
+            "admin_headers": {"Authorization": f"Bearer {admin_token}"},
+            "staff_headers": {"Authorization": f"Bearer {staff_token}"},
+        }
+    finally:
+        db.close()
+        app_update_router._GITHUB_CACHE["ts"] = 0.0
+        app_update_router._GITHUB_CACHE["data"] = None
+        database.engine.dispose()
+        if SCRATCH_DB.exists():
+            SCRATCH_DB.unlink()
+
+
+def test_get_default_app_version(update_env):
+    with patch.object(app_update_router, "_fetch_github_latest_release", return_value=None):
+        resp = client.get("/app/version")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["latest_version"] == "1.0.8"
+    assert data["build_number"] >= 9
+    assert data["tag"] == "v1.0.8"
+
+
+def test_put_app_version_rbac_and_persistence(update_env):
+    with patch.object(app_update_router, "_fetch_github_latest_release", return_value=None):
+        forbidden = client.put(
+            "/app/version",
+            json={"latest_version": "1.0.9", "build_number": 10},
+            headers=update_env["staff_headers"],
+        )
+        assert forbidden.status_code == 403
+
+        updated = client.put(
+            "/app/version",
+            json={
+                "latest_version": "v1.0.9",
+                "build_number": 10,
+                "release_notes": "Bug fixes and faster ledger sync.",
+                "apk_url": "https://cdn.example.com/SSMS_Account_Manager_v1.0.9.apk",
+                "mandatory": True,
+            },
+            headers=update_env["admin_headers"],
+        )
+        assert updated.status_code == 200
+        assert updated.json()["latest_version"] == "1.0.9"
+        assert updated.json()["build_number"] == 10
+
+        fetched = client.get("/app/version").json()
+        assert fetched["latest_version"] == "1.0.9"
+        assert fetched["build_number"] == 10
+        assert fetched["tag"] == "v1.0.9"
+        assert fetched["mandatory"] is True
+        assert fetched["direct_apk_url"] == "https://cdn.example.com/SSMS_Account_Manager_v1.0.9.apk"
+        assert fetched["apk_url"].endswith("/app/download-apk")
+
+
+def test_download_apk_streams_binary_and_blocks_html(update_env):
+    fake_apk = b"PK\x03\x04FAKE_APK_PAYLOAD"
+    with patch.object(app_update_router, "_fetch_github_latest_release", return_value=None):
+        with patch.object(
+            app_update_router.urllib.request,
+            "urlopen",
+            return_value=_DummyUpstreamResponse(fake_apk),
+        ):
+            dl = client.get("/app/download-apk")
+        assert dl.status_code == 200
+        assert dl.content == fake_apk
+        assert "application/vnd.android.package-archive" in dl.headers["content-type"]
+
+        with patch.object(
+            app_update_router.urllib.request,
+            "urlopen",
+            return_value=_DummyUpstreamResponse(b"<html>Login</html>", content_type="text/html; charset=utf-8"),
+        ):
+            bad = client.get("/app/download-apk")
+        assert bad.status_code == 502
