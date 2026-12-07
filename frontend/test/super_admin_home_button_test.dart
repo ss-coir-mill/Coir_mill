@@ -134,5 +134,47 @@ void main() {
       expect(companyProvider.displayOrgName, equals('Global'));
       expect(companyProvider.displayCompanyName, equals('Global'));
     });
+
+    testWidgets('4. Global Home and Switch Company icons have visible non-white colors and bordered Material', (WidgetTester tester) async {
+      companyProvider.currentRole = 'SuperAdmin';
+      companyProvider.userGlobalRole = 'SuperAdmin';
+      companyProvider.isGlobalAdmin = true;
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            Provider<ApiService>.value(value: apiService),
+            ChangeNotifierProvider<CompanyProvider>.value(value: companyProvider),
+          ],
+          child: const MaterialApp(
+            home: CustomScaffold(
+              title: 'Dashboard',
+              body: Center(child: Text('Dashboard Content')),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final homeBtn = find.byTooltip('Global Home (Return to Global Context)');
+      final switchBtn = find.byTooltip('Switch Company');
+      final homeIcon = tester.widget<Icon>(
+        find.descendant(of: homeBtn, matching: find.byType(Icon)),
+      );
+      final switchIcon = tester.widget<Icon>(
+        find.descendant(of: switchBtn, matching: find.byType(Icon)),
+      );
+      expect(homeIcon.color, isNot(Colors.white));
+      expect(switchIcon.color, isNot(Colors.white));
+
+      final homeMat = tester.widget<Material>(
+        find.descendant(of: homeBtn, matching: find.byType(Material)).first,
+      );
+      final switchMat = tester.widget<Material>(
+        find.descendant(of: switchBtn, matching: find.byType(Material)).first,
+      );
+      expect(homeMat.shape, isA<RoundedRectangleBorder>());
+      expect(switchMat.shape, isA<RoundedRectangleBorder>());
+    });
   });
 }

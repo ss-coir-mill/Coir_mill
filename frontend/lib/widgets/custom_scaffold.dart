@@ -278,15 +278,15 @@ class _CustomScaffoldState extends State<CustomScaffold> {
             valueListenable: SyncService.syncStatus,
             builder: (context, status, _) {
               if (status == SyncStatus.syncing) {
-                return const Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 14.0),
+                return Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 14.0),
                   child: Center(
                     child: SizedBox(
                       width: 20,
                       height: 20,
                       child: CircularProgressIndicator(
                         strokeWidth: 2,
-                        valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                        valueColor: AlwaysStoppedAnimation<Color>(Colors.teal.shade700),
                       ),
                     ),
                   ),
@@ -342,11 +342,14 @@ class _CustomScaffoldState extends State<CustomScaffold> {
             },
           ),
           ...?widget.actions,
-          // ── Super Admin Command Center button ─────────────────────────────
+          // ── Super Admin Command Center & Global Home buttons ────────────────
           if (company.hasSuperAdminAuthority) ...[
-            IconButton(
-              icon: const Icon(Icons.hub_outlined, color: Colors.tealAccent),
+            _TopBarActionButton(
+              icon: Icons.hub_outlined,
               tooltip: 'Super Admin Command Center',
+              iconColor: Colors.teal.shade800,
+              backgroundColor: Colors.teal.shade50,
+              borderColor: Colors.teal.shade300,
               onPressed: () {
                 Navigator.push(
                   context,
@@ -354,9 +357,12 @@ class _CustomScaffoldState extends State<CustomScaffold> {
                 );
               },
             ),
-            IconButton(
-              icon: const Icon(Icons.home, color: Colors.white),
+            _TopBarActionButton(
+              icon: Icons.home,
               tooltip: 'Global Home (Return to Global Context)',
+              iconColor: Colors.indigo.shade800,
+              backgroundColor: Colors.indigo.shade50,
+              borderColor: Colors.indigo.shade300,
               onPressed: () async {
                 final apiService = Provider.of<ApiService>(context, listen: false);
                 await company.clearActiveContext(apiService);
@@ -372,9 +378,12 @@ class _CustomScaffoldState extends State<CustomScaffold> {
           ],
           // ── Switch Company button in app bar (multi-company or system-level SuperAdmin) ─
           if (company.canSwitchCompany || company.hasSuperAdminAuthority)
-            IconButton(
-              icon: const Icon(Icons.swap_horiz, color: Colors.white),
+            _TopBarActionButton(
+              icon: Icons.swap_horiz,
               tooltip: 'Switch Company',
+              iconColor: Colors.teal.shade800,
+              backgroundColor: Colors.teal.shade50,
+              borderColor: Colors.teal.shade400,
               onPressed: () {
                 Navigator.push(
                   context,
@@ -1253,9 +1262,9 @@ class _UserInfoButtonState extends State<_UserInfoButton> {
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
           decoration: BoxDecoration(
-            color: Colors.white.withValues(alpha: 0.15),
+            color: roleColor.withValues(alpha: 0.10),
             borderRadius: BorderRadius.circular(20),
-            border: Border.all(color: Colors.white.withValues(alpha: 0.2)),
+            border: Border.all(color: roleColor.withValues(alpha: 0.45), width: 1.1),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
@@ -1288,7 +1297,7 @@ class _UserInfoButtonState extends State<_UserInfoButton> {
                         style: const TextStyle(
                           fontSize: 10,
                           fontWeight: FontWeight.bold,
-                          color: Colors.white,
+                          color: Colors.black87,
                           height: 1.1,
                         ),
                         overflow: TextOverflow.ellipsis,
@@ -1298,7 +1307,7 @@ class _UserInfoButtonState extends State<_UserInfoButton> {
                         displayCompany,
                         style: TextStyle(
                           fontSize: 9,
-                          color: Colors.white.withValues(alpha: 0.85),
+                          color: Colors.grey.shade700,
                           height: 1.1,
                         ),
                         overflow: TextOverflow.ellipsis,
@@ -1373,6 +1382,49 @@ class _InfoRow extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+class _TopBarActionButton extends StatelessWidget {
+  final IconData icon;
+  final String tooltip;
+  final Color iconColor;
+  final Color backgroundColor;
+  final Color borderColor;
+  final VoidCallback onPressed;
+
+  const _TopBarActionButton({
+    required this.icon,
+    required this.tooltip,
+    required this.iconColor,
+    required this.backgroundColor,
+    required this.borderColor,
+    required this.onPressed,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 3.0),
+      child: Tooltip(
+        message: tooltip,
+        child: Material(
+          color: backgroundColor,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(10),
+            side: BorderSide(color: borderColor, width: 1.2),
+          ),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(10),
+            onTap: onPressed,
+            child: Padding(
+              padding: const EdgeInsets.all(6.0),
+              child: Icon(icon, size: 20, color: iconColor),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
