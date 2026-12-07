@@ -58,6 +58,42 @@ class RBACService:
         return False
 
     @classmethod
+    def _apply_user_permission_overrides(
+        cls,
+        registry_db: Session,
+        user_id: int,
+        company_id: int,
+        base_perm_ids: Set[int],
+    ) -> Set[int]:
+        """Applies user-specific permission grants/revocations (user-global first, then company-specific)."""
+        eff_ids = set(base_perm_ids)
+        try:
+            global_ovs = registry_db.query(models.UserPermissionOverride).filter(
+                models.UserPermissionOverride.user_id == user_id,
+                models.UserPermissionOverride.company_id == 0,
+            ).all()
+            for ov in global_ovs:
+                if ov.is_granted:
+                    eff_ids.add(ov.permission_id)
+                else:
+                    eff_ids.discard(ov.permission_id)
+
+            if company_id and company_id > 0:
+                comp_ovs = registry_db.query(models.UserPermissionOverride).filter(
+                    models.UserPermissionOverride.user_id == user_id,
+                    models.UserPermissionOverride.company_id == company_id,
+                ).all()
+                for ov in comp_ovs:
+                    if ov.is_granted:
+                        eff_ids.add(ov.permission_id)
+                    else:
+                        eff_ids.discard(ov.permission_id)
+        except Exception:
+            # Graceful fallback if migration/table creation has not run in a legacy script
+            pass
+        return eff_ids
+
+    @classmethod
     def get_user_effective_permissions(
         cls,
         registry_db: Session,
@@ -128,11 +164,15 @@ class RBACService:
                 if r_by_name:
                     caller_role_ids.add(r_by_name.id)
 
+            base_perm_ids: Set[int] = set()
             if caller_role_ids:
                 rp_rows = registry_db.query(models.RolePermission.permission_id).filter(
                     models.RolePermission.role_id.in_(caller_role_ids)
                 ).all()
-                perm_ids = {row[0] for row in rp_rows}
+                base_perm_ids = {row[0] for row in rp_rows}
+
+            perm_ids = cls._apply_user_permission_overrides(registry_db, user_id, 0, base_perm_ids)
+            if perm_ids:
                 perms = registry_db.query(models.Permission).filter(
                     models.Permission.id.in_(perm_ids),
                     models.Permission.is_active == True
@@ -226,15 +266,23 @@ class RBACService:
                     if not user_has_org:
                         return set()
 
-        # Retrieve permissions configured in database for this role
-        role_perms = registry_db.query(models.Permission).join(
-            models.RolePermission, models.RolePermission.permission_id == models.Permission.id
-        ).filter(
-            models.RolePermission.role_id == role_obj.id
-        ).all()
+        # Retrieve permissions configured in database for this role + apply per-user overrides
+        base_perm_ids = {
+            row[0] for row in registry_db.query(models.RolePermission.permission_id).filter(
+                models.RolePermission.role_id == role_obj.id
+            ).all()
+        }
+        effective_perm_ids = cls._apply_user_permission_overrides(
+            registry_db, user_id, company_id, base_perm_ids
+        )
 
-        if not role_perms:
-            return set()
+        role_perms = (
+            registry_db.query(models.Permission).filter(
+                models.Permission.id.in_(effective_perm_ids),
+                models.Permission.is_active == True,
+            ).all()
+            if effective_perm_ids else []
+        )
 
         # Scope boundary filtering: Organization roles cannot have System perms, Company/ReadOnly roles cannot have System/Org perms
         if assigned_role_scope in ("organisation", "organization"):
@@ -274,6 +322,9 @@ class RBACService:
                 effective_set.add("governance:verify")
         except Exception:
             pass
+
+        if not effective_set:
+            return set()
 
         with _CACHE_LOCK:
             _PERMISSIONS_CACHE[cache_key] = (effective_set, now_ts + _CACHE_TTL_SECONDS)
@@ -351,6 +402,9 @@ class RBACService:
                 models.RolePermission.role_id.in_(caller_role_ids)
             ).all()
             caller_direct_perm_ids = {row[0] for row in rp_rows}
+        caller_direct_perm_ids = cls._apply_user_permission_overrides(
+            registry_db, user.id, company_id or 0, caller_direct_perm_ids
+        )
 
         grantable_ids = set()
         for p in all_active_perms:

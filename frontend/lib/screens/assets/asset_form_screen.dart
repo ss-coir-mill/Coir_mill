@@ -54,6 +54,25 @@ class _AssetFormScreenState extends State<AssetFormScreen> {
     return _protectedFieldCodes.contains(fieldCode.toLowerCase());
   }
 
+  bool _isCoreFieldExpiry(String fieldCode) {
+    final dynamic coreFields = _formSchema?['asset_type']?['core_fields'] ?? _selectedType?['core_fields'];
+    if (coreFields is! List) return false;
+    final codeLower = fieldCode.toLowerCase();
+    for (final f in coreFields) {
+      if (f is Map && (f['field_code']?.toString().toLowerCase() ?? '') == codeLower) {
+        if (f['is_expiry_date'] == true) return true;
+        final raw = f['validation_rules'];
+        if (raw is String && raw.isNotEmpty) {
+          try {
+            final parsed = jsonDecode(raw);
+            if (parsed is Map && parsed['is_expiry_date'] == true) return true;
+          } catch (_) {}
+        }
+      }
+    }
+    return false;
+  }
+
   bool get _showCoreSpecs {
     final fromSchema = _formSchema?['asset_type']?['show_core_specifications'];
     if (fromSchema != null) return fromSchema != false;
@@ -621,7 +640,9 @@ class _AssetFormScreenState extends State<AssetFormScreen> {
   }
 
   Widget _buildDocumentRequirementsSection() {
-    final docReqs = (_formSchema?['document_requirements'] as List?) ?? [];
+    final docReqs = ((_formSchema?['document_requirements'] as List?) ?? [])
+        .where((dr) => ((dr['target'] ?? 'asset').toString().trim().toLowerCase() == 'asset'))
+        .toList();
     if (docReqs.isEmpty) return const SizedBox.shrink();
 
     return Card(
@@ -966,26 +987,57 @@ class _AssetFormScreenState extends State<AssetFormScreen> {
                                       const SizedBox(height: 12),
                                     ],
                                     if (_isCoreFieldEnabled('purchase_date')) ...[
-                                      InkWell(
-                                        onTap: () async {
-                                          final picked = await showDatePicker(
-                                            context: context,
-                                            initialDate: _purchaseDate ?? DateTime.now(),
-                                            firstDate: DateTime(1990),
-                                            lastDate: DateTime.now(),
+                                      Builder(
+                                        builder: (context) {
+                                          final isExpiry = _isCoreFieldExpiry('purchase_date');
+                                          return InkWell(
+                                            onTap: () async {
+                                              final picked = await showDatePicker(
+                                                context: context,
+                                                initialDate: _purchaseDate ?? DateTime.now(),
+                                                firstDate: DateTime(1990),
+                                                lastDate: isExpiry ? DateTime(2045) : DateTime.now(),
+                                              );
+                                              if (picked != null) setState(() => _purchaseDate = picked);
+                                            },
+                                            child: InputDecorator(
+                                              decoration: InputDecoration(
+                                                labelText: 'Purchase / Acquisition Date [Core]',
+                                                border: const OutlineInputBorder(),
+                                                suffixIcon: (_isSystemAdmin && _isCoreFieldProtected('purchase_date'))
+                                                    ? const Tooltip(message: 'Admin Protected Core Field', child: Icon(Icons.lock, size: 16, color: Colors.amber))
+                                                    : Icon(
+                                                        isExpiry ? Icons.event_available : Icons.calendar_today,
+                                                        color: isExpiry ? Colors.deepOrange.shade700 : null,
+                                                      ),
+                                              ),
+                                              child: Row(
+                                                children: [
+                                                  Expanded(
+                                                    child: Text(_purchaseDate != null ? _dateFormat.format(_purchaseDate!) : 'Select Date'),
+                                                  ),
+                                                  if (isExpiry)
+                                                    Container(
+                                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                                      decoration: BoxDecoration(
+                                                        color: Colors.deepOrange.shade50,
+                                                        borderRadius: BorderRadius.circular(4),
+                                                        border: Border.all(color: Colors.deepOrange.shade300),
+                                                      ),
+                                                      child: Text(
+                                                        'Expiry Date',
+                                                        style: TextStyle(
+                                                          fontSize: 10,
+                                                          fontWeight: FontWeight.bold,
+                                                          color: Colors.deepOrange.shade800,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                ],
+                                              ),
+                                            ),
                                           );
-                                          if (picked != null) setState(() => _purchaseDate = picked);
                                         },
-                                        child: InputDecorator(
-                                          decoration: InputDecoration(
-                                            labelText: 'Purchase / Acquisition Date [Core]',
-                                            border: const OutlineInputBorder(),
-                                            suffixIcon: (_isSystemAdmin && _isCoreFieldProtected('purchase_date'))
-                                                ? const Tooltip(message: 'Admin Protected Core Field', child: Icon(Icons.lock, size: 16, color: Colors.amber))
-                                                : const Icon(Icons.calendar_today),
-                                          ),
-                                          child: Text(_purchaseDate != null ? _dateFormat.format(_purchaseDate!) : 'Select Date'),
-                                        ),
                                       ),
                                       const SizedBox(height: 12),
                                     ],

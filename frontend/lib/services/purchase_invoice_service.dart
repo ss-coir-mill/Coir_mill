@@ -118,12 +118,15 @@ class PurchaseInvoiceService {
       if (g > maxGrandTotal) maxGrandTotal = g;
     }
 
+    final lastInvoice = activeRows.isNotEmpty ? activeRows.last : null;
+
     return {
       'rows': activeRows,
       'previousPaid': CalculationService.roundStockQuantity(sumPaid, decimals: 2),
       'discount': CalculationService.roundStockQuantity(fixedDisc, decimals: 2),
+      'companyFreight': 0.0,
       'originalGrandTotal': maxGrandTotal,
-      'lastInvoice': activeRows.isNotEmpty ? activeRows.last : null,
+      'lastInvoice': lastInvoice,
     };
   }
 
@@ -192,11 +195,14 @@ class PurchaseInvoiceService {
         'latestInvoice': null,
         'cumulativePaid': paid,
         'discount': disc,
+        'companyFreight': 0.0,
         'originalGrandTotal': originalGrandTotal,
         'remainingBalance': rem,
         'status': status,
       };
     }
+
+    final latestInvoice = matching.last;
 
     final remainingBalance = CalculationService.calculatePurchaseInvoiceBalance(
       grandTotal: originalGrandTotal,
@@ -213,9 +219,10 @@ class PurchaseInvoiceService {
 
     return {
       'matchingInvoices': matching,
-      'latestInvoice': matching.last,
+      'latestInvoice': latestInvoice,
       'cumulativePaid': CalculationService.roundStockQuantity(cumulativePaid, decimals: 2),
       'discount': CalculationService.roundStockQuantity(fixedDiscount, decimals: 2),
+      'companyFreight': 0.0,
       'originalGrandTotal': originalGrandTotal,
       'remainingBalance': remainingBalance,
       'status': status,

@@ -439,9 +439,21 @@ def get_current_user_profile(
                 r_name = role_obj.name or ""
                 if effective_profile_role in ("User", None, "") and (r_scope in ("organisation", "organization", "system") or "admin" in r_name.lower() or "org" in r_name.lower()):
                     effective_profile_role = r_name
-                rps = reg_db.query(models.Permission).join(
-                    models.RolePermission, models.RolePermission.permission_id == models.Permission.id
-                ).filter(models.RolePermission.role_id == role_obj.id).all()
+                role_perm_ids = {
+                    row[0] for row in reg_db.query(models.RolePermission.permission_id).filter(
+                        models.RolePermission.role_id == role_obj.id
+                    ).all()
+                }
+                eff_perm_ids = RBACService._apply_user_permission_overrides(
+                    reg_db, current_user.id, ur.company_id or 0, role_perm_ids
+                )
+                rps = (
+                    reg_db.query(models.Permission).filter(
+                        models.Permission.id.in_(eff_perm_ids),
+                        models.Permission.is_active == True,
+                    ).all()
+                    if eff_perm_ids else []
+                )
                 for p in rps:
                     p_scope = (getattr(p, "scope", "") or "").lower().strip()
                     if not is_verified_super:
@@ -2676,9 +2688,9 @@ def delete_permission(
 
         
 
-    # Delete dependent role_permissions first to prevent foreign key constraint failures
-
+    # Delete dependent role_permissions & user overrides first to prevent foreign key constraint failures
     reg_db.query(models.RolePermission).filter(models.RolePermission.permission_id == permission_id).delete(synchronize_session=False)
+    reg_db.query(models.UserPermissionOverride).filter(models.UserPermissionOverride.permission_id == permission_id).delete(synchronize_session=False)
 
     reg_db.delete(p)
 

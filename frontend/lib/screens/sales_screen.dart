@@ -1346,7 +1346,9 @@ class _SalesInvoicesTabState extends State<SalesInvoicesTab> {
     double taxableAmount = subtotal;
     if (freightPaidBy == 'Buyer') taxableAmount += loading + freight;
 
-    final rawTotal = taxableAmount + gstAmount;
+    final rawTotal = freightPaidBy == 'Company'
+        ? (taxableAmount + gstAmount - loading - freight).clamp(0.0, double.infinity)
+        : (taxableAmount + gstAmount);
     final rounded = rawTotal.roundToDouble();
     final roundOff = rounded - rawTotal;
 
@@ -1399,8 +1401,7 @@ class _SalesInvoicesTabState extends State<SalesInvoicesTab> {
                 : totals['grand_total']!;
         final double tabPaid = (tabSummary['cumulativePaid'] as num).toDouble();
         final double tabDisc = (tabSummary['discount'] as num).toDouble();
-        final double tabCf = (tabSummary['companyFreight'] as num).toDouble();
-        final double tabBal = (origGrandTotal - tabPaid - tabDisc - tabCf)
+        final double tabBal = (origGrandTotal - tabPaid - tabDisc)
             .clamp(0.0, double.infinity);
         final String tabStatus = (tabBal <= 0.01 && origGrandTotal > 0)
             ? 'Paid'
@@ -1609,10 +1610,22 @@ class _SalesInvoicesTabState extends State<SalesInvoicesTab> {
                           (totals['freight'] ?? 0) > 0) ...[
                         if ((totals['loading'] ?? 0) > 0)
                           _summaryRow(
-                              'Loading Charges', totals['loading']!),
+                            (gstInv?['freight_paid_by']?.toString() == 'Company')
+                                ? 'Less: Loading (Company)'
+                                : 'Loading Charges',
+                            (gstInv?['freight_paid_by']?.toString() == 'Company')
+                                ? -(totals['loading']!)
+                                : totals['loading']!,
+                          ),
                         if ((totals['freight'] ?? 0) > 0)
                           _summaryRow(
-                              'Freight Charges', totals['freight']!),
+                            (gstInv?['freight_paid_by']?.toString() == 'Company')
+                                ? 'Less: Freight (Company)'
+                                : 'Freight Charges',
+                            (gstInv?['freight_paid_by']?.toString() == 'Company')
+                                ? -(totals['freight']!)
+                                : totals['freight']!,
+                          ),
                         _summaryRow(
                             'Taxable Amount', totals['taxable_amount']!),
                       ],

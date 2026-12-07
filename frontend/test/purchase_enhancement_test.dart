@@ -159,7 +159,7 @@ void main() {
       expect(billedRes['sgst'], 350.0);
       expect(billedRes['grand_total'], 14700.0);
 
-      // Freight paid directly by company ('Company') -> excluded from vendor payable bill
+      // Freight paid directly by company ('Company') -> freight deducted directly from Grand Total
       final directRes = CalculationService.calculatePurchaseInvoiceSummary(
         subtotal: 12000.0,
         loadingCharges: 500.0,
@@ -172,7 +172,92 @@ void main() {
         isInterState: false,
       );
       expect(directRes['taxable_amount'], 12000.0);
-      expect(directRes['grand_total'], 12600.0);
+      expect(directRes['grand_total'], 10600.0);
+      expect(
+        CalculationService.calculatePurchaseInvoiceBalance(
+          grandTotal: directRes['grand_total']!,
+          previousPaid: 0.0,
+          currentPaid: 0.0,
+          discount: 0.0,
+        ),
+        10600.0,
+      );
+
+      // Freight paid by 'None' -> neither added to grand total nor deducted from balance
+      final noneRes = CalculationService.calculatePurchaseInvoiceSummary(
+        subtotal: 12000.0,
+        loadingCharges: 500.0,
+        freightCharges: 1500.0,
+        freightPaidBy: 'None',
+        itemCgst: 300.0,
+        itemSgst: 300.0,
+        itemIgst: 0.0,
+        freightGstRate: 5.0,
+        isInterState: false,
+      );
+      expect(noneRes['taxable_amount'], 12000.0);
+      expect(noneRes['cgst'], 300.0);
+      expect(noneRes['sgst'], 300.0);
+      expect(noneRes['grand_total'], 12600.0);
+      expect(
+        CalculationService.calculatePurchaseInvoiceBalance(
+          grandTotal: noneRes['grand_total']!,
+          previousPaid: 0.0,
+          currentPaid: 0.0,
+          discount: 0.0,
+        ),
+        12600.0,
+      );
+    });
+
+    test('summarizePurchasePayments does not double-deduct Company freight when already reduced from Grand Total', () {
+      final companySummary = PurchaseInvoiceService.summarizePurchasePayments(
+        purchase: {'id': 42, 'cost': 12000.0},
+        purchaseInvoices: [
+          {
+            'id': 1,
+            'purchase_id': 42,
+            'grand_total': 11100.0,
+            'paid_amount': 5000.0,
+            'discount': 200.0,
+            'freight_paid_by': 'Company',
+            'freight_charges': 1500.0,
+            'status': 'Partial',
+          },
+          {
+            'id': 2,
+            'purchase_id': 42,
+            'grand_total': 11100.0,
+            'paid_amount': 4000.0,
+            'discount': 200.0,
+            'freight_paid_by': 'Company',
+            'freight_charges': 1500.0,
+            'status': 'Partial',
+          },
+        ],
+      );
+      expect(companySummary['companyFreight'], 0.0);
+      // 11100 - 9000 - 200 = 1900 (no double-deduction of 1500)
+      expect(companySummary['remainingBalance'], 1900.0);
+      expect(companySummary['status'], 'Partial');
+
+      final noneSummary = PurchaseInvoiceService.summarizePurchasePayments(
+        purchase: {'id': 42, 'cost': 12000.0},
+        purchaseInvoices: [
+          {
+            'id': 3,
+            'purchase_id': 42,
+            'grand_total': 12600.0,
+            'paid_amount': 5000.0,
+            'discount': 200.0,
+            'freight_paid_by': 'None',
+            'freight_charges': 1500.0,
+            'status': 'Partial',
+          },
+        ],
+      );
+      expect(noneSummary['companyFreight'], 0.0);
+      expect(noneSummary['remainingBalance'], 7400.0);
     });
 
     test('summarizePurchasePayments aggregates multiple split payments accurately', () {
@@ -499,6 +584,77 @@ void main() {
       expect(fakeApi.storedInvoices.first['paid_amount'], 5000.0);
       expect(fakeApi.storedInvoices.first['balance_amount'], 7000.0);
       expect(find.text('Purchase Invoice Saved'), findsOneWidget);
+    });
+
+    testWidgets('PurchaseInvoiceFormDialog Freight Paid By Buyer/Company/None updates totals and balance', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final cp = CompanyProvider();
+      final fakeApi = _FakePurchaseApiService();
+      final products = await fakeApi.getProducts();
+      final vendors = await fakeApi.getVendors();
+      final purchases = await fakeApi.getRawMaterials();
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            Provider<ApiService>.value(value: fakeApi),
+            ChangeNotifierProvider<CompanyProvider>.value(value: cp),
+          ],
+          child: MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 900,
+                height: 750,
+                child: PurchaseInvoiceFormDialog(
+                  purchases: purchases,
+                  products: products,
+                  vendors: vendors,
+                  initialPurchase: Map<String, dynamic>.from(purchases.first),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final loadingField = find.byKey(const Key('pinv_loading_field'));
+      await tester.ensureVisible(loadingField);
+      await tester.enterText(loadingField, '500');
+      await tester.pump();
+
+      final freightField = find.byKey(const Key('pinv_freight_field'));
+      await tester.ensureVisible(freightField);
+      await tester.enterText(freightField, '1500');
+      await tester.pump();
+
+      // Default is Buyer: adds Loading (500) + Freight (1500) + 5% GST (100) -> Grand = 14700, Balance = 14700
+      expect(tester.widget<Text>(find.byKey(const Key('pinv_grand_total_text'))).data, '₹14700.00');
+      expect(tester.widget<TextFormField>(find.byKey(const Key('pinv_balance_field'))).controller!.text, '14700.00');
+
+      // Select Company: Grand Total reduced by Loading (500) + Freight (1500) -> 12600 - 2000 = 10600.00
+      final companyRadio = find.byKey(const Key('pinv_freight_company'));
+      await tester.ensureVisible(companyRadio);
+      await tester.tap(companyRadio);
+      await tester.pumpAndSettle();
+      expect(tester.widget<Text>(find.byKey(const Key('pinv_grand_total_text'))).data, '₹10600.00');
+      expect(tester.widget<TextFormField>(find.byKey(const Key('pinv_balance_field'))).controller!.text, '10600.00');
+
+      // Select None: Grand = 12600.00, Balance neither adds nor deducts = 12600.00
+      final noneRadio = find.byKey(const Key('pinv_freight_none'));
+      await tester.ensureVisible(noneRadio);
+      await tester.tap(noneRadio);
+      await tester.pumpAndSettle();
+      expect(tester.widget<Text>(find.byKey(const Key('pinv_grand_total_text'))).data, '₹12600.00');
+      expect(tester.widget<TextFormField>(find.byKey(const Key('pinv_balance_field'))).controller!.text, '12600.00');
+
+      // Back to Buyer: restores 14700.00
+      final buyerRadio = find.byKey(const Key('pinv_freight_buyer'));
+      await tester.ensureVisible(buyerRadio);
+      await tester.tap(buyerRadio);
+      await tester.pumpAndSettle();
+      expect(tester.widget<Text>(find.byKey(const Key('pinv_grand_total_text'))).data, '₹14700.00');
+      expect(tester.widget<TextFormField>(find.byKey(const Key('pinv_balance_field'))).controller!.text, '14700.00');
     });
   });
 }

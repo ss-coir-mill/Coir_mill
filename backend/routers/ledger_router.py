@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, Header
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 from datetime import datetime
 from typing import Optional
@@ -7,6 +8,11 @@ from tenant_db_manager import get_tenant_db
 from rbac import require_permission
 from services.lock_manager import LockManager
 from services.tenant_guard import TenantGuard
+from services.ledger_cascade_service import (
+    cascade_delete_from_transaction,
+    cascade_update_from_transaction,
+    recalculate_account_balance,
+)
 from services.governance_guard import (
     VerificationLockGuard,
     GovernanceAuditHook,
@@ -77,13 +83,21 @@ def sync_transactions(
                 entity_type="transactions",
                 entity_id=existing.id
             )
+            old_acc = (existing.payment_account or "").strip()
 
             # Upsert logic - update existing if needed
             for key, value in tx_data.dict().items():
                 if value is not None:
                     setattr(existing, key, value)
             existing.company_id = company_id
-            existing.updated_at = datetime.utcnow()
+            existing.updated_at = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+            db.flush()
+
+            cascade_update_from_transaction(db, existing, company_id, current_user)
+            if old_acc and old_acc != (existing.payment_account or "").strip():
+                recalculate_account_balance(db, company_id, old_acc)
+            if (existing.payment_account or "").strip():
+                recalculate_account_balance(db, company_id, existing.payment_account)
 
             # Invalidate verification on update
             VerificationLockGuard.apply_post_mutation_transition("transactions", existing.id)
@@ -187,3 +201,165 @@ def get_transactions(
         models.Transaction.company_id == company_id
     ).order_by(models.Transaction.id.desc()).all()
     return txns
+
+
+@router.put("/transactions/{txn_id}", response_model=schemas.Transaction)
+def update_transaction(
+    txn_id: int,
+    tx_update: schemas.TransactionBase,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(require_permission("ledger", "update", fallback="ledger.vouchers.edit")),
+    db: Session = Depends(get_tenant_db),
+):
+    """
+    Updates a Daily Ledger transaction, cascades updated amount / account / date back
+    to the originating module (HR Payroll, Employee Account Ledger / Advance, Purchase,
+    Purchase Invoice, Sales, GST Invoice, Asset & Vehicle Maintenance), and recalculates
+    old and new Payment Account balances.
+    """
+    txn = db.query(models.Transaction).filter(
+        models.Transaction.id == txn_id,
+        or_(models.Transaction.company_id == company_id, models.Transaction.company_id.is_(None)),
+    ).first()
+    if not txn:
+        raise HTTPException(status_code=404, detail="Transaction not found")
+
+    VerificationLockGuard.check_mutation_allowed(
+        db=db,
+        current_user=current_user,
+        entity_type="transactions",
+        entity_id=txn_id,
+    )
+
+    eff_company_id = txn.company_id or company_id
+    old_account = (txn.payment_account or "").strip()
+    before_state = {
+        "txn_date": txn.txn_date,
+        "txn_type": txn.txn_type,
+        "module": txn.module,
+        "category": txn.category,
+        "amount": txn.amount,
+        "payment_account": txn.payment_account,
+        "reference": txn.reference,
+        "description": txn.description,
+    }
+
+    update_fields = tx_update.dict(exclude_unset=True)
+    # Keep originating source link immutable when caller omits or passes nulls
+    source_link_keys = ("source_module", "source_section", "source_record_id", "source_transaction_type", "related_record_id", "offline_id")
+    for k, v in update_fields.items():
+        if k in source_link_keys and v is None:
+            continue
+        if v is not None and hasattr(txn, k):
+            setattr(txn, k, v)
+    txn.updated_at = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+    db.flush()
+
+    cascade_info = cascade_update_from_transaction(db, txn, eff_company_id, current_user)
+
+    new_account = (txn.payment_account or "").strip()
+    if old_account and old_account != new_account:
+        recalculate_account_balance(db, eff_company_id, old_account)
+    if new_account:
+        recalculate_account_balance(db, eff_company_id, new_account)
+
+    VerificationLockGuard.apply_post_mutation_transition(
+        entity_type="transactions",
+        entity_id=txn_id,
+        is_delete=False,
+        db=db,
+        actor=current_user,
+        company_id=eff_company_id,
+    )
+    GovernanceAuditHook.record_audit(
+        db=db,
+        actor=current_user,
+        action="UPDATE",
+        entity_type="transactions",
+        entity_id=txn_id,
+        company_id=eff_company_id,
+        organisation_id=getattr(current_user, "organization_id", None),
+        before_state=before_state,
+        after_state={
+            "txn_date": txn.txn_date,
+            "amount": txn.amount,
+            "payment_account": txn.payment_account,
+            "description": txn.description,
+            "cascade": cascade_info,
+        },
+    )
+
+    db.commit()
+    db.refresh(txn)
+    return txn
+
+
+@router.delete("/transactions/{txn_id}")
+def delete_transaction(
+    txn_id: int,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(require_permission("ledger", "delete", fallback="ledger.vouchers.reverse")),
+    db: Session = Depends(get_tenant_db),
+):
+    """
+    Deletes a Daily Ledger transaction, cascades removal/recalculation back to the
+    originating module (HR Payroll, Employee Account Ledger / Advance, Purchase, Sales,
+    Asset/Vehicle Maintenance), and recalculates affected Payment Account balances.
+    """
+    txn = db.query(models.Transaction).filter(
+        models.Transaction.id == txn_id,
+        or_(models.Transaction.company_id == company_id, models.Transaction.company_id.is_(None)),
+    ).first()
+    if not txn:
+        raise HTTPException(status_code=404, detail="Transaction not found")
+
+    VerificationLockGuard.check_mutation_allowed(
+        db=db,
+        current_user=current_user,
+        entity_type="transactions",
+        entity_id=txn_id,
+        is_delete=True,
+    )
+
+    affected_account = (txn.payment_account or "").strip()
+    eff_company_id = txn.company_id or company_id
+    before_state = {
+        "txn_date": txn.txn_date,
+        "txn_type": txn.txn_type,
+        "module": txn.module,
+        "category": txn.category,
+        "amount": txn.amount,
+        "payment_account": txn.payment_account,
+        "source_module": txn.source_module,
+        "source_record_id": txn.source_record_id,
+    }
+
+    cascade_info = cascade_delete_from_transaction(db, txn, eff_company_id, current_user)
+
+    db.delete(txn)
+    db.flush()
+
+    if affected_account:
+        recalculate_account_balance(db, eff_company_id, affected_account)
+
+    VerificationLockGuard.apply_post_mutation_transition(
+        entity_type="transactions",
+        entity_id=txn_id,
+        is_delete=True,
+        db=db,
+        actor=current_user,
+        company_id=eff_company_id,
+    )
+    GovernanceAuditHook.record_audit(
+        db=db,
+        actor=current_user,
+        action="LEDGER_TRANSACTION_DELETED",
+        entity_type="transactions",
+        entity_id=txn_id,
+        company_id=eff_company_id,
+        organisation_id=getattr(current_user, "organization_id", None),
+        before_state=before_state,
+        metadata=cascade_info,
+    )
+    db.commit()
+    return {"status": "deleted", "id": txn_id, **cascade_info}

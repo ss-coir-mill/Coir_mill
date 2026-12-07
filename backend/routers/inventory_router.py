@@ -11,6 +11,10 @@ from tenant_db_manager import get_tenant_db, get_registry_db
 from rbac import require_permission, RBACService
 from services.lock_manager import LockManager
 from services.tenant_guard import TenantGuard
+from services.ledger_cascade_service import (
+    delete_linked_ledger_transactions,
+    upsert_linked_ledger_transaction,
+)
 from services.governance_guard import (
     VerificationLockGuard,
     GovernanceAuditHook,
@@ -706,7 +710,39 @@ def update_raw_material(
     
     for key, value in update_data.items():
         setattr(db_purchase, key, value)
-    
+
+    if any(k in update_data for k in ("paid_amount", "payment_account", "payment_date", "cost", "discount", "vendor_id", "date")):
+        paid_amt = float(db_purchase.paid_amount or 0.0)
+        net_cost = max(0.0, float(db_purchase.cost or 0.0) - float(db_purchase.discount or 0.0))
+        if "payment_status" not in update_data:
+            if paid_amt >= net_cost - 0.01 and net_cost > 0:
+                db_purchase.payment_status = "Paid"
+            elif paid_amt > 0:
+                db_purchase.payment_status = "Partial"
+            else:
+                db_purchase.payment_status = "Unpaid"
+        supplier_label = db_purchase.supplier or "Unknown"
+        if db_purchase.vendor_id:
+            v_obj = db.query(models.Vendor).filter(models.Vendor.id == db_purchase.vendor_id).first()
+            if v_obj and v_obj.name:
+                supplier_label = v_obj.name
+        upsert_linked_ledger_transaction(
+            db,
+            db_purchase.company_id or company_id,
+            source_module="PURCHASE",
+            source_record_id=purchase_id,
+            module="Purchase",
+            related_record_id=purchase_id,
+            source_section="NEW_PURCHASE",
+            source_txn_type="PURCHASE_PAYMENT",
+            txn_type="Debit",
+            txn_date=db_purchase.payment_date or db_purchase.date,
+            category="Raw Material",
+            amount=paid_amt,
+            payment_account=db_purchase.payment_account or "Petty Cash",
+            description=f"Raw Material Purchase - Supplier: {supplier_label}",
+        )
+
     # Post-mutation transition (invalidates verification if verified)
     VerificationLockGuard.apply_post_mutation_transition("raw_material_purchases", purchase_id)
 
@@ -765,6 +801,36 @@ def delete_raw_material(
     if product:
         product.stock_primary -= db_purchase.quantity_primary
         
+    # Delete linked Daily Ledger transactions for this purchase (and its invoices) & recalculate account balances
+    from services.ledger_cascade_service import delete_linked_ledger_transactions
+
+    eff_cid = db_purchase.company_id or company_id
+    delete_linked_ledger_transactions(
+        db,
+        eff_cid,
+        source_modules=("PURCHASE", "RAW_MATERIAL_PURCHASE"),
+        record_ids=[purchase_id],
+        module_names=("Purchase",),
+    )
+    if inspect(db.bind).has_table("purchase_invoices"):
+        linked_pinvs = db.query(models.PurchaseInvoice).filter(
+            models.PurchaseInvoice.purchase_id == purchase_id
+        ).all()
+        pinv_ids = [pi.id for pi in linked_pinvs]
+        if pinv_ids:
+            delete_linked_ledger_transactions(
+                db,
+                eff_cid,
+                source_modules=("PURCHASE_INVOICE",),
+                record_ids=pinv_ids,
+                module_names=("Purchase",),
+            )
+            db.query(models.PurchaseInvoiceItem).filter(
+                models.PurchaseInvoiceItem.purchase_invoice_id.in_(pinv_ids)
+            ).delete(synchronize_session=False)
+            for pi in linked_pinvs:
+                db.delete(pi)
+
     db.delete(db_purchase)
 
     # Post-mutation transition (tombstone UUID generation)
@@ -1108,7 +1174,6 @@ def _sync_purchase_invoice_ledger_backend(
                 | (
                     (models.Transaction.source_module == "PURCHASE_INVOICE")
                     & (models.Transaction.source_record_id == inv.id)
-                    & (models.Transaction.source_transaction_type == "PURCHASE_INVOICE_PAYMENT")
                 )
             ),
         )
@@ -1121,8 +1186,11 @@ def _sync_purchase_invoice_ledger_backend(
     raw_pay_acc = (inv.payment_account or "").strip()
     matched_acc = _resolve_company_account(db, company_id, inv.payment_account_id, raw_pay_acc)
     pay_acc = matched_acc.name if matched_acc else raw_pay_acc
-    if matched_acc and inv.payment_account != matched_acc.name:
-        inv.payment_account = matched_acc.name
+    if matched_acc:
+        if inv.payment_account != matched_acc.name:
+            inv.payment_account = matched_acc.name
+        if inv.payment_account_id != matched_acc.id:
+            inv.payment_account_id = matched_acc.id
 
     should_remove = delete_only or paid_amt <= 0 or not pay_acc
 
@@ -1376,16 +1444,32 @@ def _require_purchase_invoice_perm(reg_db: Session, user: models.User, company_i
     if RBACService.is_read_only_user(reg_db, user, company_id) and action not in ("read", "view"):
         raise HTTPException(status_code=403, detail="Read-only access: purchase invoice modifications are not permitted.")
     checks = [
+        ("purchases.invoices", action),
         ("purchases.orders", action),
         ("purchases", action),
         ("purchases", "manage"),
     ]
     if action in ("update", "edit"):
-        checks.extend([("purchases.orders", "edit"), ("purchases", "edit"), ("purchases", "update")])
+        checks.extend([
+            ("purchases.invoices", "edit"),
+            ("purchases.orders", "edit"),
+            ("purchases", "edit"),
+            ("purchases", "update"),
+        ])
     elif action in ("delete", "cancel"):
-        checks.extend([("purchases.orders", "cancel"), ("purchases", "delete")])
+        checks.extend([
+            ("purchases.invoices", "delete"),
+            ("purchases.orders", "cancel"),
+            ("purchases", "delete"),
+        ])
     elif action in ("read", "view"):
-        checks.extend([("purchases.orders", "view"), ("purchases", "view")])
+        checks.extend([
+            ("purchases.invoices", "view"),
+            ("purchases.invoices", "view_details"),
+            ("purchases.invoices", "print"),
+            ("purchases.orders", "view"),
+            ("purchases", "view"),
+        ])
     if not any(RBACService.has_permission(reg_db, user, company_id, mod, act) for mod, act in checks):
         raise HTTPException(status_code=403, detail=f"Access Denied: Requires purchase {action} permission.")
 
@@ -1665,6 +1749,8 @@ def update_purchase_invoice(
                 continue
             if hasattr(models.PurchaseInvoice, k):
                 setattr(db_inv, k, v)
+        if "payment_account" in payload and "payment_account_id" not in payload:
+            db_inv.payment_account_id = None
 
         new_paid = float(db_inv.paid_amount or 0.0)
         new_disc = float(db_inv.discount or 0.0)
@@ -1794,6 +1880,12 @@ def delete_purchase_invoice(
     }
     try:
         _sync_purchase_invoice_ledger_backend(db, db_inv, company_id, current_user=current_user, delete_only=True)
+        delete_linked_ledger_transactions(
+            db,
+            company_id,
+            source_modules=("PURCHASE_INVOICE",),
+            record_ids=[invoice_id],
+        )
         db.query(models.PurchaseInvoiceItem).filter(
             models.PurchaseInvoiceItem.purchase_invoice_id == invoice_id
         ).delete()

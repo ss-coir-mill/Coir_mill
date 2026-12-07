@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:frontend/services/invoice_service.dart';
+import 'package:frontend/templates/gst_invoice_template.dart';
 
 void main() {
   group('GST Invoice Cumulative Split Payment Calculation', () {
@@ -163,12 +164,12 @@ void main() {
       expect(summary['status'], 'Partial');
     });
 
-    test('Fixed discount and Company freight are not double-counted across multiple split invoices', () {
+    test('Fixed discount and Company-reduced Grand Total are not double-counted across multiple split invoices', () {
       final gstInvoices = [
         {
           'id': 21,
           'sale_id': 42,
-          'grand_total': 10000.0,
+          'grand_total': 9700.0,
           'paid_amount': 2000.0,
           'discount': 500.0,
           'freight_paid_by': 'Company',
@@ -178,7 +179,7 @@ void main() {
         {
           'id': 22,
           'sale_id': 42,
-          'grand_total': 10000.0,
+          'grand_total': 9700.0,
           'paid_amount': 3000.0,
           'discount': 500.0,
           'freight_paid_by': 'Company',
@@ -188,7 +189,7 @@ void main() {
         {
           'id': 23,
           'sale_id': 42,
-          'grand_total': 10000.0,
+          'grand_total': 9700.0,
           'paid_amount': 1000.0,
           'discount': 500.0,
           'freight_paid_by': 'Company',
@@ -201,13 +202,110 @@ void main() {
         saleOrder: saleOrder,
         gstInvoices: gstInvoices,
       );
-      // Paid = 2000 + 3000 + 1000 = 6000; Discount = 500 (not 1500); Company Freight = 300 (not 900)
+      // Paid = 2000 + 3000 + 1000 = 6000; Discount = 500 (not 1500); Grand Total = 9700 -> Balance = 3200
       expect(summary['cumulativePaid'], 6000.0);
       expect(summary['discount'], 500.0);
-      expect(summary['companyFreight'], 300.0);
-      expect(summary['originalGrandTotal'], 10000.0);
+      expect(summary['companyFreight'], 0.0);
+      expect(summary['originalGrandTotal'], 9700.0);
       expect(summary['remainingBalance'], 3200.0);
       expect(summary['status'], 'Partial');
+    });
+
+    test('GST Invoice Freight Paid By Buyer/Company/None calculations and template output', () {
+      final invSvc = InvoiceService();
+      // Buyer: adds loading (500) + freight (1500) to taxable and grand total
+      final buyerRes = invSvc.calculateGst(
+        subtotal: 10000.0,
+        gstRate: 5.0,
+        isInterState: false,
+        loadingCharges: 500.0,
+        freightCharges: 1500.0,
+        freightPaidBy: 'Buyer',
+      );
+      expect(buyerRes['taxable_amount'], 12000.0);
+      expect(buyerRes['gst_amount'], 600.0);
+      expect(buyerRes['grand_total'], 12600.0);
+
+      // Company: reduces loading (500) + freight (1500) directly from Grand Total -> 10500 - 2000 = 8500
+      final companyRes = invSvc.calculateGst(
+        subtotal: 10000.0,
+        gstRate: 5.0,
+        isInterState: false,
+        loadingCharges: 500.0,
+        freightCharges: 1500.0,
+        freightPaidBy: 'Company',
+      );
+      expect(companyRes['taxable_amount'], 10000.0);
+      expect(companyRes['gst_amount'], 500.0);
+      expect(companyRes['grand_total'], 8500.0);
+
+      final companySummary = InvoiceService.summarizeSalesOrderPayments(
+        saleOrder: {'id': 42, 'total_amount': 8500.0},
+        gstInvoices: [
+          {
+            'id': 31,
+            'sale_id': 42,
+            'grand_total': 8500.0,
+            'paid_amount': 2000.0,
+            'discount': 0.0,
+            'freight_paid_by': 'Company',
+            'loading_charges': 500.0,
+            'freight_charges': 1500.0,
+            'status': 'Partial',
+          },
+        ],
+      );
+      expect(companySummary['companyFreight'], 0.0);
+      expect(companySummary['remainingBalance'], 6500.0);
+
+      // None: grand total = subtotal + gst (10500), nothing added or deducted
+      final noneRes = invSvc.calculateGst(
+        subtotal: 10000.0,
+        gstRate: 5.0,
+        isInterState: false,
+        loadingCharges: 500.0,
+        freightCharges: 1500.0,
+        freightPaidBy: 'None',
+      );
+      expect(noneRes['taxable_amount'], 10000.0);
+      expect(noneRes['gst_amount'], 500.0);
+      expect(noneRes['grand_total'], 10500.0);
+
+      final noneSummary = InvoiceService.summarizeSalesOrderPayments(
+        saleOrder: {'id': 42, 'total_amount': 10500.0},
+        gstInvoices: [
+          {
+            'id': 32,
+            'sale_id': 42,
+            'grand_total': 10500.0,
+            'paid_amount': 2000.0,
+            'discount': 0.0,
+            'freight_paid_by': 'None',
+            'freight_charges': 1500.0,
+            'status': 'Partial',
+          },
+        ],
+      );
+      expect(noneSummary['companyFreight'], 0.0);
+      expect(noneSummary['remainingBalance'], 8500.0);
+
+      final noneHtml = generateInvoiceHtml(
+        {
+          'invoice_no': 'INV/2612/0099',
+          'subtotal': 10000.0,
+          'loading_charges': 500.0,
+          'freight_charges': 1500.0,
+          'freight_paid_by': 'None',
+          'taxable_amount': 10000.0,
+          'cgst_amount': 250.0,
+          'sgst_amount': 250.0,
+          'grand_total': 10500.0,
+          'items': [],
+        },
+        {'company_name': 'SS Coir Mill'},
+      );
+      expect(noneHtml, contains('None / Excluded'));
+      expect(noneHtml, contains('>None<'));
     });
   });
 }

@@ -205,6 +205,22 @@ class UserEffectivePermissionsOut(BaseModel):
 class RolePermissionsUpdate(BaseModel):
     permission_ids: List[int]
 
+class UserPermissionsUpdate(BaseModel):
+    permission_ids: List[int]
+    company_id: Optional[int] = None
+
+class UserEffectivePermissionConfigOut(BaseModel):
+    user_id: int
+    company_id: int = 0
+    base_role_id: Optional[int] = None
+    base_role_name: Optional[str] = None
+    base_role_scope: Optional[str] = None
+    base_permission_ids: List[int] = []
+    effective_permission_ids: List[int] = []
+    granted_override_ids: List[int] = []
+    revoked_override_ids: List[int] = []
+    has_custom_overrides: bool = False
+
 class CompanyUserCreate(BaseModel):
     user_id: int
     role: Optional[str] = None

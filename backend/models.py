@@ -209,6 +209,23 @@ class UserCompanyPermission:
     pass
 
 
+class UserPermissionOverride(Base):
+    """Per-user explicit permission grant/revoke overrides on top of their assigned Role."""
+    __tablename__ = "user_permission_overrides"
+    __table_args__ = (
+        UniqueConstraint("user_id", "company_id", "permission_id", name="uq_user_perm_override"),
+    )
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    company_id = Column(Integer, nullable=False, default=0, index=True)  # 0 = user-wide; >0 = company-specific
+    permission_id = Column(Integer, ForeignKey("permissions.id", ondelete="CASCADE"), nullable=False, index=True)
+    is_granted = Column(Boolean, nullable=False, default=True)  # True = extra grant, False = revoke from base role
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
+
+    permission = relationship("Permission")
+
+
 class UserRole(Base):
     __tablename__ = "user_roles"
     __table_args__ = (

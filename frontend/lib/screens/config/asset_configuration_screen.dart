@@ -697,6 +697,26 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
                                               ),
                                             ),
                                           ),
+                                          if ((f['field_type']?.toString().toLowerCase() == 'date') && _isFieldExpiryDate(Map<String, dynamic>.from(f)))
+                                            Container(
+                                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                              decoration: BoxDecoration(
+                                                color: Colors.deepOrange.shade50,
+                                                borderRadius: BorderRadius.circular(4),
+                                                border: Border.all(color: Colors.deepOrange.shade300),
+                                              ),
+                                              child: Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  Icon(Icons.event_available, size: 10, color: Colors.deepOrange.shade800),
+                                                  const SizedBox(width: 3),
+                                                  Text(
+                                                    'Expiry Date',
+                                                    style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.deepOrange.shade800),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
                                           if (isLocked)
                                             Container(
                                               padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
@@ -1510,6 +1530,18 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
     );
   }
 
+  bool _isFieldExpiryDate(Map<String, dynamic> f) {
+    if (f['is_expiry_date'] == true) return true;
+    final raw = f['validation_rules'];
+    if (raw is String && raw.isNotEmpty) {
+      try {
+        final parsed = jsonDecode(raw);
+        if (parsed is Map && parsed['is_expiry_date'] == true) return true;
+      } catch (_) {}
+    }
+    return false;
+  }
+
   Future<void> _showAddFieldDialog() async {
     final labelCtrl = TextEditingController();
     final codeCtrl = TextEditingController();
@@ -1520,6 +1552,7 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
     String selectedCategory = 'Common Asset Fields';
     String selectedType = 'text';
     bool isRequired = false;
+    bool isExpiryDate = false;
     bool isAdminProtected = false;
 
     await showDialog(
@@ -1643,7 +1676,12 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
                               DropdownMenuItem(value: 'textarea', child: Text('Textarea / Long text')),
                               DropdownMenuItem(value: 'gps', child: Text('GPS Coordinates')),
                             ],
-                            onChanged: (val) => setDialogState(() => selectedType = val ?? 'text'),
+                            onChanged: (val) => setDialogState(() {
+                              selectedType = val ?? 'text';
+                              if (selectedType != 'date') {
+                                isExpiryDate = false;
+                              }
+                            }),
                           ),
                         ),
                         const SizedBox(width: 12),
@@ -1684,6 +1722,14 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
                       maxLines: 2,
                     ),
                     const SizedBox(height: 8),
+                    if (selectedType == 'date')
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('Indicates Expiry Date', style: TextStyle(fontSize: 13)),
+                        subtitle: const Text('Mark this date field to track expiry or renewal deadlines', style: TextStyle(fontSize: 11)),
+                        value: isExpiryDate,
+                        onChanged: (v) => setDialogState(() => isExpiryDate = v),
+                      ),
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
                       title: const Text('Required by Default', style: TextStyle(fontSize: 13)),
@@ -1740,6 +1786,7 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
                       'options_json': optList != null ? jsonEncode(optList) : null,
                       'description': descCtrl.text.trim().isNotEmpty ? descCtrl.text.trim() : null,
                       'is_required_by_default': isRequired || isAdminProtected,
+                      'is_expiry_date': selectedType == 'date' ? isExpiryDate : false,
                       'is_active': true,
                       'sort_order': (_allLookupFields.length + 1) * 10,
                       'source': isCore ? 'core' : 'suggestion',
@@ -1801,6 +1848,7 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
     }
     String selectedType = field['data_type']?.toString() ?? field['field_type']?.toString() ?? 'text';
     bool isRequired = field['is_required_by_default'] == true || field['is_required'] == true;
+    bool isExpiryDate = _isFieldExpiryDate(field);
     bool isActive = field['is_active'] != false;
     bool isAdminProtected = isCurrentlyProtected;
 
@@ -1957,6 +2005,14 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
                         value: isActive,
                         onChanged: (v) => setDialogState(() => isActive = v),
                       ),
+                    if (selectedType == 'date')
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('Indicates Expiry Date', style: TextStyle(fontSize: 13)),
+                        subtitle: const Text('Mark this date field to track expiry or renewal deadlines', style: TextStyle(fontSize: 11)),
+                        value: isExpiryDate,
+                        onChanged: (v) => setDialogState(() => isExpiryDate = v),
+                      ),
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
                       title: const Text('Required by Default', style: TextStyle(fontSize: 13)),
@@ -2007,6 +2063,7 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
                       'description': descCtrl.text.trim(),
                       'unit': unitCtrl.text.trim().isNotEmpty ? unitCtrl.text.trim() : null,
                       'is_required_by_default': isRequired || isAdminProtected,
+                      'is_expiry_date': selectedType == 'date' ? isExpiryDate : false,
                     };
 
                     if (!isCore) {
@@ -2378,6 +2435,7 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
               final source = cf['source'] ?? 'suggestion';
               final category = cf['category'] ?? '';
               final isActive = cf['is_active'] != false;
+              final isExpiryDate = type == 'date' && _isFieldExpiryDate(cf);
               final isCore = source == 'core' || category == 'Core Configuration Fields';
 
               String rawOptions = '';
@@ -2434,20 +2492,20 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Row(
+                            Wrap(
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              spacing: 6,
+                              runSpacing: 4,
                               children: [
-                                Flexible(
-                                  child: Text(
-                                    name,
-                                    style: TextStyle(
-                                      fontWeight: FontWeight.bold,
-                                      fontSize: 14,
-                                      color: !isActive ? Colors.grey.shade600 : null,
-                                      decoration: !isActive ? TextDecoration.lineThrough : null,
-                                    ),
+                                Text(
+                                  name,
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 14,
+                                    color: !isActive ? Colors.grey.shade600 : null,
+                                    decoration: !isActive ? TextDecoration.lineThrough : null,
                                   ),
                                 ),
-                                const SizedBox(width: 6),
                                 // Source Badge
                                 Container(
                                   padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
@@ -2473,8 +2531,7 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
                                     ),
                                   ),
                                 ),
-                                if (category.isNotEmpty && source != 'core') ...[
-                                  const SizedBox(width: 6),
+                                if (category.isNotEmpty && source != 'core')
                                   Container(
                                     padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
                                     decoration: BoxDecoration(
@@ -2487,9 +2544,27 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
                                       style: TextStyle(fontSize: 9, color: Colors.blueGrey.shade800),
                                     ),
                                   ),
-                                ],
-                                if (!isActive) ...[
-                                  const SizedBox(width: 6),
+                                if (isExpiryDate)
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                    decoration: BoxDecoration(
+                                      color: Colors.deepOrange.shade50,
+                                      borderRadius: BorderRadius.circular(4),
+                                      border: Border.all(color: Colors.deepOrange.shade300),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(Icons.event_available, size: 10, color: Colors.deepOrange.shade800),
+                                        const SizedBox(width: 3),
+                                        Text(
+                                          'Expiry Date',
+                                          style: TextStyle(fontSize: 9, fontWeight: FontWeight.bold, color: Colors.deepOrange.shade800),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                if (!isActive)
                                   Container(
                                     padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
                                     decoration: BoxDecoration(
@@ -2502,9 +2577,7 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
                                       style: TextStyle(fontSize: 9, fontWeight: FontWeight.bold, color: Colors.red.shade800),
                                     ),
                                   ),
-                                ],
-                                if (isProtected && _isAdmin) ...[
-                                  const SizedBox(width: 6),
+                                if (isProtected && _isAdmin)
                                   Container(
                                     padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                                     decoration: BoxDecoration(
@@ -2524,7 +2597,6 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
                                       ],
                                     ),
                                   ),
-                                ],
                               ],
                             ),
                             const SizedBox(height: 4),

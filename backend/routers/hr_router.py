@@ -1,5 +1,6 @@
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
 from sqlalchemy import and_, inspect, or_, text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 from datetime import datetime, timedelta, date
 from typing import Optional
@@ -17,6 +18,7 @@ from services.governance_guard import (
 from services.hr_calculation_service import (
     calculate_daily_attendance_compensation,
     calculate_employee_period_payroll,
+    cleanup_employee_fk_references,
     compute_auto_conversion_rate,
     get_eligible_working_hours,
     load_hr_schedule_settings,
@@ -24,6 +26,7 @@ from services.hr_calculation_service import (
     parse_date_only,
     resolve_effective_conversion_rate,
     resolve_employee_daily_hours,
+    resolve_payroll_payment_settlement,
 )
 
 router = APIRouter(prefix="/hr", tags=["hr"])
@@ -390,13 +393,62 @@ def update_employee(
     return emp
 
 @router.delete("/employees/{employee_id}")
-def delete_employee(employee_id: int, company_id: int = Depends(auth.get_current_company_id), current_user: models.User = Depends(require_permission("hr", "delete")), db: Session = Depends(get_tenant_db)):
-    emp = db.query(models.Employee).filter(models.Employee.company_id == company_id, models.Employee.id == employee_id).first()
+def delete_employee(
+    employee_id: int,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(require_permission("hr.employees", "delete", fallback="hr.delete")),
+    db: Session = Depends(get_tenant_db),
+):
+    emp = db.query(models.Employee).filter(
+        or_(models.Employee.company_id == company_id, models.Employee.company_id.is_(None)),
+        models.Employee.id == employee_id,
+    ).first()
     if not emp:
         raise HTTPException(status_code=404, detail="Employee not found")
-    db.delete(emp)
-    db.commit()
-    return {"status": "deleted"}
+
+    VerificationLockGuard.check_mutation_allowed(
+        db=db,
+        current_user=current_user,
+        entity_type="employees",
+        entity_id=employee_id,
+        is_delete=True,
+    )
+
+    before_state = {
+        "name": emp.name,
+        "designation": emp.designation,
+        "phone": emp.phone,
+        "wage_type": emp.wage_type,
+        "wage_rate": emp.wage_rate,
+    }
+    try:
+        cleanup_employee_fk_references(db, employee_id)
+        emp_to_delete = db.query(models.Employee).filter(models.Employee.id == employee_id).first()
+        if not emp_to_delete:
+            raise HTTPException(status_code=404, detail="Employee not found")
+        GovernanceAuditHook.record_audit(
+            db=db,
+            actor=current_user,
+            action="EMPLOYEE_DELETED",
+            entity_type="employees",
+            entity_id=employee_id,
+            company_id=company_id,
+            organisation_id=getattr(current_user, "organization_id", None),
+            before_state=before_state,
+        )
+        db.delete(emp_to_delete)
+        db.commit()
+        return {"status": "deleted"}
+    except HTTPException:
+        db.rollback()
+        raise
+    except SQLAlchemyError as e:
+        db.rollback()
+        detail_msg = getattr(e, "orig", e)
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Cannot delete employee due to database constraint: {detail_msg}",
+        ) from e
 
 # --- Wages ---
 @router.get("/wages", response_model=list[schemas.WageRecord])
@@ -522,7 +574,7 @@ def get_daily_attendance_summary(
         default_dh = resolve_employee_daily_hours(emp, settings)
         raw_hrs = float(att.hours_worked or 0.0) if att else (0.0 if default_status == "Holiday / Not Worked" else default_dh)
         perm_hrs = float(att.permission_hours or 0.0) if att else 0.0
-        adj = float(getattr(att, "salary_adjustment", 0.0) or 0.0) if att else 0.0
+        adj = 0.0
         comp = calculate_daily_attendance_compensation(
             emp=emp,
             att_date=target_d,
@@ -545,10 +597,10 @@ def get_daily_attendance_summary(
             "is_holiday": is_hol,
             "holiday_names": holiday_names,
             "permission_reason": att.permission_reason if att else None,
-            "adjustment_reason": getattr(att, "adjustment_reason", None) if att else None,
-            "adjusted_by": getattr(att, "adjusted_by", None) if att else None,
-            "adjusted_by_name": user_names.get(getattr(att, "adjusted_by", None)) if att else None,
-            "adjusted_at": att.adjusted_at.isoformat() if (att and getattr(att, "adjusted_at", None)) else None,
+            "adjustment_reason": None,
+            "adjusted_by": None,
+            "adjusted_by_name": None,
+            "adjusted_at": None,
             "notes": att.notes if att else None,
             **comp,
         })
@@ -603,14 +655,16 @@ def create_attendance(
     norm_status = (att.status or "Present").strip()
     norm_lower = norm_status.lower()
     raw_perm_hrs = float(att.permission_hours or 0.0)
-    raw_adj = float(att.salary_adjustment or 0.0)
-    raw_adj_reason = (att.adjustment_reason or "").strip() or None
+    raw_adj = 0.0
+    raw_adj_reason = None
     raw_perm_reason = (att.permission_reason or "").strip() or None
 
     if raw_perm_hrs < 0:
         raise HTTPException(status_code=400, detail="Permission hours cannot be negative.")
 
-    if norm_lower in ("absent", "holiday / not worked", "holiday"):
+    is_unworked = norm_lower in ("absent", "holiday / not worked", "holiday")
+
+    if is_unworked:
         hours_worked = 0.0
         raw_perm_hrs = 0.0
         raw_perm_reason = None
@@ -619,30 +673,22 @@ def create_attendance(
     else:
         hours_worked = float(att.hours_worked or 0.0) if float(att.hours_worked or 0.0) > 0 else emp_dh
 
-    # Granular permission checks for Permission Hours & Daily Salary Adjustments
+    # Granular permission checks for Permission Hours (skip blocking when clearing permission due to Absent/Holiday)
     old_perm_hrs = float(existing.permission_hours or 0.0) if existing else 0.0
     old_perm_reason = (existing.permission_reason or "").strip() or None if existing else None
     perm_changed = bool(
         existing
+        and not is_unworked
         and (
             abs(raw_perm_hrs - old_perm_hrs) > 0.001
             or (raw_perm_reason is not None and raw_perm_reason != old_perm_reason)
         )
     )
-    if (not existing and (raw_perm_hrs > 0 or raw_perm_reason)) or perm_changed:
+    if (not existing and not is_unworked and (raw_perm_hrs > 0 or raw_perm_reason)) or perm_changed:
         if not RBACService.has_permission(reg_db, current_user, company_id, "hr.attendance", "permission_entry"):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Access Denied: Requires 'hr.attendance.permission_entry' permission to enter or edit Permission Hours.",
-            )
-
-    old_adj = float(getattr(existing, "salary_adjustment", 0.0) or 0.0) if existing else 0.0
-    adj_changed = abs(raw_adj - old_adj) > 0.001 or (raw_adj_reason != (getattr(existing, "adjustment_reason", None) if existing else None) and raw_adj_reason is not None)
-    if (raw_adj != 0.0 or raw_adj_reason) and (not existing or adj_changed):
-        if not RBACService.has_permission(reg_db, current_user, company_id, "hr.attendance", "adjust_salary"):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Access Denied: Requires 'hr.attendance.adjust_salary' permission to apply Daily Salary Adjustments.",
             )
 
     eligible_hours = get_eligible_working_hours(norm_status, hours_worked, emp_dh)
@@ -675,8 +721,6 @@ def create_attendance(
             "status": existing.status,
             "hours_worked": existing.hours_worked,
             "permission_hours": existing.permission_hours,
-            "salary_adjustment": getattr(existing, "salary_adjustment", 0.0),
-            "adjustment_reason": getattr(existing, "adjustment_reason", None),
         }
         existing.company_id = company_id
         existing.status = norm_status
@@ -684,11 +728,8 @@ def create_attendance(
         existing.notes = att.notes
         existing.permission_hours = raw_perm_hrs
         existing.permission_reason = raw_perm_reason
-        existing.salary_adjustment = raw_adj
-        existing.adjustment_reason = raw_adj_reason
-        if adj_changed and (raw_adj != 0 or old_adj != 0):
-            existing.adjusted_by = current_user.id
-            existing.adjusted_at = datetime.utcnow()
+        existing.salary_adjustment = 0.0
+        existing.adjustment_reason = None
         existing.calculated_daily_salary = comp["calculated_daily_salary"]
         existing.holiday_additional_pay = comp["holiday_additional_pay"]
         db_att = existing
@@ -703,10 +744,10 @@ def create_attendance(
             notes=att.notes,
             permission_hours=raw_perm_hrs,
             permission_reason=raw_perm_reason,
-            salary_adjustment=raw_adj,
-            adjustment_reason=raw_adj_reason,
-            adjusted_by=current_user.id if raw_adj != 0 else None,
-            adjusted_at=datetime.utcnow() if raw_adj != 0 else None,
+            salary_adjustment=0.0,
+            adjustment_reason=None,
+            adjusted_by=None,
+            adjusted_at=None,
             calculated_daily_salary=comp["calculated_daily_salary"],
             holiday_additional_pay=comp["holiday_additional_pay"],
         )
@@ -720,8 +761,12 @@ def create_attendance(
         existing_wr = db.query(models.WageRecord).filter(
             or_(models.WageRecord.company_id == company_id, models.WageRecord.company_id.is_(None)),
             models.WageRecord.employee_id == emp.id,
-            models.WageRecord.is_paid == False,
+            (models.WageRecord.is_paid == False) | (models.WageRecord.is_paid.is_(None)),
             (models.WageRecord.payroll_id.is_(None)) | (models.WageRecord.payroll_id == 0),
+            or_(
+                models.WageRecord.description.like("Hourly Wage:%"),
+                models.WageRecord.description.like("Daily Wage%"),
+            ),
             models.WageRecord.date >= day_start,
             models.WageRecord.date < day_end,
         ).first()
@@ -747,11 +792,11 @@ def create_attendance(
         elif existing_wr:
             db.delete(existing_wr)
 
-    if raw_adj != 0 or (existing and adj_changed) or raw_perm_hrs > 0:
+    if raw_perm_hrs > 0:
         GovernanceAuditHook.record_audit(
             db=db,
             actor=current_user,
-            action="ATTENDANCE_ADJUSTED" if (raw_adj != 0 or adj_changed) else "ATTENDANCE_PERMISSION_RECORDED",
+            action="ATTENDANCE_PERMISSION_RECORDED",
             entity_type="attendances",
             entity_id=db_att.id,
             company_id=company_id,
@@ -762,8 +807,6 @@ def create_attendance(
                 "hours_worked": db_att.hours_worked,
                 "permission_hours": db_att.permission_hours,
                 "permission_deduction": comp["permission_deduction"],
-                "salary_adjustment": db_att.salary_adjustment,
-                "adjustment_reason": db_att.adjustment_reason,
                 "calculated_daily_salary": comp["calculated_daily_salary"],
                 "final_payable_salary": comp["final_payable_salary"],
             },
@@ -813,26 +856,8 @@ def _ensure_payroll_payment_columns(db: Session):
 
 
 def _recalculate_account_balance(db: Session, company_id: int, account_name: str, account_id: Optional[int] = None):
-    acc = None
-    if account_id is not None:
-        acc = db.query(models.Account).filter(
-            models.Account.id == account_id,
-            or_(models.Account.company_id == company_id, models.Account.company_id.is_(None)),
-        ).first()
-    if acc is None and (account_name or "").strip():
-        acc = db.query(models.Account).filter(
-            models.Account.name == account_name.strip(),
-            or_(models.Account.company_id == company_id, models.Account.company_id.is_(None)),
-        ).order_by(models.Account.company_id.desc()).first()
-    if not acc:
-        return
-    txns = db.query(models.Transaction).filter(
-        or_(models.Transaction.company_id == company_id, models.Transaction.company_id.is_(None)),
-        models.Transaction.payment_account == acc.name,
-    ).all()
-    credits = sum(float(tx.amount or 0.0) for tx in txns if tx.txn_type == "Credit")
-    debits = sum(float(tx.amount or 0.0) for tx in txns if tx.txn_type == "Debit")
-    acc.current_balance = float(acc.opening_balance or 0.0) + credits - debits
+    from services.ledger_cascade_service import recalculate_account_balance
+    recalculate_account_balance(db, company_id, account_name, account_id)
 
 
 def _build_company_payroll_previews(
@@ -1087,8 +1112,8 @@ def calculate_payroll(
             balance=p["balance"],
             status=(
                 "Paid"
-                if p["balance"] == 0
-                else ("Overpaid" if p["balance"] < 0 else ("Partial" if p["paid_amount"] > 0 else "Unpaid"))
+                if abs(float(p["balance"] or 0.0)) <= 0.01
+                else ("Overpaid" if p["balance"] < -0.01 else ("Partial" if p["paid_amount"] > 0 else "Unpaid"))
             ),
             permission_hours=p["permission_hours"],
             hourly_based_salary=p["effective_conversion_rate"],
@@ -1191,78 +1216,8 @@ def _delete_payroll_rows(
     current_user: models.User,
 ) -> list[int]:
     """Safely verifies lock status, reopens attendance, unlinks source wage records, removes ledger links, and deletes payroll rows."""
-    pids = [p.id for p in payrolls]
-    for pid in pids:
-        VerificationLockGuard.check_mutation_allowed(
-            db=db,
-            current_user=current_user,
-            entity_type="payrolls",
-            entity_id=pid,
-        )
-
-    # 1. Reopen linked attendance records so the period can be reprocessed
-    db.query(models.Attendance).filter(
-        or_(models.Attendance.company_id == company_id, models.Attendance.company_id.is_(None)),
-        models.Attendance.payroll_id.in_(pids),
-    ).update({"is_closed": 0, "payroll_id": None}, synchronize_session=False)
-
-    # 2. Preserve job-work/advance/payment wage records by unlinking them, and remove generated salary wage rows
-    linked_wages = db.query(models.WageRecord).filter(
-        or_(models.WageRecord.company_id == company_id, models.WageRecord.company_id.is_(None)),
-        models.WageRecord.payroll_id.in_(pids),
-    ).all()
-    for w in linked_wages:
-        desc = (w.description or "").strip()
-        if desc.startswith("Job Work:") or desc in ("Advance", "Advance Deduction", "Payment"):
-            w.payroll_id = 0
-        else:
-            db.delete(w)
-
-    # 3. Remove linked Daily Ledger payroll transactions and recalculate affected account balances
-    linked_txns = db.query(models.Transaction).filter(
-        or_(models.Transaction.company_id == company_id, models.Transaction.company_id.is_(None)),
-        or_(
-            and_(models.Transaction.module == "HR", models.Transaction.related_record_id.in_(pids)),
-            and_(
-                models.Transaction.source_module == "HR_PAYROLL",
-                models.Transaction.source_record_id.in_(pids),
-                models.Transaction.source_transaction_type.in_(["CREATE_PAYROLL", "PAYROLL_PAYMENT"]),
-            ),
-        ),
-    ).all()
-    affected_accounts = {
-        (t.payment_account or "").strip()
-        for t in linked_txns
-        if (t.payment_account or "").strip()
-    }
-    for t in linked_txns:
-        db.delete(t)
-    db.flush()
-
-    for acc_name in affected_accounts:
-        _recalculate_account_balance(db, company_id, acc_name)
-
-    # 4. Audit and remove payroll records
-    for p in payrolls:
-        GovernanceAuditHook.record_audit(
-            db=db,
-            actor=current_user,
-            action="PAYROLL_DELETED",
-            entity_type="payrolls",
-            entity_id=p.id,
-            company_id=company_id,
-            organisation_id=getattr(current_user, "organization_id", None),
-            before_state={
-                "employee_id": p.employee_id,
-                "from_date": p.from_date,
-                "to_date": p.to_date,
-                "net_salary": p.net_salary,
-            },
-        )
-        db.delete(p)
-
-    db.commit()
-    return pids
+    from services.ledger_cascade_service import delete_hr_payroll_and_sync_ledger
+    return delete_hr_payroll_and_sync_ledger(db, company_id, payrolls, current_user)
 
 
 @router.delete("/payroll-batch")
@@ -1291,6 +1246,22 @@ def delete_payroll_batch(
 
     deleted_ids = _delete_payroll_rows(db, company.id, payrolls, current_user)
     return {"status": "deleted", "deleted_count": len(deleted_ids), "deleted_ids": deleted_ids}
+
+
+@router.delete("/payroll-clear")
+def clear_company_payrolls(
+    company: models.Company = Depends(get_current_company),
+    current_user: models.User = Depends(require_permission("hr.payroll", "delete", fallback="hr.payroll.calculate")),
+    db: Session = Depends(get_tenant_db),
+):
+    payrolls = db.query(models.Payroll).filter(
+        or_(models.Payroll.company_id == company.id, models.Payroll.company_id.is_(None)),
+    ).all()
+    if not payrolls:
+        return {"status": "cleared", "deleted_count": 0, "deleted_ids": []}
+
+    deleted_ids = _delete_payroll_rows(db, company.id, payrolls, current_user)
+    return {"status": "cleared", "deleted_count": len(deleted_ids), "deleted_ids": deleted_ids}
 
 
 @router.delete("/payroll/{payroll_id}")
@@ -1352,6 +1323,10 @@ def record_payroll_payment(
         raise HTTPException(status_code=400, detail="Deduction and paid amounts cannot be negative.")
 
     pay_date_str = (req.payment_date or datetime.utcnow().strftime("%Y-%m-%d")).strip()[:10]
+    try:
+        pay_dt = datetime.strptime(pay_date_str, "%Y-%m-%d")
+    except ValueError:
+        pay_dt = datetime.utcnow()
     selected_acc = None
     if paid_amt > 0 or req.payment_account_id is not None or (req.payment_account or "").strip():
         if req.payment_account_id is not None:
@@ -1383,17 +1358,14 @@ def record_payroll_payment(
             is_final_att_sal = False
 
     gross = float(p.gross_salary or 0.0)
-    if is_final_att_sal:
-        net_sal = round(gross - adv_ded, 2)
-        total_deductions = round(adv_ded, 2)
-    else:
-        perm_ded = float(p.permission_deduction or 0.0)
-        sal_adj = float(p.daily_salary_adjustments or 0.0)
-        net_sal = round(gross - adv_ded - perm_ded + sal_adj, 2)
-        total_deductions = round(adv_ded + perm_ded, 2)
-
-    balance = round(net_sal - paid_amt, 2)
-    new_status = "Paid" if balance == 0 else ("Overpaid" if balance < 0 else ("Partial" if paid_amt > 0 else "Unpaid"))
+    perm_ded = float(p.permission_deduction or 0.0)
+    net_sal, total_deductions, balance, new_status = resolve_payroll_payment_settlement(
+        gross=gross,
+        perm_ded=perm_ded,
+        is_final_att_sal=is_final_att_sal,
+        adv_ded=adv_ded,
+        paid_amt=paid_amt,
+    )
 
     p.advance_deduction = round(adv_ded, 2)
     p.deductions = total_deductions
@@ -1417,11 +1389,12 @@ def record_payroll_payment(
     if adv_ded > 0:
         if existing_ded:
             existing_ded[0].amount = adv_ded
-            existing_ded[0].date = datetime.utcnow()
+            existing_ded[0].date = pay_dt
         else:
             db.add(models.WageRecord(
                 company_id=company.id,
                 employee_id=p.employee_id,
+                date=pay_dt,
                 description="Advance Deduction",
                 amount=adv_ded,
                 is_paid=False,
@@ -1439,11 +1412,12 @@ def record_payroll_payment(
     if paid_amt > 0:
         if existing_pay_wr:
             existing_pay_wr[0].amount = paid_amt
-            existing_pay_wr[0].date = datetime.utcnow()
+            existing_pay_wr[0].date = pay_dt
         else:
             db.add(models.WageRecord(
                 company_id=company.id,
                 employee_id=p.employee_id,
+                date=pay_dt,
                 description="Payment",
                 amount=paid_amt,
                 is_paid=False,
@@ -1474,15 +1448,34 @@ def record_payroll_payment(
     if old_acc_name:
         affected_accounts.add(old_acc_name)
 
-    if paid_amt > 0 and selected_acc is not None:
-        affected_accounts.add(selected_acc.name)
+    if (paid_amt > 0 and selected_acc is not None) or adv_ded > 0:
+        acc_label = selected_acc.name if selected_acc is not None else "Advance"
+        if selected_acc is not None and paid_amt > 0:
+            affected_accounts.add(selected_acc.name)
         emp_obj = db.query(models.Employee).filter(models.Employee.id == p.employee_id).first()
         emp_label = emp_obj.name if emp_obj else f"Emp ID: {p.employee_id}"
-        desc = f"Salary Payment - {emp_label} ({p.from_date} to {p.to_date})"
+        if adv_ded > 0:
+            desc = f"Payment & Advance - {emp_label} ({p.from_date} to {p.to_date})"
+            detail_json = json.dumps({
+                "employee_name": emp_label,
+                "payment_amount": round(paid_amt, 2),
+                "advance_deduction": round(adv_ded, 2),
+                "payroll_id": payroll_id,
+            })
+        else:
+            desc = f"Salary Payment - {emp_label} ({p.from_date} to {p.to_date})"
+            detail_json = json.dumps({
+                "employee_name": emp_label,
+                "payment_amount": round(paid_amt, 2),
+                "advance_deduction": 0.0,
+                "payroll_id": payroll_id,
+            })
+
         if existing_txn:
             existing_txn.txn_date = pay_date_str
             existing_txn.amount = round(paid_amt, 2)
-            existing_txn.payment_account = selected_acc.name
+            existing_txn.payment_account = acc_label
+            existing_txn.detail = detail_json
             existing_txn.description = desc
             existing_txn.updated_at = datetime.utcnow().isoformat()
         else:
@@ -1492,8 +1485,9 @@ def record_payroll_payment(
                 txn_type="Debit",
                 module="HR",
                 category="Salary",
+                detail=detail_json,
                 amount=round(paid_amt, 2),
-                payment_account=selected_acc.name,
+                payment_account=acc_label,
                 related_record_id=payroll_id,
                 source_module="HR_PAYROLL",
                 source_section="PAYROLL",
@@ -1874,5 +1868,257 @@ def delete_holiday(
     )
     db.commit()
     return {"status": "deleted", "id": holiday_id}
+
+
+@router.delete("/job-work/{entry_id}")
+def delete_job_work_entry(
+    entry_id: int,
+    company: models.Company = Depends(get_current_company),
+    current_user: models.User = Depends(require_permission("hr.job_work", "delete", fallback="hr.delete")),
+    db: Session = Depends(get_tenant_db),
+):
+    """Deletes a Job Work entry along with its unpaid employee wage split records."""
+    entry = db.query(models.JobWorkEntrie).filter(
+        or_(models.JobWorkEntrie.company_id == company.id, models.JobWorkEntrie.company_id.is_(None)),
+        models.JobWorkEntrie.id == entry_id,
+    ).first()
+    if not entry:
+        raise HTTPException(status_code=404, detail="Job Work entry not found")
+
+    VerificationLockGuard.check_mutation_allowed(
+        db=db,
+        current_user=current_user,
+        entity_type="job_work_entries",
+        entity_id=entry_id,
+        is_delete=True,
+    )
+
+    # Locate linked wage_records created by this job work split
+    emp_ids = []
+    for tok in (entry.employee_ids or "").split(","):
+        tok = tok.strip()
+        if tok.isdigit():
+            emp_ids.append(int(tok))
+
+    entry_date_str = str(entry.date or "").strip()[:10]
+    job_prefix = f"Job Work: {entry.job_type} (%"
+
+    wr_q = db.query(models.WageRecord).filter(
+        or_(models.WageRecord.company_id == company.id, models.WageRecord.company_id.is_(None)),
+        models.WageRecord.description.like(job_prefix),
+    )
+    if emp_ids:
+        wr_q = wr_q.filter(models.WageRecord.employee_id.in_(emp_ids))
+
+    candidate_wages = wr_q.all()
+    matched_wages = []
+    target_share = round(float(entry.share_per_employee or 0.0), 2)
+    for w in candidate_wages:
+        w_date_str = w.date.strftime("%Y-%m-%d") if hasattr(w.date, "strftime") else str(w.date or "")[:10]
+        if entry_date_str and w_date_str != entry_date_str:
+            continue
+        if abs(round(float(w.amount or 0.0), 2) - target_share) <= 0.05:
+            matched_wages.append(w)
+
+    # Block deletion only if any split wage is still tied to an existing saved/paid payroll
+    active_payroll_ids = {
+        int(w.payroll_id) for w in matched_wages
+        if w.payroll_id is not None and int(w.payroll_id) > 0
+    }
+    if active_payroll_ids:
+        existing_payroll = db.query(models.Payroll).filter(
+            models.Payroll.id.in_(active_payroll_ids)
+        ).first()
+        if existing_payroll:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Cannot delete this Job Work entry because its wages are already included in a saved payroll batch. Delete the payroll first.",
+            )
+
+    if any(bool(w.is_paid) for w in matched_wages):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Cannot delete this Job Work entry because one or more split wages are already marked paid.",
+        )
+
+    for w in matched_wages:
+        db.delete(w)
+
+    before_state = {
+        "job_type": entry.job_type,
+        "quantity": entry.quantity,
+        "price_per_unit": entry.price_per_unit,
+        "total_amount": entry.total_amount,
+        "date": entry_date_str,
+        "employee_ids": entry.employee_ids,
+    }
+    GovernanceAuditHook.record_audit(
+        db=db,
+        actor=current_user,
+        action="JOB_WORK_DELETED",
+        entity_type="job_work_entries",
+        entity_id=entry_id,
+        company_id=company.id,
+        organisation_id=getattr(current_user, "organization_id", None),
+        before_state=before_state,
+    )
+    db.delete(entry)
+    db.commit()
+    return {"status": "deleted", "id": entry_id, "deleted_wage_records": len(matched_wages)}
+
+
+@router.put("/advances/{wage_id}")
+def update_employee_advance(
+    wage_id: int,
+    payload: dict = Body(...),
+    company: models.Company = Depends(get_current_company),
+    current_user: models.User = Depends(require_permission("hr.advances", "disburse", fallback="hr.payroll.delete")),
+    db: Session = Depends(get_tenant_db),
+):
+    """Updates an Employee Advance in Employee Account Ledger and syncs its linked Daily Ledger transaction."""
+    adv = db.query(models.WageRecord).filter(
+        models.WageRecord.id == wage_id,
+        or_(models.WageRecord.company_id == company.id, models.WageRecord.company_id.is_(None)),
+    ).first()
+    if not adv:
+        raise HTTPException(status_code=404, detail="Advance record not found")
+
+    if (adv.description or "").strip() != "Advance":
+        raise HTTPException(status_code=400, detail="Only standalone Advance disbursements can be modified via this endpoint.")
+
+    new_amount = round(float(payload.get("amount", adv.amount) or 0.0), 2)
+    if new_amount <= 0:
+        raise HTTPException(status_code=400, detail="Advance amount must be greater than 0.")
+
+    if adv.payroll_id and int(adv.payroll_id) > 0 and abs(float(adv.amount or 0.0) - new_amount) > 0.01:
+        existing_payroll = db.query(models.Payroll).filter(models.Payroll.id == int(adv.payroll_id)).first()
+        if existing_payroll:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Cannot change amount of this Advance because it is settled inside Payroll #{existing_payroll.id}.",
+            )
+
+    from services.ledger_cascade_service import (
+        _parse_date_str,
+        _parse_dt,
+        upsert_linked_ledger_transaction,
+    )
+
+    date_str = _parse_date_str(payload.get("date") or adv.date)
+    adv_dt = _parse_dt(date_str)
+    old_state = {"amount": adv.amount, "date": str(adv.date)}
+
+    adv.amount = new_amount
+    adv.date = adv_dt
+
+    payment_account = (payload.get("payment_account") or "").strip()
+    if not payment_account:
+        existing_tx = db.query(models.Transaction).filter(
+            or_(models.Transaction.company_id == company.id, models.Transaction.company_id.is_(None)),
+            models.Transaction.source_module == "HR_PAYROLL",
+            models.Transaction.source_record_id == wage_id,
+        ).first()
+        payment_account = (existing_tx.payment_account if existing_tx else None) or "Cash"
+
+    emp_obj = db.query(models.Employee).filter(models.Employee.id == adv.employee_id).first()
+    emp_name = emp_obj.name if emp_obj else f"Emp ID: {adv.employee_id}"
+    remarks = (payload.get("remarks") or "").strip()
+    desc = f"Employee Advance - {emp_name}: {remarks}" if remarks else f"Employee Advance - {emp_name} (Emp ID: {adv.employee_id})"
+
+    upsert_linked_ledger_transaction(
+        db,
+        company.id,
+        source_module="HR_PAYROLL",
+        source_record_id=wage_id,
+        module="HR",
+        related_record_id=wage_id,
+        source_section="EMPLOYEE_ACCOUNT_LEDGER",
+        source_txn_type="EMPLOYEE_ADVANCE",
+        txn_type="Debit",
+        txn_date=date_str,
+        category="Advance",
+        subcategory=(payload.get("payment_account_type") or "Cash"),
+        amount=new_amount,
+        payment_account=payment_account,
+        reference=(payload.get("reference") or None),
+        description=desc,
+    )
+
+    GovernanceAuditHook.record_audit(
+        db=db,
+        actor=current_user,
+        action="EMPLOYEE_ADVANCE_UPDATED",
+        entity_type="wage_records",
+        entity_id=wage_id,
+        company_id=company.id,
+        organisation_id=getattr(current_user, "organization_id", None),
+        before_state=old_state,
+        after_state={"amount": new_amount, "date": date_str, "payment_account": payment_account},
+    )
+    db.commit()
+    db.refresh(adv)
+    return {
+        "id": adv.id,
+        "employee_id": adv.employee_id,
+        "amount": adv.amount,
+        "date": date_str,
+        "payment_account": payment_account,
+    }
+
+
+@router.delete("/advances/{wage_id}")
+def delete_employee_advance(
+    wage_id: int,
+    company: models.Company = Depends(get_current_company),
+    current_user: models.User = Depends(require_permission("hr.advances", "disburse", fallback="hr.payroll.delete")),
+    db: Session = Depends(get_tenant_db),
+):
+    """Deletes an Employee Advance from Employee Account Ledger and its linked Daily Ledger entry."""
+    adv = db.query(models.WageRecord).filter(
+        models.WageRecord.id == wage_id,
+        or_(models.WageRecord.company_id == company.id, models.WageRecord.company_id.is_(None)),
+    ).first()
+    if not adv:
+        raise HTTPException(status_code=404, detail="Advance record not found")
+
+    if (adv.description or "").strip() != "Advance":
+        raise HTTPException(status_code=400, detail="Only standalone Advance disbursements can be deleted via this endpoint.")
+
+    if adv.payroll_id and int(adv.payroll_id) > 0:
+        existing_payroll = db.query(models.Payroll).filter(models.Payroll.id == int(adv.payroll_id)).first()
+        if existing_payroll:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Cannot delete this Advance because it is settled inside Payroll #{existing_payroll.id}. Delete the Payroll first.",
+            )
+
+    from services.ledger_cascade_service import delete_linked_ledger_transactions
+
+    deleted_txn_ids = delete_linked_ledger_transactions(
+        db,
+        company.id,
+        source_modules=("HR_PAYROLL",),
+        record_ids=[wage_id],
+        module_names=("HR", "Payroll", "HR & Payroll"),
+        source_txn_types=("EMPLOYEE_ADVANCE",),
+    )
+
+    GovernanceAuditHook.record_audit(
+        db=db,
+        actor=current_user,
+        action="EMPLOYEE_ADVANCE_DELETED",
+        entity_type="wage_records",
+        entity_id=wage_id,
+        company_id=company.id,
+        organisation_id=getattr(current_user, "organization_id", None),
+        before_state={
+            "employee_id": adv.employee_id,
+            "amount": adv.amount,
+            "date": str(adv.date),
+        },
+    )
+    db.delete(adv)
+    db.commit()
+    return {"status": "deleted", "id": wage_id, "deleted_ledger_transactions": deleted_txn_ids}
 
 

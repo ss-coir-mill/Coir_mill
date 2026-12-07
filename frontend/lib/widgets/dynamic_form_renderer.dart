@@ -112,6 +112,28 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
     }
   }
 
+  bool _isAssetOnlySection(Map<String, dynamic> sec) {
+    final code = (sec['section_code'] ?? '').toString().trim().toLowerCase();
+    final name = (sec['name'] ?? '').toString().trim().toLowerCase();
+    if (code == 'maintenance_specs' ||
+        code == 'maintenance' ||
+        code == 'core_specs') {
+      return false;
+    }
+    if (name == 'maintenance specifications' ||
+        name == 'core specifications') {
+      return false;
+    }
+    return true;
+  }
+
+  bool _isAssetOnlyField(dynamic f) {
+    if (f is! Map) return false;
+    if (f['is_active'] == false) return false;
+    final target = (f['target'] ?? 'asset').toString().trim().toLowerCase();
+    return target.isEmpty || target == 'asset';
+  }
+
   /// Exports field values in the format required by the backend API.
   List<Map<String, dynamic>> getFormattedValues() {
     final List<Map<String, dynamic>> results = [];
@@ -120,10 +142,12 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
 
     final List<dynamic> allFields = [];
     for (final s in sections) {
+      final sec = s['section'];
+      if (sec is Map<String, dynamic> && !_isAssetOnlySection(sec)) continue;
       final fields = (s['fields'] as List<dynamic>?) ?? [];
-      allFields.addAll(fields);
+      allFields.addAll(fields.where(_isAssetOnlyField));
     }
-    allFields.addAll(unsectioned);
+    allFields.addAll(unsectioned.where(_isAssetOnlyField));
 
     for (final f in allFields) {
       final int fieldId = f['id'];
@@ -193,8 +217,9 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
         // ── Render Form Sections ─────────────────────────────────────────────
         ...sections.map((secData) {
           final sec = secData['section'] as Map<String, dynamic>;
+          if (!_isAssetOnlySection(sec)) return const SizedBox.shrink();
           final fields = (secData['fields'] as List<dynamic>?) ?? [];
-          final activeFields = fields.where((f) => f['is_active'] != false).toList();
+          final activeFields = fields.where(_isAssetOnlyField).toList();
 
           if (activeFields.isEmpty) return const SizedBox.shrink();
 
@@ -236,7 +261,7 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
         }),
 
         // ── Render Unsectioned Fields Pool ───────────────────────────────────
-        if (unsectioned.any((f) => f['is_active'] != false)) ...[
+        if (unsectioned.any(_isAssetOnlyField)) ...[
           if (widget.embedInCard)
             Card(
               margin: const EdgeInsets.only(bottom: 12),
@@ -248,7 +273,7 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
                   children: [
                     Text(widget.unsectionedTitle ?? 'Additional Specifications', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
                     const Divider(height: 16),
-                    ...unsectioned.where((f) => f['is_active'] != false).map((f) => _buildFieldWidget(f)),
+                    ...unsectioned.where(_isAssetOnlyField).map((f) => _buildFieldWidget(f)),
                   ],
                 ),
               ),
@@ -261,7 +286,7 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
                   Text(widget.unsectionedTitle!, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
                   const Divider(height: 16),
                 ],
-                ...unsectioned.where((f) => f['is_active'] != false).map((f) => _buildFieldWidget(f)),
+                ...unsectioned.where(_isAssetOnlyField).map((f) => _buildFieldWidget(f)),
               ],
             ),
         ],
@@ -281,6 +306,16 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
     final srcBadge = src != null ? ' [${src[0].toUpperCase()}${src.substring(1)}]' : '';
     final String? help = f['help_text'];
     final dynamic currentVal = _values[fieldId];
+
+    bool isFieldExpiry = f['is_expiry_date'] == true;
+    if (!isFieldExpiry && f['validation_rules'] is String && (f['validation_rules'] as String).isNotEmpty) {
+      try {
+        final vr = jsonDecode(f['validation_rules'] as String);
+        if (vr is Map && vr['is_expiry_date'] == true) {
+          isFieldExpiry = true;
+        }
+      } catch (_) {}
+    }
 
     final bool showProtectionUI = widget.isSystemAdmin ?? (
       (() {
@@ -429,12 +464,40 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
               decoration: InputDecoration(
                 labelText: label,
                 helperText: help,
-                border: const OutlineInputBorder(),
-                suffixIcon: const Icon(Icons.calendar_today),
+                border: OutlineInputBorder(
+                  borderSide: isFieldExpiry ? BorderSide(color: Colors.deepOrange.shade300) : const BorderSide(),
+                ),
+                suffixIcon: Icon(
+                  isFieldExpiry ? Icons.event_available : Icons.calendar_today,
+                  color: isFieldExpiry ? Colors.deepOrange.shade700 : null,
+                ),
               ),
-              child: Text(
-                parsedDate != null ? _dateFormat.format(parsedDate) : 'Select Date',
-                style: TextStyle(color: parsedDate != null ? Colors.black87 : Colors.grey.shade600),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      parsedDate != null ? _dateFormat.format(parsedDate) : 'Select Date',
+                      style: TextStyle(color: parsedDate != null ? Colors.black87 : Colors.grey.shade600),
+                    ),
+                  ),
+                  if (isFieldExpiry)
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: Colors.deepOrange.shade50,
+                        borderRadius: BorderRadius.circular(4),
+                        border: Border.all(color: Colors.deepOrange.shade300),
+                      ),
+                      child: Text(
+                        'Expiry Date',
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.deepOrange.shade800,
+                        ),
+                      ),
+                    ),
+                ],
               ),
             ),
           ),

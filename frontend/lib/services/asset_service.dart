@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'sync_service.dart';
 import 'transaction_service.dart';
 
 class AssetService {
@@ -142,6 +143,7 @@ class AssetService {
       final res = await http.put(uri, headers: headers, body: jsonEncode(payload)).timeout(const Duration(seconds: 20));
 
       if (res.statusCode == 200) {
+        SyncService.notifyDataChanged();
         return jsonDecode(res.body) as Map<String, dynamic>;
       } else {
         String detail = 'Update failed (${res.statusCode})';
@@ -459,6 +461,7 @@ class AssetService {
       final uri = Uri.parse('$_baseUrl/api/v1/asset-maintenance/$maintenanceId');
       final res = await http.put(uri, headers: headers, body: jsonEncode(payload)).timeout(const Duration(seconds: 25));
       if (res.statusCode == 200) {
+        SyncService.notifyDataChanged();
         return jsonDecode(res.body) as Map<String, dynamic>;
       } else {
         String detail = 'Failed to update maintenance (${res.statusCode})';
@@ -484,6 +487,7 @@ class AssetService {
       final uri = Uri.parse('$_baseUrl/api/v1/asset-maintenance/$maintenanceId');
       final res = await http.delete(uri, headers: headers).timeout(const Duration(seconds: 15));
       if (res.statusCode == 200) {
+        SyncService.notifyDataChanged();
         final data = jsonDecode(res.body) as Map<String, dynamic>;
         return {'success': true, 'status': data['status'], 'message': data['message'] ?? 'Record removed or cancelled.'};
       } else {

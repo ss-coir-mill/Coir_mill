@@ -537,6 +537,111 @@ class CloudDatabaseExecutor {
     return 0;
   }
 
+  /// Calls PUT /ledger/transactions/{id} for full atomic server-side cascade
+  /// back to originating modules (HR Payroll, Employee Advances, Purchases, Sales, Asset Maintenance).
+  /// Returns null only if the endpoint route itself is missing on an older server so caller can fall back.
+  Future<Map<String, dynamic>?> updateLedgerTransaction(int id, Map<String, dynamic> values) async {
+    final baseUrl = await _getBaseUrl();
+    var headers = await _getHeaders();
+
+    Future<http.Response> sendPut() => http
+        .put(
+          Uri.parse('$baseUrl/ledger/transactions/$id'),
+          headers: headers,
+          body: jsonEncode(values),
+        )
+        .timeout(const Duration(seconds: 25));
+
+    var resp = await sendPut();
+    if (resp.statusCode == 401 && await _trySilentReauth(baseUrl)) {
+      headers = await _getHeaders();
+      resp = await sendPut();
+    }
+
+    if (resp.statusCode == 200) {
+      SyncService.notifyDataChanged();
+      final decoded = jsonDecode(resp.body);
+      if (decoded is Map) {
+        return Map<String, dynamic>.from(decoded);
+      }
+      return {'id': id};
+    }
+
+    if (resp.statusCode == 423) {
+      final err = jsonDecode(resp.body);
+      final detail = err['detail'] ?? 'Record is locked/verified. Modification rejected.';
+      throw RecordLockedException(detail.toString());
+    }
+
+    if (resp.statusCode >= 400) {
+      String detail = 'Update failed (HTTP ${resp.statusCode})';
+      try {
+        final err = jsonDecode(resp.body);
+        if (err is Map && err['detail'] != null) {
+          detail = err['detail'].toString();
+        }
+      } catch (_) {}
+      // Only fall back to /sync/update when an un-updated server lacks the route completely
+      if (resp.statusCode == 404 && detail == 'Not Found') {
+        return null;
+      }
+      throw Exception(detail);
+    }
+    return null;
+  }
+
+  /// Calls DELETE /ledger/transactions/{id} for full atomic server-side cascade
+  /// back to originating modules (HR Payroll, Employee Advances, Purchases, Sales, Asset Maintenance).
+  /// Returns null only if the endpoint route itself is missing on an older server so caller can fall back.
+  Future<Map<String, dynamic>?> deleteLedgerTransaction(int id) async {
+    final baseUrl = await _getBaseUrl();
+    var headers = await _getHeaders();
+
+    Future<http.Response> sendDelete() => http
+        .delete(
+          Uri.parse('$baseUrl/ledger/transactions/$id'),
+          headers: headers,
+        )
+        .timeout(const Duration(seconds: 25));
+
+    var resp = await sendDelete();
+    if (resp.statusCode == 401 && await _trySilentReauth(baseUrl)) {
+      headers = await _getHeaders();
+      resp = await sendDelete();
+    }
+
+    if (resp.statusCode == 200) {
+      SyncService.notifyDataChanged();
+      final decoded = jsonDecode(resp.body);
+      if (decoded is Map) {
+        return Map<String, dynamic>.from(decoded);
+      }
+      return {'status': 'deleted', 'transaction_id': id};
+    }
+
+    if (resp.statusCode == 423) {
+      final err = jsonDecode(resp.body);
+      final detail = err['detail'] ?? 'Record is locked/verified. Modification rejected.';
+      throw RecordLockedException(detail.toString());
+    }
+
+    if (resp.statusCode >= 400) {
+      String detail = 'Delete failed (HTTP ${resp.statusCode})';
+      try {
+        final err = jsonDecode(resp.body);
+        if (err is Map && err['detail'] != null) {
+          detail = err['detail'].toString();
+        }
+      } catch (_) {}
+      // Only fall back to /sync/delete when an un-updated server lacks the route completely
+      if (resp.statusCode == 404 && detail == 'Not Found') {
+        return null;
+      }
+      throw Exception(detail);
+    }
+    return null;
+  }
+
   /// Executes DELETE against FastAPI database proxy endpoint
   Future<int> delete(
     String table, {

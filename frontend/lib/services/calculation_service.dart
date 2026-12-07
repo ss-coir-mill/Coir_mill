@@ -150,7 +150,7 @@ class CalculationService {
     } else {
       raw = wageRate / dh;
     }
-    return double.parse(raw.toStringAsFixed(4));
+    return raw.roundToDouble();
   }
 
   static double computeStandardHourlyRate({
@@ -481,6 +481,21 @@ class CalculationService {
   /// Calculates Purchase Invoice tax, freight, round-off, and grand total.
   /// - `freightPaidBy == 'Buyer'`: loading + freight are included on the vendor invoice bill & taxable base.
   /// - `freightPaidBy == 'Company'`: freight is borne directly by company/excluded from vendor payable bill.
+  /// Returns the freight amount to deduct from payable balance when borne by the Company.
+  /// - `'Buyer'`: added to taxable subtotal & grand total (0 deducted from balance).
+  /// - `'Company'`: excluded from grand total and deducted from payable balance.
+  /// - `'None'`: neither added to grand total nor deducted from payable balance.
+  static double companyFreightDeduction(String? freightPaidBy, double freightCharges) {
+    if (freightPaidBy == 'Company' && freightCharges > 0) {
+      return roundStockQuantity(freightCharges, decimals: 2);
+    }
+    return 0.0;
+  }
+
+  /// Calculates Purchase Invoice totals identically to GST Tax Invoice formulas.
+  /// - `freightPaidBy == 'Buyer'`: loading + freight added to taxable subtotal (+ freight GST) and grand total.
+  /// - `freightPaidBy == 'Company'`: excluded from taxable/grand total; freight deducted from payable balance.
+  /// - `freightPaidBy == 'None'`: neither added to taxable/grand total nor deducted from payable balance.
   static Map<String, double> calculatePurchaseInvoiceSummary({
     required double subtotal,
     required double loadingCharges,
@@ -513,7 +528,9 @@ class CalculationService {
     final double gstAmount = cgst + sgst + igst;
     final double rawTotal = includeTransportOnBill
         ? (subtotal + transportTotal + gstAmount)
-        : (subtotal + gstAmount);
+        : (freightPaidBy == 'Company'
+            ? (subtotal + gstAmount - transportTotal).clamp(0.0, double.infinity)
+            : (subtotal + gstAmount));
     final double grandTotal = rawTotal.roundToDouble();
     final double roundOff = roundStockQuantity(grandTotal - rawTotal, decimals: 2);
 
@@ -534,8 +551,9 @@ class CalculationService {
     required double previousPaid,
     required double currentPaid,
     required double discount,
+    double companyFreight = 0.0,
   }) {
-    final rem = grandTotal - previousPaid - currentPaid - discount;
+    final rem = grandTotal - previousPaid - currentPaid - discount - companyFreight;
     return rem <= 0 ? 0.0 : roundStockQuantity(rem, decimals: 2);
   }
 }

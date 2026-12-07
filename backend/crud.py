@@ -252,6 +252,16 @@ def update_invoice(db: Session, invoice_id: int, invoice_update: schemas.Invoice
     db_invoice.client_id = invoice_update.client_id
     db_invoice.total_amount = invoice_update.total_amount
     db_invoice.additional_notes = invoice_update.additional_notes
+    if getattr(invoice_update, "paid_amount", None) is not None:
+        db_invoice.paid_amount = invoice_update.paid_amount
+    if getattr(invoice_update, "discount", None) is not None:
+        db_invoice.discount = invoice_update.discount
+    if getattr(invoice_update, "payment_status", None) is not None:
+        db_invoice.payment_status = invoice_update.payment_status
+    if getattr(invoice_update, "payment_date", None) is not None:
+        db_invoice.payment_date = invoice_update.payment_date
+    if getattr(invoice_update, "payment_account", None) is not None:
+        db_invoice.payment_account = invoice_update.payment_account
     
     # 4. Add new items and apply stock deductions
     computed_total = 0.0
@@ -294,6 +304,16 @@ def delete_invoice(db: Session, invoice_id: int):
         if product:
             product.stock_primary += _calc_invoice_item_primary_qty(item, product)
             
+    from services.ledger_cascade_service import delete_linked_ledger_transactions
+
+    delete_linked_ledger_transactions(
+        db,
+        db_invoice.company_id,
+        source_modules=("SALES",),
+        record_ids=[invoice_id],
+        module_names=("Sales",),
+    )
+
     db.delete(db_invoice)
     db.commit()
     return True

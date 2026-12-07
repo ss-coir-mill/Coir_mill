@@ -116,6 +116,69 @@ class _EmployeesTabState extends State<EmployeesTab> {
     }
   }
 
+  Future<void> _deleteSingleEmployee(Map<String, dynamic> emp) async {
+    final empId = int.tryParse(emp['id'].toString());
+    if (empId == null) return;
+    final bool isVerified = _isTrue(emp['is_verified']) || _isTrue(emp['is_locked']);
+    final bool isUnlocked = _isTrue(emp['is_unlocked']);
+    if (_isVerificationEnabled && isVerified && !isUnlocked) {
+      await showRequestEditDeleteDialog(
+        context: context,
+        targetTable: 'employees',
+        targetRecordId: empId,
+        requestType: 'DELETE',
+        onSubmitted: () => _loadEmployees(),
+      );
+      return;
+    }
+
+    final empName = (emp['name'] ?? 'this employee').toString();
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Remove Employee'),
+        content: Text(
+          'Are you sure you want to remove "$empName"? This action cannot be undone.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Remove'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true || !mounted) return;
+
+    try {
+      final api = Provider.of<ApiService>(context, listen: false);
+      await api.deleteEmployee(empId);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Employee "$empName" deleted successfully.'),
+            backgroundColor: Colors.green.shade700,
+          ),
+        );
+      }
+      await _loadEmployees();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Failed to delete employee: ${e.toString().replaceFirst('Exception: ', '')}'),
+            backgroundColor: Colors.red.shade700,
+          ),
+        );
+      }
+    }
+  }
+
   Future<void> _verifySingleEmployee(dynamic empId) async {
     final id = int.tryParse(empId.toString());
     if (id == null) return;
@@ -675,6 +738,12 @@ class _EmployeesTabState extends State<EmployeesTab> {
     final api = Provider.of<ApiService>(context, listen: false);
     final canCreate = companyProvider.hasPermission('hr', 'create') ||
         companyProvider.hasPermission('hr', 'manage');
+    final canDelete = !companyProvider.isReadOnly &&
+        (companyProvider.isSuperAdmin ||
+            companyProvider.isCompanyAdmin ||
+            companyProvider.hasPermission('hr.employees', 'delete') ||
+            companyProvider.hasPermission('hr', 'delete') ||
+            companyProvider.hasPermission('hr', 'manage'));
     final categories = _getCategoryOptions(api);
     final activeCategory = categories.any((c) => c.toLowerCase() == _selectedCategory.toLowerCase())
         ? categories.firstWhere((c) => c.toLowerCase() == _selectedCategory.toLowerCase())
@@ -907,6 +976,13 @@ class _EmployeesTabState extends State<EmployeesTab> {
                                       onPressed: () => _rejectSingleEmployee(emp['id']),
                                     ),
                                   ],
+                                  if (canDelete)
+                                    IconButton(
+                                      key: Key('emp_delete_${emp['id']}'),
+                                      icon: const Icon(Icons.delete_outline, color: Colors.red, size: 20),
+                                      tooltip: 'Delete Employee',
+                                      onPressed: () => _deleteSingleEmployee(emp as Map<String, dynamic>),
+                                    ),
                                   IconButton(
                                     icon: const Icon(
                                       Icons.arrow_forward_ios,
@@ -974,6 +1050,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
   String _selectedPaymentAccountType = 'Cash';
   List<Map<String, dynamic>> _paymentAccounts = [];
   String? _selectedRealPaymentAccount;
+  VoidCallback? _syncListener;
 
   @override
   void initState() {
@@ -981,10 +1058,19 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
     _empData = Map<String, dynamic>.from(widget.employee);
     _initEditForm();
     _loadAccountData();
+    _syncListener = () {
+      if (mounted && !_isLoading) {
+        _loadAccountData();
+      }
+    };
+    SyncService.dataChangeNotifier.addListener(_syncListener!);
   }
 
   @override
   void dispose() {
+    if (_syncListener != null) {
+      SyncService.dataChangeNotifier.removeListener(_syncListener!);
+    }
     _nameCtrl.dispose();
     _desigCtrl.dispose();
     _phoneCtrl.dispose();
@@ -1266,6 +1352,189 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
         _selectedAdvanceDate = DateTime.now();
       });
       await _loadAccountData();
+    } finally {
+      if (mounted) {
+        setState(() => _isLoading = false);
+      }
+    }
+  }
+
+  Future<void> _editAdvanceEntry(Map<String, dynamic> item) async {
+    final int? wageId = (item['wage_id'] as num?)?.toInt();
+    if (wageId == null || wageId <= 0) return;
+
+    final amountCtrl = TextEditingController(
+      text: ((item['amount'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2),
+    );
+    DateTime pickedDate = DateTime.tryParse(item['date']?.toString() ?? '') ?? DateTime.now();
+    String selectedAccount = item['payment_account']?.toString() ??
+        _selectedRealPaymentAccount ??
+        (_paymentAccounts.isNotEmpty ? _paymentAccounts.first['name'].toString() : 'Cash');
+    final accountNames = <String>{
+      ..._paymentAccounts.map((a) => a['name'].toString()),
+      if (selectedAccount.isNotEmpty) selectedAccount,
+    }.toList();
+    final remarksCtrl = TextEditingController();
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) => AlertDialog(
+          title: const Text('Edit Employee Advance'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: amountCtrl,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(
+                    labelText: 'Advance Amount *',
+                    prefixText: '₹ ',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text('Date: ${pickedDate.toIso8601String().split('T').first}'),
+                  trailing: const Icon(Icons.calendar_today),
+                  onTap: () async {
+                    final d = await showDatePicker(
+                      context: ctx,
+                      initialDate: pickedDate,
+                      firstDate: DateTime(2020),
+                      lastDate: DateTime(2030),
+                    );
+                    if (d != null) setDlgState(() => pickedDate = d);
+                  },
+                ),
+                const SizedBox(height: 8),
+                DropdownButtonFormField<String>(
+                  value: selectedAccount,
+                  decoration: const InputDecoration(
+                    labelText: 'Payment Account',
+                    border: OutlineInputBorder(),
+                  ),
+                  items: accountNames
+                      .map((a) => DropdownMenuItem(value: a, child: Text(a)))
+                      .toList(),
+                  onChanged: (v) {
+                    if (v != null) setDlgState(() => selectedAccount = v);
+                  },
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: remarksCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Remarks (optional)',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Save Changes'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    final parsedAmt = double.tryParse(amountCtrl.text.trim());
+    if (parsedAmt == null || parsedAmt <= 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Please enter a valid positive amount')),
+      );
+      return;
+    }
+
+    setState(() => _isLoading = true);
+    try {
+      final api = Provider.of<ApiService>(context, listen: false);
+      await api.updateEmployeeAdvance(wageId, {
+        'amount': parsedAmt,
+        'date': pickedDate.toIso8601String().split('T').first,
+        'payment_account': selectedAccount,
+        if (remarksCtrl.text.trim().isNotEmpty) 'remarks': remarksCtrl.text.trim(),
+      });
+      await _loadAccountData();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text('Advance updated and Daily Ledger synced.'),
+            backgroundColor: Colors.green.shade700,
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Failed to update advance: ${e.toString().replaceFirst('Exception: ', '')}'),
+            backgroundColor: Colors.red.shade700,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  Future<void> _deleteAdvanceEntry(Map<String, dynamic> item) async {
+    final int? wageId = (item['wage_id'] as num?)?.toInt();
+    if (wageId == null || wageId <= 0) return;
+
+    final double amount = (item['amount'] as num?)?.toDouble() ?? 0.0;
+    final String date = item['date']?.toString() ?? '';
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete Employee Advance?'),
+        content: Text(
+          'Delete Advance of ₹${amount.toStringAsFixed(2)} dated $date?\n\n'
+          '• This advance entry will be removed from Employee Account Ledger.\n'
+          '• The linked Daily Ledger transaction will also be removed and payment account balance recalculated.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true || !mounted) return;
+
+    setState(() => _isLoading = true);
+    try {
+      final api = Provider.of<ApiService>(context, listen: false);
+      await api.deleteEmployeeAdvance(wageId);
+      await _loadAccountData();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text('Advance deleted and Daily Ledger synced.'),
+            backgroundColor: Colors.green.shade700,
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Failed to delete advance: ${e.toString().replaceFirst('Exception: ', '')}'),
+            backgroundColor: Colors.red.shade700,
+          ),
+        );
+      }
     } finally {
       if (mounted) {
         setState(() => _isLoading = false);
@@ -1629,60 +1898,130 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
     );
   }
 
+  String _cleanLedgerDate(dynamic raw) {
+    final s = (raw ?? '').toString().trim();
+    if (s.isEmpty) return '';
+    return s.split('T').first.split(' ').first;
+  }
+
   Widget _buildAdvanceTab() {
-    // Account Ledger
-    List<Map<String, dynamic>> advanceHistory = [];
-    
-    for (var p in _payrollHistory) {
-      final netSalary = (p['net_salary'] as num?)?.toDouble() ?? 0.0;
-      final paidAmount = (p['paid_amount'] as num?)?.toDouble() ?? 0.0;
-      final fromDate = p['from_date'] ?? '';
-      final toDate = p['to_date'] ?? '';
-      
-      advanceHistory.add({
-        'date': p['create_date'] ?? '',
-        'description': 'Salary ($fromDate to $toDate)',
-        'debit': netSalary, // Co. owes
-        'credit': paidAmount, // Co. paid
-        'balance': 0.0,
-      });
-    }
+    // Account Ledger (only actual Advance disbursements & Payroll settlements — NOT payroll creation)
+    final List<Map<String, dynamic>> advanceHistory = [];
+    final Map<int, List<Map<String, dynamic>>> groupedPayrollSettlements = {};
 
     for (var acc in _accountHistory) {
-      final amount = (acc['amount'] as num?)?.toDouble() ?? 0.0;
-      final desc = acc['description']?.toString() ?? '';
-      final date = acc['date']?.toString() ?? '';
-      
-      double debit = 0.0;
-      double credit = 0.0;
-      if (desc == 'Advance' || desc == 'Payment') {
-        credit = amount;
-      } else if (desc == 'Advance Deduction') {
-        debit = amount;
+      final desc = acc['description']?.toString().trim() ?? '';
+      final pid = (acc['payroll_id'] as num?)?.toInt() ?? 0;
+      if (pid > 0 && (desc == 'Payment' || desc == 'Advance Deduction')) {
+        groupedPayrollSettlements.putIfAbsent(pid, () => []).add(acc);
+        continue;
       }
-      
+
+      final amount = (acc['amount'] as num?)?.toDouble() ?? 0.0;
+      final date = _cleanLedgerDate(acc['date']);
+      final accountName = (acc['payment_account'] ?? acc['payroll_payment_account'] ?? 'Company').toString();
       advanceHistory.add({
         'date': date,
+        'sort_id': (acc['id'] as num?)?.toInt() ?? 0,
+        'wage_id': (acc['id'] as num?)?.toInt(),
+        'payroll_id': pid,
+        'amount': amount,
+        'payment_account': accountName.isNotEmpty ? accountName : 'Cash',
+        'can_delete': desc == 'Advance' && pid == 0,
         'description': desc,
-        'debit': debit,
-        'credit': credit,
+        'advance_delta': desc == 'Advance' ? amount : (desc == 'Advance Deduction' ? -amount : 0.0),
         'balance': 0.0,
-        'payment_account': acc['payment_account'],
-        'payment_account_type': acc['payment_account_type'],
-        'balance_after': acc['balance_after'],
+        'sub_rows': [
+          {
+            'account': accountName.isNotEmpty ? accountName : 'Company',
+            'amount': amount,
+            'is_debit': desc == 'Advance Deduction',
+            'label': desc,
+          },
+        ],
       });
     }
 
-    // Sort by date ascending to calculate running balance
-    advanceHistory.sort((a, b) => (a['date'] as String).compareTo(b['date'] as String));
+    for (final entry in groupedPayrollSettlements.entries) {
+      final rows = entry.value;
+      double payAmt = 0.0;
+      double advDedAmt = 0.0;
+      String date = '';
+      String accountName = '';
+      int sortId = 0;
+
+      for (final r in rows) {
+        final desc = r['description']?.toString().trim() ?? '';
+        final amt = (r['amount'] as num?)?.toDouble() ?? 0.0;
+        final rid = (r['id'] as num?)?.toInt() ?? 0;
+        if (rid > sortId) sortId = rid;
+        if (desc == 'Payment') {
+          payAmt += amt;
+        } else if (desc == 'Advance Deduction') {
+          advDedAmt += amt;
+        }
+        final dCandidate = _cleanLedgerDate(r['payment_txn_date'] ?? r['date']);
+        if (date.isEmpty && dCandidate.isNotEmpty) date = dCandidate;
+        final accCandidate = (r['payment_account'] ?? r['payroll_payment_account'] ?? '').toString().trim();
+        if (accountName.isEmpty && accCandidate.isNotEmpty) accountName = accCandidate;
+      }
+
+      if (accountName.isEmpty) {
+        accountName = payAmt > 0 ? 'Cash' : 'Advance';
+      }
+
+      final List<Map<String, dynamic>> subRows = [];
+      if (payAmt > 0) {
+        subRows.add({
+          'account': accountName,
+          'amount': payAmt,
+          'is_debit': false,
+          'label': 'Payment Amount',
+        });
+      }
+      if (advDedAmt > 0) {
+        subRows.add({
+          'account': accountName,
+          'amount': advDedAmt,
+          'is_debit': true,
+          'label': 'Advance Deduction',
+        });
+      }
+      if (subRows.isEmpty) continue;
+
+      final String purpose;
+      if (payAmt > 0 && advDedAmt > 0) {
+        purpose = 'Payment & Advance';
+      } else if (payAmt > 0) {
+        purpose = 'Payment';
+      } else {
+        purpose = 'Advance Deduction';
+      }
+
+      advanceHistory.add({
+        'date': date,
+        'sort_id': sortId,
+        'description': purpose,
+        'advance_delta': -advDedAmt,
+        'balance': 0.0,
+        'sub_rows': subRows,
+      });
+    }
+
+    // Sort by date ascending (then record id) to calculate running Advance balance
+    advanceHistory.sort((a, b) {
+      final dc = (a['date'] as String).compareTo(b['date'] as String);
+      if (dc != 0) return dc;
+      return ((a['sort_id'] as int?) ?? 0).compareTo((b['sort_id'] as int?) ?? 0);
+    });
 
     double runningBalance = 0.0;
     for (var i = 0; i < advanceHistory.length; i++) {
-        runningBalance += (advanceHistory[i]['debit'] as double) - (advanceHistory[i]['credit'] as double);
-        advanceHistory[i]['balance'] = runningBalance;
+      runningBalance += (advanceHistory[i]['advance_delta'] as double);
+      advanceHistory[i]['balance'] = runningBalance;
     }
 
-    advanceHistory = advanceHistory.reversed.toList();
+    final displayHistory = advanceHistory.reversed.toList();
 
     return SingleChildScrollView(
       child: Column(
@@ -1889,7 +2228,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
             ),
           ),
 
-          advanceHistory.isEmpty
+          displayHistory.isEmpty
               ? const Padding(
                   padding: EdgeInsets.all(16),
                   child: Text('No ledger history.'),
@@ -1897,21 +2236,15 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
               : ListView.builder(
                     shrinkWrap: true,
                     physics: const NeverScrollableScrollPhysics(),
-                    itemCount: advanceHistory.length,
+                    itemCount: displayHistory.length,
                     itemBuilder: (context, index) {
-                      final item = advanceHistory[index];
-                      final debit = item['debit'] as double;
-                      final credit = item['credit'] as double;
+                      final item = displayHistory[index];
                       final date = item['date'];
                       final purpose = item['description'];
-                      final account = item['payment_account'] ?? 'Company';
-                      final accountType = item['payment_account_type'] ?? '';
-                      final isDebit = debit > 0;
-                      
                       final counterparty = _empData['name'] ?? 'Employee';
-                      final bal = item['balance'] ?? 0.0;
-                      final amount = isDebit ? debit : credit;
-                      
+                      final bal = (item['balance'] as num?)?.toDouble() ?? 0.0;
+                      final subRows = (item['sub_rows'] as List?)?.cast<Map<String, dynamic>>() ?? [];
+
                       return Card(
                         margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                         elevation: 2,
@@ -1926,21 +2259,85 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                                   Expanded(child: Text('Date: $date | Purpose: $purpose', style: const TextStyle(fontWeight: FontWeight.bold))),
                                   const SizedBox(width: 8),
                                   Text('Bal: ₹${bal.toStringAsFixed(0)}', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.blue)),
+                                  if (item['can_delete'] == true)
+                                    Builder(
+                                      builder: (ctx) {
+                                        final cp = Provider.of<CompanyProvider>(ctx);
+                                        final canDel = !cp.isReadOnly && (
+                                          cp.isSuperAdmin ||
+                                          cp.isCompanyAdmin ||
+                                          cp.hasPermission('hr', 'manage') ||
+                                          cp.hasPermission('hr', 'delete') ||
+                                          cp.hasPermission('hr.advances', 'delete') ||
+                                          cp.hasPermission('hr.advances', 'disburse')
+                                        );
+                                        if (!canDel) return const SizedBox.shrink();
+                                        return Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            IconButton(
+                                              icon: const Icon(Icons.edit_outlined, color: Colors.blueGrey, size: 18),
+                                              tooltip: 'Edit Advance',
+                                              padding: const EdgeInsets.only(right: 4),
+                                              constraints: const BoxConstraints(),
+                                              onPressed: () => _editAdvanceEntry(item),
+                                            ),
+                                            IconButton(
+                                              icon: const Icon(Icons.delete_outline, color: Colors.red, size: 19),
+                                              tooltip: 'Delete Advance',
+                                              padding: EdgeInsets.zero,
+                                              constraints: const BoxConstraints(),
+                                              onPressed: () => _deleteAdvanceEntry(item),
+                                            ),
+                                          ],
+                                        );
+                                      },
+                                    ),
                                 ],
                               ),
                               const Divider(),
-                              Row(
-                                children: [
-                                  Expanded(child: Text(account, style: const TextStyle(fontWeight: FontWeight.w500))),
-                                  const Text(' | ', style: TextStyle(color: Colors.grey)),
-                                  Expanded(child: Text(counterparty, style: const TextStyle(color: Colors.black87))),
-                                  const Text(' | ', style: TextStyle(color: Colors.grey)),
-                                  Text(
-                                    isDebit ? '- ${amount.toStringAsFixed(2)}' : '+ ${amount.toStringAsFixed(2)}', 
-                                    style: TextStyle(color: isDebit ? Colors.red : Colors.green, fontWeight: FontWeight.bold),
-                                  ),
-                                ],
-                              ),
+                              for (int rIdx = 0; rIdx < subRows.length; rIdx++) ...[
+                                if (rIdx > 0) const SizedBox(height: 6),
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: Text(
+                                        subRows[rIdx]['account']?.toString() ?? 'Company',
+                                        style: const TextStyle(fontWeight: FontWeight.w500),
+                                      ),
+                                    ),
+                                    const Text(' | ', style: TextStyle(color: Colors.grey)),
+                                    Expanded(
+                                      child: Text(
+                                        counterparty.toString(),
+                                        style: const TextStyle(color: Colors.black87),
+                                      ),
+                                    ),
+                                    const Text(' | ', style: TextStyle(color: Colors.grey)),
+                                    Flexible(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.end,
+                                        children: [
+                                          Text(
+                                            (subRows[rIdx]['is_debit'] == true)
+                                                ? '- ${((subRows[rIdx]['amount'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2)}'
+                                                : '+ ${((subRows[rIdx]['amount'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2)}',
+                                            style: TextStyle(
+                                              color: (subRows[rIdx]['is_debit'] == true) ? Colors.red : Colors.green,
+                                              fontWeight: FontWeight.bold,
+                                            ),
+                                          ),
+                                          if (subRows.length > 1 && (subRows[rIdx]['label']?.toString() ?? '').isNotEmpty)
+                                            Text(
+                                              subRows[rIdx]['label'].toString(),
+                                              style: TextStyle(fontSize: 10, color: Colors.grey.shade600),
+                                            ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
                             ],
                           ),
                         ),
@@ -2033,7 +2430,24 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
         final empId = int.tryParse(_empData['id'].toString()) ?? _empData['id'] as int;
         await api.deleteEmployee(empId);
         widget.onEmployeeUpdated();
-        if (mounted) Navigator.pop(context);
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: const Text('Employee deleted successfully.'),
+              backgroundColor: Colors.green.shade700,
+            ),
+          );
+          Navigator.pop(context);
+        }
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Failed to delete employee: ${e.toString().replaceFirst('Exception: ', '')}'),
+              backgroundColor: Colors.red.shade700,
+            ),
+          );
+        }
       } finally {
         if (mounted) {
           setState(() => _isLoading = false);

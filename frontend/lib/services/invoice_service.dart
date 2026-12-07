@@ -73,13 +73,11 @@ class InvoiceService {
     final double sgst = gstResult['sgst']!;
     final double igst = gstResult['igst']!;
 
-    double rawTotal;
-    if (freightPaidBy == 'Company') {
-      // Customer only pays: subtotal + gst (freight is company expense)
-      rawTotal = subtotal + gstAmount;
-    } else {
-      rawTotal = subtotal + loadingCharges + freightCharges + gstAmount;
-    }
+    final double rawTotal = freightPaidBy == 'Buyer'
+        ? (subtotal + loadingCharges + freightCharges + gstAmount)
+        : (freightPaidBy == 'Company'
+            ? (subtotal + gstAmount - loadingCharges - freightCharges).clamp(0.0, double.infinity)
+            : (subtotal + gstAmount));
 
     final double rounded = rawTotal.roundToDouble();
     final double roundOff = rounded - rawTotal;
@@ -398,15 +396,12 @@ class InvoiceService {
             : fallbackOrderTotal);
 
     final latestGst = matching.isNotEmpty ? matching.last : null;
-    final double companyFreight =
-        (latestGst != null && latestGst['freight_paid_by'] == 'Company')
-            ? ((latestGst['freight_charges'] as num?)?.toDouble() ?? 0.0)
-            : 0.0;
+    // Company freight is already reduced directly from Grand Total; avoid double-deducting in balance.
+    const double companyFreight = 0.0;
 
     final double remainingBalance = (originalGrandTotal -
             cumulativePaid -
-            fixedDiscount -
-            companyFreight)
+            fixedDiscount)
         .clamp(0.0, double.infinity);
 
     String status = 'Unpaid';

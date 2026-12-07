@@ -170,6 +170,39 @@ def update_invoice(
 
     updated = crud.update_invoice(db, invoice_id, invoice)
 
+    if any(
+        getattr(invoice, k, None) is not None
+        for k in ("paid_amount", "payment_account", "payment_date", "payment_status")
+    ):
+        from services.ledger_cascade_service import upsert_linked_ledger_transaction
+
+        eff_cid = updated.company_id or company_id
+        paid_amt = float(updated.paid_amount or 0.0)
+        net_tot = max(0.0, float(updated.total_amount or 0.0) - float(updated.discount or 0.0))
+        if not getattr(invoice, "payment_status", None):
+            if paid_amt >= net_tot - 0.01 and net_tot > 0:
+                updated.payment_status = "Paid"
+            elif paid_amt > 0:
+                updated.payment_status = "Partial"
+            else:
+                updated.payment_status = "Unpaid"
+        upsert_linked_ledger_transaction(
+            db,
+            eff_cid,
+            source_module="SALES",
+            source_record_id=invoice_id,
+            module="Sales",
+            related_record_id=invoice_id,
+            source_section="NEW_SALE",
+            source_txn_type="SALE_RECEIPT",
+            txn_type="Credit",
+            txn_date=updated.payment_date or updated.date,
+            category="Sale Payment",
+            amount=paid_amt,
+            payment_account=updated.payment_account or "Cash",
+            description=f"Sales Invoice #{invoice_id} Receipt",
+        )
+
     VerificationLockGuard.apply_post_mutation_transition("invoices", invoice_id)
 
     GovernanceAuditHook.record_audit(

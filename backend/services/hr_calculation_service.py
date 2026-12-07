@@ -6,9 +6,11 @@ import calendar
 import datetime as dt
 import json
 from dataclasses import dataclass
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 import models
+from sqlalchemy import inspect, text
 from sqlalchemy.orm import Session
 
 
@@ -172,6 +174,39 @@ def resolve_employee_daily_hours(emp: Any, settings: Optional[HrScheduleSettings
     return settings.std_hours_per_day if settings else 8.0
 
 
+def round_half_up_rupee(value: float) -> float:
+    """Rounds a currency amount to the nearest whole rupee (half-away-from-zero), matching UI roundToDouble()."""
+    rounded = float(Decimal(f"{float(value or 0.0):.6f}").quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+    return 0.0 if rounded == 0.0 else rounded
+
+
+def resolve_payroll_payment_settlement(
+    gross: float,
+    perm_ded: float,
+    is_final_att_sal: bool,
+    adv_ded: float,
+    paid_amt: float,
+) -> Tuple[float, float, float, str]:
+    """
+    Computes net salary, total deductions, balance, and status for payroll settlement.
+    Treats paying either the exact 2-decimal net or the UI whole-rupee rounded net as fully Paid (balance = 0.0).
+    """
+    applied_perm = 0.0 if is_final_att_sal else float(perm_ded or 0.0)
+    unrounded_net = round(float(gross or 0.0) - float(adv_ded or 0.0) - applied_perm, 2)
+    rounded_net = round_half_up_rupee(unrounded_net)
+    total_deductions = round(float(adv_ded or 0.0) + applied_perm, 2)
+
+    raw_balance = round(unrounded_net - float(paid_amt or 0.0), 2)
+    rounded_balance = round(rounded_net - float(paid_amt or 0.0), 2)
+    if abs(raw_balance) <= 0.01:
+        return unrounded_net, total_deductions, 0.0, "Paid"
+    if abs(rounded_balance) <= 0.01:
+        return rounded_net, total_deductions, 0.0, "Paid"
+
+    status_val = "Overpaid" if raw_balance < -0.01 else ("Partial" if paid_amt > 0 else "Unpaid")
+    return unrounded_net, total_deductions, raw_balance, status_val
+
+
 def compute_auto_conversion_rate(
     wage_type: str,
     wage_rate: float,
@@ -218,7 +253,7 @@ def compute_auto_conversion_rate(
         app_days = 1.0
         period_days = 1
 
-    conv_rounded = round(conv, 4)
+    conv_rounded = round_half_up_rupee(conv)
     return conv_rounded, {
         "wage_type": wt,
         "daily_working_hours": hours,
@@ -356,7 +391,7 @@ def calculate_daily_attendance_compensation(
     norm_status = (status or "Present").strip()
     norm_lower = norm_status.lower()
     perm_hrs = max(0.0, float(permission_hours or 0.0))
-    adj = float(salary_adjustment or 0.0)
+    adj = 0.0
 
     if norm_lower in ("absent", "holiday / not worked", "holiday"):
         actual_hours = 0.0
@@ -558,7 +593,7 @@ def calculate_employee_period_payroll(
         elif att is not None:
             st = (att.status or "Present").strip()
             st_lower = st.lower()
-            day_adj = float(getattr(att, "salary_adjustment", 0.0) or 0.0)
+            day_adj = 0.0
             raw_hrs = float(getattr(att, "hours_worked", 0.0) or 0.0)
             raw_perm = max(0.0, float(getattr(att, "permission_hours", 0.0) or 0.0))
             saved_daily_sal = getattr(att, "calculated_daily_salary", None)
@@ -798,3 +833,138 @@ def calculate_employee_period_payroll(
         "calculation_breakdown": json.dumps(breakdown_payload),
         "breakdown_obj": breakdown_payload,
     }
+
+
+def cleanup_employee_fk_references(db: Session, employee_id: int) -> None:
+    """
+    Nullifies optional employee foreign keys and deletes dependent HR child records
+    so removing an employee never fails with foreign key constraint errors.
+    Dynamically inspects all foreign keys referencing `employees` as well as known tables.
+    """
+    insp = inspect(db.bind)
+    existing_tables = set(insp.get_table_names())
+    eid = int(employee_id)
+
+    if "transactions" in existing_tables:
+        from services.ledger_cascade_service import recalculate_account_balance
+
+        emp_row = db.execute(
+            text("SELECT company_id FROM `employees` WHERE id = :eid"),
+            {"eid": eid},
+        ).fetchone()
+        emp_comp_id = int(emp_row[0]) if (emp_row and emp_row[0] is not None) else None
+
+        pids = []
+        if "payrolls" in existing_tables:
+            p_rows = db.execute(
+                text("SELECT id FROM `payrolls` WHERE employee_id = :eid"),
+                {"eid": eid},
+            ).fetchall()
+            pids = [int(r[0]) for r in p_rows if r and r[0] is not None]
+
+        wids = []
+        if "wage_records" in existing_tables:
+            w_rows = db.execute(
+                text("SELECT id FROM `wage_records` WHERE employee_id = :eid"),
+                {"eid": eid},
+            ).fetchall()
+            wids = [int(r[0]) for r in w_rows if r and r[0] is not None]
+
+        txn_cols = {c["name"] for c in insp.get_columns("transactions")}
+        has_mod_rel = "module" in txn_cols and "related_record_id" in txn_cols
+        has_src = "source_module" in txn_cols and "source_record_id" in txn_cols
+        has_pay_acc = "payment_account" in txn_cols
+        affected_accounts: set[str] = set()
+
+        def _delete_txns_for_ids(record_ids: list[int], src_module_val: str) -> None:
+            for rid in record_ids:
+                clauses = []
+                if has_mod_rel:
+                    clauses.append("(module IN ('HR', 'Payroll', 'HR & Payroll') AND related_record_id = :rid)")
+                if has_src:
+                    clauses.append(f"(source_module = '{src_module_val}' AND source_record_id = :rid)")
+                if not clauses:
+                    continue
+                where_sql = " OR ".join(clauses)
+                if has_pay_acc:
+                    acc_rows = db.execute(
+                        text(f"SELECT DISTINCT payment_account FROM `transactions` WHERE {where_sql}"),
+                        {"rid": rid},
+                    ).fetchall()
+                    for ar in acc_rows:
+                        if ar and ar[0]:
+                            affected_accounts.add(str(ar[0]).strip())
+                db.execute(text(f"DELETE FROM `transactions` WHERE {where_sql}"), {"rid": rid})
+
+        _delete_txns_for_ids(pids, "HR_PAYROLL")
+        _delete_txns_for_ids(wids, "HR_PAYROLL")
+
+        for acc_name in affected_accounts:
+            recalculate_account_balance(db, emp_comp_id, acc_name)
+
+    hr_child_tables = ("wage_records", "attendances", "payrolls")
+    for child_tbl in hr_child_tables:
+        if child_tbl in existing_tables:
+            cols = {c["name"] for c in insp.get_columns(child_tbl)}
+            if "employee_id" in cols:
+                db.execute(
+                    text(f"DELETE FROM `{child_tbl}` WHERE employee_id = :eid"),
+                    {"eid": eid},
+                )
+
+    handled_pairs: set[tuple[str, str]] = set()
+    # Explicitly ensure known optional/non-HR references are cleared even if FKs weren't declared
+    known_ref_pairs = [
+        ("raw_material_purchases", "handled_by_employee_id"),
+        ("product_entries", "handled_by_employee_id"),
+        ("productions", "handled_by_employee_id"),
+        ("universal_assets", "assigned_to_id"),
+    ]
+
+    # Dynamically discover every foreign key column referencing `employees` across all tables
+    fk_non_null_cols: dict[tuple[str, str], bool] = {}
+    for tbl in existing_tables:
+        if tbl == "employees" or tbl in hr_child_tables:
+            continue
+        try:
+            fks = insp.get_foreign_keys(tbl) or []
+        except Exception:
+            fks = []
+        col_nullable = {}
+        try:
+            col_nullable = {c["name"]: bool(c.get("nullable", True)) for c in insp.get_columns(tbl)}
+        except Exception:
+            pass
+        for fk in fks:
+            if fk.get("referred_table") == "employees":
+                for col in (fk.get("constrained_columns") or []):
+                    known_ref_pairs.append((tbl, col))
+                    fk_non_null_cols[(tbl, col)] = not col_nullable.get(col, True)
+
+    for tbl, col in known_ref_pairs:
+        if (tbl, col) in handled_pairs or tbl not in existing_tables:
+            continue
+        handled_pairs.add((tbl, col))
+        cols = {c["name"] for c in insp.get_columns(tbl)}
+        if col not in cols:
+            continue
+        if fk_non_null_cols.get((tbl, col), False):
+            # If schema strictly forbids NULL on this FK, attempt nullify first or clean rows safely
+            try:
+                db.execute(
+                    text(f"UPDATE `{tbl}` SET `{col}` = NULL WHERE `{col}` = :eid"),
+                    {"eid": eid},
+                )
+            except Exception:
+                db.execute(
+                    text(f"DELETE FROM `{tbl}` WHERE `{col}` = :eid"),
+                    {"eid": eid},
+                )
+        else:
+            db.execute(
+                text(f"UPDATE `{tbl}` SET `{col}` = NULL WHERE `{col}` = :eid"),
+                {"eid": eid},
+            )
+
+    db.flush()
+    db.expire_all()

@@ -173,21 +173,11 @@ def _verify_sync_action_permission(
                 p_hrs = float(data.get("permission_hours") or 0.0)
             except (TypeError, ValueError):
                 p_hrs = 0.0
-            try:
-                s_adj = float(data.get("salary_adjustment") or 0.0)
-            except (TypeError, ValueError):
-                s_adj = 0.0
             if p_hrs > 0 or str(data.get("permission_reason") or "").strip():
                 if not RBACService.has_permission(reg_db, current_user, company_id, "hr.attendance", "permission_entry"):
                     raise HTTPException(
                         status_code=403,
                         detail="Access Denied: Requires 'hr.attendance.permission_entry' permission to record Permission Hours.",
-                    )
-            if s_adj != 0.0 or str(data.get("adjustment_reason") or "").strip():
-                if not RBACService.has_permission(reg_db, current_user, company_id, "hr.attendance", "adjust_salary"):
-                    raise HTTPException(
-                        status_code=403,
-                        detail="Access Denied: Requires 'hr.attendance.adjust_salary' permission to adjust Daily Attendance Salary.",
                     )
 
     elif tbl == "job_work_entries":
@@ -687,6 +677,9 @@ def delete_table_records(
 
             if clauses:
                 cond = " OR ".join(clauses)
+                if target_table == "employees" and rec_id:
+                    from services.hr_calculation_service import cleanup_employee_fk_references
+                    cleanup_employee_fk_references(db, int(rec_id))
                 if has_company_id:
                     sql = f"DELETE FROM `{target_table}` WHERE (company_id = :comp OR company_id IS NULL) AND ({cond})"
                 else:
@@ -1369,7 +1362,25 @@ def db_update(
         sql += f" WHERE {converted_where}"
 
     try:
+        if table.lower() == "employees" and where:
+            from services.hr_calculation_service import cleanup_employee_fk_references
+            for r in id_rows:
+                if r and r[0]:
+                    cleanup_employee_fk_references(db, int(r[0]))
         res = db.execute(text(sql), params)
+        db.flush()
+
+        # Bidirectional cascade when transactions are edited via /sync/update
+        if table.lower() == "transactions" and where:
+            from services.ledger_cascade_service import cascade_update_from_transaction
+            converted_w, w_p = _convert_positional_to_named(where, where_args)
+            updated_id_rows = db.execute(text(f"SELECT id FROM transactions WHERE {converted_w}"), w_p).fetchall()
+            updated_ids = [int(r[0]) for r in updated_id_rows if r and r[0]]
+            if updated_ids:
+                tx_objs = db.query(models.Transaction).filter(models.Transaction.id.in_(updated_ids)).all()
+                for tx_obj in tx_objs:
+                    cascade_update_from_transaction(db, tx_obj, tx_obj.company_id or company_id, current_user)
+            db.flush()
 
         # Apply post-mutation transitions (e.g., transition rejected record to unverified, consume unlock grants)
         if where:
@@ -1446,11 +1457,13 @@ def db_delete(
 
     # Track affected payment accounts for balance synchronization if deleting transactions
     old_accounts = []
+    txn_ids_to_cascade = []
     if table.lower() == "transactions" and where:
         try:
             converted_w, w_p = _convert_positional_to_named(where, where_args)
-            existing_txns = db.execute(text(f"SELECT payment_account, company_id FROM transactions WHERE {converted_w}"), w_p).fetchall()
-            old_accounts = [(row[0], row[1]) for row in existing_txns if row[0]]
+            existing_txns = db.execute(text(f"SELECT id, payment_account, company_id FROM transactions WHERE {converted_w}"), w_p).fetchall()
+            txn_ids_to_cascade = [int(row[0]) for row in existing_txns if row[0]]
+            old_accounts = [(row[1], row[2]) for row in existing_txns if row[1]]
         except Exception:
             pass
 
@@ -1461,6 +1474,29 @@ def db_delete(
         sql += f" WHERE {converted_where}"
 
     try:
+        if table.lower() == "employees" and where:
+            from services.hr_calculation_service import cleanup_employee_fk_references
+            for r in id_rows:
+                if r and r[0]:
+                    cleanup_employee_fk_references(db, int(r[0]))
+        elif table.lower() == "transactions" and txn_ids_to_cascade:
+            from services.ledger_cascade_service import cascade_delete_from_transaction
+            for tid in txn_ids_to_cascade:
+                t_obj = db.query(models.Transaction).filter(models.Transaction.id == tid).first()
+                if t_obj:
+                    cascade_delete_from_transaction(db, t_obj, t_obj.company_id or company_id, current_user)
+        elif table.lower() == "wage_records" and where and id_rows:
+            from services.ledger_cascade_service import delete_linked_ledger_transactions
+            w_ids = [int(r[0]) for r in id_rows if r and r[0]]
+            if w_ids:
+                delete_linked_ledger_transactions(
+                    db,
+                    company_id,
+                    source_modules=("HR_PAYROLL",),
+                    record_ids=w_ids,
+                    module_names=("HR", "Payroll", "HR & Payroll"),
+                    source_txn_types=("EMPLOYEE_ADVANCE",),
+                )
         res = db.execute(text(sql), params)
 
         # Apply post-mutation transitions (e.g., tombstone soft-delete, consume unlock grants)

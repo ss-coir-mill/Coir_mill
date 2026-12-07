@@ -1025,9 +1025,23 @@ class _PurchaseInvoicesTabState extends State<PurchaseInvoicesTab> {
                     children: [
                       _summaryRow('Item Subtotal', (inv['subtotal'] as num?)?.toDouble() ?? 0.0),
                       if (((inv['loading_charges'] as num?)?.toDouble() ?? 0.0) > 0)
-                        _summaryRow('Loading Charges', (inv['loading_charges'] as num).toDouble()),
+                        _summaryRow(
+                          inv['freight_paid_by']?.toString() == 'Company'
+                              ? 'Less: Loading (Company)'
+                              : 'Loading Charges',
+                          inv['freight_paid_by']?.toString() == 'Company'
+                              ? -((inv['loading_charges'] as num).toDouble())
+                              : (inv['loading_charges'] as num).toDouble(),
+                        ),
                       if (((inv['freight_charges'] as num?)?.toDouble() ?? 0.0) > 0)
-                        _summaryRow('Freight (${inv['freight_paid_by'] ?? 'Buyer'})', (inv['freight_charges'] as num).toDouble()),
+                        _summaryRow(
+                          inv['freight_paid_by']?.toString() == 'Company'
+                              ? 'Less: Freight (Company)'
+                              : 'Freight (${inv['freight_paid_by'] ?? 'Buyer'})',
+                          inv['freight_paid_by']?.toString() == 'Company'
+                              ? -((inv['freight_charges'] as num).toDouble())
+                              : (inv['freight_charges'] as num).toDouble(),
+                        ),
                       _summaryRow('Taxable Amount', (inv['taxable_amount'] as num?)?.toDouble() ?? 0.0),
                       if (((inv['igst_amount'] as num?)?.toDouble() ?? 0.0) > 0)
                         _summaryRow('IGST', (inv['igst_amount'] as num).toDouble())

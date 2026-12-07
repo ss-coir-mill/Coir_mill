@@ -1,9 +1,11 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:intl/intl.dart';
 import '../services/transaction_service.dart';
 import '../services/api_service.dart';
 import '../services/asset_maintenance_service.dart';
+import '../services/sync_service.dart';
 import '../providers/company_provider.dart';
 import 'access_denied_screen.dart';
 import 'transaction_module_selection_screen.dart';
@@ -207,10 +209,26 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
   String? _selectedTxnType;
   String? _selectedModule;
 
+  VoidCallback? _syncListener;
+
   @override
   void initState() {
     super.initState();
     _loadData();
+    _syncListener = () {
+      if (mounted && !_isLoading) {
+        _loadData();
+      }
+    };
+    SyncService.dataChangeNotifier.addListener(_syncListener!);
+  }
+
+  @override
+  void dispose() {
+    if (_syncListener != null) {
+      SyncService.dataChangeNotifier.removeListener(_syncListener!);
+    }
+    super.dispose();
   }
 
   Future<void> _loadData() async {
@@ -646,19 +664,6 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
   }
 
   void _showEditTransactionDialog(Map<String, dynamic> txn) {
-    final sourceDef = TransactionSourceRegistry.resolveFromTransaction(txn);
-    // If this transaction originates from a business module, navigate to that module's approved workflow
-    if (sourceDef.moduleKey != 'GENERAL') {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('This transaction is managed by ${sourceDef.displayName}. Opening originating record...'),
-          duration: const Duration(seconds: 2),
-        ),
-      );
-      TransactionSourceRegistry.navigateToSourceRecord(context, txn, onRefresh: _loadData);
-      return;
-    }
-
     showDialog(
       context: context,
       builder: (context) => TransactionDialog(
@@ -670,7 +675,9 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
       if (value == true) {
         _loadData();
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Transaction and Source Record updated successfully')));
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Transaction and Source Record updated successfully')),
+          );
         }
       }
     });
@@ -873,9 +880,27 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
     final date = txn['txn_date'] ?? '';
     String purpose = txn['description'] ?? '${txn['module']} - ${txn['category']}';
     
-    // Attempt to extract cleaner counterparty from description
+    Map<String, dynamic>? detailMap;
+    final rawDetail = txn['detail']?.toString().trim() ?? '';
+    if (rawDetail.startsWith('{')) {
+      try {
+        final decoded = jsonDecode(rawDetail);
+        if (decoded is Map) {
+          detailMap = Map<String, dynamic>.from(decoded);
+        }
+      } catch (_) {}
+    }
+
+    // Attempt to extract cleaner counterparty from description / detail
     String counterparty = txn['module'] != null ? '${txn['module']} Account' : 'Other Entity';
-    if (purpose.contains('Supplier:')) {
+    final detailEmpName = detailMap?['employee_name']?.toString().trim() ?? '';
+    if (detailEmpName.isNotEmpty) {
+      counterparty = detailEmpName;
+    } else if (purpose.startsWith('Salary Payment - ')) {
+      counterparty = purpose.replaceFirst('Salary Payment - ', '').split(' (').first.trim();
+    } else if (purpose.startsWith('Payment & Advance - ')) {
+      counterparty = purpose.replaceFirst('Payment & Advance - ', '').split(' (').first.trim();
+    } else if (purpose.contains('Supplier:')) {
       counterparty = purpose.split('Supplier:').last.trim();
     } else if (purpose.contains('Client ID:')) {
       counterparty = 'Client ${purpose.split('Client ID:').last.trim()}';
@@ -897,6 +922,10 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
         }
       }
     }
+
+    final advDedAmt = (detailMap?['advance_deduction'] as num?)?.toDouble() ?? 0.0;
+    final payBreakAmt = (detailMap?['payment_amount'] as num?)?.toDouble();
+    final hasAdvanceBreakdown = advDedAmt > 0;
     
     final amount = (txn['amount'] as num?)?.toDouble() ?? 0.0;
     final isDebit = txn['txn_type'] == 'Debit';
@@ -1170,51 +1199,139 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
               ),
               const SizedBox(height: 6),
               Text(
-                'Date: $date | $purpose',
+                hasAdvanceBreakdown ? 'Date: $date | Purpose: Payment & Advance' : 'Date: $date | $purpose',
                 style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
               ),
               const Divider(height: 16),
               // Sub Row: Account flow and Amount
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      isDebit 
-                        ? 'From $account to $counterparty'
-                        : 'From $counterparty to $account',
-                      style: const TextStyle(color: Colors.black87, fontWeight: FontWeight.w500, fontSize: 13),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Flexible(
-                    child: Wrap(
-                      alignment: WrapAlignment.end,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        if (balanceAfter != null) ...[
-                          Text(
-                            'Bal: ₹${balanceAfter.toStringAsFixed(2)}',
-                            style: TextStyle(fontSize: 11, color: Colors.grey.shade600, fontStyle: FontStyle.italic),
-                          ),
-                          const Text(' | ', style: TextStyle(color: Colors.grey)),
-                        ],
-                        Text(
-                          isDebit ? '- ₹${amount.toStringAsFixed(2)}' : '+ ₹${amount.toStringAsFixed(2)}', 
-                          style: TextStyle(
-                            color: isDebit ? Colors.red.shade700 : Colors.green.shade700,
-                            fontWeight: FontWeight.bold,
-                            fontSize: 14,
-                          ),
+              if (hasAdvanceBreakdown) ...[
+                if ((payBreakAmt ?? amount) > 0)
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '$account | $counterparty',
+                          style: const TextStyle(color: Colors.black87, fontWeight: FontWeight.w500, fontSize: 13),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
                         ),
-                      ],
-                    ),
+                      ),
+                      const SizedBox(width: 8),
+                      Flexible(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          children: [
+                            Wrap(
+                              alignment: WrapAlignment.end,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                if (balanceAfter != null) ...[
+                                  Text(
+                                    'Bal: ₹${balanceAfter.toStringAsFixed(2)}',
+                                    style: TextStyle(fontSize: 11, color: Colors.grey.shade600, fontStyle: FontStyle.italic),
+                                  ),
+                                  const Text(' | ', style: TextStyle(color: Colors.grey)),
+                                ],
+                                Text(
+                                  '- ₹${(payBreakAmt ?? amount).toStringAsFixed(2)}',
+                                  style: TextStyle(
+                                    color: Colors.red.shade700,
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 14,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            Text('Payment Amount', style: TextStyle(fontSize: 10, color: Colors.grey.shade600)),
+                          ],
+                        ),
+                      ),
+                    ],
                   ),
-                ],
-              ),
+                if ((payBreakAmt ?? amount) > 0) const SizedBox(height: 6),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '$account | $counterparty',
+                        style: const TextStyle(color: Colors.black87, fontWeight: FontWeight.w500, fontSize: 13),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          Wrap(
+                            alignment: WrapAlignment.end,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              if ((payBreakAmt ?? amount) <= 0 && balanceAfter != null) ...[
+                                Text(
+                                  'Bal: ₹${balanceAfter.toStringAsFixed(2)}',
+                                  style: TextStyle(fontSize: 11, color: Colors.grey.shade600, fontStyle: FontStyle.italic),
+                                ),
+                                const Text(' | ', style: TextStyle(color: Colors.grey)),
+                              ],
+                              Text(
+                                '- ₹${advDedAmt.toStringAsFixed(2)}',
+                                style: TextStyle(
+                                  color: Colors.orange.shade800,
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 14,
+                                ),
+                              ),
+                            ],
+                          ),
+                          Text('Advance Deduction', style: TextStyle(fontSize: 10, color: Colors.grey.shade600)),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ] else
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        isDebit 
+                          ? 'From $account to $counterparty'
+                          : 'From $counterparty to $account',
+                        style: const TextStyle(color: Colors.black87, fontWeight: FontWeight.w500, fontSize: 13),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Wrap(
+                        alignment: WrapAlignment.end,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          if (balanceAfter != null) ...[
+                            Text(
+                              'Bal: ₹${balanceAfter.toStringAsFixed(2)}',
+                              style: TextStyle(fontSize: 11, color: Colors.grey.shade600, fontStyle: FontStyle.italic),
+                            ),
+                            const Text(' | ', style: TextStyle(color: Colors.grey)),
+                          ],
+                          Text(
+                            isDebit ? '- ₹${amount.toStringAsFixed(2)}' : '+ ₹${amount.toStringAsFixed(2)}', 
+                            style: TextStyle(
+                              color: isDebit ? Colors.red.shade700 : Colors.green.shade700,
+                              fontWeight: FontWeight.bold,
+                              fontSize: 14,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
             ],
           ),
         ),
@@ -1339,8 +1456,31 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                     _buildDetailRow('Source Record ID', '#${txn['source_record_id']}'),
                   if (txn['source_section'] != null && txn['source_section'].toString().isNotEmpty)
                     _buildDetailRow('Source Section', txn['source_section'].toString()),
-                  if (txn['detail'] != null && txn['detail'].toString().isNotEmpty)
-                    _buildDetailRow('Detail', txn['detail'].toString()),
+                  if (txn['detail'] != null && txn['detail'].toString().isNotEmpty) ...[
+                    Builder(
+                      builder: (_) {
+                        final raw = txn['detail'].toString().trim();
+                        if (raw.startsWith('{')) {
+                          try {
+                            final d = jsonDecode(raw);
+                            if (d is Map && d.containsKey('advance_deduction')) {
+                              final emp = d['employee_name']?.toString() ?? '';
+                              final pay = (d['payment_amount'] as num?)?.toDouble() ?? 0.0;
+                              final adv = (d['advance_deduction'] as num?)?.toDouble() ?? 0.0;
+                              return Column(
+                                children: [
+                                  if (emp.isNotEmpty) _buildDetailRow('Employee', emp),
+                                  _buildDetailRow('Payment Amount', '₹${pay.toStringAsFixed(2)}'),
+                                  if (adv > 0) _buildDetailRow('Advance Deduction', '₹${adv.toStringAsFixed(2)}'),
+                                ],
+                              );
+                            }
+                          } catch (_) {}
+                        }
+                        return _buildDetailRow('Detail', raw);
+                      },
+                    ),
+                  ],
                   if (txn['description'] != null && txn['description'].toString().isNotEmpty)
                     _buildDetailRow('Description', txn['description'].toString()),
 
@@ -1820,9 +1960,8 @@ class _TransactionDialogState extends State<TransactionDialog> {
       }
       _type = txn['txn_type'] ?? 'Debit';
       if (_type != 'Debit' && _type != 'Credit') _type = 'Debit';
-      _module = txn['module'] ?? 'General';
-      if (!_moduleCategories.containsKey(_module)) _module = 'General';
-      _category = txn['category'] ?? _moduleCategories[_module]?.first ?? 'Other';
+      _module = txn['module']?.toString().trim().isNotEmpty == true ? txn['module'].toString().trim() : 'General';
+      _category = txn['category']?.toString().trim().isNotEmpty == true ? txn['category'].toString().trim() : (_moduleCategories[_module]?.first ?? 'Other');
       _amountCtrl.text = txn['amount']?.toString() ?? '';
       _paidAmountCtrl.text = txn['paid_amount']?.toString() ?? txn['amount']?.toString() ?? '';
       _descCtrl.text = txn['description'] ?? '';
@@ -2051,14 +2190,26 @@ class _TransactionDialogState extends State<TransactionDialog> {
         await _txnService.saveTransaction(
           id: widget.editTxn!['id'] as int?,
           accountId: _selectedAccountId,
+          offlineId: widget.editTxn!['offline_id']?.toString(),
           txnDate: dateStr,
           txnType: _type,
-          module: _module,
-          category: _category ?? 'General',
+          module: widget.editTxn!['module']?.toString() ?? _module,
+          category: widget.editTxn!['category']?.toString() ?? _category ?? 'General',
+          subcategory: widget.editTxn!['subcategory']?.toString(),
+          detail: widget.editTxn!['detail']?.toString(),
           amount: paidAmount,
           paymentAccount: _account ?? '',
+          relatedRecordId: widget.editTxn!['related_record_id'] is int
+              ? widget.editTxn!['related_record_id'] as int
+              : int.tryParse(widget.editTxn!['related_record_id']?.toString() ?? ''),
           reference: ref.isNotEmpty ? ref : _selectedPaymentMode,
           description: _descCtrl.text.trim(),
+          sourceModule: widget.editTxn!['source_module']?.toString(),
+          sourceSection: widget.editTxn!['source_section']?.toString(),
+          sourceRecordId: widget.editTxn!['source_record_id'] is int
+              ? widget.editTxn!['source_record_id'] as int
+              : int.tryParse(widget.editTxn!['source_record_id']?.toString() ?? ''),
+          sourceTransactionType: widget.editTxn!['source_transaction_type']?.toString(),
         );
         if (mounted) Navigator.pop(context, true);
         return;
@@ -2261,8 +2412,20 @@ class _TransactionDialogState extends State<TransactionDialog> {
     if (_module == 'HR & Payroll' && !canAdvance && widget.editTxn == null) {
       rawCats.remove('Advance');
     }
+    if (widget.editTxn != null && _category != null && !rawCats.contains(_category)) {
+      rawCats.insert(0, _category!);
+    }
     final categories = rawCats.isNotEmpty ? rawCats : ['Other'];
     if (!categories.contains(_category)) _category = categories.first;
+
+    final moduleKeys = _moduleCategories.keys.toList();
+    if (!moduleKeys.contains(_module)) {
+      moduleKeys.insert(0, _module);
+    }
+
+    final editSourceDef = widget.editTxn != null
+        ? TransactionSourceRegistry.resolveFromTransaction(widget.editTxn!)
+        : null;
 
     return AlertDialog(
       title: Text(widget.editTxn != null ? 'Edit Transaction' : 'Add Transaction'),
@@ -2272,6 +2435,29 @@ class _TransactionDialogState extends State<TransactionDialog> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
+              if (editSourceDef != null && editSourceDef.moduleKey != 'GENERAL')
+                Container(
+                  width: double.infinity,
+                  margin: const EdgeInsets.only(bottom: 12),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: Colors.blue.shade50,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: Colors.blue.shade200),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(Icons.sync, size: 16, color: Colors.blue.shade700),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Edits also sync back to ${editSourceDef.displayName}.',
+                          style: TextStyle(fontSize: 12, color: Colors.blue.shade900),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ListTile(
                 title: Text('Date: ${DateFormat('dd/MM/yyyy').format(_date)}'),
                 trailing: const Icon(Icons.calendar_today),
@@ -2294,7 +2480,7 @@ class _TransactionDialogState extends State<TransactionDialog> {
               DropdownButtonFormField<String>(
                 value: _module,
                 decoration: const InputDecoration(labelText: 'Module', border: OutlineInputBorder()),
-                items: _moduleCategories.keys.map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(),
+                items: moduleKeys.map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(),
                 onChanged: widget.editTxn != null ? null : (v) => setState(() {
                   _module = v!;
                   _category = _moduleCategories[_module]?.first;

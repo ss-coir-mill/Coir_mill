@@ -1,3 +1,4 @@
+import datetime
 import os
 import sys
 from pathlib import Path
@@ -92,9 +93,19 @@ def hr_env():
                 "hr.holidays.create",
                 "hr.holidays.edit",
                 "hr.holidays.delete",
+                "hr.advances.view",
+                "hr.advances.disburse",
                 "hr.payroll.view",
                 "hr.payroll.calculate",
                 "hr.payroll.disburse",
+                "hr.payroll.delete",
+                "ledger.daily.view",
+                "ledger.vouchers.edit",
+                "ledger.vouchers.reverse",
+                "purchases.orders.edit",
+                "purchases.orders.cancel",
+                "sales.invoices.edit",
+                "assets.maintenance.edit",
             ],
         )
         _grant_role_perms(
@@ -301,7 +312,8 @@ def test_04_attendance_defaults_permission_bounds_and_adjustments_audit(hr_env):
     att = ok.json()
     assert att["hours_worked"] == pytest.approx(9.0)
     assert att["calculated_daily_salary"] == pytest.approx(900.0)
-    assert att["salary_adjustment"] == pytest.approx(200.0)
+    # Manual salary adjustments are removed and remain 0.0 even if legacy fields are sent
+    assert att["salary_adjustment"] == pytest.approx(0.0)
 
     # Reposting same date updates existing row instead of duplicating!
     upd = client.post(
@@ -324,16 +336,16 @@ def test_04_attendance_defaults_permission_bounds_and_adjustments_audit(hr_env):
     row = next(r for r in summary if r["employee_id"] == emp["id"])
     assert row["calculated_daily_salary"] == pytest.approx(900.0)
     assert row["permission_deduction"] == pytest.approx(100.0)
-    assert row["salary_adjustment"] == pytest.approx(-50.0)
-    assert row["final_payable_salary"] == pytest.approx(750.0)
-    assert row["adjusted_by_name"] == "hr_admin_user"
+    assert row["salary_adjustment"] == pytest.approx(0.0)
+    assert row["adjustment_reason"] is None
+    assert row["final_payable_salary"] == pytest.approx(800.0)
 
-    # Verify Audit Trail recorded compensation & salary adjustments
+    # Verify Audit Trail recorded compensation & permission entries
     db = database.SessionLocal()
     try:
         logs = db.query(models.AuditLog).filter(models.AuditLog.company_id == 9901).all()
         actions = {l.action for l in logs}
-        assert "ATTENDANCE_ADJUSTED" in actions
+        assert "ATTENDANCE_PERMISSION_RECORDED" in actions
         assert "EMPLOYEE_COMPENSATION_UPDATED" in actions
     finally:
         db.close()
@@ -412,7 +424,7 @@ def test_05_cross_month_mid_joining_holiday_payroll_duplicate_and_immutability(h
     # Preview cross-month payroll: 2026-01-25 .. 2026-02-05
     # Jan 25 is Sunday (off). Jan 26..31 = 6 working days out of Jan's 27 working days -> 6 * (27000/27) = 6000
     # Feb 1 is Sunday (off). Feb 2..5 = 4 working days minus 1 Absent = 3 out of Feb's 24 working days -> 3 * (27000/24) = 3375
-    # Base = 9375, +100 adjustment -> Net = 9475
+    # Daily salary adjustments are removed -> Net = 9375
     prev = client.post(
         "/hr/payroll/preview",
         json={"from_date": "2026-01-25", "to_date": "2026-02-05", "employee_ids": [emp_m["id"]]},
@@ -422,8 +434,8 @@ def test_05_cross_month_mid_joining_holiday_payroll_duplicate_and_immutability(h
     item = prev.json()["employees"][0]
     assert item["eligible_working_days"] == pytest.approx(9.0)
     assert item["base_wage"] == pytest.approx(9375.0)
-    assert item["daily_salary_adjustments"] == pytest.approx(100.0)
-    assert item["net_salary"] == pytest.approx(9475.0)
+    assert item["daily_salary_adjustments"] == pytest.approx(0.0)
+    assert item["net_salary"] == pytest.approx(9375.0)
 
     # Confirm payroll calculation
     calc = client.post(
@@ -433,7 +445,7 @@ def test_05_cross_month_mid_joining_holiday_payroll_duplicate_and_immutability(h
     )
     assert calc.status_code == 200, calc.text
     saved = calc.json()[0]
-    assert saved["net_salary"] == pytest.approx(9475.0)
+    assert saved["net_salary"] == pytest.approx(9375.0)
     assert saved["daily_working_hours"] == pytest.approx(9.0)
 
     # Duplicate/overlapping period payroll is prevented (409)
@@ -449,7 +461,7 @@ def test_05_cross_month_mid_joining_holiday_payroll_duplicate_and_immutability(h
     fetched = client.get(f"/hr/payroll/{saved['id']}", headers=hdrs).json()
     assert fetched["wage_rate"] == pytest.approx(27000.0)
     assert fetched["daily_working_hours"] == pytest.approx(9.0)
-    assert fetched["net_salary"] == pytest.approx(9475.0)
+    assert fetched["net_salary"] == pytest.approx(9375.0)
 
 
 def test_06_granular_rbac_permissions_and_sync_enforcement(hr_env):
@@ -476,7 +488,7 @@ def test_06_granular_rbac_permissions_and_sync_enforcement(hr_env):
         ).status_code
         == 403
     )
-    # Basic clerk CANNOT enter permission hours or daily salary adjustment
+    # Basic clerk CANNOT enter permission hours
     assert (
         client.post(
             "/hr/attendance",
@@ -485,27 +497,7 @@ def test_06_granular_rbac_permissions_and_sync_enforcement(hr_env):
         ).status_code
         == 403
     )
-    assert (
-        client.post(
-            "/hr/attendance",
-            json={"employee_id": emp["id"], "date": "2026-06-10T09:00:00", "status": "Present", "salary_adjustment": 100.0},
-            headers=basic_hdrs,
-        ).status_code
-        == 403
-    )
-    # Basic clerk CANNOT bypass via /sync/push-table either
-    assert (
-        client.post(
-            "/sync/push-table",
-            json={
-                "table_name": "attendances",
-                "records": [{"employee_id": emp["id"], "date": "2026-06-10", "status": "Present", "salary_adjustment": 100.0}],
-            },
-            headers=basic_hdrs,
-        ).status_code
-        == 403
-    )
-    # Basic clerk CAN mark normal Present attendance without permission hours or salary adjustment
+    # Basic clerk CAN mark normal Present attendance without permission hours
     ok_basic = client.post(
         "/hr/attendance",
         json={"employee_id": emp["id"], "date": "2026-06-10T09:00:00", "status": "Present"},
@@ -548,7 +540,7 @@ def test_07_actual_working_hours_salary_all_wage_types_and_no_double_deduction(h
     assert r_hr.status_code == 200, r_hr.text
     assert r_hr.json()["calculated_daily_salary"] == pytest.approx(975.0)
 
-    # 2. Daily: 6 actual hours + 2 permission hours + (-50 adj) -> 800*(6/8)=600, NO double deduction (0), net 550
+    # 2. Daily: 6 actual hours + 2 permission hours -> 800*(6/8)=600, NO double deduction (0), net 600
     r_dy = client.post(
         "/hr/attendance",
         json={
@@ -558,21 +550,19 @@ def test_07_actual_working_hours_salary_all_wage_types_and_no_double_deduction(h
             "hours_worked": 6.0,
             "permission_hours": 2.0,
             "permission_reason": "Personal errand",
-            "salary_adjustment": -50.0,
-            "adjustment_reason": "Late fine",
         },
         headers=hdrs,
     )
     assert r_dy.status_code == 200, r_dy.text
     assert r_dy.json()["calculated_daily_salary"] == pytest.approx(600.0)
     assert r_dy.json()["permission_reason"] == "Personal errand"
-    assert r_dy.json()["adjustment_reason"] == "Late fine"
+    assert r_dy.json()["adjustment_reason"] is None
 
     summary_feb10 = client.get("/hr/attendance/daily-summary?date_str=2025-02-10", headers=hdrs).json()
     dy_row = next(r for r in summary_feb10 if r["employee_id"] == emp_dy["id"])
     assert dy_row["calculated_daily_salary"] == pytest.approx(600.0)
     assert dy_row["permission_deduction"] == pytest.approx(0.0)
-    assert dy_row["final_payable_salary"] == pytest.approx(550.0)
+    assert dy_row["final_payable_salary"] == pytest.approx(600.0)
 
     # Daily full shift (8h) + 2h permission -> deducts 2 * 100 = 200 -> final 600
     r_dy2 = client.post(
@@ -621,7 +611,7 @@ def test_07_actual_working_hours_salary_all_wage_types_and_no_double_deduction(h
     assert prev_mo.status_code == 200
     assert prev_mo.json()["employees"][0]["net_salary"] == pytest.approx(500.0)
 
-    # Preview Daily across Feb 10-11: (600 + 800 base = 1400) - 200 perm + (-50 adj) = 1150
+    # Preview Daily across Feb 10-11: (600 + 800 base = 1400) - 200 perm = 1200 (no adjustment)
     prev_dy = client.post(
         "/hr/payroll/preview",
         json={"from_date": "2025-02-10", "to_date": "2025-02-11", "employee_ids": [emp_dy["id"]]},
@@ -631,8 +621,8 @@ def test_07_actual_working_hours_salary_all_wage_types_and_no_double_deduction(h
     dy_p = prev_dy.json()["employees"][0]
     assert dy_p["base_wage"] == pytest.approx(1400.0)
     assert dy_p["permission_deduction"] == pytest.approx(200.0)
-    assert dy_p["daily_salary_adjustments"] == pytest.approx(-50.0)
-    assert dy_p["net_salary"] == pytest.approx(1150.0)
+    assert dy_p["daily_salary_adjustments"] == pytest.approx(0.0)
+    assert dy_p["net_salary"] == pytest.approx(1200.0)
 
 
 def test_08_admin_role_backfill_and_employee_info_edit_persistence(hr_env):
@@ -808,11 +798,11 @@ def test_10_selected_employees_4day_attendance_payroll_missing_dates_and_payment
     # Day 3 (Dec 3): Present 8h + 1h perm (-100) + (+150 bonus) -> 800 - 100 + 150 = 850
     # Day 4 (Dec 4): Present 8h + (-50 penalty) -> 800 - 50 = 750
     # Out-of-range Dec 5 Present (800) MUST NOT be included!
-    # Sum of 4 days Final Payable Salary = 800 + 600 + 850 + 750 = 3000
+    # Sum of 4 days Final Payable Salary (no manual adjustment): 800 + 600 + 700 + 800 = 2900
     assert client.post("/hr/attendance", json={"employee_id": e1["id"], "date": "2026-12-01T09:00:00", "status": "Present", "hours_worked": 8.0}, headers=hdrs).status_code == 200
     assert client.post("/hr/attendance", json={"employee_id": e1["id"], "date": "2026-12-02T09:00:00", "status": "Present", "hours_worked": 6.0, "permission_hours": 2.0, "permission_reason": "Personal"}, headers=hdrs).status_code == 200
-    assert client.post("/hr/attendance", json={"employee_id": e1["id"], "date": "2026-12-03T09:00:00", "status": "Present", "hours_worked": 8.0, "permission_hours": 1.0, "permission_reason": "Clinic", "salary_adjustment": 150.0, "adjustment_reason": "Target bonus"}, headers=hdrs).status_code == 200
-    assert client.post("/hr/attendance", json={"employee_id": e1["id"], "date": "2026-12-04T09:00:00", "status": "Present", "hours_worked": 8.0, "salary_adjustment": -50.0, "adjustment_reason": "Tool damage"}, headers=hdrs).status_code == 200
+    assert client.post("/hr/attendance", json={"employee_id": e1["id"], "date": "2026-12-03T09:00:00", "status": "Present", "hours_worked": 8.0, "permission_hours": 1.0, "permission_reason": "Clinic"}, headers=hdrs).status_code == 200
+    assert client.post("/hr/attendance", json={"employee_id": e1["id"], "date": "2026-12-04T09:00:00", "status": "Present", "hours_worked": 8.0}, headers=hdrs).status_code == 200
     assert client.post("/hr/attendance", json={"employee_id": e1["id"], "date": "2026-12-05T09:00:00", "status": "Present", "hours_worked": 8.0}, headers=hdrs).status_code == 200
 
     # Sel Emp 3 (Monthly Rs. 27000 in Dec 2026 -> 27 working days -> Rs. 1000/day):
@@ -831,10 +821,10 @@ def test_10_selected_employees_4day_attendance_payroll_missing_dates_and_payment
     assert p_data["total_employees"] == 2
     by_id = {x["employee_id"]: x for x in p_data["employees"]}
     assert set(by_id.keys()) == {e1["id"], e3["id"]}
-    assert by_id[e1["id"]]["attendance_salary"] == pytest.approx(3000.0)
-    assert by_id[e1["id"]]["net_salary"] == pytest.approx(3000.0)
+    assert by_id[e1["id"]]["attendance_salary"] == pytest.approx(2900.0)
+    assert by_id[e1["id"]]["net_salary"] == pytest.approx(2900.0)
     assert by_id[e1["id"]]["permission_deduction"] == pytest.approx(100.0)
-    assert by_id[e1["id"]]["daily_salary_adjustments"] == pytest.approx(100.0)
+    assert by_id[e1["id"]]["daily_salary_adjustments"] == pytest.approx(0.0)
     assert by_id[e1["id"]]["missing_attendance_dates"] == []
 
     assert by_id[e3["id"]]["attendance_salary"] == pytest.approx(2000.0)
@@ -851,8 +841,8 @@ def test_10_selected_employees_4day_attendance_payroll_missing_dates_and_payment
     created1 = calc1.json()
     assert len(created1) == 1
     assert created1[0]["employee_id"] == e1["id"]
-    assert created1[0]["attendance_salary"] == pytest.approx(3000.0)
-    assert created1[0]["net_salary"] == pytest.approx(3000.0)
+    assert created1[0]["attendance_salary"] == pytest.approx(2900.0)
+    assert created1[0]["net_salary"] == pytest.approx(2900.0)
     p1_id = created1[0]["id"]
 
     # Confirm e2 and e3 have NO payroll rows created for Dec 1..4
@@ -862,23 +852,23 @@ def test_10_selected_employees_4day_attendance_payroll_missing_dates_and_payment
     # Inactive Payment Account rejected (400)
     bad_pay = client.post(
         f"/hr/payroll/{p1_id}/payment",
-        json={"advance_deduction": 0.0, "paid_amount": 3000.0, "payment_date": "2026-12-05", "payment_account_id": inactive_acc_id},
+        json={"advance_deduction": 0.0, "paid_amount": 2900.0, "payment_date": "2026-12-05", "payment_account_id": inactive_acc_id},
         headers=hdrs,
     )
     assert bad_pay.status_code == 400
 
-    # Record valid payment with HDFC Payroll Bank -> saves payment_account_id, posts Daily Ledger Debit once, updates balance 10000 -> 7000
+    # Record valid payment with HDFC Payroll Bank -> saves payment_account_id, posts Daily Ledger Debit once, updates balance 10000 -> 7100
     ok_pay = client.post(
         f"/hr/payroll/{p1_id}/payment",
-        json={"advance_deduction": 0.0, "paid_amount": 3000.0, "payment_date": "2026-12-05", "payment_account_id": active_acc_id, "payment_account": "HDFC Payroll Bank"},
+        json={"advance_deduction": 0.0, "paid_amount": 2900.0, "payment_date": "2026-12-05", "payment_account_id": active_acc_id, "payment_account": "HDFC Payroll Bank"},
         headers=hdrs,
     )
     assert ok_pay.status_code == 200, ok_pay.text
     paid_row = ok_pay.json()
     assert paid_row["payment_account_id"] == active_acc_id
     assert paid_row["payment_account"] == "HDFC Payroll Bank"
-    assert paid_row["net_salary"] == pytest.approx(3000.0)
-    assert paid_row["paid_amount"] == pytest.approx(3000.0)
+    assert paid_row["net_salary"] == pytest.approx(2900.0)
+    assert paid_row["paid_amount"] == pytest.approx(2900.0)
     assert paid_row["balance"] == pytest.approx(0.0)
     assert paid_row["status"] == "Paid"
 
@@ -889,7 +879,7 @@ def test_10_selected_employees_4day_attendance_payroll_missing_dates_and_payment
         headers=hdrs,
     )
     assert ok_pay2.status_code == 200
-    assert ok_pay2.json()["balance"] == pytest.approx(500.0)
+    assert ok_pay2.json()["balance"] == pytest.approx(400.0)
     assert ok_pay2.json()["status"] == "Partial"
 
     db = database.SessionLocal()
@@ -912,8 +902,8 @@ def test_10_selected_employees_4day_attendance_payroll_missing_dates_and_payment
     # Finalized payroll remains unchanged when employee wage rate changes later
     client.put(f"/hr/employees/{e1['id']}", json={"wage_rate": 2000.0}, headers=hdrs)
     fetched_p1 = client.get(f"/hr/payroll/{p1_id}", headers=hdrs).json()
-    assert fetched_p1["attendance_salary"] == pytest.approx(3000.0)
-    assert fetched_p1["net_salary"] == pytest.approx(3000.0)
+    assert fetched_p1["attendance_salary"] == pytest.approx(2900.0)
+    assert fetched_p1["net_salary"] == pytest.approx(2900.0)
     assert fetched_p1["payment_account_id"] == active_acc_id
 
 
@@ -1038,6 +1028,1378 @@ def test_12_sync_query_registry_tables_without_company1_and_payroll_id_zero_atte
     assert upd.status_code == 200, upd.text
     assert upd.json()["status"] == "Half Day"
     assert upd.json()["hours_worked"] == pytest.approx(4.0)
+
+
+def test_13_delete_employee_cascades_dependencies_and_rounds_auto_conversion_rate(hr_env):
+    hdrs = hr_env["admin_hdrs"]
+
+    # 1. Auto conversion rate defaults to rounded-off integer value (e.g. 800 / 9 = 88.8889 -> 89.0)
+    emp = client.post(
+        "/hr/employees",
+        json={"name": "Cascade Del Emp", "designation": "Helper", "wage_type": "Daily", "wage_rate": 800.0, "daily_working_hours": 9.0},
+        headers=hdrs,
+    ).json()
+    assert emp["permission_rate_mode"] == "auto"
+    assert emp["permission_rate"] == pytest.approx(89.0)
+
+    # Create child Attendance + WageRecord + Payroll linked to this employee
+    att_res = client.post(
+        "/hr/attendance",
+        json={"employee_id": emp["id"], "date": "2026-12-06T09:00:00", "status": "Present", "hours_worked": 9.0},
+        headers=hdrs,
+    )
+    assert att_res.status_code == 200
+    pay_res = client.post(
+        "/hr/payroll/calculate",
+        json={"from_date": "2026-12-06", "to_date": "2026-12-06", "employee_ids": [emp["id"]]},
+        headers=hdrs,
+    )
+    assert pay_res.status_code == 200
+
+    # Delete employee -> must cleanly cascade/unlink dependencies instead of failing with FK IntegrityError
+    del_resp = client.delete(f"/hr/employees/{emp['id']}", headers=hdrs)
+    assert del_resp.status_code == 200, del_resp.text
+    assert del_resp.json()["status"] == "deleted"
+
+    # Confirm employee and dependent attendances/payrolls are removed
+    all_emps = client.get("/hr/employees", headers=hdrs).json()
+    assert not any(e["id"] == emp["id"] for e in all_emps)
+
+    # Verify /sync/delete path also cascades employee dependencies cleanly
+    emp2 = client.post(
+        "/hr/employees",
+        json={"name": "Sync Del Emp", "designation": "Helper", "wage_type": "Daily", "wage_rate": 800.0, "daily_working_hours": 8.0},
+        headers=hdrs,
+    ).json()
+    assert client.post(
+        "/hr/attendance",
+        json={"employee_id": emp2["id"], "date": "2026-12-06T09:00:00", "status": "Present", "hours_worked": 8.0},
+        headers=hdrs,
+    ).status_code == 200
+    sync_del = client.post(
+        "/sync/delete",
+        json={"table": "employees", "where": "id = ?", "where_args": [emp2["id"]]},
+        headers=hdrs,
+    )
+    assert sync_del.status_code == 200, sync_del.text
+    assert sync_del.json()["rows_affected"] >= 1
+    assert not any(e["id"] == emp2["id"] for e in client.get("/hr/employees", headers=hdrs).json())
+
+
+def test_14_full_payment_with_advance_deduction_and_fractional_gross_marks_paid(hr_env):
+    hdrs = hr_env["admin_hdrs"]
+
+    db = database.SessionLocal()
+    try:
+        acc = models.Account(
+            company_id=9901,
+            name="Payroll Rounding Test Bank",
+            type="Bank",
+            opening_balance=20000.0,
+            current_balance=20000.0,
+            active=1,
+        )
+        db.add(acc)
+        db.commit()
+        db.refresh(acc)
+        acc_id = acc.id
+    finally:
+        db.close()
+
+    # Monthly 15000 in Dec 2026 (27 working days) -> 15000 / 27 = 555.56/day -> 4 days = 2222.22 gross (UI rounds to 2222)
+    emp = client.post(
+        "/hr/employees",
+        json={
+            "name": "Round Off Payroll Emp",
+            "designation": "Weaver",
+            "wage_type": "Monthly",
+            "wage_rate": 15000.0,
+            "daily_working_hours": 8.0,
+            "joining_date": "2026-12-01",
+        },
+        headers=hdrs,
+    ).json()
+
+    for dt_str in ("2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10"):
+        assert (
+            client.post(
+                "/hr/attendance",
+                json={"employee_id": emp["id"], "date": f"{dt_str}T09:00:00", "status": "Present"},
+                headers=hdrs,
+            ).status_code
+            == 200
+        )
+
+    created = client.post(
+        "/hr/payroll/calculate",
+        json={"from_date": "2026-12-07", "to_date": "2026-12-10", "employee_ids": [emp["id"]]},
+        headers=hdrs,
+    )
+    assert created.status_code == 200, created.text
+    p = created.json()[0]
+    p_id = p["id"]
+    assert p["gross_salary"] == pytest.approx(2222.22, abs=0.05)
+
+    # Payslip UI shows rounded Net Salary = 2222 -> user deducts 500 advance + pays 1722 (Balance Due = 0)
+    res = client.post(
+        f"/hr/payroll/{p_id}/payment",
+        json={
+            "advance_deduction": 500.0,
+            "paid_amount": 1722.0,
+            "payment_date": "2026-12-11",
+            "payment_account_id": acc_id,
+            "payment_account": "Payroll Rounding Test Bank",
+        },
+        headers=hdrs,
+    )
+    assert res.status_code == 200, res.text
+    data = res.json()
+    assert data["balance"] == pytest.approx(0.0)
+    assert data["status"] == "Paid"
+
+    # Full settlement via Advance Deduction only (paid_amount = 0) also marks Paid
+    emp2 = client.post(
+        "/hr/employees",
+        json={
+            "name": "Full Advance Ded Emp",
+            "designation": "Weaver",
+            "wage_type": "Monthly",
+            "wage_rate": 15000.0,
+            "daily_working_hours": 8.0,
+            "joining_date": "2026-12-01",
+        },
+        headers=hdrs,
+    ).json()
+    for dt_str in ("2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10"):
+        assert client.post("/hr/attendance", json={"employee_id": emp2["id"], "date": f"{dt_str}T09:00:00", "status": "Present"}, headers=hdrs).status_code == 200
+    p2 = client.post(
+        "/hr/payroll/calculate",
+        json={"from_date": "2026-12-07", "to_date": "2026-12-10", "employee_ids": [emp2["id"]]},
+        headers=hdrs,
+    ).json()[0]
+    res2 = client.post(
+        f"/hr/payroll/{p2['id']}/payment",
+        json={"advance_deduction": 2222.0, "paid_amount": 0.0, "payment_date": "2026-12-11"},
+        headers=hdrs,
+    )
+    assert res2.status_code == 200, res2.text
+    assert res2.json()["balance"] == pytest.approx(0.0)
+    assert res2.json()["status"] == "Paid"
+
+
+def test_15_delete_payroll_removes_settlement_wages_daily_ledger_and_updates_account_ledger(hr_env):
+    hdrs = hr_env["admin_hdrs"]
+
+    emp = client.post(
+        "/hr/employees",
+        json={"name": "Ledger Clean Emp", "designation": "Weaver", "wage_type": "Daily", "wage_rate": 1000.0, "daily_working_hours": 8.0},
+        headers=hdrs,
+    ).json()
+
+    # Seed payment bank account + manually disbursed employee Advance (outside payroll)
+    db = database.SessionLocal()
+    try:
+        acc = models.Account(
+            company_id=9901,
+            name="Payroll Ledger Bank",
+            type="Bank",
+            opening_balance=10000.0,
+            current_balance=10000.0,
+            active=1,
+        )
+        adv = models.WageRecord(
+            company_id=9901,
+            employee_id=emp["id"],
+            description="Advance",
+            amount=1000.0,
+            date=datetime.datetime(2026, 12, 1, 9, 0, 0),
+            is_paid=False,
+            payroll_id=0,
+        )
+        db.add_all([acc, adv])
+        db.commit()
+        db.refresh(acc)
+        db.refresh(adv)
+        acc_id = acc.id
+        adv_id = adv.id
+    finally:
+        db.close()
+
+    # Mark 2 days present (Dec 1..2 -> Rs. 2000 gross)
+    for dt_str in ("2026-12-01", "2026-12-02"):
+        assert client.post("/hr/attendance", json={"employee_id": emp["id"], "date": f"{dt_str}T09:00:00", "status": "Present"}, headers=hdrs).status_code == 200
+
+    # Calculate payroll
+    calc = client.post(
+        "/hr/payroll/calculate",
+        json={"from_date": "2026-12-01", "to_date": "2026-12-02", "employee_ids": [emp["id"]]},
+        headers=hdrs,
+    )
+    assert calc.status_code == 200, calc.text
+    p_row = calc.json()[0]
+    p_id = p_row["id"]
+
+    # Record payment with Advance Deduction (500) + Paid Amount (1500)
+    pay = client.post(
+        f"/hr/payroll/{p_id}/payment",
+        json={
+            "advance_deduction": 500.0,
+            "paid_amount": 1500.0,
+            "payment_date": "2026-12-03",
+            "payment_account_id": acc_id,
+            "payment_account": "Payroll Ledger Bank",
+        },
+        headers=hdrs,
+    )
+    assert pay.status_code == 200, pay.text
+    assert pay.json()["status"] == "Paid"
+    assert pay.json()["balance"] == pytest.approx(0.0)
+
+    # Confirm Advance Deduction, Payment, Daily Ledger combined breakdown exist and bank balance dropped 10000 -> 8500
+    db = database.SessionLocal()
+    try:
+        wages_before = db.query(models.WageRecord).filter(models.WageRecord.employee_id == emp["id"]).all()
+        descs_before = {(w.description or "").strip() for w in wages_before}
+        assert "Advance" in descs_before
+        assert "Advance Deduction" in descs_before
+        assert "Payment" in descs_before
+        txn_before = db.query(models.Transaction).filter(
+            models.Transaction.company_id == 9901,
+            models.Transaction.source_module == "HR_PAYROLL",
+            models.Transaction.source_record_id == p_id,
+        ).first()
+        assert txn_before is not None
+        assert txn_before.description.startswith("Payment & Advance - Ledger Clean Emp")
+        assert txn_before.amount == pytest.approx(1500.0)
+        import json as _json
+        detail_parsed = _json.loads(txn_before.detail or "{}")
+        assert detail_parsed.get("payment_amount") == pytest.approx(1500.0)
+        assert detail_parsed.get("advance_deduction") == pytest.approx(500.0)
+        assert detail_parsed.get("employee_name") == "Ledger Clean Emp"
+        acc_mid = db.query(models.Account).filter(models.Account.id == acc_id).first()
+        assert acc_mid.current_balance == pytest.approx(8500.0)
+    finally:
+        db.close()
+
+    # Delete individual payroll row (Payroll List delete endpoint)
+    del_res = client.delete(f"/hr/payroll/{p_id}", headers=hdrs)
+    assert del_res.status_code == 200, del_res.text
+
+    # Verify Account Ledger data is updated:
+    # - Payroll row removed
+    # - Payroll-linked Advance Deduction, Payment, and generated Wage rows deleted
+    # - Manual Advance preserved & unlinked (payroll_id == 0)
+    # - Daily Ledger Transaction deleted & bank balance restored to 10000.0
+    # - Attendance re-opened (is_closed == 0, payroll_id is None)
+    all_payrolls = client.get("/hr/payroll", headers=hdrs).json()
+    assert not any(p["id"] == p_id for p in all_payrolls)
+
+    db = database.SessionLocal()
+    try:
+        wages_after = db.query(models.WageRecord).filter(models.WageRecord.employee_id == emp["id"]).all()
+        descs_after = {(w.description or "").strip() for w in wages_after}
+        assert "Advance Deduction" not in descs_after
+        assert "Payment" not in descs_after
+        assert not any(d.startswith("Daily Wage: 2.0 days") for d in descs_after)
+        adv_rows = [w for w in wages_after if w.id == adv_id]
+        assert len(adv_rows) == 1
+        assert adv_rows[0].description == "Advance"
+        assert adv_rows[0].payroll_id == 0
+
+        txns_after = db.query(models.Transaction).filter(
+            models.Transaction.company_id == 9901,
+            models.Transaction.source_module == "HR_PAYROLL",
+            models.Transaction.source_record_id == p_id,
+        ).all()
+        assert txns_after == []
+
+        acc_after = db.query(models.Account).filter(models.Account.id == acc_id).first()
+        assert acc_after.current_balance == pytest.approx(10000.0)
+
+        atts_after = db.query(models.Attendance).filter(models.Attendance.employee_id == emp["id"]).all()
+        assert len(atts_after) == 2
+        assert all(a.is_closed == 0 and a.payroll_id is None for a in atts_after)
+    finally:
+        db.close()
+
+
+def test_16_delete_employee_with_product_entries_and_hr_links(hr_env):
+    """Deleting an employee who handled ProductEntry, Attendance, WageRecord, and Payroll must succeed (not 500)."""
+    hdrs = hr_env["admin_hdrs"]
+
+    emp = client.post(
+        "/hr/employees",
+        json={"name": "FK Cleanup Worker", "designation": "Operator", "wage_type": "Daily", "wage_rate": 600, "daily_working_hours": 8.0},
+        headers=hdrs,
+    ).json()
+    emp_id = emp["id"]
+
+    # Seed linked ProductEntry + Attendance + WageRecord
+    db = database.SessionLocal()
+    try:
+        prod = models.Product(company_id=9901, name="Delete Test Yarn", primary_unit="KG")
+        db.add(prod)
+        db.flush()
+
+        pe = models.ProductEntry(
+            company_id=9901,
+            product_id=prod.id,
+            quantity_entered=50.0,
+            unit_type="Primary",
+            quantity_primary_produced=50.0,
+            handled_by_employee_id=emp_id,
+        )
+        db.add(pe)
+        db.commit()
+        pe_id = pe.id
+    finally:
+        db.close()
+
+    assert client.post(
+        "/hr/attendance",
+        json={"employee_id": emp_id, "date": "2026-08-05T09:00:00", "status": "Present"},
+        headers=hdrs,
+    ).status_code == 200
+
+    del_res = client.delete(f"/hr/employees/{emp_id}", headers=hdrs)
+    assert del_res.status_code == 200, del_res.text
+    assert del_res.json()["status"] == "deleted"
+
+    db = database.SessionLocal()
+    try:
+        assert db.query(models.Employee).filter(models.Employee.id == emp_id).first() is None
+        pe_after = db.query(models.ProductEntry).filter(models.ProductEntry.id == pe_id).first()
+        assert pe_after is not None
+        assert pe_after.handled_by_employee_id is None
+        assert db.query(models.Attendance).filter(models.Attendance.employee_id == emp_id).count() == 0
+        assert db.query(models.WageRecord).filter(models.WageRecord.employee_id == emp_id).count() == 0
+    finally:
+        db.close()
+
+
+def test_17_update_attendance_status_and_clear_permission(hr_env):
+    """Updating existing attendance (including switching a permission-hours day to Absent) must succeed cleanly."""
+    hdrs = hr_env["admin_hdrs"]
+    marker_hdrs = hr_env["basic_hdrs"]
+
+    emp = client.post(
+        "/hr/employees",
+        json={"name": "Att Update Emp", "designation": "Helper", "wage_type": "Daily", "wage_rate": 800, "daily_working_hours": 8.0},
+        headers=hdrs,
+    ).json()
+
+    # Admin records Present with 2 hrs permission
+    r1 = client.post(
+        "/hr/attendance",
+        json={
+            "employee_id": emp["id"],
+            "date": "2026-08-12T09:00:00",
+            "status": "Present",
+            "hours_worked": 8.0,
+            "permission_hours": 2.0,
+            "permission_reason": "Personal work",
+        },
+        headers=hdrs,
+    )
+    assert r1.status_code == 200, r1.text
+
+    # Marker (without hr.attendance.permission_entry) updates same day to Absent -> clears permission without 403/error
+    r2 = client.post(
+        "/hr/attendance",
+        json={
+            "employee_id": emp["id"],
+            "date": "2026-08-12T09:00:00",
+            "status": "Absent",
+            "hours_worked": 0.0,
+            "permission_hours": 0.0,
+        },
+        headers=marker_hdrs,
+    )
+    assert r2.status_code == 200, r2.text
+    assert r2.json()["status"] == "Absent"
+    assert r2.json()["permission_hours"] == pytest.approx(0.0)
+
+
+def test_18_delete_job_work_entry_and_unpaid_wage_splits(hr_env):
+    """DELETE /hr/job-work/{entry_id} deletes JobWorkEntrie and unpaid split WageRecords."""
+    hdrs = hr_env["admin_hdrs"]
+
+    emp1 = client.post(
+        "/hr/employees",
+        json={"name": "JW Emp 1", "designation": "Turner", "wage_type": "Daily", "wage_rate": 500},
+        headers=hdrs,
+    ).json()
+    emp2 = client.post(
+        "/hr/employees",
+        json={"name": "JW Emp 2", "designation": "Turner", "wage_type": "Daily", "wage_rate": 500},
+        headers=hdrs,
+    ).json()
+
+    db = database.SessionLocal()
+    try:
+        jw = models.JobWorkEntrie(
+            company_id=9901,
+            job_type="Husking",
+            price_per_unit=10.0,
+            quantity=30.0,
+            total_amount=300.0,
+            date="2026-08-15",
+            employee_ids=f"{emp1['id']},{emp2['id']}",
+            employee_names="JW Emp 1, JW Emp 2",
+            share_per_employee=150.0,
+        )
+        db.add(jw)
+        db.flush()
+        db.add_all([
+            models.WageRecord(
+                company_id=9901,
+                employee_id=emp1["id"],
+                date=datetime.datetime(2026, 8, 15, 9, 0),
+                description="Job Work: Husking (30.0 units @ ₹10.0)",
+                amount=150.0,
+                is_paid=False,
+                payroll_id=0,
+            ),
+            models.WageRecord(
+                company_id=9901,
+                employee_id=emp2["id"],
+                date=datetime.datetime(2026, 8, 15, 9, 0),
+                description="Job Work: Husking (30.0 units @ ₹10.0)",
+                amount=150.0,
+                is_paid=False,
+                payroll_id=0,
+            ),
+        ])
+        db.commit()
+        jw_id = jw.id
+    finally:
+        db.close()
+
+    del_res = client.delete(f"/hr/job-work/{jw_id}", headers=hdrs)
+    assert del_res.status_code == 200, del_res.text
+    assert del_res.json()["deleted_wage_records"] == 2
+
+    db = database.SessionLocal()
+    try:
+        assert db.query(models.JobWorkEntrie).filter(models.JobWorkEntrie.id == jw_id).first() is None
+        remaining_wages = db.query(models.WageRecord).filter(
+            models.WageRecord.employee_id.in_([emp1["id"], emp2["id"]])
+        ).all()
+        assert remaining_wages == []
+    finally:
+        db.close()
+
+
+def test_19_daily_ledger_delete_cascades_bidirectional_across_modules(hr_env):
+    import models_assets
+    hdrs = hr_env["admin_hdrs"]
+
+    db = database.SessionLocal()
+    try:
+        acct = db.query(models.Account).filter(
+            models.Account.company_id == 9901,
+            models.Account.name == "Bidirectional Test Cash",
+        ).first()
+        if acct is None:
+            acct = models.Account(
+                company_id=9901,
+                name="Bidirectional Test Cash",
+                type="Cash",
+                opening_balance=10000.0,
+                current_balance=10000.0,
+                active=True,
+            )
+            db.add(acct)
+        db.commit()
+        db.refresh(acct)
+        acct_id = acct.id
+    finally:
+        db.close()
+
+    # 1. Create employee + attendance + standalone Advance + Payroll payment
+    emp = client.post(
+        "/hr/employees",
+        json={"name": "Bidirectional Emp", "designation": "Operator", "wage_type": "Daily", "wage_rate": 600},
+        headers=hdrs,
+    ).json()
+    emp_id = emp["id"]
+
+    att_res = client.post(
+        "/hr/attendance",
+        json={"employee_id": emp_id, "date": "2026-09-01T09:00:00", "status": "Present"},
+        headers=hdrs,
+    )
+    assert att_res.status_code == 200, att_res.text
+
+    db = database.SessionLocal()
+    try:
+        att = db.query(models.Attendance).filter(
+            models.Attendance.employee_id == emp_id
+        ).first()
+        assert att is not None
+        att_id = att.id
+        adv1 = models.WageRecord(
+            company_id=9901,
+            employee_id=emp_id,
+            date=datetime.datetime(2026, 9, 1, 10, 0),
+            description="Advance",
+            amount=300.0,
+            is_paid=False,
+            payroll_id=0,
+        )
+        db.add(adv1)
+        db.flush()
+        adv1_id = adv1.id
+        adv1_txn = models.Transaction(
+            company_id=9901,
+            txn_date="2026-09-01",
+            txn_type="Debit",
+            module="HR",
+            category="Advance",
+            amount=300.0,
+            payment_account="Bidirectional Test Cash",
+            related_record_id=adv1_id,
+            source_module="HR_PAYROLL",
+            source_section="EMPLOYEE_ACCOUNT_LEDGER",
+            source_record_id=adv1_id,
+            source_transaction_type="EMPLOYEE_ADVANCE",
+            description="Advance to Bidirectional Emp",
+        )
+        db.add(adv1_txn)
+        acct_row = db.query(models.Account).filter(models.Account.id == acct_id).first()
+        acct_row.current_balance = 9700.0
+        db.commit()
+        adv1_txn_id = adv1_txn.id
+    finally:
+        db.close()
+
+    # Create payroll & disburse settlement
+    p_res = client.post(
+        "/hr/payroll/calculate",
+        json={"from_date": "2026-09-01", "to_date": "2026-09-01", "employee_ids": [emp_id]},
+        headers=hdrs,
+    )
+    assert p_res.status_code == 200, p_res.text
+    payroll_id = p_res.json()[0]["id"]
+
+    pay_res = client.post(
+        f"/hr/payroll/{payroll_id}/payment",
+        json={
+            "advance_deduction": 100.0,
+            "paid_amount": 500.0,
+            "payment_date": "2026-09-02",
+            "payment_account": "Bidirectional Test Cash",
+            "payment_account_id": acct_id,
+        },
+        headers=hdrs,
+    )
+    assert pay_res.status_code == 200, pay_res.text
+
+    db = database.SessionLocal()
+    try:
+        pr_txn = db.query(models.Transaction).filter(
+            models.Transaction.company_id == 9901,
+            models.Transaction.source_module == "HR_PAYROLL",
+            models.Transaction.source_record_id == payroll_id,
+        ).first()
+        assert pr_txn is not None
+        pr_txn_id = pr_txn.id
+        acct_row = db.query(models.Account).filter(models.Account.id == acct_id).first()
+        assert acct_row.current_balance == pytest.approx(9200.0)
+    finally:
+        db.close()
+
+    # Daily Ledger DELETE -> must delete Payroll, settlement WageRecords, unlink adv1, reopen Attendance, restore balance!
+    del_pr_txn = client.delete(f"/ledger/transactions/{pr_txn_id}", headers=hdrs)
+    assert del_pr_txn.status_code == 200, del_pr_txn.text
+
+    db = database.SessionLocal()
+    try:
+        assert db.query(models.Transaction).filter(models.Transaction.id == pr_txn_id).first() is None
+        assert db.query(models.Payroll).filter(models.Payroll.id == payroll_id).first() is None
+        att_after = db.query(models.Attendance).filter(models.Attendance.id == att_id).first()
+        assert att_after.is_closed == 0 and att_after.payroll_id is None
+        adv1_after = db.query(models.WageRecord).filter(models.WageRecord.id == adv1_id).first()
+        assert adv1_after is not None and adv1_after.payroll_id == 0
+        settlements = db.query(models.WageRecord).filter(
+            models.WageRecord.employee_id == emp_id,
+            models.WageRecord.description.in_(["Payment", "Advance Deduction"]),
+        ).all()
+        assert settlements == []
+        acct_row = db.query(models.Account).filter(models.Account.id == acct_id).first()
+        assert acct_row.current_balance == pytest.approx(9700.0)
+    finally:
+        db.close()
+
+    # 2. Vice versa: Payroll DELETE -> deletes Daily Ledger HR_PAYROLL transaction & restores balance
+    p2_res = client.post(
+        "/hr/payroll/calculate",
+        json={"from_date": "2026-09-01", "to_date": "2026-09-01", "employee_ids": [emp_id]},
+        headers=hdrs,
+    )
+    assert p2_res.status_code == 200, p2_res.text
+    payroll2_id = p2_res.json()[0]["id"]
+    pay2_res = client.post(
+        f"/hr/payroll/{payroll2_id}/payment",
+        json={
+            "advance_deduction": 0.0,
+            "paid_amount": 400.0,
+            "payment_date": "2026-09-03",
+            "payment_account": "Bidirectional Test Cash",
+            "payment_account_id": acct_id,
+        },
+        headers=hdrs,
+    )
+    assert pay2_res.status_code == 200, pay2_res.text
+
+    del_p2 = client.delete(f"/hr/payroll/{payroll2_id}", headers=hdrs)
+    assert del_p2.status_code == 200, del_p2.text
+    db = database.SessionLocal()
+    try:
+        remaining_pr_txn = db.query(models.Transaction).filter(
+            models.Transaction.company_id == 9901,
+            models.Transaction.source_module == "HR_PAYROLL",
+            models.Transaction.source_record_id == payroll2_id,
+        ).first()
+        assert remaining_pr_txn is None
+        acct_row = db.query(models.Account).filter(models.Account.id == acct_id).first()
+        assert acct_row.current_balance == pytest.approx(9700.0)
+    finally:
+        db.close()
+
+    # 3. Employee Advance <-> Daily Ledger (both directions)
+    # 3a. Daily Ledger DELETE on EMPLOYEE_ADVANCE removes WageRecord adv1 & restores balance to 10000
+    del_adv1_txn = client.delete(f"/ledger/transactions/{adv1_txn_id}", headers=hdrs)
+    assert del_adv1_txn.status_code == 200, del_adv1_txn.text
+    db = database.SessionLocal()
+    try:
+        assert db.query(models.WageRecord).filter(models.WageRecord.id == adv1_id).first() is None
+        assert db.query(models.Transaction).filter(models.Transaction.id == adv1_txn_id).first() is None
+        acct_row = db.query(models.Account).filter(models.Account.id == acct_id).first()
+        assert acct_row.current_balance == pytest.approx(10000.0)
+
+        # 3b. HR Advance DELETE removes Daily Ledger EMPLOYEE_ADVANCE txn & restores balance
+        adv2 = models.WageRecord(
+            company_id=9901,
+            employee_id=emp_id,
+            date=datetime.datetime(2026, 9, 4, 10, 0),
+            description="Advance",
+            amount=250.0,
+            is_paid=False,
+            payroll_id=0,
+        )
+        db.add(adv2)
+        db.flush()
+        adv2_id = adv2.id
+        adv2_txn = models.Transaction(
+            company_id=9901,
+            txn_date="2026-09-04",
+            txn_type="Debit",
+            module="HR",
+            category="Advance",
+            amount=250.0,
+            payment_account="Bidirectional Test Cash",
+            related_record_id=adv2_id,
+            source_module="HR_PAYROLL",
+            source_section="EMPLOYEE_ACCOUNT_LEDGER",
+            source_record_id=adv2_id,
+            source_transaction_type="EMPLOYEE_ADVANCE",
+            description="Advance 2 to Bidirectional Emp",
+        )
+        db.add(adv2_txn)
+        acct_row.current_balance = 9750.0
+        db.commit()
+        adv2_txn_id = adv2_txn.id
+    finally:
+        db.close()
+
+    del_adv2 = client.delete(f"/hr/advances/{adv2_id}", headers=hdrs)
+    assert del_adv2.status_code == 200, del_adv2.text
+    db = database.SessionLocal()
+    try:
+        assert db.query(models.WageRecord).filter(models.WageRecord.id == adv2_id).first() is None
+        assert db.query(models.Transaction).filter(models.Transaction.id == adv2_txn_id).first() is None
+        acct_row = db.query(models.Account).filter(models.Account.id == acct_id).first()
+        assert acct_row.current_balance == pytest.approx(10000.0)
+
+        # 4. Purchase Invoice, GST Invoice/Sales, and Asset Maintenance <-> Daily Ledger
+        vendor = models.Vendor(company_id=9901, name="Test Husk Vendor")
+        client_rec = models.Client(
+            company_id=9901,
+            company_name="Test Coir Buyer",
+            contact_person="Buyer",
+            phone="9999999999",
+            address="Coimbatore",
+        )
+        atype = models_assets.AssetType(
+            company_id=9901,
+            code="TEST_MACH",
+            name="Test Machine",
+            category="Machinery",
+        )
+        db.add_all([vendor, client_rec, atype])
+        db.flush()
+
+        asset = models_assets.UniversalAsset(
+            company_id=9901,
+            asset_type_id=atype.id,
+            asset_code="AST-TEST-1",
+            name="Decorticator 1",
+        )
+        rmp = models.RawMaterialPurchase(
+            company_id=9901,
+            vendor_id=vendor.id,
+            supplier=vendor.name,
+            cost=1000.0,
+            paid_amount=500.0,
+            payment_status="Partial",
+        )
+        db.add_all([asset, rmp])
+        db.flush()
+
+        pinv = models.PurchaseInvoice(
+            company_id=9901,
+            invoice_no="PINV-TEST-1",
+            purchase_id=rmp.id,
+            vendor_id=vendor.id,
+            grand_total=1000.0,
+            paid_amount=500.0,
+            balance_amount=500.0,
+            status="Partially Paid",
+        )
+        inv = models.Invoice(
+            company_id=9901,
+            client_id=client_rec.id,
+            total_amount=800.0,
+            paid_amount=300.0,
+            payment_status="Partial",
+        )
+        db.add_all([pinv, inv])
+        db.flush()
+
+        ginv = models.GstInvoice(
+            company_id=9901,
+            invoice_no="GINV-TEST-1",
+            sale_id=inv.id,
+            customer_snapshot=client_rec.company_name,
+            grand_total=800.0,
+            paid_amount=300.0,
+            balance_amount=500.0,
+            status="Partially Paid",
+        )
+        am_rec = models_assets.AssetMaintenanceRecord(
+            company_id=9901,
+            maintenance_code="MNT-TEST-1",
+            asset_id=asset.id,
+            maintenance_type="Repair",
+            maintenance_date=datetime.datetime(2026, 9, 5, 10, 0),
+            total_cost=700.0,
+            total_paid=250.0,
+            total_outstanding=450.0,
+            payment_status="PARTIALLY PAID",
+        )
+        db.add_all([ginv, am_rec])
+        db.flush()
+
+        am_pay = models_assets.AssetMaintenancePayment(
+            voucher_number="AMP-TEST-1",
+            company_id=9901,
+            maintenance_id=am_rec.id,
+            payment_date=datetime.datetime(2026, 9, 5, 12, 0),
+            payment_account="Bidirectional Test Cash",
+            amount=250.0,
+        )
+        db.add(am_pay)
+        db.flush()
+
+        pinv_txn = models.Transaction(
+            company_id=9901,
+            txn_date="2026-09-05",
+            txn_type="Debit",
+            module="Purchase",
+            category="Raw Material",
+            amount=500.0,
+            payment_account="Bidirectional Test Cash",
+            related_record_id=pinv.id,
+            source_module="PURCHASE_INVOICE",
+            source_record_id=pinv.id,
+            description="Payment for PINV-TEST-1",
+        )
+        ginv_txn = models.Transaction(
+            company_id=9901,
+            txn_date="2026-09-05",
+            txn_type="Credit",
+            module="Sales",
+            category="Invoice",
+            amount=300.0,
+            payment_account="Bidirectional Test Cash",
+            related_record_id=ginv.id,
+            source_module="GST_INVOICE",
+            source_record_id=ginv.id,
+            description="Receipt for GINV-TEST-1",
+        )
+        am_txn = models.Transaction(
+            company_id=9901,
+            txn_date="2026-09-05",
+            txn_type="Debit",
+            module="Asset Maintenance",
+            category="Repair",
+            amount=250.0,
+            payment_account="Bidirectional Test Cash",
+            related_record_id=am_pay.id,
+            source_module="ASSET_MAINTENANCE",
+            source_record_id=am_pay.id,
+            description="Maintenance payment MNT-TEST-1",
+        )
+        db.add_all([pinv_txn, ginv_txn, am_txn])
+        db.flush()
+        am_pay.financial_transaction_id = am_txn.id
+        # Balance = 10000 - 500 + 300 - 250 = 9550
+        acct_row.current_balance = 9550.0
+        db.commit()
+        rmp_id, pinv_id, inv_id, ginv_id, am_id = rmp.id, pinv.id, inv.id, ginv.id, am_rec.id
+        pinv_txn_id, ginv_txn_id, am_txn_id = pinv_txn.id, ginv_txn.id, am_txn.id
+    finally:
+        db.close()
+
+    assert client.delete(f"/ledger/transactions/{pinv_txn_id}", headers=hdrs).status_code == 200
+    assert client.delete(f"/ledger/transactions/{ginv_txn_id}", headers=hdrs).status_code == 200
+    assert client.delete(f"/ledger/transactions/{am_txn_id}", headers=hdrs).status_code == 200
+
+    db = database.SessionLocal()
+    try:
+        pinv_after = db.query(models.PurchaseInvoice).filter(models.PurchaseInvoice.id == pinv_id).first()
+        rmp_after = db.query(models.RawMaterialPurchase).filter(models.RawMaterialPurchase.id == rmp_id).first()
+        assert pinv_after.paid_amount == pytest.approx(0.0)
+        assert pinv_after.balance_amount == pytest.approx(1000.0)
+        assert pinv_after.status == "Unpaid"
+        assert rmp_after.paid_amount == pytest.approx(0.0)
+        assert rmp_after.payment_status == "Unpaid"
+
+        ginv_after = db.query(models.GstInvoice).filter(models.GstInvoice.id == ginv_id).first()
+        inv_after = db.query(models.Invoice).filter(models.Invoice.id == inv_id).first()
+        assert ginv_after.paid_amount == pytest.approx(0.0)
+        assert ginv_after.status == "Unpaid"
+        assert inv_after.paid_amount == pytest.approx(0.0)
+        assert inv_after.payment_status == "Unpaid"
+
+        am_after = db.query(models_assets.AssetMaintenanceRecord).filter(
+            models_assets.AssetMaintenanceRecord.id == am_id
+        ).first()
+        assert am_after.total_paid == pytest.approx(0.0)
+        assert am_after.total_outstanding == pytest.approx(700.0)
+        assert (am_after.payment_status or "").upper() == "UNPAID"
+        assert db.query(models_assets.AssetMaintenancePayment).filter(
+            models_assets.AssetMaintenancePayment.maintenance_id == am_id
+        ).all() == []
+
+        acct_row = db.query(models.Account).filter(models.Account.id == acct_id).first()
+        assert acct_row.current_balance == pytest.approx(10000.0)
+
+        # 5. Purchase Invoice DELETE -> removes linked Daily Ledger txn & restores balance
+        pinv2 = models.PurchaseInvoice(
+            company_id=9901,
+            invoice_no="PINV-TEST-2",
+            grand_total=400.0,
+            paid_amount=400.0,
+            balance_amount=0.0,
+            status="Paid",
+        )
+        db.add(pinv2)
+        db.flush()
+        pinv2_id = pinv2.id
+        pinv2_txn = models.Transaction(
+            company_id=9901,
+            txn_date="2026-09-06",
+            txn_type="Debit",
+            module="Purchase",
+            category="Raw Material",
+            amount=400.0,
+            payment_account="Bidirectional Test Cash",
+            related_record_id=pinv2_id,
+            source_module="PURCHASE_INVOICE",
+            source_record_id=pinv2_id,
+            description="Payment for PINV-TEST-2",
+        )
+        db.add(pinv2_txn)
+        acct_row.current_balance = 9600.0
+        db.commit()
+        pinv2_txn_id = pinv2_txn.id
+    finally:
+        db.close()
+
+    del_pinv2 = client.delete(f"/inventory/purchase-invoices/{pinv2_id}", headers=hdrs)
+    assert del_pinv2.status_code == 200, del_pinv2.text
+    db = database.SessionLocal()
+    try:
+        assert db.query(models.PurchaseInvoice).filter(models.PurchaseInvoice.id == pinv2_id).first() is None
+        assert db.query(models.Transaction).filter(models.Transaction.id == pinv2_txn_id).first() is None
+        acct_row = db.query(models.Account).filter(models.Account.id == acct_id).first()
+        assert acct_row.current_balance == pytest.approx(10000.0)
+    finally:
+        db.close()
+
+
+def test_20_daily_ledger_modify_update_cascades_bidirectional_across_modules(hr_env):
+    import models_assets
+    hdrs = hr_env["admin_hdrs"]
+
+    db = database.SessionLocal()
+    try:
+        acc_a = models.Account(
+            company_id=9901,
+            name="Mod Cash A",
+            type="Cash",
+            opening_balance=10000.0,
+            current_balance=10000.0,
+            active=True,
+        )
+        acc_b = models.Account(
+            company_id=9901,
+            name="Mod Bank B",
+            type="Bank",
+            opening_balance=5000.0,
+            current_balance=5000.0,
+            active=True,
+        )
+        db.add_all([acc_a, acc_b])
+        db.commit()
+        db.refresh(acc_a)
+        db.refresh(acc_b)
+        acc_a_id, acc_b_id = acc_a.id, acc_b.id
+    finally:
+        db.close()
+
+    emp = client.post(
+        "/hr/employees",
+        json={"name": "Modify Emp", "designation": "Operator", "wage_type": "Daily", "wage_rate": 600},
+        headers=hdrs,
+    ).json()
+    emp_id = emp["id"]
+    assert client.post(
+        "/hr/attendance",
+        json={"employee_id": emp_id, "date": "2026-10-01T09:00:00", "status": "Present"},
+        headers=hdrs,
+    ).status_code == 200
+
+    # 1. HR Payroll <-> Daily Ledger modify/update
+    p_res = client.post(
+        "/hr/payroll/calculate",
+        json={"from_date": "2026-10-01", "to_date": "2026-10-01", "employee_ids": [emp_id]},
+        headers=hdrs,
+    )
+    assert p_res.status_code == 200, p_res.text
+    p_id = p_res.json()[0]["id"]
+
+    assert client.post(
+        f"/hr/payroll/{p_id}/payment",
+        json={
+            "advance_deduction": 0.0,
+            "paid_amount": 400.0,
+            "payment_date": "2026-10-02",
+            "payment_account": "Mod Cash A",
+            "payment_account_id": acc_a_id,
+        },
+        headers=hdrs,
+    ).status_code == 200
+
+    db = database.SessionLocal()
+    try:
+        pr_txn = db.query(models.Transaction).filter(
+            models.Transaction.company_id == 9901,
+            models.Transaction.source_module == "HR_PAYROLL",
+            models.Transaction.source_record_id == p_id,
+        ).first()
+        assert pr_txn is not None
+        pr_txn_id = pr_txn.id
+    finally:
+        db.close()
+
+    # Daily Ledger PUT -> Payroll (600 Paid on Mod Bank B) + Account Ledger Payment row + Balances
+    upd_pr_tx = client.put(
+        f"/ledger/transactions/{pr_txn_id}",
+        json={"amount": 600.0, "payment_account": "Mod Bank B", "txn_date": "2026-10-03"},
+        headers=hdrs,
+    )
+    assert upd_pr_tx.status_code == 200, upd_pr_tx.text
+
+    db = database.SessionLocal()
+    try:
+        p_after = db.query(models.Payroll).filter(models.Payroll.id == p_id).first()
+        assert p_after.paid_amount == pytest.approx(600.0)
+        assert p_after.balance == pytest.approx(0.0)
+        assert p_after.status == "Paid"
+        assert p_after.payment_account == "Mod Bank B"
+        pay_wr = db.query(models.WageRecord).filter(
+            models.WageRecord.payroll_id == p_id,
+            models.WageRecord.description == "Payment",
+        ).first()
+        assert pay_wr is not None and pay_wr.amount == pytest.approx(600.0)
+        assert db.query(models.Account).filter(models.Account.id == acc_a_id).first().current_balance == pytest.approx(10000.0)
+        assert db.query(models.Account).filter(models.Account.id == acc_b_id).first().current_balance == pytest.approx(4400.0)
+    finally:
+        db.close()
+
+    # Vice versa: Payroll payment update -> Daily Ledger txn & balances
+    assert client.post(
+        f"/hr/payroll/{p_id}/payment",
+        json={
+            "advance_deduction": 0.0,
+            "paid_amount": 500.0,
+            "payment_date": "2026-10-04",
+            "payment_account": "Mod Cash A",
+            "payment_account_id": acc_a_id,
+        },
+        headers=hdrs,
+    ).status_code == 200
+
+    db = database.SessionLocal()
+    try:
+        pr_txn2 = db.query(models.Transaction).filter(models.Transaction.id == pr_txn_id).first()
+        assert pr_txn2.amount == pytest.approx(500.0)
+        assert pr_txn2.payment_account == "Mod Cash A"
+        assert db.query(models.Account).filter(models.Account.id == acc_a_id).first().current_balance == pytest.approx(9500.0)
+        assert db.query(models.Account).filter(models.Account.id == acc_b_id).first().current_balance == pytest.approx(5000.0)
+
+        # 2. Employee Advance <-> Daily Ledger modify/update
+        adv = models.WageRecord(
+            company_id=9901,
+            employee_id=emp_id,
+            date=datetime.datetime(2026, 10, 4, 10, 0),
+            description="Advance",
+            amount=300.0,
+            is_paid=False,
+            payroll_id=0,
+        )
+        db.add(adv)
+        db.flush()
+        adv_id = adv.id
+        adv_txn = models.Transaction(
+            company_id=9901,
+            txn_date="2026-10-04",
+            txn_type="Debit",
+            module="HR",
+            category="Advance",
+            amount=300.0,
+            payment_account="Mod Cash A",
+            related_record_id=adv_id,
+            source_module="HR_PAYROLL",
+            source_section="EMPLOYEE_ACCOUNT_LEDGER",
+            source_record_id=adv_id,
+            source_transaction_type="EMPLOYEE_ADVANCE",
+            description="Advance to Modify Emp",
+        )
+        db.add(adv_txn)
+        db.query(models.Account).filter(models.Account.id == acc_a_id).first().current_balance = 9200.0
+        db.commit()
+        adv_txn_id = adv_txn.id
+    finally:
+        db.close()
+
+    # Daily Ledger PUT -> Employee Account Ledger Advance
+    assert client.put(
+        f"/ledger/transactions/{adv_txn_id}",
+        json={"amount": 450.0, "payment_account": "Mod Bank B", "txn_date": "2026-10-05"},
+        headers=hdrs,
+    ).status_code == 200
+
+    db = database.SessionLocal()
+    try:
+        adv_after = db.query(models.WageRecord).filter(models.WageRecord.id == adv_id).first()
+        assert adv_after.amount == pytest.approx(450.0)
+        assert adv_after.date.strftime("%Y-%m-%d") == "2026-10-05"
+        assert db.query(models.Account).filter(models.Account.id == acc_a_id).first().current_balance == pytest.approx(9500.0)
+        assert db.query(models.Account).filter(models.Account.id == acc_b_id).first().current_balance == pytest.approx(4550.0)
+    finally:
+        db.close()
+
+    # Vice versa: PUT /hr/advances/{adv_id} -> Daily Ledger
+    upd_adv = client.put(
+        f"/hr/advances/{adv_id}",
+        json={"amount": 200.0, "payment_account": "Mod Cash A", "date": "2026-10-06", "remarks": "Corrected"},
+        headers=hdrs,
+    )
+    assert upd_adv.status_code == 200, upd_adv.text
+
+    db = database.SessionLocal()
+    try:
+        adv_txn_after = db.query(models.Transaction).filter(models.Transaction.id == adv_txn_id).first()
+        assert adv_txn_after.amount == pytest.approx(200.0)
+        assert adv_txn_after.payment_account == "Mod Cash A"
+        assert adv_txn_after.txn_date == "2026-10-06"
+        assert db.query(models.Account).filter(models.Account.id == acc_a_id).first().current_balance == pytest.approx(9300.0)
+        assert db.query(models.Account).filter(models.Account.id == acc_b_id).first().current_balance == pytest.approx(5000.0)
+
+        # 3. Purchase Invoice, Raw Material Purchase, GST Invoice, Sales Order, Asset Maintenance <-> Daily Ledger
+        vendor = models.Vendor(company_id=9901, name="Mod Vendor")
+        client_rec = models.Client(
+            company_id=9901,
+            company_name="Mod Buyer",
+            contact_person="Buyer",
+            phone="8888888888",
+            address="Pollachi",
+        )
+        atype = models_assets.AssetType(company_id=9901, code="MOD_MACH", name="Mod Machine", category="Machinery")
+        db.add_all([vendor, client_rec, atype])
+        db.flush()
+
+        asset = models_assets.UniversalAsset(
+            company_id=9901, asset_type_id=atype.id, asset_code="AST-MOD-1", name="Decorticator Mod"
+        )
+        rmp1 = models.RawMaterialPurchase(
+            company_id=9901,
+            vendor_id=vendor.id,
+            supplier=vendor.name,
+            quantity_primary=10.0,
+            price_per_unit=100.0,
+            cost=1000.0,
+            paid_amount=400.0,
+            payment_status="Partial",
+        )
+        rmp2 = models.RawMaterialPurchase(
+            company_id=9901,
+            vendor_id=vendor.id,
+            supplier=vendor.name,
+            quantity_primary=10.0,
+            price_per_unit=90.0,
+            cost=900.0,
+            paid_amount=0.0,
+            payment_status="Unpaid",
+        )
+        db.add_all([asset, rmp1, rmp2])
+        db.flush()
+
+        pinv = models.PurchaseInvoice(
+            company_id=9901,
+            invoice_no="PINV-MOD-1",
+            purchase_id=rmp1.id,
+            vendor_id=vendor.id,
+            grand_total=1000.0,
+            paid_amount=400.0,
+            balance_amount=600.0,
+            payment_account="Mod Cash A",
+            payment_account_id=acc_a_id,
+            status="Partially Paid",
+        )
+        sale1 = models.Invoice(company_id=9901, client_id=client_rec.id, total_amount=800.0, paid_amount=300.0, payment_status="Partial")
+        sale2 = models.Invoice(company_id=9901, client_id=client_rec.id, total_amount=750.0, paid_amount=0.0, payment_status="Unpaid")
+        db.add_all([pinv, sale1, sale2])
+        db.flush()
+
+        ginv = models.GstInvoice(
+            company_id=9901,
+            invoice_no="GINV-MOD-1",
+            sale_id=sale1.id,
+            customer_snapshot=client_rec.company_name,
+            grand_total=800.0,
+            paid_amount=300.0,
+            balance_amount=500.0,
+            status="Partially Paid",
+        )
+        am_rec = models_assets.AssetMaintenanceRecord(
+            company_id=9901,
+            maintenance_code="MNT-MOD-1",
+            asset_id=asset.id,
+            maintenance_type="Repair",
+            maintenance_date=datetime.datetime(2026, 10, 5, 10, 0),
+            total_cost=700.0,
+            total_paid=250.0,
+            total_outstanding=450.0,
+            payment_status="PARTIALLY PAID",
+        )
+        db.add_all([ginv, am_rec])
+        db.flush()
+
+        am_pay = models_assets.AssetMaintenancePayment(
+            voucher_number="AMP-MOD-1",
+            company_id=9901,
+            maintenance_id=am_rec.id,
+            payment_date=datetime.datetime(2026, 10, 5, 12, 0),
+            payment_account="Mod Cash A",
+            amount=250.0,
+        )
+        db.add(am_pay)
+        db.flush()
+
+        pinv_txn = models.Transaction(
+            company_id=9901,
+            txn_date="2026-10-05",
+            txn_type="Debit",
+            module="Purchase",
+            category="Raw Material",
+            amount=400.0,
+            payment_account="Mod Cash A",
+            related_record_id=pinv.id,
+            source_module="PURCHASE_INVOICE",
+            source_record_id=pinv.id,
+            description="Payment for PINV-MOD-1",
+        )
+        ginv_txn = models.Transaction(
+            company_id=9901,
+            txn_date="2026-10-05",
+            txn_type="Credit",
+            module="Sales",
+            category="Invoice Payment",
+            amount=300.0,
+            payment_account="Mod Cash A",
+            related_record_id=ginv.id,
+            source_module="GST_INVOICE",
+            source_record_id=ginv.id,
+            description="Receipt for GINV-MOD-1",
+        )
+        am_txn = models.Transaction(
+            company_id=9901,
+            txn_date="2026-10-05",
+            txn_type="Debit",
+            module="Asset",
+            category="Asset Maintenance",
+            amount=250.0,
+            payment_account="Mod Cash A",
+            related_record_id=am_rec.id,
+            source_module="ASSET_MAINTENANCE",
+            source_record_id=am_pay.id,
+            description="Maintenance payment MNT-MOD-1",
+        )
+        db.add_all([pinv_txn, ginv_txn, am_txn])
+        db.flush()
+        am_pay.financial_transaction_id = am_txn.id
+        # Cash A = 9300 - 400 + 300 - 250 = 8950; Bank B = 5000
+        db.query(models.Account).filter(models.Account.id == acc_a_id).first().current_balance = 8950.0
+        db.commit()
+        rmp1_id, rmp2_id, pinv_id = rmp1.id, rmp2.id, pinv.id
+        sale1_id, sale2_id, ginv_id = sale1.id, sale2.id, ginv.id
+        am_id, am_pay_id = am_rec.id, am_pay.id
+        pinv_txn_id, ginv_txn_id, am_txn_id = pinv_txn.id, ginv_txn.id, am_txn.id
+        buyer_id = client_rec.id
+    finally:
+        db.close()
+
+    # Daily Ledger PUT -> Purchase Invoice (1000 Paid on Bank B)
+    assert client.put(
+        f"/ledger/transactions/{pinv_txn_id}",
+        json={"amount": 1000.0, "payment_account": "Mod Bank B", "txn_date": "2026-10-07"},
+        headers=hdrs,
+    ).status_code == 200
+    # Daily Ledger PUT -> GST Invoice + Sales Order (800 Paid on Bank B)
+    assert client.put(
+        f"/ledger/transactions/{ginv_txn_id}",
+        json={"amount": 800.0, "payment_account": "Mod Bank B", "txn_date": "2026-10-07"},
+        headers=hdrs,
+    ).status_code == 200
+    # Daily Ledger PUT -> Asset Maintenance Voucher (700 FULLY PAID on Bank B)
+    assert client.put(
+        f"/ledger/transactions/{am_txn_id}",
+        json={"amount": 700.0, "payment_account": "Mod Bank B", "txn_date": "2026-10-07"},
+        headers=hdrs,
+    ).status_code == 200
+
+    db = database.SessionLocal()
+    try:
+        pinv_after = db.query(models.PurchaseInvoice).filter(models.PurchaseInvoice.id == pinv_id).first()
+        rmp1_after = db.query(models.RawMaterialPurchase).filter(models.RawMaterialPurchase.id == rmp1_id).first()
+        assert pinv_after.paid_amount == pytest.approx(1000.0)
+        assert pinv_after.balance_amount == pytest.approx(0.0)
+        assert pinv_after.status == "Paid"
+        assert pinv_after.payment_account == "Mod Bank B"
+        assert rmp1_after.paid_amount == pytest.approx(1000.0)
+        assert rmp1_after.payment_status == "Paid"
+
+        ginv_after = db.query(models.GstInvoice).filter(models.GstInvoice.id == ginv_id).first()
+        sale1_after = db.query(models.Invoice).filter(models.Invoice.id == sale1_id).first()
+        assert ginv_after.paid_amount == pytest.approx(800.0)
+        assert ginv_after.balance_amount == pytest.approx(0.0)
+        assert ginv_after.status == "Paid"
+        assert sale1_after.paid_amount == pytest.approx(800.0)
+        assert sale1_after.payment_status == "Paid"
+
+        am_after = db.query(models_assets.AssetMaintenanceRecord).filter(models_assets.AssetMaintenanceRecord.id == am_id).first()
+        am_pay_after = db.query(models_assets.AssetMaintenancePayment).filter(models_assets.AssetMaintenancePayment.id == am_pay_id).first()
+        assert am_pay_after.amount == pytest.approx(700.0)
+        assert am_pay_after.payment_account == "Mod Bank B"
+        assert am_after.total_paid == pytest.approx(700.0)
+        assert am_after.total_outstanding == pytest.approx(0.0)
+        assert am_after.payment_status == "FULLY PAID"
+
+        # Cash A lost 500 payroll + 200 advance = 9300; Bank B = 5000 - 1000 + 800 - 700 = 4100
+        assert db.query(models.Account).filter(models.Account.id == acc_a_id).first().current_balance == pytest.approx(9300.0)
+        assert db.query(models.Account).filter(models.Account.id == acc_b_id).first().current_balance == pytest.approx(4100.0)
+    finally:
+        db.close()
+
+    # Vice versa: Purchase Invoice PUT -> Daily Ledger txn & balances
+    upd_pinv = client.put(
+        f"/inventory/purchase-invoices/{pinv_id}",
+        json={"paid_amount": 600.0, "payment_account": "Mod Cash A", "payment_date": "2026-10-08"},
+        headers=hdrs,
+    )
+    assert upd_pinv.status_code == 200, upd_pinv.text
+
+    # Vice versa: Raw Material Purchase PUT -> Daily Ledger txn, then Daily Ledger PUT -> Raw Material Purchase
+    upd_rmp2 = client.put(
+        f"/inventory/raw_materials/{rmp2_id}",
+        json={"paid_amount": 350.0, "payment_account": "Mod Bank B", "payment_date": "2026-10-08"},
+        headers=hdrs,
+    )
+    assert upd_rmp2.status_code == 200, upd_rmp2.text
+
+    # Vice versa: Sales Invoice PUT -> Daily Ledger txn
+    upd_sale2 = client.put(
+        f"/sales/invoices/{sale2_id}",
+        json={
+            "client_id": buyer_id,
+            "total_amount": 750.0,
+            "items": [],
+            "paid_amount": 400.0,
+            "payment_account": "Mod Cash A",
+            "payment_date": "2026-10-08",
+        },
+        headers=hdrs,
+    )
+    assert upd_sale2.status_code == 200, upd_sale2.text
+
+    db = database.SessionLocal()
+    try:
+        pinv_txn_after = db.query(models.Transaction).filter(models.Transaction.id == pinv_txn_id).first()
+        assert pinv_txn_after.amount == pytest.approx(600.0)
+        assert pinv_txn_after.payment_account == "Mod Cash A"
+
+        rmp2_txn = db.query(models.Transaction).filter(
+            models.Transaction.company_id == 9901,
+            models.Transaction.source_module == "PURCHASE",
+            models.Transaction.source_record_id == rmp2_id,
+        ).first()
+        assert rmp2_txn is not None and rmp2_txn.amount == pytest.approx(350.0)
+        rmp2_txn_id = rmp2_txn.id
+
+        sale2_txn = db.query(models.Transaction).filter(
+            models.Transaction.company_id == 9901,
+            models.Transaction.source_module == "SALES",
+            models.Transaction.source_record_id == sale2_id,
+        ).first()
+        assert sale2_txn is not None and sale2_txn.amount == pytest.approx(400.0)
+
+        # Cash A = 9300 - 600 + 400 = 9100; Bank B = 4100 + 1000 - 350 = 4750
+        assert db.query(models.Account).filter(models.Account.id == acc_a_id).first().current_balance == pytest.approx(9100.0)
+        assert db.query(models.Account).filter(models.Account.id == acc_b_id).first().current_balance == pytest.approx(4750.0)
+    finally:
+        db.close()
+
+    # And editing rmp2's Daily Ledger txn updates rmp2 in RawMaterialPurchase
+    assert client.put(
+        f"/ledger/transactions/{rmp2_txn_id}",
+        json={"amount": 500.0, "payment_account": "Mod Bank B"},
+        headers=hdrs,
+    ).status_code == 200
+    db = database.SessionLocal()
+    try:
+        rmp2_final = db.query(models.RawMaterialPurchase).filter(models.RawMaterialPurchase.id == rmp2_id).first()
+        assert rmp2_final.paid_amount == pytest.approx(500.0)
+        assert rmp2_final.payment_status == "Partial"
+        assert db.query(models.Account).filter(models.Account.id == acc_b_id).first().current_balance == pytest.approx(4600.0)
+    finally:
+        db.close()
+
+
 
 
 

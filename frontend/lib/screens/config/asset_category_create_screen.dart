@@ -414,6 +414,38 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
     });
   }
 
+  bool _isFieldExpiryDate(Map<String, dynamic> f) {
+    if (f['is_expiry_date'] == true) return true;
+    final raw = f['validation_rules'];
+    if (raw is String && raw.isNotEmpty) {
+      try {
+        final parsed = jsonDecode(raw);
+        if (parsed is Map && parsed['is_expiry_date'] == true) return true;
+      } catch (_) {}
+    }
+    return false;
+  }
+
+  void _toggleFieldExpiry(Map<String, dynamic> f, bool value) {
+    final code = (f['field_code'] as String? ?? '').toLowerCase();
+    setState(() {
+      final src = f['source'];
+      if (src == 'core') {
+        final match = _selectedCoreFields.firstWhere(
+          (cf) => (cf['field_code'] as String? ?? '').toLowerCase() == code,
+          orElse: () => {},
+        );
+        if (match.isNotEmpty) match['is_expiry_date'] = value;
+      } else {
+        final match = _categoryFields.firstWhere(
+          (item) => (item['field_code'] as String? ?? '').toLowerCase() == code,
+          orElse: () => {},
+        );
+        if (match.isNotEmpty) match['is_expiry_date'] = value;
+      }
+    });
+  }
+
   Future<void> _toggleLockField(Map<String, dynamic> cf) async {
     if (!_isSystemAdmin) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -667,6 +699,7 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
   final TextEditingController _customFieldOptionsCtrl = TextEditingController();
   String _customFieldType = 'text';
   bool _customFieldRequired = false;
+  bool _customFieldIsExpiryDate = false;
 
   final List<String> _fieldTypes = [
     'text',
@@ -800,6 +833,7 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
   final TextEditingController _customMaintFieldOptionsCtrl = TextEditingController();
   String _customMaintFieldType = 'text';
   bool _customMaintFieldRequired = false;
+  bool _customMaintFieldIsExpiryDate = false;
 
   final List<Map<String, dynamic>> _standardMaintenanceDocs = [
     {'name': 'Service Inspection Report', 'code': 'service_report', 'required': true, 'multiple': true, 'track_expiry': false},
@@ -890,6 +924,19 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
               'is_admin_protected': isProtected,
               'source': 'core',
             });
+          }
+          if (!_isEditMode) {
+            for (final scf in _selectedCoreFields) {
+              final c = (scf['field_code'] ?? '').toString().toLowerCase();
+              final match = _dynamicCoreFields.firstWhere(
+                (df) => (df['field_code'] ?? '').toString().toLowerCase() == c,
+                orElse: () => {},
+              );
+              if (match.isNotEmpty) {
+                scf['is_expiry_date'] = match['is_expiry_date'] == true;
+                scf['validation_rules'] = match['validation_rules'];
+              }
+            }
           }
         }
 
@@ -1160,6 +1207,8 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
           'field_type': libField['data_type'] ?? 'text',
           'unit': libField['unit'],
           'options_json': libField['options_json'],
+          'validation_rules': libField['validation_rules'],
+          'is_expiry_date': _isFieldExpiryDate(libField),
           'is_required': libField['is_required_by_default'] ?? false,
           'sort_order': _categoryFields.length,
           'source': 'library',
@@ -1194,6 +1243,7 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
           'unit': _customFieldUnitCtrl.text.trim().isNotEmpty ? _customFieldUnitCtrl.text.trim() : null,
           'options_json': optionsJson,
           'is_required_by_default': _customFieldRequired,
+          'is_expiry_date': _customFieldType == 'date' ? _customFieldIsExpiryDate : false,
           'is_active': true,
         };
         final res = await _configService.createLookupField(payload);
@@ -1215,6 +1265,7 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
         'unit': _customFieldUnitCtrl.text.trim().isNotEmpty ? _customFieldUnitCtrl.text.trim() : null,
         'options_json': optionsJson,
         'is_required': _customFieldRequired,
+        'is_expiry_date': _customFieldType == 'date' ? _customFieldIsExpiryDate : false,
         'sort_order': _categoryFields.length,
         'source': createdLookupId != null ? 'suggestion' : 'custom',
       });
@@ -1226,6 +1277,7 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
       _customFieldOptionsCtrl.clear();
       _customFieldType = 'text';
       _customFieldRequired = false;
+      _customFieldIsExpiryDate = false;
       _saveCustomFieldToLibrary = false;
       _showCustomFieldForm = false;
     });
@@ -1320,6 +1372,7 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
         'unit': _customMaintFieldUnitCtrl.text.trim().isNotEmpty ? _customMaintFieldUnitCtrl.text.trim() : null,
         'options_json': optionsJson,
         'is_required': _customMaintFieldRequired,
+        'is_expiry_date': _customMaintFieldType == 'date' ? _customMaintFieldIsExpiryDate : false,
         'sort_order': _maintenanceFields.length,
         'source': 'custom',
       });
@@ -1328,6 +1381,7 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
       _customMaintFieldOptionsCtrl.clear();
       _customMaintFieldType = 'text';
       _customMaintFieldRequired = false;
+      _customMaintFieldIsExpiryDate = false;
       _showCustomMaintFieldForm = false;
     });
   }
@@ -1416,6 +1470,7 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
             'field_type': cf['field_type'],
             'unit': cf['unit'],
             'is_required': isLocked ? true : (cf['is_required'] ?? false),
+            'is_expiry_date': ((cf['field_type']?.toString().toLowerCase() ?? '') == 'date') ? _isFieldExpiryDate(cf) : false,
             'description': cf['description'],
             'sort_order': cf['sort_order'] ?? 0,
             'is_locked': isLocked,
@@ -1429,6 +1484,7 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
           'field_type': f['field_type'],
           'unit': f['unit'],
           'is_required': f['is_required'] ?? false,
+          'is_expiry_date': ((f['field_type']?.toString().toLowerCase() ?? '') == 'date') ? _isFieldExpiryDate(f) : false,
           'options_json': f['options_json'],
           'sort_order': f['sort_order'] ?? 0,
         }).toList(),
@@ -1453,6 +1509,7 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
                 'field_type': mf['field_type'],
                 'unit': mf['unit'],
                 'is_required': mf['is_required'] ?? false,
+                'is_expiry_date': ((mf['field_type']?.toString().toLowerCase() ?? '') == 'date') ? _isFieldExpiryDate(mf) : false,
                 'options_json': mf['options_json'],
                 'sort_order': mf['sort_order'] ?? 0,
               }).toList()
@@ -2093,7 +2150,12 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
                                                       decoration: const InputDecoration(labelText: 'Type', isDense: true, border: OutlineInputBorder()),
                                                       items: _fieldTypes.map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
                                                       onChanged: (v) {
-                                                        if (v != null) setState(() => _customFieldType = v);
+                                                        if (v != null) {
+                                                          setState(() {
+                                                            _customFieldType = v;
+                                                            if (v != 'date') _customFieldIsExpiryDate = false;
+                                                          });
+                                                        }
                                                       },
                                                     ),
                                                   ),
@@ -2126,7 +2188,12 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
                                                 decoration: const InputDecoration(labelText: 'Type', isDense: true, border: OutlineInputBorder()),
                                                 items: _fieldTypes.map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
                                                 onChanged: (v) {
-                                                  if (v != null) setState(() => _customFieldType = v);
+                                                  if (v != null) {
+                                                    setState(() {
+                                                      _customFieldType = v;
+                                                      if (v != 'date') _customFieldIsExpiryDate = false;
+                                                    });
+                                                  }
                                                 },
                                               ),
                                             ),
@@ -2161,20 +2228,45 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
                                       spacing: 8,
                                       runSpacing: 8,
                                       children: [
-                                        Row(
-                                          mainAxisSize: MainAxisSize.min,
+                                        Wrap(
+                                          spacing: 12,
+                                          runSpacing: 4,
+                                          crossAxisAlignment: WrapCrossAlignment.center,
                                           children: [
-                                            Checkbox(
-                                              value: _customFieldRequired,
-                                              onChanged: (v) => setState(() => _customFieldRequired = v ?? false),
+                                            Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                Checkbox(
+                                                  value: _customFieldRequired,
+                                                  onChanged: (v) => setState(() => _customFieldRequired = v ?? false),
+                                                ),
+                                                const Text('Required Field', style: TextStyle(fontSize: 13)),
+                                              ],
                                             ),
-                                            const Text('Required Field', style: TextStyle(fontSize: 13)),
-                                            const SizedBox(width: 14),
-                                            Checkbox(
-                                              value: _saveCustomFieldToLibrary,
-                                              onChanged: (v) => setState(() => _saveCustomFieldToLibrary = v ?? false),
+                                            if (_customFieldType == 'date')
+                                              InkWell(
+                                                onTap: () => setState(() => _customFieldIsExpiryDate = !_customFieldIsExpiryDate),
+                                                child: Row(
+                                                  mainAxisSize: MainAxisSize.min,
+                                                  children: [
+                                                    Checkbox(
+                                                      value: _customFieldIsExpiryDate,
+                                                      onChanged: (v) => setState(() => _customFieldIsExpiryDate = v ?? false),
+                                                    ),
+                                                    const Text('Indicates Expiry Date', style: TextStyle(fontSize: 13)),
+                                                  ],
+                                                ),
+                                              ),
+                                            Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                Checkbox(
+                                                  value: _saveCustomFieldToLibrary,
+                                                  onChanged: (v) => setState(() => _saveCustomFieldToLibrary = v ?? false),
+                                                ),
+                                                const Text('Save to Central Field Lookup for reuse', style: TextStyle(fontSize: 13)),
+                                              ],
                                             ),
-                                            const Text('Save to Central Field Lookup for reuse', style: TextStyle(fontSize: 13)),
                                           ],
                                         ),
                                         FilledButton(
@@ -2352,6 +2444,28 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
                                     style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: srcColor),
                                   ),
                                 ),
+                                if ((f['field_type']?.toString().toLowerCase() ?? '') == 'date' && _isFieldExpiryDate(f)) ...[
+                                  const SizedBox(width: 6),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                    decoration: BoxDecoration(
+                                      color: Colors.deepOrange.shade50,
+                                      borderRadius: BorderRadius.circular(4),
+                                      border: Border.all(color: Colors.deepOrange.shade300),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(Icons.event_available, size: 10, color: Colors.deepOrange.shade800),
+                                        const SizedBox(width: 3),
+                                        Text(
+                                          'Expiry Date',
+                                          style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.deepOrange.shade800),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
                                 if (isLocked && _isSystemAdmin) ...[
                                   const SizedBox(width: 6),
                                   Container(
@@ -2376,7 +2490,43 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
                                 ],
                               ],
                             ),
-                            subtitle: Text('Code: ${f['field_code']} • Type: ${f['field_type']}${f['unit'] != null ? ' (${f['unit']})' : ''}'),
+                            subtitle: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text('Code: ${f['field_code']} • Type: ${f['field_type']}${f['unit'] != null ? ' (${f['unit']})' : ''}'),
+                                if ((f['field_type']?.toString().toLowerCase() ?? '') == 'date')
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 2),
+                                    child: InkWell(
+                                      onTap: () => _toggleFieldExpiry(f, !_isFieldExpiryDate(f)),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          SizedBox(
+                                            width: 24,
+                                            height: 24,
+                                            child: Checkbox(
+                                              value: _isFieldExpiryDate(f),
+                                              visualDensity: VisualDensity.compact,
+                                              onChanged: (v) => _toggleFieldExpiry(f, v ?? false),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 4),
+                                          Text(
+                                            'Indicates Expiry Date',
+                                            style: TextStyle(
+                                              fontSize: 11,
+                                              fontWeight: _isFieldExpiryDate(f) ? FontWeight.bold : FontWeight.normal,
+                                              color: _isFieldExpiryDate(f) ? Colors.deepOrange.shade800 : Colors.grey.shade700,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
                             trailing: Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
@@ -2538,15 +2688,18 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
                                     const Text('Allow Multiple Uploads', style: TextStyle(fontSize: 13)),
                                   ],
                                 ),
-                                Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Checkbox(
-                                      value: _customDocTrackExpiry,
-                                      onChanged: (v) => setState(() => _customDocTrackExpiry = v ?? false),
-                                    ),
-                                    const Text('Track Expiry Alerts', style: TextStyle(fontSize: 13)),
-                                  ],
+                                InkWell(
+                                  onTap: () => setState(() => _customDocTrackExpiry = !_customDocTrackExpiry),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Checkbox(
+                                        value: _customDocTrackExpiry,
+                                        onChanged: (v) => setState(() => _customDocTrackExpiry = v ?? false),
+                                      ),
+                                      const Text('Indicate Expiry Date', style: TextStyle(fontSize: 13)),
+                                    ],
+                                  ),
                                 ),
                               ],
                             ),
@@ -2581,8 +2734,62 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
                           child: ListTile(
                             dense: true,
                             leading: const Icon(Icons.description_outlined, color: Colors.blue, size: 20),
-                            title: Text(d['document_name'] ?? '', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
-                            subtitle: Text('Code: ${d['document_code']} • Track Expiry: ${d['track_expiry'] == true ? "Yes" : "No"}'),
+                            title: Row(
+                              children: [
+                                Expanded(
+                                  child: Text(d['document_name'] ?? '', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                                ),
+                                if (d['track_expiry'] == true)
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                    decoration: BoxDecoration(
+                                      color: Colors.amber.shade50,
+                                      borderRadius: BorderRadius.circular(4),
+                                      border: Border.all(color: Colors.amber.shade400),
+                                    ),
+                                    child: Text(
+                                      'Expiry Tracked',
+                                      style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.amber.shade900),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                            subtitle: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text('Code: ${d['document_code']} • Indicate Expiry Date: ${d['track_expiry'] == true ? "Yes" : "No"}'),
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 2),
+                                  child: InkWell(
+                                    onTap: () => setState(() => d['track_expiry'] = !(d['track_expiry'] == true)),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        SizedBox(
+                                          width: 24,
+                                          height: 24,
+                                          child: Checkbox(
+                                            value: d['track_expiry'] == true,
+                                            visualDensity: VisualDensity.compact,
+                                            onChanged: (v) => setState(() => d['track_expiry'] = v ?? false),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 4),
+                                        Text(
+                                          'Indicate Expiry Date',
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            fontWeight: d['track_expiry'] == true ? FontWeight.bold : FontWeight.normal,
+                                            color: d['track_expiry'] == true ? Colors.amber.shade900 : Colors.grey.shade700,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
                             trailing: Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
@@ -2735,7 +2942,12 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
                                           decoration: const InputDecoration(labelText: 'Type', isDense: true, border: OutlineInputBorder()),
                                           items: _fieldTypes.map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
                                           onChanged: (v) {
-                                            if (v != null) setState(() => _customMaintFieldType = v);
+                                            if (v != null) {
+                                              setState(() {
+                                                _customMaintFieldType = v;
+                                                if (v != 'date') _customMaintFieldIsExpiryDate = false;
+                                              });
+                                            }
                                           },
                                         ),
                                       ),
@@ -2770,14 +2982,35 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
                                 spacing: 8,
                                 runSpacing: 8,
                                 children: [
-                                  Row(
-                                    mainAxisSize: MainAxisSize.min,
+                                  Wrap(
+                                    spacing: 12,
+                                    runSpacing: 4,
+                                    crossAxisAlignment: WrapCrossAlignment.center,
                                     children: [
-                                      Checkbox(
-                                        value: _customMaintFieldRequired,
-                                        onChanged: (v) => setState(() => _customMaintFieldRequired = v ?? false),
+                                      Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Checkbox(
+                                            value: _customMaintFieldRequired,
+                                            onChanged: (v) => setState(() => _customMaintFieldRequired = v ?? false),
+                                          ),
+                                          const Text('Required Field', style: TextStyle(fontSize: 13)),
+                                        ],
                                       ),
-                                      const Text('Required Field', style: TextStyle(fontSize: 13)),
+                                      if (_customMaintFieldType == 'date')
+                                        InkWell(
+                                          onTap: () => setState(() => _customMaintFieldIsExpiryDate = !_customMaintFieldIsExpiryDate),
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Checkbox(
+                                                value: _customMaintFieldIsExpiryDate,
+                                                onChanged: (v) => setState(() => _customMaintFieldIsExpiryDate = v ?? false),
+                                              ),
+                                              const Text('Indicates Expiry Date', style: TextStyle(fontSize: 13)),
+                                            ],
+                                          ),
+                                        ),
                                     ],
                                   ),
                                   FilledButton(
@@ -2814,8 +3047,70 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
                                 backgroundColor: Colors.orange.shade50,
                                 child: Text('${idx + 1}', style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.orange.shade800)),
                               ),
-                              title: Text(mf['field_name'] ?? '', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
-                              subtitle: Text('Code: ${mf['field_code']} • Type: ${mf['field_type']}${mf['unit'] != null ? ' (${mf['unit']})' : ''}'),
+                              title: Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(mf['field_name'] ?? '', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                                  ),
+                                  if ((mf['field_type']?.toString().toLowerCase() ?? '') == 'date' && _isFieldExpiryDate(mf))
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                      decoration: BoxDecoration(
+                                        color: Colors.deepOrange.shade50,
+                                        borderRadius: BorderRadius.circular(4),
+                                        border: Border.all(color: Colors.deepOrange.shade300),
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(Icons.event_available, size: 10, color: Colors.deepOrange.shade800),
+                                          const SizedBox(width: 3),
+                                          Text(
+                                            'Expiry Date',
+                                            style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.deepOrange.shade800),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                ],
+                              ),
+                              subtitle: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text('Code: ${mf['field_code']} • Type: ${mf['field_type']}${mf['unit'] != null ? ' (${mf['unit']})' : ''}'),
+                                  if ((mf['field_type']?.toString().toLowerCase() ?? '') == 'date')
+                                    Padding(
+                                      padding: const EdgeInsets.only(top: 2),
+                                      child: InkWell(
+                                        onTap: () => setState(() => mf['is_expiry_date'] = !_isFieldExpiryDate(mf)),
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            SizedBox(
+                                              width: 24,
+                                              height: 24,
+                                              child: Checkbox(
+                                                value: _isFieldExpiryDate(mf),
+                                                visualDensity: VisualDensity.compact,
+                                                onChanged: (v) => setState(() => mf['is_expiry_date'] = v ?? false),
+                                              ),
+                                            ),
+                                            const SizedBox(width: 4),
+                                            Text(
+                                              'Indicates Expiry Date',
+                                              style: TextStyle(
+                                                fontSize: 11,
+                                                fontWeight: _isFieldExpiryDate(mf) ? FontWeight.bold : FontWeight.normal,
+                                                color: _isFieldExpiryDate(mf) ? Colors.deepOrange.shade800 : Colors.grey.shade700,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              ),
                               trailing: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
@@ -2922,6 +3217,19 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
                                       const Text('Multiple Uploads', style: TextStyle(fontSize: 13)),
                                     ],
                                   ),
+                                  InkWell(
+                                    onTap: () => setState(() => _customMaintDocTrackExpiry = !_customMaintDocTrackExpiry),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Checkbox(
+                                          value: _customMaintDocTrackExpiry,
+                                          onChanged: (v) => setState(() => _customMaintDocTrackExpiry = v ?? false),
+                                        ),
+                                        const Text('Indicate Expiry Date', style: TextStyle(fontSize: 13)),
+                                      ],
+                                    ),
+                                  ),
                                 ],
                               ),
                               const SizedBox(height: 8),
@@ -2955,8 +3263,62 @@ class _AssetCategoryCreateScreenState extends State<AssetCategoryCreateScreen> {
                             child: ListTile(
                               dense: true,
                               leading: const Icon(Icons.receipt_long, color: Colors.teal, size: 20),
-                              title: Text(md['document_name'] ?? '', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
-                              subtitle: Text('Code: ${md['document_code']} • Multiple: ${md['allow_multiple'] == true ? "Yes" : "No"}'),
+                              title: Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(md['document_name'] ?? '', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                                  ),
+                                  if (md['track_expiry'] == true)
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                      decoration: BoxDecoration(
+                                        color: Colors.amber.shade50,
+                                        borderRadius: BorderRadius.circular(4),
+                                        border: Border.all(color: Colors.amber.shade400),
+                                      ),
+                                      child: Text(
+                                        'Expiry Tracked',
+                                        style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.amber.shade900),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                              subtitle: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text('Code: ${md['document_code']} • Multiple: ${md['allow_multiple'] == true ? "Yes" : "No"} • Indicate Expiry Date: ${md['track_expiry'] == true ? "Yes" : "No"}'),
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 2),
+                                    child: InkWell(
+                                      onTap: () => setState(() => md['track_expiry'] = !(md['track_expiry'] == true)),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          SizedBox(
+                                            width: 24,
+                                            height: 24,
+                                            child: Checkbox(
+                                              value: md['track_expiry'] == true,
+                                              visualDensity: VisualDensity.compact,
+                                              onChanged: (v) => setState(() => md['track_expiry'] = v ?? false),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 4),
+                                          Text(
+                                            'Indicate Expiry Date',
+                                            style: TextStyle(
+                                              fontSize: 11,
+                                              fontWeight: md['track_expiry'] == true ? FontWeight.bold : FontWeight.normal,
+                                              color: md['track_expiry'] == true ? Colors.amber.shade900 : Colors.grey.shade700,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
                               trailing: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [

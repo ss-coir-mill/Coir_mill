@@ -639,6 +639,443 @@ def create_role(
         company_name=comp_obj.name if comp_obj else None
     )
 
+def _resolve_user_base_role(
+    reg_db: Session,
+    target_user: models.User,
+    target_company_id: int = 0
+) -> Optional[models.Role]:
+    """Resolves the active Role for a user from UserRole (preferred) or User.role fallback."""
+    active_cond = (
+        (models.UserRole.is_active == True) |
+        (models.UserRole.is_active.is_(None)) |
+        (models.UserRole.status == "Active")
+    )
+    if target_company_id > 0:
+        ur = reg_db.query(models.UserRole).filter(
+            models.UserRole.user_id == target_user.id,
+            models.UserRole.company_id == target_company_id,
+            active_cond
+        ).first()
+        if ur and ur.role_id:
+            r = reg_db.query(models.Role).filter(models.Role.id == ur.role_id).first()
+            if r:
+                return r
+        target_comp = reg_db.query(models.Company).filter(models.Company.id == target_company_id).first()
+        target_org = (
+            (target_comp.organization_id or getattr(target_comp, "organisation_id", None))
+            if target_comp else None
+        )
+        org_urs = reg_db.query(models.UserRole).filter(
+            models.UserRole.user_id == target_user.id,
+            active_cond
+        ).all()
+        for our in org_urs:
+            if our.role_id:
+                cand = reg_db.query(models.Role).filter(models.Role.id == our.role_id).first()
+                if cand and cand.scope in ("organisation", "organization"):
+                    cand_org = cand.organization_id or getattr(cand, "organisation_id", None) or our.organization_id
+                    if target_org and cand_org == target_org:
+                        return cand
+                elif cand and cand.scope == "system":
+                    return cand
+
+    # Fallback: prefer any active UserRole for this user (company match first, then any active)
+    all_urs = reg_db.query(models.UserRole).filter(
+        models.UserRole.user_id == target_user.id,
+        active_cond
+    ).all()
+    if all_urs:
+        preferred = next(
+            (u for u in all_urs if target_user.company_id and u.company_id == target_user.company_id and u.role_id),
+            None
+        ) or next((u for u in all_urs if u.role_id), None)
+        if preferred and preferred.role_id:
+            r = reg_db.query(models.Role).filter(models.Role.id == preferred.role_id).first()
+            if r:
+                return r
+
+    # Final fallback: match target_user.role string against roles table
+    if target_user.role:
+        r_exact = reg_db.query(models.Role).filter(
+            (models.Role.name == target_user.role) | (models.Role.code == target_user.role)
+        ).first()
+        if r_exact:
+            return r_exact
+        norm = target_user.role.strip().lower().replace(" ", "").replace("_", "").replace("-", "")
+        for cand in reg_db.query(models.Role).all():
+            c_name = (cand.name or "").lower().replace(" ", "").replace("_", "").replace("-", "")
+            c_code = (cand.code or "").lower().replace(" ", "").replace("_", "").replace("-", "")
+            if c_name == norm or c_code == norm:
+                return cand
+    return None
+
+
+def _check_user_override_authority(
+    current_user: models.User,
+    target_user: models.User,
+    target_company_id: int,
+    reg_db: Session,
+    action_name: str = "modify"
+) -> tuple[str, set[int]]:
+    """Enforces hierarchy, tenant isolation, and self-modification protection for user-level overrides."""
+    tier, org_ids = _require_role_admin_access(current_user, reg_db)
+    is_view = "view" in action_name.lower()
+
+    if tier == "read_only" and not is_view:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Read-Only users cannot modify user permissions."
+        )
+
+    is_target_sys = RBACService.is_system_admin_user(reg_db, target_user)
+    if is_target_sys:
+        if tier != "system":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access Denied: System-level users cannot be viewed or modified by non-System administrators."
+            )
+        if not is_view:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="System SuperAdmin users hold full system authority and cannot be restricted via overrides."
+            )
+
+    if not is_view and tier != "system" and current_user.id == target_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Self-Modification Prohibited: You cannot modify your own permissions."
+        )
+
+    if tier == "system":
+        return tier, org_ids
+
+    # Resolve target user's organization / company boundaries
+    target_org_id = target_user.organization_id or getattr(target_user, "organisation_id", None)
+    if not target_org_id and (target_company_id or target_user.company_id):
+        comp = reg_db.query(models.Company).filter(
+            models.Company.id == (target_company_id or target_user.company_id)
+        ).first()
+        if comp:
+            target_org_id = comp.organization_id or getattr(comp, "organisation_id", None)
+
+    if org_ids and target_org_id and target_org_id not in org_ids:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Cross-Organisation Isolation: Cannot {action_name} a user from another organisation."
+        )
+
+    if tier == "company":
+        target_role_str = (getattr(target_user, "role", "") or "").lower()
+        if any(tok in target_role_str for tok in ("org", "super", "owner", "ceo", "director")):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Company-level users cannot {action_name} Organisation-level or System-level users."
+            )
+        base_role = _resolve_user_base_role(reg_db, target_user, target_company_id)
+        if base_role and (getattr(base_role, "scope", "") or "").lower() in ("organisation", "organization", "system"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Company-level users cannot {action_name} Organisation-level or System-level roles/users."
+            )
+        caller_comp = current_user.company_id
+        target_comp = target_company_id or target_user.company_id
+        if caller_comp and target_comp and caller_comp != target_comp:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Cross-Company Isolation: Cannot {action_name} a user in another company."
+            )
+
+    return tier, org_ids
+
+
+def _compute_user_permission_state(
+    reg_db: Session,
+    target_user: models.User,
+    target_company_id: int
+) -> tuple[Optional[models.Role], set[int], set[int], set[int], set[int]]:
+    """Returns (base_role, base_perm_ids, effective_perm_ids, granted_override_ids, revoked_override_ids)."""
+    base_role = _resolve_user_base_role(reg_db, target_user, target_company_id)
+    is_sys_target = RBACService.is_system_admin_user(reg_db, target_user) or (
+        base_role is not None and (
+            (getattr(base_role, "scope", "") or "").lower() == "system" or
+            getattr(base_role, "is_system_role", False) or
+            base_role.id == 1
+        )
+    )
+    if is_sys_target:
+        all_ids = {p.id for p in reg_db.query(models.Permission).filter(models.Permission.is_active == True).all()}
+        return base_role, all_ids, all_ids, set(), set()
+
+    base_perm_ids: set[int] = set()
+    if base_role:
+        base_perm_ids = {
+            row[0] for row in reg_db.query(models.RolePermission.permission_id).filter(
+                models.RolePermission.role_id == base_role.id
+            ).all()
+        }
+
+    # Layer company_id=0 (user-global) overrides first, then target_company_id overrides
+    effective_ids = set(base_perm_ids)
+    effective_overrides: dict[int, bool] = {}
+
+    global_overrides = reg_db.query(models.UserPermissionOverride).filter(
+        models.UserPermissionOverride.user_id == target_user.id,
+        models.UserPermissionOverride.company_id == 0
+    ).all()
+    for ov in global_overrides:
+        effective_overrides[ov.permission_id] = bool(ov.is_granted)
+
+    if target_company_id > 0:
+        comp_overrides = reg_db.query(models.UserPermissionOverride).filter(
+            models.UserPermissionOverride.user_id == target_user.id,
+            models.UserPermissionOverride.company_id == target_company_id
+        ).all()
+        for ov in comp_overrides:
+            effective_overrides[ov.permission_id] = bool(ov.is_granted)
+
+    granted_ids: set[int] = set()
+    revoked_ids: set[int] = set()
+    for pid, is_granted in effective_overrides.items():
+        if is_granted:
+            effective_ids.add(pid)
+            if pid not in base_perm_ids:
+                granted_ids.add(pid)
+        else:
+            effective_ids.discard(pid)
+            if pid in base_perm_ids:
+                revoked_ids.add(pid)
+
+    return base_role, base_perm_ids, effective_ids, granted_ids, revoked_ids
+
+
+@router.get("/users/{user_id}/permissions", response_model=schemas.UserEffectivePermissionConfigOut)
+def get_user_permission_config(
+    user_id: int,
+    company_id: Optional[int] = Query(None),
+    current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db)
+):
+    """Returns a user's base role permissions merged with their user-specific overrides."""
+    target_user = reg_db.query(models.User).filter(models.User.id == user_id).first()
+    if not target_user:
+        raise HTTPException(status_code=404, detail="User not found.")
+
+    target_company_id = company_id if (company_id is not None and company_id >= 0) else (target_user.company_id or 0)
+    _check_user_override_authority(current_user, target_user, target_company_id, reg_db, action_name="view")
+
+    base_role, base_ids, eff_ids, granted_ids, revoked_ids = _compute_user_permission_state(
+        reg_db, target_user, target_company_id
+    )
+
+    if not RBACService.is_system_admin_user(reg_db, current_user):
+        grantable_ids = RBACService.get_user_grantable_permission_ids(reg_db, current_user, current_user.company_id)
+        base_ids = base_ids & grantable_ids
+        eff_ids = eff_ids & grantable_ids
+        granted_ids = granted_ids & grantable_ids
+        revoked_ids = revoked_ids & grantable_ids
+
+    return schemas.UserEffectivePermissionConfigOut(
+        user_id=target_user.id,
+        company_id=target_company_id,
+        base_role_id=base_role.id if base_role else None,
+        base_role_name=base_role.name if base_role else target_user.role,
+        base_role_scope=getattr(base_role, "scope", None) if base_role else None,
+        base_permission_ids=sorted(list(base_ids)),
+        effective_permission_ids=sorted(list(eff_ids)),
+        granted_override_ids=sorted(list(granted_ids)),
+        revoked_override_ids=sorted(list(revoked_ids)),
+        has_custom_overrides=bool(granted_ids or revoked_ids),
+    )
+
+
+@router.put("/users/{user_id}/permissions")
+@router.post("/users/{user_id}/permissions")
+def update_user_permissions(
+    user_id: int,
+    data: schemas.UserPermissionsUpdate,
+    company_id: Optional[int] = Query(None),
+    current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db)
+):
+    """Saves per-user permission overrides ONLY for this user, without modifying the shared Role."""
+    target_user = reg_db.query(models.User).filter(models.User.id == user_id).first()
+    if not target_user:
+        raise HTTPException(status_code=404, detail="User not found.")
+
+    raw_cid = data.company_id if data.company_id is not None else company_id
+    target_company_id = raw_cid if (raw_cid is not None and raw_cid >= 0) else (target_user.company_id or 0)
+    tier, _ = _check_user_override_authority(current_user, target_user, target_company_id, reg_db, action_name="modify")
+
+    base_role, base_ids, _, _, _ = _compute_user_permission_state(
+        reg_db, target_user, target_company_id
+    )
+    base_scope = (getattr(base_role, "scope", None) or ("company" if target_company_id > 0 else "organisation")).lower()
+
+    valid_perms = reg_db.query(models.Permission).filter(
+        models.Permission.id.in_(data.permission_ids),
+        models.Permission.is_active == True
+    ).all() if data.permission_ids else []
+
+    if base_scope == "company" and tier not in ("system", "organisation"):
+        valid_perms = [
+            p for p in valid_perms
+            if not (
+                (p.permission_code or "").lower() in ("system.verification.manage", "verification_management.view") or
+                (p.permission_code or "").lower().startswith("governance.verification") or
+                (p.permission_code or "").lower().startswith("governance.requests")
+            )
+        ]
+
+    if tier != "system":
+        if not RBACService.has_role_permission_access(reg_db, current_user, current_user.company_id):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access Denied: You do not possess permission to manage User/Role Permissions."
+            )
+        sys_perms = [p for p in valid_perms if (getattr(p, "scope", "") or "").lower() == "system"]
+        if sys_perms:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Organization administrators cannot assign System Level permissions."
+            )
+        if base_scope in ("company", "read_only", "readonly"):
+            org_perms = [p for p in valid_perms if (getattr(p, "scope", "") or "").lower() in ("organisation", "organization")]
+            if org_perms:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Cannot assign Organisation Level permissions to a Company Level user."
+                )
+
+        requested_ids = {p.id for p in valid_perms}
+        grantable_ids = RBACService.get_user_grantable_permission_ids(reg_db, current_user, current_user.company_id)
+        unauthorized_ids = requested_ids - grantable_ids
+        if unauthorized_ids:
+            offending = reg_db.query(models.Permission).filter(models.Permission.id.in_(unauthorized_ids)).all()
+            offending_names = [p.permission_code or p.name for p in offending] or list(unauthorized_ids)
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Privilege escalation detected: You cannot grant permissions {offending_names} because you do not hold these permissions yourself."
+            )
+        # Only manage overrides within the caller's visible/grantable scope
+        manageable_base_ids = base_ids & grantable_ids
+    else:
+        manageable_base_ids = base_ids
+
+    desired_ids = {p.id for p in valid_perms}
+
+    # Include any global (company_id == 0) baseline when saving company-specific overrides
+    layered_base_ids = set(manageable_base_ids)
+    if target_company_id > 0:
+        global_ovs = reg_db.query(models.UserPermissionOverride).filter(
+            models.UserPermissionOverride.user_id == target_user.id,
+            models.UserPermissionOverride.company_id == 0
+        ).all()
+        for ov in global_ovs:
+            if tier == "system" or ov.permission_id in manageable_base_ids or ov.permission_id in desired_ids:
+                if ov.is_granted:
+                    layered_base_ids.add(ov.permission_id)
+                else:
+                    layered_base_ids.discard(ov.permission_id)
+
+    reg_db.query(models.UserPermissionOverride).filter(
+        models.UserPermissionOverride.user_id == target_user.id,
+        models.UserPermissionOverride.company_id == target_company_id
+    ).delete(synchronize_session=False)
+
+    to_grant = desired_ids - layered_base_ids
+    to_revoke = layered_base_ids - desired_ids
+
+    ov_rows = []
+    for pid in sorted(to_grant):
+        ov_rows.append(models.UserPermissionOverride(
+            user_id=target_user.id,
+            company_id=target_company_id,
+            permission_id=pid,
+            is_granted=True,
+        ))
+    for pid in sorted(to_revoke):
+        ov_rows.append(models.UserPermissionOverride(
+            user_id=target_user.id,
+            company_id=target_company_id,
+            permission_id=pid,
+            is_granted=False,
+        ))
+    if ov_rows:
+        reg_db.bulk_save_objects(ov_rows)
+    reg_db.commit()
+
+    AuditService.log(
+        db=reg_db,
+        action="UPDATE_USER_PERMISSIONS",
+        entity_type="user",
+        entity_id=str(target_user.id),
+        company_id=target_company_id or target_user.company_id,
+        organisation_id=target_user.organization_id,
+        user_id=current_user.id,
+        username=current_user.username,
+        details={
+            "target_username": target_user.username,
+            "base_role": base_role.name if base_role else target_user.role,
+            "company_id": target_company_id,
+            "granted_overrides": sorted(list(to_grant)),
+            "revoked_overrides": sorted(list(to_revoke)),
+        }
+    )
+
+    invalidate_permissions_cache(user_id=target_user.id)
+
+    return {
+        "status": "success",
+        "user_id": target_user.id,
+        "company_id": target_company_id,
+        "base_role_id": base_role.id if base_role else None,
+        "base_role_name": base_role.name if base_role else target_user.role,
+        "effective_permission_count": len(desired_ids),
+        "granted_override_ids": sorted(list(to_grant)),
+        "revoked_override_ids": sorted(list(to_revoke)),
+    }
+
+
+@router.delete("/users/{user_id}/permissions")
+def reset_user_permissions_to_role_default(
+    user_id: int,
+    company_id: Optional[int] = Query(None),
+    clear_all: bool = Query(False),
+    current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db)
+):
+    """Removes per-user permission overrides so the user reverts to their Role defaults."""
+    target_user = reg_db.query(models.User).filter(models.User.id == user_id).first()
+    if not target_user:
+        raise HTTPException(status_code=404, detail="User not found.")
+
+    target_company_id = company_id if (company_id is not None and company_id >= 0) else (target_user.company_id or 0)
+    _check_user_override_authority(current_user, target_user, target_company_id, reg_db, action_name="reset")
+
+    q = reg_db.query(models.UserPermissionOverride).filter(
+        models.UserPermissionOverride.user_id == target_user.id
+    )
+    if not clear_all:
+        q = q.filter(models.UserPermissionOverride.company_id.in_([0, target_company_id]))
+    deleted_count = q.delete(synchronize_session=False)
+    reg_db.commit()
+
+    AuditService.log(
+        db=reg_db,
+        action="RESET_USER_PERMISSIONS",
+        entity_type="user",
+        entity_id=str(target_user.id),
+        company_id=target_company_id or target_user.company_id,
+        organisation_id=target_user.organization_id,
+        user_id=current_user.id,
+        username=current_user.username,
+        details={"target_username": target_user.username, "company_id": target_company_id, "cleared": deleted_count}
+    )
+
+    invalidate_permissions_cache(user_id=target_user.id)
+    return {"status": "success", "user_id": target_user.id, "cleared_overrides": deleted_count}
+
+
 @router.get("/{role_id}/permissions", response_model=List[schemas.PermissionOut])
 def get_role_permissions(
     role_id: int,

@@ -250,6 +250,11 @@ class TransactionService {
         data['created_at'] = DateTime.now().toIso8601String();
         newId = await db.insert('transactions', data);
       } else {
+        final remoteUpdated = await db.updateLedgerTransaction(finalId, data);
+        if (remoteUpdated != null) {
+          InvoiceService.gstInvoiceUpdateNotifier.value++;
+          return finalId;
+        }
         await db.update('transactions', data, where: 'id = ?', whereArgs: [finalId]);
         newId = finalId;
         if (sourceModule == 'GST_INVOICE' && sourceRecordId != null) {
@@ -419,9 +424,6 @@ class TransactionService {
     final gst = gstRows.first;
     final gTotal = (gst['grand_total'] as num?)?.toDouble() ?? 0.0;
     final disc = (gst['discount'] as num?)?.toDouble() ?? 0.0;
-    final cf = (gst['freight_paid_by'] == 'Company')
-        ? ((gst['freight_charges'] as num?)?.toDouble() ?? 0.0)
-        : 0.0;
 
     final int? saleId = gst['sale_id'] is int
         ? gst['sale_id'] as int
@@ -438,7 +440,7 @@ class TransactionService {
     }
 
     final cumulativePaid = otherPaid + newPaidAmount;
-    final newBal = (gTotal - cumulativePaid - disc - cf).clamp(0.0, double.infinity);
+    final newBal = (gTotal - cumulativePaid - disc).clamp(0.0, double.infinity);
     final newStatus = (newBal <= 0.01 && gTotal > 0)
         ? 'Paid'
         : (cumulativePaid > 0.01 ? 'Partial' : 'Unpaid');
@@ -459,9 +461,15 @@ class TransactionService {
     InvoiceService.gstInvoiceUpdateNotifier.value++;
   }
 
-  // Delete transaction
+  // Delete transaction (cascades server-side to HR Payroll, Employee Advances, Purchases, Sales & Asset Maintenance)
   Future<void> deleteTransaction(int id) async {
     final db = await _db.database;
+    final remoteRes = await db.deleteLedgerTransaction(id);
+    if (remoteRes != null) {
+      InvoiceService.gstInvoiceUpdateNotifier.value++;
+      return;
+    }
+
     final txn = await db.query('transactions', where: 'id = ?', whereArgs: [id], limit: 1);
     if (txn.isNotEmpty) {
       final row = txn.first;
@@ -480,7 +488,44 @@ class TransactionService {
         await db.update('invoices', {'paid_amount': 0.0, 'payment_status': 'Unpaid'}, where: 'id = ?', whereArgs: [srcId]);
       }
 
-      SyncService.triggerAutoSync(debounceSeconds: 2);
+      SyncService.notifyDataChanged();
+      InvoiceService.gstInvoiceUpdateNotifier.value++;
+    }
+  }
+
+  /// Deletes all Daily Ledger transactions linked to an originating record and recalculates affected balances.
+  Future<void> deleteTransactionsForRecord({
+    List<String> sourceModules = const [],
+    List<String> modules = const [],
+    required int recordId,
+  }) async {
+    final db = await _db.database;
+    final compId = db.companyId;
+    final Set<int> txnIds = {};
+
+    Future<void> collect(String where, List<Object?> args) async {
+      final rows = await db.query(
+        'transactions',
+        columns: ['id'],
+        where: compId != null ? '$where AND (company_id = ? OR company_id IS NULL)' : where,
+        whereArgs: compId != null ? [...args, compId] : args,
+      );
+      for (final row in rows) {
+        final rawId = row['id'];
+        final tid = rawId is int ? rawId : int.tryParse(rawId?.toString() ?? '');
+        if (tid != null && tid > 0) txnIds.add(tid);
+      }
+    }
+
+    for (final srcMod in sourceModules) {
+      await collect('source_module = ? AND source_record_id = ?', [srcMod, recordId]);
+    }
+    for (final mod in modules) {
+      await collect('module = ? AND related_record_id = ?', [mod, recordId]);
+    }
+
+    for (final tid in txnIds) {
+      await deleteTransaction(tid);
     }
   }
 

@@ -29,7 +29,12 @@ import auth
 import models
 from models_assets import (
     AssetType,
+    AssetSection,
+    AssetFieldDefinition,
+    AssetFieldValue,
+    AssetDocumentRequirement,
     UniversalAsset,
+    UniversalAssetDocument,
     AssetMaintenanceRecord,
     AssetMaintenanceParticular,
     AssetMaintenancePayment,
@@ -240,3 +245,278 @@ def test_04_export_asset_register_csv(client):
     assert "VEH-01" in res.text
     assert "MAC-01" in res.text
     assert "Asset Code,Asset Name" in res.text
+
+
+def test_05_dashboard_expiry_notifications_milestones(client):
+    """
+    Verify /expiry-notifications detects Documents + Default/Custom/Maintenance Date Fields
+    across all milestone periods (1 month, 15d, 7d, 3d, 2d, 1d, expiry day, and expired).
+    """
+    import json
+    db = TestingSessionLocal()
+    try:
+        admin = db.query(models.User).filter(models.User.id == 1).first()
+        cid = admin.company_id
+
+        # Reference anchor date so relative diffs are exact and timezone-independent
+        ref_date = datetime(2026, 12, 6, 12, 0, 0)
+
+        # Dedicated category with expiry-tracked core date, custom asset date, maint date & docs
+        atype = AssetType(
+            name="Expiry Monitor Rig",
+            code="EXP_MON_RIG",
+            category="Machinery",
+            scope="company",
+            company_id=cid,
+            is_active=True,
+        )
+        db.add(atype)
+        db.flush()
+
+        sec = AssetSection(
+            asset_type_id=atype.id,
+            name="General",
+            section_code="general",
+            scope="organization",
+            sort_order=1,
+            is_active=True,
+        )
+        db.add(sec)
+        db.flush()
+
+        core_purchase_def = AssetFieldDefinition(
+            asset_type_id=atype.id,
+            section_id=sec.id,
+            field_name="Purchase / Acquisition Date",
+            field_code="purchase_date",
+            field_type="date",
+            scope="organization",
+            target="core",
+            validation_rules=json.dumps({"is_expiry_date": True}),
+            is_active=True,
+        )
+        custom_warranty_def = AssetFieldDefinition(
+            asset_type_id=atype.id,
+            section_id=sec.id,
+            field_name="Warranty Expiry",
+            field_code="warranty_expiry",
+            field_type="date",
+            scope="organization",
+            target="asset",
+            validation_rules=json.dumps({"is_expiry_date": True}),
+            is_active=True,
+        )
+        custom_calibration_def = AssetFieldDefinition(
+            asset_type_id=atype.id,
+            section_id=sec.id,
+            field_name="Calibration Expiry",
+            field_code="calibration_expiry",
+            field_type="date",
+            scope="organization",
+            target="asset",
+            validation_rules=json.dumps({"is_expiry_date": True}),
+            is_active=True,
+        )
+        custom_permit_def = AssetFieldDefinition(
+            asset_type_id=atype.id,
+            section_id=sec.id,
+            field_name="Annual Permit Date",
+            field_code="annual_permit_date",
+            field_type="date",
+            scope="organization",
+            target="asset",
+            validation_rules=json.dumps({"is_expiry_date": True}),
+            is_active=True,
+        )
+        custom_inspect_def = AssetFieldDefinition(
+            asset_type_id=atype.id,
+            section_id=sec.id,
+            field_name="Boiler Inspection Date",
+            field_code="boiler_inspection_date",
+            field_type="date",
+            scope="organization",
+            target="asset",
+            validation_rules=json.dumps({"is_expiry_date": True}),
+            is_active=True,
+        )
+        non_expiry_date_def = AssetFieldDefinition(
+            asset_type_id=atype.id,
+            section_id=sec.id,
+            field_name="Installed Date",
+            field_code="installed_date",
+            field_type="date",
+            scope="organization",
+            target="asset",
+            validation_rules=None,  # NOT marked is_expiry_date -> must be ignored
+            is_active=True,
+        )
+        maint_due_def = AssetFieldDefinition(
+            asset_type_id=atype.id,
+            section_id=sec.id,
+            field_name="Filter Replace Expiry",
+            field_code="filter_replace_expiry",
+            field_type="date",
+            scope="organization",
+            target="maintenance",
+            validation_rules=json.dumps({"is_expiry_date": True}),
+            is_active=True,
+        )
+        db.add_all([
+            core_purchase_def,
+            custom_warranty_def,
+            custom_calibration_def,
+            custom_permit_def,
+            custom_inspect_def,
+            non_expiry_date_def,
+            maint_due_def,
+        ])
+        db.flush()
+
+        doc_req_tracked = AssetDocumentRequirement(
+            asset_type_id=atype.id,
+            document_name="Tracked Insurance",
+            document_code="tracked_insurance",
+            track_expiry=True,
+            target="asset",
+            is_active=True,
+        )
+        doc_req_untracked = AssetDocumentRequirement(
+            asset_type_id=atype.id,
+            document_name="Untracked Brochure",
+            document_code="untracked_brochure",
+            track_expiry=False,
+            target="asset",
+            is_active=True,
+        )
+        db.add_all([doc_req_tracked, doc_req_untracked])
+        db.flush()
+
+        # Core purchase_date expires on ref_date itself (0 days = expiry_day)
+        asset_rig = UniversalAsset(
+            company_id=cid,
+            asset_type_id=atype.id,
+            asset_code="RIG-EXP-01",
+            name="Coir Dryer Rig",
+            status="Active",
+            purchase_date=ref_date,
+            purchase_cost=120000.0,
+            is_active=True,
+        )
+        db.add(asset_rig)
+        db.flush()
+
+        # Dynamic date field values covering 1 day, 2 days, 3 days, 7 days, and non-expiry +1 day
+        db.add_all([
+            AssetFieldValue(asset_id=asset_rig.id, field_def_id=custom_warranty_def.id, value_date=ref_date + timedelta(days=1)),
+            AssetFieldValue(asset_id=asset_rig.id, field_def_id=custom_calibration_def.id, value_date=ref_date + timedelta(days=2)),
+            AssetFieldValue(asset_id=asset_rig.id, field_def_id=custom_permit_def.id, value_date=ref_date + timedelta(days=3)),
+            AssetFieldValue(asset_id=asset_rig.id, field_def_id=custom_inspect_def.id, value_date=ref_date + timedelta(days=7)),
+            AssetFieldValue(asset_id=asset_rig.id, field_def_id=non_expiry_date_def.id, value_date=ref_date + timedelta(days=1)),
+        ])
+
+        # Maintenance date field expired 2 days ago (-2 days = expired)
+        maint_rec = AssetMaintenanceRecord(
+            company_id=cid,
+            asset_id=asset_rig.id,
+            maintenance_type="Preventive",
+            service_date=ref_date - timedelta(days=10),
+            status="Completed",
+            custom_fields_json=json.dumps({
+                "filter_replace_expiry": (ref_date - timedelta(days=2)).strftime("%Y-%m-%d"),
+            }),
+        )
+        db.add(maint_rec)
+
+        # Documents covering 15 days before, 1 month (30 days) before, beyond 1 month (+45 days), and track_expiry=False
+        db.add_all([
+            UniversalAssetDocument(
+                company_id=cid,
+                asset_id=asset_rig.id,
+                requirement_id=doc_req_tracked.id,
+                document_category="Insurance",
+                title="Policy 15 Days",
+                file_name="p15.pdf",
+                file_size=100,
+                mime_type="application/pdf",
+                expiry_date=ref_date + timedelta(days=15),
+                is_current_version=True,
+                is_active=True,
+            ),
+            UniversalAssetDocument(
+                company_id=cid,
+                asset_id=asset_rig.id,
+                requirement_id=doc_req_tracked.id,
+                document_category="Insurance",
+                title="Policy 1 Month",
+                file_name="p30.pdf",
+                file_size=100,
+                mime_type="application/pdf",
+                expiry_date=ref_date + timedelta(days=30),
+                is_current_version=True,
+                is_active=True,
+            ),
+            UniversalAssetDocument(
+                company_id=cid,
+                asset_id=asset_rig.id,
+                requirement_id=doc_req_tracked.id,
+                document_category="Insurance",
+                title="Policy 45 Days",
+                file_name="p45.pdf",
+                file_size=100,
+                mime_type="application/pdf",
+                expiry_date=ref_date + timedelta(days=45),
+                is_current_version=True,
+                is_active=True,
+            ),
+            UniversalAssetDocument(
+                company_id=cid,
+                asset_id=asset_rig.id,
+                requirement_id=doc_req_untracked.id,
+                document_category="Brochure",
+                title="Ignored Brochure",
+                file_name="b.pdf",
+                file_size=100,
+                mime_type="application/pdf",
+                expiry_date=ref_date + timedelta(days=1),
+                is_current_version=True,
+                is_active=True,
+            ),
+        ])
+        db.commit()
+
+        app.dependency_overrides[auth.get_current_user] = lambda: admin
+        app.dependency_overrides[auth.get_current_company_id] = lambda: cid
+
+        resp = client.get(
+            "/api/v1/asset-reports/expiry-notifications?reference_date=2026-12-06&max_days_ahead=31"
+        )
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+
+        counts = data["milestone_counts"]
+        assert counts["expired"] == 1
+        assert counts["expiry_day"] == 1
+        assert counts["1_day"] == 1
+        assert counts["2_days"] == 1
+        assert counts["3_days"] == 1
+        assert counts["7_days"] == 1
+        assert counts["15_days"] == 1
+        assert counts["1_month"] == 1
+        assert data["total_alerts"] == 8
+
+        titles = [it["title"] for it in data["items"]]
+        assert "Installed Date" not in titles
+        assert "Untracked Brochure" not in titles
+
+        # Filter by 3_days milestone returns only the 3-days item
+        f_resp = client.get(
+            "/api/v1/asset-reports/expiry-notifications?reference_date=2026-12-06&milestone=3_days"
+        )
+        assert f_resp.status_code == 200
+        f_items = f_resp.json()["items"]
+        assert len(f_items) == 1
+        assert f_items[0]["title"] == "Annual Permit Date"
+        assert f_items[0]["milestone_label"] == "3 Days Before Expiry"
+        assert f_items[0]["is_exact_milestone"] is True
+    finally:
+        db.close()

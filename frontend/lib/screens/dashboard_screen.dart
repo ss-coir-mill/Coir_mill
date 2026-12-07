@@ -10,30 +10,158 @@ import 'billing_screen.dart';
 import 'assets/universal_asset_home_screen.dart';
 import 'daily_ledger_screen.dart';
 import '../providers/company_provider.dart';
+import '../services/asset_report_service.dart';
+import '../widgets/expiry_notifications_panel.dart';
 
-class DashboardScreen extends StatelessWidget {
+class DashboardScreen extends StatefulWidget {
   const DashboardScreen({super.key});
 
   @override
+  State<DashboardScreen> createState() => _DashboardScreenState();
+}
+
+class _DashboardScreenState extends State<DashboardScreen> {
+  final AssetReportService _assetReportService = AssetReportService();
+  Map<String, dynamic>? _expiryData;
+  bool _isLoadingExpiries = false;
+  int? _lastLoadedCompanyId;
+  bool _loadedOnce = false;
+  VoidCallback? _syncListener;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncListener = () {
+      if (mounted) _loadExpiryNotifications();
+    };
+    SyncService.dataChangeNotifier.addListener(_syncListener!);
+  }
+
+  @override
+  void dispose() {
+    if (_syncListener != null) {
+      SyncService.dataChangeNotifier.removeListener(_syncListener!);
+    }
+    super.dispose();
+  }
+
+  bool _canViewAssetExpiries(CompanyProvider company) {
+    return company.hasSuperAdminAuthority ||
+        company.isSuperAdmin ||
+        company.hasPermission('assets.expiry_notifications', 'view') ||
+        company.hasPermission('assets.reminders', 'view');
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final company = Provider.of<CompanyProvider>(context);
+    final cid = company.currentCompanyId;
+    if (_canViewAssetExpiries(company) && (!_loadedOnce || _lastLoadedCompanyId != cid)) {
+      _loadedOnce = true;
+      _lastLoadedCompanyId = cid;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _loadExpiryNotifications();
+      });
+    }
+  }
+
+  Future<void> _loadExpiryNotifications() async {
+    if (!mounted) return;
+    final company = Provider.of<CompanyProvider>(context, listen: false);
+    if (!_canViewAssetExpiries(company)) return;
+
+    setState(() => _isLoadingExpiries = true);
+    final todayStr = DateFormat('yyyy-MM-dd').format(DateTime.now());
+    final res = await _assetReportService.getExpiryNotifications(
+      maxDaysAhead: 31,
+      referenceDate: todayStr,
+    );
+    if (!mounted) return;
+    setState(() {
+      if (res != null) _expiryData = res;
+      _isLoadingExpiries = false;
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final company = Provider.of<CompanyProvider>(context);
+    final canViewAssets = _canViewAssetExpiries(company);
+    final totalAlerts = (_expiryData?['total_alerts'] as num?)?.toInt() ?? 0;
+
     return CustomScaffold(
       title: "Dashboard",
+      actions: [
+        if (canViewAssets)
+          IconButton(
+            tooltip: 'Expiry Date Notifications',
+            onPressed: () => ExpiryNotificationsPanel.showFullDialog(
+              context,
+              expiryData: _expiryData,
+              onRefresh: _loadExpiryNotifications,
+              onAssetUpdated: _loadExpiryNotifications,
+            ),
+            icon: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                Icon(
+                  totalAlerts > 0 ? Icons.notifications_active : Icons.notifications_outlined,
+                ),
+                if (totalAlerts > 0)
+                  Positioned(
+                    right: -6,
+                    top: -4,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                      decoration: BoxDecoration(
+                        color: Colors.red.shade600,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      constraints: const BoxConstraints(minWidth: 16, minHeight: 16),
+                      child: Text(
+                        totalAlerts > 99 ? '99+' : '$totalAlerts',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 9.5,
+                          fontWeight: FontWeight.bold,
+                        ),
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+      ],
       body: LayoutBuilder(
         builder: (context, constraints) {
           final width = constraints.maxWidth;
           final int crossAxisCount = width > 900 ? 3 : (width > 600 ? 3 : 2);
           final double childAspectRatio = width > 900 ? 1.4 : (width > 600 ? 1.25 : 1.05);
 
-          return SingleChildScrollView(
-            padding: const EdgeInsets.all(16.0),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                _buildSyncDatabaseBanner(context),
-                const SizedBox(height: 14),
-                Builder(
-                  builder: (context) {
-                    final company = Provider.of<CompanyProvider>(context);
+          return RefreshIndicator(
+            onRefresh: _loadExpiryNotifications,
+            child: SingleChildScrollView(
+              physics: const AlwaysScrollableScrollPhysics(),
+              padding: const EdgeInsets.all(16.0),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _buildSyncDatabaseBanner(context),
+                  if (canViewAssets && totalAlerts > 0) ...[
+                    const SizedBox(height: 12),
+                    ExpiryNotificationsPanel(
+                      expiryData: _expiryData,
+                      isLoading: _isLoadingExpiries,
+                      onRefresh: _loadExpiryNotifications,
+                      onAssetUpdated: _loadExpiryNotifications,
+                    ),
+                  ],
+                  const SizedBox(height: 14),
+                  Builder(
+                    builder: (context) {
+                      final company = Provider.of<CompanyProvider>(context);
                     final List<Widget> permittedCards = [];
 
                     if (company.hasPermission('hr', 'read') || company.hasModuleAccess('hr')) {
@@ -149,9 +277,10 @@ class DashboardScreen extends StatelessWidget {
                       childAspectRatio: childAspectRatio,
                       children: permittedCards,
                     );
-                  },
-                ),
-              ],
+                    },
+                  ),
+                ],
+              ),
             ),
           );
         },

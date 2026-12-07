@@ -529,10 +529,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
     final origGrand = gstGrand > 0 ? gstGrand : fallbackGrandTotal;
     final curPaid = double.tryParse(_paidAmountCtrl.text) ?? 0.0;
     final curDisc = double.tryParse(_discountCtrl.text) ?? 0.0;
-    final cf = _freightPaidBy == 'Company'
-        ? (double.tryParse(_freightCtrl.text) ?? 0.0)
-        : 0.0;
-    final rem = (origGrand - _previousPaid - curPaid - curDisc - cf)
+    final rem = (origGrand - _previousPaid - curPaid - curDisc)
         .clamp(0.0, double.infinity);
     _balanceAmountCtrl.text = rem.toStringAsFixed(2);
   }
@@ -541,10 +538,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
     final origGrand = _gst['grand_total'] ?? 0.0;
     final b = double.tryParse(_balanceAmountCtrl.text) ?? 0.0;
     final curDisc = double.tryParse(_discountCtrl.text) ?? 0.0;
-    final cf = _freightPaidBy == 'Company'
-        ? (double.tryParse(_freightCtrl.text) ?? 0.0)
-        : 0.0;
-    final p = (origGrand - _previousPaid - b - curDisc - cf)
+    final p = (origGrand - _previousPaid - b - curDisc)
         .clamp(0.0, double.infinity);
     _paidAmountCtrl.text = p.toStringAsFixed(2);
   }
@@ -768,26 +762,24 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
 
     if (_freightPaidBy == 'Buyer') {
       taxable += loading + freight;
+      if ((loading + freight) > 0 && _gstRate > 0) {
+        final freightTaxRes = CalculationService.calculateGST(
+          taxableAmount: loading + freight,
+          gstRatePercentage: _gstRate,
+          isInterState: isInter,
+        );
+        cgst += freightTaxRes['cgst']!;
+        sgst += freightTaxRes['sgst']!;
+        igst += freightTaxRes['igst']!;
+        gstAmount += freightTaxRes['total_tax']!;
+      }
     }
 
-    if ((loading + freight) > 0 && _gstRate > 0) {
-      final freightTaxRes = CalculationService.calculateGST(
-        taxableAmount: loading + freight,
-        gstRatePercentage: _gstRate,
-        isInterState: isInter,
-      );
-      cgst += freightTaxRes['cgst']!;
-      sgst += freightTaxRes['sgst']!;
-      igst += freightTaxRes['igst']!;
-      gstAmount += freightTaxRes['total_tax']!;
-    }
-
-    double rawTotal;
-    if (_freightPaidBy == 'Company') {
-      rawTotal = _subtotal + gstAmount;
-    } else {
-      rawTotal = _subtotal + loading + freight + gstAmount;
-    }
+    final double rawTotal = _freightPaidBy == 'Buyer'
+        ? (_subtotal + loading + freight + gstAmount)
+        : (_freightPaidBy == 'Company'
+            ? (_subtotal + gstAmount - loading - freight).clamp(0.0, double.infinity)
+            : (_subtotal + gstAmount));
 
     final double rounded = rawTotal.roundToDouble();
     final double roundOff = rounded - rawTotal;
@@ -865,15 +857,12 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
 
       final paidAmt = double.tryParse(_paidAmountCtrl.text) ?? 0.0;
       final discAmt = double.tryParse(_discountCtrl.text) ?? 0.0;
-      final companyFreight = _freightPaidBy == 'Company'
-          ? (double.tryParse(_freightCtrl.text) ?? 0.0)
-          : 0.0;
       final grandTot = gstResult['grand_total'] ?? 0.0;
       final cumulativePaid = _previousPaid + paidAmt;
-      final balAmt = (grandTot - cumulativePaid - discAmt - companyFreight).clamp(0.0, double.infinity);
+      final balAmt = (grandTot - cumulativePaid - discAmt).clamp(0.0, double.infinity);
 
       String computedStatus;
-      if (balAmt <= 0.01 || (grandTot > 0 && cumulativePaid + discAmt + companyFreight >= grandTot - 0.01)) {
+      if (balAmt <= 0.01 || (grandTot > 0 && cumulativePaid + discAmt >= grandTot - 0.01)) {
         computedStatus = 'Paid';
       } else if (cumulativePaid > 0.01) {
         computedStatus = 'Partial';
@@ -1483,7 +1472,11 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
               children: [
                 Expanded(
                   child: RadioListTile<String>(
-                    title: const Text('Buyer'),
+                    key: const Key('gst_freight_buyer'),
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    visualDensity: VisualDensity.compact,
+                    title: const Text('Buyer', style: TextStyle(fontSize: 13)),
                     value: 'Buyer',
                     groupValue: _freightPaidBy,
                     onChanged: (v) => setState(() {
@@ -1494,8 +1487,27 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                 ),
                 Expanded(
                   child: RadioListTile<String>(
-                    title: const Text('Company'),
+                    key: const Key('gst_freight_company'),
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    visualDensity: VisualDensity.compact,
+                    title: const Text('Company', style: TextStyle(fontSize: 13)),
                     value: 'Company',
+                    groupValue: _freightPaidBy,
+                    onChanged: (v) => setState(() {
+                      _freightPaidBy = v!;
+                      _recalculateBalanceFromInputs();
+                    }),
+                  ),
+                ),
+                Expanded(
+                  child: RadioListTile<String>(
+                    key: const Key('gst_freight_none'),
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    visualDensity: VisualDensity.compact,
+                    title: const Text('None', style: TextStyle(fontSize: 13)),
+                    value: 'None',
                     groupValue: _freightPaidBy,
                     onChanged: (v) => setState(() {
                       _freightPaidBy = v!;
@@ -1534,14 +1546,18 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                       ),
                     ] else ...[
                       _sumRow(
-                        'Loading (Company Expense)',
-                        double.tryParse(_loadingCtrl.text) ?? 0,
-                        grey: true,
+                        _freightPaidBy == 'Company' ? 'Less: Loading (Company)' : 'Loading (None / Excluded)',
+                        _freightPaidBy == 'Company'
+                            ? -(double.tryParse(_loadingCtrl.text) ?? 0)
+                            : (double.tryParse(_loadingCtrl.text) ?? 0),
+                        grey: _freightPaidBy == 'None',
                       ),
                       _sumRow(
-                        'Freight (Company Expense)',
-                        double.tryParse(_freightCtrl.text) ?? 0,
-                        grey: true,
+                        _freightPaidBy == 'Company' ? 'Less: Freight (Company)' : 'Freight (None / Excluded)',
+                        _freightPaidBy == 'Company'
+                            ? -(double.tryParse(_freightCtrl.text) ?? 0)
+                            : (double.tryParse(_freightCtrl.text) ?? 0),
+                        grey: _freightPaidBy == 'None',
                       ),
                     ],
                     _sumRow('Taxable Amount', gstResult['taxable_amount']!),
@@ -1581,10 +1597,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                         'Previous Balance',
                         (gstResult['grand_total']! -
                                 _previousPaid -
-                                (double.tryParse(_discountCtrl.text) ?? 0.0) -
-                                (_freightPaidBy == 'Company'
-                                    ? (double.tryParse(_freightCtrl.text) ?? 0.0)
-                                    : 0.0))
+                                (double.tryParse(_discountCtrl.text) ?? 0.0))
                             .clamp(0.0, double.infinity),
                       ),
                     ],
@@ -1633,11 +1646,10 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                       builder: (_) {
                         final p = double.tryParse(_paidAmountCtrl.text) ?? 0.0;
                         final d = double.tryParse(_discountCtrl.text) ?? 0.0;
-                        final cf = _freightPaidBy == 'Company' ? (double.tryParse(_freightCtrl.text) ?? 0.0) : 0.0;
                         final origGrand = gstResult['grand_total'] ?? 0.0;
                         final cumulativePaid = _previousPaid + p;
-                        final b = (origGrand - cumulativePaid - d - cf).clamp(0.0, double.infinity);
-                        final String st = (b <= 0.01 || (origGrand > 0 && cumulativePaid + d + cf >= origGrand - 0.01))
+                        final b = (origGrand - cumulativePaid - d).clamp(0.0, double.infinity);
+                        final String st = (b <= 0.01 || (origGrand > 0 && cumulativePaid + d >= origGrand - 0.01))
                             ? 'Paid'
                             : (cumulativePaid > 0.01 ? 'Partially Paid' : 'Unpaid');
                         final Color stColor = st == 'Paid'

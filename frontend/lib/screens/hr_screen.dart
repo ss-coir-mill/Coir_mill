@@ -81,8 +81,7 @@ class _AttendanceTabState extends State<AttendanceTab> {
   final Map<int, TextEditingController> _hoursControllers = {};
   final Map<int, TextEditingController> _permHoursControllers = {};
   final Map<int, TextEditingController> _permReasonControllers = {};
-  final Map<int, TextEditingController> _adjControllers = {};
-  final Map<int, TextEditingController> _adjReasonControllers = {};
+  bool _suppressDataChangeReload = false;
 
   @override
   void initState() {
@@ -92,7 +91,7 @@ class _AttendanceTabState extends State<AttendanceTab> {
   }
 
   void _onDataChange() {
-    if (mounted) _loadData();
+    if (mounted && !_suppressDataChangeReload) _loadData();
   }
 
   void _disposeRowControllers() {
@@ -100,8 +99,6 @@ class _AttendanceTabState extends State<AttendanceTab> {
       _hoursControllers,
       _permHoursControllers,
       _permReasonControllers,
-      _adjControllers,
-      _adjReasonControllers,
     ]) {
       for (final ctrl in m.values) {
         ctrl.dispose();
@@ -141,8 +138,10 @@ class _AttendanceTabState extends State<AttendanceTab> {
       attMap[att['employee_id']] = att;
     }
 
-    _attendanceData.clear();
-    _disposeRowControllers();
+    final Map<int, Map<String, dynamic>> newAttendanceData = {};
+    final Map<int, TextEditingController> newHoursControllers = {};
+    final Map<int, TextEditingController> newPermHoursControllers = {};
+    final Map<int, TextEditingController> newPermReasonControllers = {};
 
     final bool isHol = hols.isNotEmpty;
     final String holNames = hols
@@ -173,32 +172,50 @@ class _AttendanceTabState extends State<AttendanceTab> {
 
       final double permHours = (existing?['permission_hours'] as num?)?.toDouble() ?? 0.0;
       final String permReason = existing?['permission_reason']?.toString() ?? '';
-      final double adj = (existing?['salary_adjustment'] as num?)?.toDouble() ?? 0.0;
-      final String adjReason = existing?['adjustment_reason']?.toString() ?? '';
 
-      _attendanceData[empId] = {
+      newAttendanceData[empId] = {
         'status': status,
         'hours_worked': hours,
         'notes': existing != null ? (existing['notes'] ?? '') : '',
         'is_closed': existing?['is_closed'] == true,
-        'adjusted_by_name': existing?['adjusted_by_name'] ?? existing?['adjusted_by']?.toString(),
-        'adjusted_at': existing?['adjusted_at']?.toString(),
       };
-      _hoursControllers[empId] = TextEditingController(
+      newHoursControllers[empId] = TextEditingController(
         text: hours == hours.roundToDouble() ? hours.toInt().toString() : hours.toString(),
       );
-      _permHoursControllers[empId] = TextEditingController(
+      newPermHoursControllers[empId] = TextEditingController(
         text: permHours > 0 ? permHours.toString() : '0',
       );
-      _permReasonControllers[empId] = TextEditingController(text: permReason);
-      _adjControllers[empId] = TextEditingController(
-        text: adj != 0 ? adj.toStringAsFixed(adj == adj.roundToDouble() ? 0 : 2) : '0',
-      );
-      _adjReasonControllers[empId] = TextEditingController(text: adjReason);
+      newPermReasonControllers[empId] = TextEditingController(text: permReason);
     }
 
-    if (!mounted) return;
+    if (!mounted) {
+      for (final m in [newHoursControllers, newPermHoursControllers, newPermReasonControllers]) {
+        for (final ctrl in m.values) {
+          ctrl.dispose();
+        }
+      }
+      return;
+    }
+
+    final oldControllers = <TextEditingController>[
+      ..._hoursControllers.values,
+      ..._permHoursControllers.values,
+      ..._permReasonControllers.values,
+    ];
+
     setState(() {
+      _attendanceData
+        ..clear()
+        ..addAll(newAttendanceData);
+      _hoursControllers
+        ..clear()
+        ..addAll(newHoursControllers);
+      _permHoursControllers
+        ..clear()
+        ..addAll(newPermHoursControllers);
+      _permReasonControllers
+        ..clear()
+        ..addAll(newPermReasonControllers);
       _employees = emps;
       _isHolidayDate = isHol;
       _holidayNames = holNames;
@@ -209,6 +226,14 @@ class _AttendanceTabState extends State<AttendanceTab> {
       _holidayAddPayValue = (settings['holiday_additional_pay_value'] as num?)?.toDouble() ?? 0.0;
       _isLoading = false;
     });
+
+    if (oldControllers.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        for (final ctrl in oldControllers) {
+          ctrl.dispose();
+        }
+      });
+    }
   }
 
   Future<void> _selectDate() async {
@@ -233,6 +258,7 @@ class _AttendanceTabState extends State<AttendanceTab> {
     final dateStr = _selectedDate.toIso8601String().split('T').first;
     final messenger = ScaffoldMessenger.of(context);
 
+    _suppressDataChangeReload = true;
     try {
       // Validate unlocked inputs before submitting any records
       for (var emp in _employees) {
@@ -261,15 +287,6 @@ class _AttendanceTabState extends State<AttendanceTab> {
             return;
           }
         }
-
-        final String adjText = _adjControllers[empId]?.text.trim() ?? '';
-        final double? parsedAdj = adjText.isEmpty ? 0.0 : double.tryParse(adjText);
-        if (parsedAdj == null) {
-          messenger.showSnackBar(
-            SnackBar(content: Text('Invalid Salary Adjustment Amount for $empName.'), backgroundColor: Colors.red),
-          );
-          return;
-        }
       }
 
       int savedCount = 0;
@@ -292,8 +309,6 @@ class _AttendanceTabState extends State<AttendanceTab> {
           final double permHrs = unworked
               ? 0.0
               : (permText.isEmpty ? 0.0 : (double.tryParse(permText) ?? 0.0));
-          final String adjText = _adjControllers[empId]?.text.trim() ?? '';
-          final double adj = adjText.isEmpty ? 0.0 : (double.tryParse(adjText) ?? 0.0);
 
           await api.saveAttendanceRecord({
             'employee_id': empId,
@@ -302,8 +317,6 @@ class _AttendanceTabState extends State<AttendanceTab> {
             'hours_worked': hours,
             'permission_hours': permHrs,
             'permission_reason': unworked ? null : _permReasonControllers[empId]?.text.trim(),
-            'salary_adjustment': adj,
-            'adjustment_reason': _adjReasonControllers[empId]?.text.trim(),
             'notes': data['notes'],
           });
           savedCount++;
@@ -334,6 +347,7 @@ class _AttendanceTabState extends State<AttendanceTab> {
         );
       }
     } finally {
+      _suppressDataChangeReload = false;
       if (mounted) setState(() => _isSaving = false);
     }
   }
@@ -348,11 +362,6 @@ class _AttendanceTabState extends State<AttendanceTab> {
             cp.isCompanyAdmin ||
             cp.hasPermission('hr', 'manage') ||
             cp.hasPermission('hr.attendance', 'permission_entry'));
-    final bool canAdjustSalary = !cp.isReadOnly &&
-        (cp.isSuperAdmin ||
-            cp.isCompanyAdmin ||
-            cp.hasPermission('hr', 'manage') ||
-            cp.hasPermission('hr.attendance', 'adjust_salary'));
 
     return Column(
       children: [
@@ -462,7 +471,6 @@ class _AttendanceTabState extends State<AttendanceTab> {
                     final double permHrs = unworked
                         ? 0.0
                         : (double.tryParse(_permHoursControllers[empId]?.text.trim() ?? '') ?? 0.0);
-                    final double salaryAdj = double.tryParse(_adjControllers[empId]?.text.trim() ?? '') ?? 0.0;
 
                     final calc = CalculationService.calculateDailyAttendanceCompensation(
                       wageType: wageType,
@@ -474,7 +482,7 @@ class _AttendanceTabState extends State<AttendanceTab> {
                       status: st,
                       hoursWorked: actualHrs,
                       permissionHours: permHrs,
-                      salaryAdjustment: salaryAdj,
+                      salaryAdjustment: 0.0,
                       isHoliday: _isHolidayDate,
                       workingDaysPerWeek: _workingDaysPerWeek,
                       weeklyOffDaysStr: _weeklyOffDaysStr,
@@ -631,33 +639,6 @@ class _AttendanceTabState extends State<AttendanceTab> {
                                       ),
                                     ),
                                   ),
-                                SizedBox(
-                                  width: 145,
-                                  child: TextField(
-                                    controller: _adjControllers[empId],
-                                    readOnly: isClosed || !canAdjustSalary,
-                                    keyboardType: const TextInputType.numberWithOptions(decimal: true, signed: true),
-                                    onChanged: (_) => setState(() {}),
-                                    decoration: const InputDecoration(
-                                      labelText: 'Salary Adj (±₹)',
-                                      isDense: true,
-                                      border: OutlineInputBorder(),
-                                      prefixText: '₹ ',
-                                    ),
-                                  ),
-                                ),
-                                SizedBox(
-                                  width: 185,
-                                  child: TextField(
-                                    controller: _adjReasonControllers[empId],
-                                    readOnly: isClosed || !canAdjustSalary,
-                                    decoration: const InputDecoration(
-                                      labelText: 'Adjustment Reason',
-                                      isDense: true,
-                                      border: OutlineInputBorder(),
-                                    ),
-                                  ),
-                                ),
                               ],
                             ),
                             const SizedBox(height: 8),
@@ -678,8 +659,6 @@ class _AttendanceTabState extends State<AttendanceTab> {
                                     Text('Holiday Bonus: +₹${calc['holiday_additional_pay']!.toStringAsFixed(2)}', style: TextStyle(fontSize: 12, color: Colors.amber.shade900)),
                                   if (calc['permission_deduction']! > 0)
                                     Text('Perm Deduction: -₹${calc['permission_deduction']!.toStringAsFixed(2)}', style: TextStyle(fontSize: 12, color: Colors.red.shade700)),
-                                  if (salaryAdj != 0)
-                                    Text('Adjustment: ${salaryAdj > 0 ? '+' : ''}₹${salaryAdj.toStringAsFixed(2)}', style: TextStyle(fontSize: 12, color: salaryAdj > 0 ? Colors.green.shade700 : Colors.red.shade700)),
                                   Text('Final Payable: ₹${calc['final_payable_salary']!.toStringAsFixed(2)}', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.teal.shade900)),
                                 ],
                               ),
@@ -863,10 +842,18 @@ class _WagesTabState extends State<WagesTab> {
     }
   }
 
+  VoidCallback? _syncListener;
+
   @override
   void initState() {
     super.initState();
     _loadPayrollHistory();
+    _syncListener = () {
+      if (mounted && !_isLoading) {
+        _loadPayrollHistory();
+      }
+    };
+    SyncService.dataChangeNotifier.addListener(_syncListener!);
     if (widget.autoOpenCreatePayroll) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) {
@@ -874,6 +861,14 @@ class _WagesTabState extends State<WagesTab> {
         }
       });
     }
+  }
+
+  @override
+  void dispose() {
+    if (_syncListener != null) {
+      SyncService.dataChangeNotifier.removeListener(_syncListener!);
+    }
+    super.dispose();
   }
 
   Future<void> _loadPayrollHistory() async {
@@ -1215,7 +1210,7 @@ class _WagesTabState extends State<WagesTab> {
                                       style: TextStyle(fontSize: 11, color: Colors.grey.shade700),
                                     ),
                                     Text(
-                                      'Info (already in daily pay): Perm ${p['permission_hours'] ?? 0}h (-₹${p['permission_deduction'] ?? 0}) • Adj ₹${p['daily_salary_adjustments'] ?? 0} • Allowances: ₹${otherAllow.toStringAsFixed(2)} • Adv Recovery: ₹${advRec.toStringAsFixed(2)}',
+                                      'Info (already in daily pay): Perm ${p['permission_hours'] ?? 0}h (-₹${p['permission_deduction'] ?? 0}) • Allowances: ₹${otherAllow.toStringAsFixed(2)} • Adv Recovery: ₹${advRec.toStringAsFixed(2)}',
                                       style: TextStyle(fontSize: 11, color: Colors.indigo.shade700),
                                     ),
                                     if (missingDates.isNotEmpty)
@@ -1501,9 +1496,9 @@ class _WagesTabState extends State<WagesTab> {
                                             content: Text(
                                               'This will delete the payroll batch for:\n'
                                               '$fromDate → $toDate\n\n'
-                                              '• All $empCount employee payroll record(s) will be removed.\n'
+                                              '• All $empCount employee payroll record(s), payroll payments, advance deductions, and Daily Ledger entries will be removed (Employee Account Ledger will be updated).\n'
                                               '• Attendance records for this period will be re-opened.\n'
-                                              '• Job work, advances and payments will be unlinked (not deleted).\n\n'
+                                              '• Job work wages and paid employee advances will be unlinked (not deleted).\n\n'
                                               'This action cannot be undone.',
                                             ),
                                             actions: [
@@ -1578,8 +1573,8 @@ class _WagesTabState extends State<WagesTab> {
                   builder: (ctx) => AlertDialog(
                     title: const Text('Clear Payroll Data'),
                     content: const Text(
-                      'This will delete all payroll and wage/salary records for every employee.\n\n'
-                      'Attendance records will NOT be affected.\n\n'
+                      'This will delete all payroll records, payroll payments, advance deductions, and linked Daily Ledger entries for this company.\n\n'
+                      'Attendance records will be re-opened. Employee Advances and Job Work records will be preserved.\n\n'
                       'This action cannot be undone.',
                     ),
                     actions: [
@@ -1592,10 +1587,29 @@ class _WagesTabState extends State<WagesTab> {
                     ],
                   ),
                 );
-                if (confirm == true) {
-                  final api = Provider.of<ApiService>(context, listen: false);
-                  await api.clearPayrollData();
-                  _loadPayrollHistory();
+                if (confirm == true && mounted) {
+                  try {
+                    final api = Provider.of<ApiService>(context, listen: false);
+                    await api.clearPayrollData();
+                    if (mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('Payroll data cleared & Employee Account Ledger updated.'),
+                          backgroundColor: Colors.orange,
+                        ),
+                      );
+                      await _loadPayrollHistory();
+                    }
+                  } catch (e) {
+                    if (mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text('Failed to clear payroll data: ${e.toString().replaceFirst("Exception: ", "")}'),
+                          backgroundColor: Colors.red,
+                        ),
+                      );
+                    }
+                  }
                 }
               },
               icon: const Icon(Icons.delete_sweep, color: Colors.red),
@@ -1723,6 +1737,8 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
     }
   }
 
+  bool _suppressViewDataChangeReload = false;
+
   @override
   void initState() {
     super.initState();
@@ -1731,7 +1747,7 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
   }
 
   void _onDataChange() {
-    if (mounted) _loadData();
+    if (mounted && !_suppressViewDataChangeReload) _loadData();
   }
 
   @override
@@ -2666,11 +2682,6 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
             cp.isCompanyAdmin ||
             cp.hasPermission('hr', 'manage') ||
             cp.hasPermission('hr.attendance', 'permission_entry'));
-    final bool canAdjustSalary = !cp.isReadOnly &&
-        (cp.isSuperAdmin ||
-            cp.isCompanyAdmin ||
-            cp.hasPermission('hr', 'manage') ||
-            cp.hasPermission('hr.attendance', 'adjust_salary'));
 
     final String wageType = emp['wage_type']?.toString() ?? 'Daily';
     final double empDailyHours = ((emp['daily_working_hours'] as num?)?.toDouble() ?? 0.0) > 0
@@ -2697,8 +2708,6 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
     final notesCtrl = TextEditingController(text: existingRecord?['notes']?.toString() ?? '');
     final permHoursCtrl = TextEditingController(text: existingRecord?['permission_hours']?.toString() ?? '0');
     final permReasonCtrl = TextEditingController(text: existingRecord?['permission_reason']?.toString() ?? '');
-    final adjCtrl = TextEditingController(text: (existingRecord?['salary_adjustment'] ?? 0).toString());
-    final adjReasonCtrl = TextEditingController(text: existingRecord?['adjustment_reason']?.toString() ?? '');
 
     final double empWageRate = (emp['wage_rate'] as num?)?.toDouble() ?? 0.0;
     final double empPermRateCfg = (emp['permission_rate'] as num?)?.toDouble() ?? 0.0;
@@ -2714,7 +2723,6 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
             final bool isUnworked = status == 'Absent' || status == 'Holiday / Not Worked';
             final double hrsVal = isUnworked ? 0.0 : (double.tryParse(hoursCtrl.text.trim()) ?? empDailyHours);
             final double pHrsVal = isUnworked ? 0.0 : (double.tryParse(permHoursCtrl.text.trim()) ?? 0.0);
-            final double sAdjVal = double.tryParse(adjCtrl.text.trim()) ?? 0.0;
 
             final calc = CalculationService.calculateDailyAttendanceCompensation(
               wageType: wageType,
@@ -2726,7 +2734,7 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
               status: status,
               hoursWorked: hrsVal,
               permissionHours: pHrsVal,
-              salaryAdjustment: sAdjVal,
+              salaryAdjustment: 0.0,
               isHoliday: isHolDay,
             );
             final double effectivePermRate = calc['effective_conversion_rate'] ?? 0.0;
@@ -2917,38 +2925,6 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                       ),
                     ],
                     const SizedBox(height: 10),
-                    const Text(
-                      'Daily Salary Adjustment (±₹)',
-                      style: TextStyle(fontSize: 12, color: Colors.grey, fontWeight: FontWeight.w600),
-                    ),
-                    const SizedBox(height: 4),
-                    TextField(
-                      controller: adjCtrl,
-                      readOnly: !canAdjustSalary,
-                      onChanged: (_) => setDialogState(() {}),
-                      decoration: InputDecoration(
-                        labelText: 'Salary Adjustment Amount',
-                        isDense: true,
-                        border: const OutlineInputBorder(),
-                        prefixText: '₹ ',
-                        helperText: canAdjustSalary ? 'Positive bonus or negative deduction' : 'Salary adjustment restricted to authorized users',
-                      ),
-                      keyboardType: const TextInputType.numberWithOptions(decimal: true, signed: true),
-                    ),
-                    const SizedBox(height: 8),
-                    TextField(
-                      controller: adjReasonCtrl,
-                      readOnly: !canAdjustSalary,
-                      decoration: const InputDecoration(labelText: 'Adjustment Reason', isDense: true, border: OutlineInputBorder()),
-                    ),
-                    if (existingRecord != null && existingRecord['adjusted_by'] != null) ...[
-                      const SizedBox(height: 4),
-                      Text(
-                        'Last Adjusted By ID: ${existingRecord['adjusted_by']} • ${existingRecord['adjusted_at']?.toString().split('T').first ?? ''}',
-                        style: const TextStyle(fontSize: 11, color: Colors.grey),
-                      ),
-                    ],
-                    const SizedBox(height: 10),
                     Container(
                       width: double.infinity,
                       padding: const EdgeInsets.all(10),
@@ -2964,7 +2940,6 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                           if (calc['holiday_additional_pay']! > 0)
                             Text('Holiday Bonus: +₹${calc['holiday_additional_pay']!.toStringAsFixed(2)}', style: const TextStyle(fontSize: 12)),
                           Text('Permission Deduction: -₹${calc['permission_deduction']!.toStringAsFixed(2)}', style: TextStyle(fontSize: 12, color: Colors.red.shade700)),
-                          Text('Salary Adjustment: ${sAdjVal >= 0 ? '+' : ''}₹${sAdjVal.toStringAsFixed(2)}', style: const TextStyle(fontSize: 12)),
                           const Divider(height: 10),
                           Text('Final Payable Salary: ₹${calc['final_payable_salary']!.toStringAsFixed(2)}', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.teal.shade900)),
                         ],
@@ -3013,19 +2988,13 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                       return;
                     }
                     final permReasonStr = isUnworked ? '' : permReasonCtrl.text.trim();
-                    final adjText = adjCtrl.text.trim();
-                    final parsedAdj = adjText.isEmpty ? 0.0 : double.tryParse(adjText);
-                    if (parsedAdj == null) {
-                      setDialogState(() => validationError = 'Please enter a valid numeric Salary Adjustment Amount (e.g. 200 or -50).');
-                      return;
-                    }
-                    final adjReasonStr = adjReasonCtrl.text.trim();
 
                     setDialogState(() {
                       validationError = null;
                       isSaving = true;
                     });
                     final api = Provider.of<ApiService>(context, listen: false);
+                    _suppressViewDataChangeReload = true;
                     try {
                       await api.saveAttendanceRecord({
                         'employee_id': emp['id'],
@@ -3034,10 +3003,9 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                         'hours_worked': parsedHours,
                         'permission_hours': isUnworked ? 0.0 : parsedPermHours,
                         'permission_reason': permReasonStr,
-                        'salary_adjustment': parsedAdj,
-                        'adjustment_reason': adjReasonStr,
                         'notes': notesCtrl.text,
                       });
+                      _suppressViewDataChangeReload = false;
                       if (dialogCtx.mounted) {
                         Navigator.of(dialogCtx).pop();
                       }
@@ -3045,6 +3013,7 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                         await _loadData();
                       }
                     } catch (e) {
+                      _suppressViewDataChangeReload = false;
                       final errText = e.toString().replaceFirst('Exception: ', '');
                       if (dialogCtx.mounted) {
                         setDialogState(() {
@@ -3076,8 +3045,6 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
       notesCtrl.dispose();
       permHoursCtrl.dispose();
       permReasonCtrl.dispose();
-      adjCtrl.dispose();
-      adjReasonCtrl.dispose();
     });
   }
 
@@ -3476,6 +3443,58 @@ class _JobWorkTabState extends State<JobWorkTab> {
   bool _canCurrentUserVerifyJobWork = false;
   bool _isTrue(dynamic val) => val == true || val == 1 || val == '1' || val == 'true';
   final GovernanceService _governanceService = GovernanceService(ApiService());
+
+  Future<void> _deleteJobWorkEntry(Map<String, dynamic> item) async {
+    final int? entryId = int.tryParse(item['id']?.toString() ?? '');
+    if (entryId == null || entryId <= 0) return;
+
+    final String jobType = item['job_type']?.toString() ?? 'Job Work';
+    final String dateStr = item['date']?.toString() ?? '';
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete Job Work Entry?'),
+        content: Text(
+          'Delete "$jobType" ($dateStr)?\n\nThis will also remove any linked unpaid employee wage splits for this entry.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true || !mounted) return;
+
+    try {
+      final api = Provider.of<ApiService>(context, listen: false);
+      await api.deleteJobWorkEntry(entryId);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Job Work entry "$jobType" deleted.'),
+            backgroundColor: Colors.green.shade700,
+          ),
+        );
+        await _loadData();
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Failed to delete job work: ${e.toString().replaceFirst('Exception: ', '')}'),
+            backgroundColor: Colors.red.shade700,
+          ),
+        );
+      }
+    }
+  }
 
   Future<void> _rejectSingleJobWork(int id, String title) async {
     final reason = await showGovernanceRejectDialog(
@@ -3956,6 +3975,23 @@ class _JobWorkTabState extends State<JobWorkTab> {
                                         onPressed: () => _rejectSingleJobWork(int.tryParse(item['id'].toString()) ?? 0, 'Job Work #' + item['id'].toString()),
                                       ),
                                     ],
+                                    if (!isVerified || isUnlocked)
+                                      Builder(
+                                        builder: (context) {
+                                          final companyProvider = Provider.of<CompanyProvider>(context, listen: false);
+                                          final canDelete = companyProvider.isSuperAdmin ||
+                                              companyProvider.isCompanyAdmin ||
+                                              companyProvider.hasPermission('hr.job_work', 'delete') ||
+                                              companyProvider.hasPermission('hr', 'delete') ||
+                                              companyProvider.hasPermission('hr', 'manage');
+                                          if (!canDelete) return const SizedBox.shrink();
+                                          return IconButton(
+                                            icon: const Icon(Icons.delete_outline, color: Colors.red, size: 20),
+                                            tooltip: 'Delete Job Work Entry',
+                                            onPressed: () => _deleteJobWorkEntry(Map<String, dynamic>.from(item)),
+                                          );
+                                        },
+                                      ),
                                     if (isVerified && !isUnlocked) ...[
                                       Builder(
                                         builder: (context) {
@@ -4075,10 +4111,26 @@ class _PayrollBatchScreenState extends State<PayrollBatchScreen> {
   List<Map<String, dynamic>> _employees = [];
   bool _isLoading = true;
 
+  VoidCallback? _syncListener;
+
   @override
   void initState() {
     super.initState();
     _loadData();
+    _syncListener = () {
+      if (mounted && !_isLoading) {
+        _loadData();
+      }
+    };
+    SyncService.dataChangeNotifier.addListener(_syncListener!);
+  }
+
+  @override
+  void dispose() {
+    if (_syncListener != null) {
+      SyncService.dataChangeNotifier.removeListener(_syncListener!);
+    }
+    super.dispose();
   }
 
   Future<void> _loadData() async {
@@ -4111,10 +4163,116 @@ class _PayrollBatchScreenState extends State<PayrollBatchScreen> {
     );
   }
 
+  String _effectivePayrollStatus(Map<String, dynamic> emp) {
+    final rawStatus = (emp['status'] ?? 'Unpaid').toString();
+    if (rawStatus == 'Carried Forward') return rawStatus;
+    final bal = (emp['balance'] as num?)?.toDouble() ?? 0.0;
+    final paid = (emp['paid_amount'] as num?)?.toDouble() ?? 0.0;
+    final advDed = (emp['advance_deduction'] as num?)?.toDouble() ?? 0.0;
+    final gross = (emp['gross_salary'] as num?)?.toDouble() ?? 0.0;
+    final netSal = (emp['net_salary'] as num?)?.toDouble() ?? 0.0;
+    final permDed = (emp['permission_deduction'] as num?)?.toDouble() ?? 0.0;
+
+    bool attIncludesPermAndAdj = false;
+    final rawBd = emp['calculation_breakdown'];
+    if (rawBd is String && rawBd.trim().isNotEmpty) {
+      try {
+        final dec = jsonDecode(rawBd);
+        if (dec is Map) attIncludesPermAndAdj = dec['attendance_salary_is_final_payable'] == true;
+      } catch (_) {}
+    } else if (rawBd is Map) {
+      attIncludesPermAndAdj = rawBd['attendance_salary_is_final_payable'] == true;
+    }
+
+    final double? uiBalance = gross > 0
+        ? CalculationService.calculatePayrollBalance(
+            netSalary: CalculationService.calculateNetSalary(
+              grossSalary: gross,
+              advanceDeduction: advDed,
+              permissionDeduction: attIncludesPermAndAdj ? 0.0 : permDed,
+              salaryAdjustment: 0.0,
+            ),
+            paidAmount: paid,
+          )
+        : null;
+
+    final bool hasSettlementActivity = paid > 0 || advDed > 0 || netSal <= 0.5 || rawStatus == 'Partial' || rawStatus == 'Paid';
+    if ((bal.abs() < 0.5 && hasSettlementActivity) ||
+        (uiBalance != null && uiBalance.abs() < 0.5 && (paid > 0 || advDed > 0 || netSal <= 0.5))) {
+      return 'Paid';
+    }
+    if (bal < -0.5) return 'Overpaid';
+    if (bal >= 0.5 && (paid > 0 || advDed > 0)) return 'Partial';
+    if (bal >= 0.5) return 'Unpaid';
+    return rawStatus;
+  }
+
+  bool _flagIsTrue(dynamic val) =>
+      val == true || val == 1 || val?.toString().toLowerCase() == 'true' || val?.toString() == '1';
+
+  Future<void> _deletePayrollRow(Map<String, dynamic> emp) async {
+    final payrollId = (emp['id'] as num?)?.toInt();
+    if (payrollId == null) return;
+    final empName = emp['employee_name']?.toString() ?? 'Employee';
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete Employee Payroll?'),
+        content: Text(
+          'Delete payroll for $empName?\n\n'
+          '• The payroll record, its payroll payments, advance deductions, and Daily Ledger entries will be removed (Employee Account Ledger will be updated).\n'
+          '• Attendance for this employee in this period will be re-opened.\n'
+          '• Job work wages and paid employee advances will be preserved.\n\n'
+          'This action cannot be undone.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true || !mounted) return;
+    try {
+      final api = Provider.of<ApiService>(context, listen: false);
+      await api.deletePayroll(payrollId);
+      widget.onPayrollUpdated();
+      await _loadData();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Payroll deleted for $empName. Account Ledger updated.'),
+            backgroundColor: Colors.orange,
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Failed to delete payroll: ${e.toString().replaceFirst("Exception: ", "")}'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final fromDate = widget.batch['from_date']?.toString() ?? '';
     final toDate = widget.batch['to_date']?.toString() ?? '';
+    final companyProvider = Provider.of<CompanyProvider>(context, listen: false);
+    final canDeletePayroll = !companyProvider.isReadOnly &&
+        (companyProvider.isSuperAdmin ||
+            companyProvider.isCompanyAdmin ||
+            companyProvider.hasPermission('hr.payroll', 'delete') ||
+            companyProvider.hasPermission('hr.payroll', 'calculate') ||
+            companyProvider.hasPermission('hr', 'delete') ||
+            companyProvider.hasPermission('hr', 'manage'));
 
     return Scaffold(
       appBar: AppBar(
@@ -4128,6 +4286,11 @@ class _PayrollBatchScreenState extends State<PayrollBatchScreen> {
                   itemCount: _employees.length,
                   itemBuilder: (context, idx) {
                     final emp = _employees[idx];
+                    final effStatus = _effectivePayrollStatus(emp);
+                    final bal = (emp['balance'] as num?)?.toDouble() ?? 0.0;
+                    final payrollId = (emp['id'] as num?)?.toInt();
+                    final isLocked = (_flagIsTrue(emp['is_verified']) || _flagIsTrue(emp['is_locked'])) &&
+                        !_flagIsTrue(emp['is_unlocked']);
                     return Card(
                       margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                       child: InkWell(
@@ -4155,25 +4318,31 @@ class _PayrollBatchScreenState extends State<PayrollBatchScreen> {
                                     '₹${((emp['net_salary'] as num?) ?? 0).toStringAsFixed(0)}',
                                     style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
                                   ),
+                                  if (bal.abs() >= 0.5 &&
+                                      (effStatus == 'Partial' || effStatus == 'Overpaid'))
+                                    Text(
+                                      'Bal: ₹${bal.toStringAsFixed(0)}',
+                                      style: TextStyle(fontSize: 11, color: Colors.orange.shade800),
+                                    ),
                                   const SizedBox(height: 4),
                                   Container(
                                     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                                     decoration: BoxDecoration(
-                                      color: emp['status'] == 'Paid'
+                                      color: effStatus == 'Paid'
                                           ? Colors.green.shade50
-                                          : emp['status'] == 'Partial'
+                                          : effStatus == 'Partial'
                                               ? Colors.orange.shade50
                                               : Colors.red.shade50,
                                       borderRadius: BorderRadius.circular(6),
                                     ),
                                     child: Text(
-                                      emp['status'] ?? 'Unpaid',
+                                      effStatus,
                                       style: TextStyle(
                                         fontSize: 12,
                                         fontWeight: FontWeight.bold,
-                                        color: emp['status'] == 'Paid'
+                                        color: effStatus == 'Paid'
                                             ? Colors.green.shade700
-                                            : emp['status'] == 'Partial'
+                                            : effStatus == 'Partial'
                                                 ? Colors.orange.shade700
                                                 : Colors.red.shade700,
                                       ),
@@ -4181,7 +4350,16 @@ class _PayrollBatchScreenState extends State<PayrollBatchScreen> {
                                   ),
                                 ],
                               ),
-                              const SizedBox(width: 8),
+                              if (canDeletePayroll && !isLocked && payrollId != null) ...[
+                                const SizedBox(width: 4),
+                                IconButton(
+                                  key: Key('payroll_row_delete_$payrollId'),
+                                  icon: const Icon(Icons.delete_outline, color: Colors.red, size: 20),
+                                  tooltip: 'Delete employee payroll',
+                                  onPressed: () => _deletePayrollRow(emp),
+                                ),
+                              ],
+                              const SizedBox(width: 4),
                               const Icon(Icons.chevron_right, color: Colors.grey),
                             ],
                           ),
@@ -4231,8 +4409,12 @@ class _PayslipScreenState extends State<PayslipScreen> {
     final deduction = ((widget.payroll['advance_deduction'] as num?) ?? 0).toDouble();
     final paid = ((widget.payroll['paid_amount'] as num?) ?? 0).toDouble();
 
-    _deductionCtrl = TextEditingController(text: deduction > 0 ? deduction.toStringAsFixed(0) : '');
-    _paidCtrl = TextEditingController(text: paid > 0 ? paid.toStringAsFixed(0) : '');
+    _deductionCtrl = TextEditingController(
+      text: deduction > 0 ? deduction.toStringAsFixed(deduction == deduction.roundToDouble() ? 0 : 2) : '',
+    );
+    _paidCtrl = TextEditingController(
+      text: paid > 0 ? paid.toStringAsFixed(paid == paid.roundToDouble() ? 0 : 2) : '',
+    );
 
     _loadData();
   }
@@ -4375,6 +4557,30 @@ class _PayslipScreenState extends State<PayslipScreen> {
     final api = Provider.of<ApiService>(context, listen: false);
     final date = DateTime.now().toIso8601String().split('T').first;
 
+    Map<String, dynamic> bdMap = {};
+    final rawBd = widget.payroll['calculation_breakdown'];
+    if (rawBd is String && rawBd.trim().isNotEmpty) {
+      try {
+        final dec = jsonDecode(rawBd);
+        if (dec is Map) bdMap = Map<String, dynamic>.from(dec);
+      } catch (_) {}
+    } else if (rawBd is Map) {
+      bdMap = Map<String, dynamic>.from(rawBd);
+    }
+    final bool attendanceIncludesPermAndAdj = bdMap['attendance_salary_is_final_payable'] == true;
+    final double permDeduction = (widget.payroll['permission_deduction'] as num? ?? 0).toDouble();
+    final double netSalary = CalculationService.calculateNetSalary(
+      grossSalary: grossSalary,
+      advanceDeduction: deduction,
+      permissionDeduction: attendanceIncludesPermAndAdj ? 0.0 : permDeduction,
+      salaryAdjustment: 0.0,
+    );
+    final double uiBalance = CalculationService.calculatePayrollBalance(
+      netSalary: netSalary,
+      paidAmount: paid,
+    );
+    final bool isSettledToZero = uiBalance.abs() < 0.5 && (paid > 0 || deduction > 0 || netSalary <= 0.5);
+
     try {
       await api.updatePayrollPayment(
         widget.payroll['id'],
@@ -4383,6 +4589,7 @@ class _PayslipScreenState extends State<PayslipScreen> {
         date,
         paymentAccount: _selectedPaymentAccountName,
         accountId: _selectedPaymentAccountId,
+        forcePaidWhenZeroBalance: isSettledToZero,
       );
       widget.onUpdated();
 
@@ -4417,7 +4624,6 @@ class _PayslipScreenState extends State<PayslipScreen> {
     final actualHrs = (widget.payroll['actual_working_hours'] as num? ?? widget.payroll['payable_hours'] as num? ?? 0).toDouble();
     final holWorkedDays = (widget.payroll['holiday_worked_days'] as num? ?? 0).toDouble();
     final holAddPay = (widget.payroll['holiday_additional_pay'] as num? ?? 0).toDouble();
-    final salaryAdj = (widget.payroll['daily_salary_adjustments'] as num? ?? 0).toDouble();
 
     Map<String, dynamic> bdMap = {};
     final rawBd = widget.payroll['calculation_breakdown'];
@@ -4439,7 +4645,7 @@ class _PayslipScreenState extends State<PayslipScreen> {
       grossSalary: grossSalary,
       advanceDeduction: currentDeduction,
       permissionDeduction: attendanceIncludesPermAndAdj ? 0.0 : permDeduction,
-      salaryAdjustment: attendanceIncludesPermAndAdj ? 0.0 : salaryAdj,
+      salaryAdjustment: 0.0,
     );
     final currentBalance = CalculationService.calculatePayrollBalance(
       netSalary: netSalary,
@@ -4520,12 +4726,6 @@ class _PayslipScreenState extends State<PayslipScreen> {
                     permDeduction,
                     Colors.red.shade700,
                   ),
-                  if (salaryAdj != 0)
-                    _payslipRow(
-                      attendanceIncludesPermAndAdj ? 'Daily Salary Adjustments (Included in Daily Pay)' : 'Daily Salary Adjustments',
-                      salaryAdj,
-                      salaryAdj >= 0 ? Colors.green.shade700 : Colors.red.shade700,
-                    ),
                   const SizedBox(height: 8),
                   _payslipRow('Total Advance Balance', _advanceBalance, _advanceBalance > 0 ? Colors.red.shade700 : Colors.green.shade700, bold: true),
                   const SizedBox(height: 8),

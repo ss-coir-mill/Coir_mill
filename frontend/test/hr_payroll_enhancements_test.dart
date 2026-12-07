@@ -7,6 +7,7 @@ import 'package:frontend/screens/employees_screen.dart';
 import 'package:frontend/screens/hr_screen.dart';
 import 'package:frontend/services/api_service.dart';
 import 'package:frontend/services/calculation_service.dart';
+import 'package:frontend/services/sync_service.dart';
 
 class _FakeHrEnhApiService extends ApiService {
   bool previewCalled = false;
@@ -45,6 +46,26 @@ class _FakeHrEnhApiService extends ApiService {
   Map<String, dynamic>? lastPayrollPaymentCall;
   bool returnEmptyPreview = false;
 
+  List<int>? lastDeletedEmployeeIds;
+
+  @override
+  Future<bool> deleteEmployee(int id) async {
+    lastDeletedEmployeeIds ??= [];
+    lastDeletedEmployeeIds!.add(id);
+    fakeEmployees.removeWhere((e) => e['id'] == id);
+    return true;
+  }
+
+  List<Map<String, dynamic>> fakeBatchPayrolls = [];
+
+  @override
+  Future<List<Map<String, dynamic>>> getPayrollsByBatch(
+    String fromDate,
+    String toDate,
+    String createDate,
+  ) async =>
+      fakeBatchPayrolls.map((e) => Map<String, dynamic>.from(e)).toList();
+
   @override
   Future<List<dynamic>> getEmployees() async =>
       fakeEmployees.map((e) => Map<String, dynamic>.from(e)).toList();
@@ -79,6 +100,7 @@ class _FakeHrEnhApiService extends ApiService {
     String date, {
     String? paymentAccount,
     int? accountId,
+    bool forcePaidWhenZeroBalance = false,
   }) async {
     lastPayrollPaymentCall = {
       'payroll_id': payrollId,
@@ -121,13 +143,36 @@ class _FakeHrEnhApiService extends ApiService {
   }
 
   @override
-  Future<List<Map<String, dynamic>>> getEmployeeAccountHistory(int employeeId) async => [];
+  Future<List<Map<String, dynamic>>> getEmployeeAccountHistory(int employeeId) async =>
+      fakeAccountHistory.map((e) => Map<String, dynamic>.from(e)).toList();
 
   @override
-  Future<List<Map<String, dynamic>>> getEmployeePayrolls(int employeeId) async => [];
+  Future<List<Map<String, dynamic>>> getEmployeePayrolls(int employeeId) async =>
+      fakeEmployeePayrolls.map((e) => Map<String, dynamic>.from(e)).toList();
 
   @override
-  Future<double> getEmployeeAdvanceBalance(int employeeId) async => 0.0;
+  Future<double> getEmployeeAdvanceBalance(int employeeId) async => fakeAdvanceBalance;
+
+  List<Map<String, dynamic>> fakeAccountHistory = [];
+  List<Map<String, dynamic>> fakeEmployeePayrolls = [];
+  double fakeAdvanceBalance = 0.0;
+  List<int> deletedPayrollIds = [];
+
+  @override
+  Future<void> deletePayroll(int payrollId) async {
+    deletedPayrollIds.add(payrollId);
+    fakeBatchPayrolls.removeWhere((p) => p['id'] == payrollId);
+    fakeEmployeePayrolls.removeWhere((p) => p['id'] == payrollId);
+    fakeAccountHistory.removeWhere((w) => w['payroll_id'] == payrollId && (w['description'] == 'Advance Deduction' || w['description'] == 'Payment'));
+    double adv = 0.0;
+    double ded = 0.0;
+    for (final w in fakeAccountHistory) {
+      if (w['description'] == 'Advance') adv += (w['amount'] as num).toDouble();
+      if (w['description'] == 'Advance Deduction') ded += (w['amount'] as num).toDouble();
+    }
+    fakeAdvanceBalance = adv - ded;
+    SyncService.dataChangeNotifier.value++;
+  }
 
   @override
   Future<List<Map<String, dynamic>>> getHolidays({
@@ -211,7 +256,7 @@ void main() {
     SharedPreferences.setMockInitialValues({});
   });
 
-  test('CalculationService handles 28/29/30/31-day months, weekly schedule, and daily salary adjustment', () {
+  test('CalculationService handles 28/29/30/31-day months, weekly schedule, and rounded auto conversion rate', () {
     expect(CalculationService.getApplicableMonthWorkingDays(2025, 2, workingDaysPerWeek: 6), 24);
     expect(CalculationService.getApplicableMonthWorkingDays(2024, 2, workingDaysPerWeek: 6), 25);
     expect(CalculationService.getApplicableMonthWorkingDays(2026, 4, workingDaysPerWeek: 6), 26);
@@ -239,8 +284,27 @@ void main() {
       ),
       closeTo(120.0, 0.001),
     );
+    // Non-exact division rounds off by default (800 / 9 = 88.89 -> 89, 25000 / 208 = 120.19 -> 120)
+    expect(
+      CalculationService.computeAutoConversionRate(
+        wageType: 'Daily',
+        wageRate: 800,
+        dailyWorkingHours: 9,
+      ),
+      closeTo(89.0, 0.001),
+    );
+    expect(
+      CalculationService.computeAutoConversionRate(
+        wageType: 'Monthly',
+        wageRate: 25000,
+        dailyWorkingHours: 8,
+        workingDaysPerWeek: 6,
+        referenceDate: DateTime(2026, 4, 10),
+      ),
+      closeTo(120.0, 0.001),
+    );
 
-    // Daily compensation with permission deduction & positive adjustment
+    // Daily compensation with permission deduction (without salary adjustment)
     final dayCalc = CalculationService.calculateDailyAttendanceCompensation(
       wageType: 'Daily',
       wageRate: 900,
@@ -251,11 +315,11 @@ void main() {
       status: 'Present',
       hoursWorked: 9,
       permissionHours: 1.5,
-      salaryAdjustment: 250,
+      salaryAdjustment: 0,
     );
     expect(dayCalc['calculated_daily_salary'], closeTo(900.0, 0.01));
     expect(dayCalc['permission_deduction'], closeTo(150.0, 0.01));
-    expect(dayCalc['final_payable_salary'], closeTo(1000.0, 0.01));
+    expect(dayCalc['final_payable_salary'], closeTo(750.0, 0.01));
   });
 
   testWidgets('Employees Add dialog displays Daily Working Hours and auto Conversion Rate', (tester) async {
@@ -447,10 +511,11 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // All inputs visible & editable immediately for Company Admin
+    // Salary Adjustment Amount and Adjustment Reason are removed from Attendance UI
     expect(find.widgetWithText(TextField, 'Permission Reason'), findsOneWidget);
-    expect(find.widgetWithText(TextField, 'Salary Adj (±₹)'), findsOneWidget);
-    expect(find.widgetWithText(TextField, 'Adjustment Reason'), findsOneWidget);
+    expect(find.widgetWithText(TextField, 'Salary Adj (±₹)'), findsNothing);
+    expect(find.widgetWithText(TextField, 'Salary Adjustment Amount'), findsNothing);
+    expect(find.widgetWithText(TextField, 'Adjustment Reason'), findsNothing);
 
     // Edit Actual Hours 9 -> 6: Daily 900 * 6/9 = 600 immediately in UI
     await tester.enterText(find.widgetWithText(TextField, 'Actual Hours'), '6');
@@ -458,11 +523,10 @@ void main() {
     expect(find.text('Calc Daily: ₹600.00'), findsOneWidget);
     expect(find.text('Final Payable: ₹600.00'), findsOneWidget);
 
-    // Entering Permission Hours & negative Salary Adjustment without reasons must succeed (reasons are optional)
+    // Entering Permission Hours without reason must succeed (reason is optional)
     await tester.enterText(find.widgetWithText(TextField, 'Permission Hours'), '2');
-    await tester.enterText(find.widgetWithText(TextField, 'Salary Adj (±₹)'), '-50');
     await tester.pumpAndSettle();
-    expect(find.text('Final Payable: ₹550.00'), findsOneWidget);
+    expect(find.text('Final Payable: ₹600.00'), findsOneWidget);
 
     await tester.tap(find.text('Register Attendance'));
     await tester.pumpAndSettle();
@@ -470,21 +534,19 @@ void main() {
     expect(api.savedAttendanceCalls.first['hours_worked'], closeTo(6.0, 0.01));
     expect(api.savedAttendanceCalls.first['permission_hours'], closeTo(2.0, 0.01));
     expect(api.savedAttendanceCalls.first['permission_reason'], '');
-    expect(api.savedAttendanceCalls.first['salary_adjustment'], closeTo(-50.0, 0.01));
-    expect(api.savedAttendanceCalls.first['adjustment_reason'], '');
+    expect(api.savedAttendanceCalls.first.containsKey('salary_adjustment'), isFalse);
+    expect(api.savedAttendanceCalls.first.containsKey('adjustment_reason'), isFalse);
     ScaffoldMessenger.of(tester.element(find.byType(AttendanceTab))).hideCurrentSnackBar();
     await tester.pumpAndSettle();
 
-    // Providing optional reasons also saves & persists cleanly
+    // Providing optional Permission Reason also saves & persists cleanly
     await tester.enterText(find.widgetWithText(TextField, 'Permission Reason'), 'Doctor visit');
-    await tester.enterText(find.widgetWithText(TextField, 'Adjustment Reason'), 'Late penalty');
     await tester.pumpAndSettle();
 
     await tester.tap(find.text('Register Attendance'));
     await tester.pumpAndSettle();
     expect(api.savedAttendanceCalls.length, 2);
     expect(api.savedAttendanceCalls.last['permission_reason'], 'Doctor visit');
-    expect(api.savedAttendanceCalls.last['adjustment_reason'], 'Late penalty');
   });
 
   testWidgets('EmployeeDetailScreen allows CompanyAdmin to edit Daily Working Hours & Salary Rate and recalculates Auto Rate', (tester) async {
@@ -843,5 +905,238 @@ void main() {
     expect(api.savedAttendanceCalls.length, 1);
     expect(api.savedAttendanceCalls.first['employee_id'], 2);
     expect(find.textContaining('skipped 1 locked in payroll'), findsOneWidget);
+  });
+
+  testWidgets('EmployeesTab deletes employee directly from Employee list after confirmation', (tester) async {
+    final api = _FakeHrEnhApiService();
+    final cp = CompanyProvider()..isGlobalAdmin = true;
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          Provider<ApiService>.value(value: api),
+          ChangeNotifierProvider<CompanyProvider>.value(value: cp),
+        ],
+        child: const MaterialApp(home: Scaffold(body: EmployeesTab())),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Arun Kumar'), findsOneWidget);
+    final delBtn = find.byKey(const Key('emp_delete_1'));
+    expect(delBtn, findsOneWidget);
+    await tester.tap(delBtn);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Remove Employee'), findsOneWidget);
+    await tester.tap(find.text('Remove'));
+    await tester.pumpAndSettle();
+
+    expect(api.lastDeletedEmployeeIds, [1]);
+    expect(find.text('Arun Kumar'), findsNothing);
+  });
+
+  testWidgets('PayrollBatchScreen displays Paid when balance is zero even if raw status was Partial', (tester) async {
+    final api = _FakeHrEnhApiService()
+      ..fakeBatchPayrolls = [
+        {
+          'id': 10,
+          'employee_id': 1,
+          'employee_name': 'Full Adv Worker',
+          'designation': 'Weaver',
+          'gross_salary': 2000.0,
+          'advance_deduction': 500.0,
+          'net_salary': 1500.0,
+          'paid_amount': 1500.0,
+          'balance': 0.0,
+          'status': 'Partial',
+        },
+        {
+          'id': 12,
+          'employee_id': 3,
+          'employee_name': 'Rounded Paise Worker',
+          'designation': 'Spinner',
+          'gross_salary': 2000.35,
+          'advance_deduction': 500.0,
+          'net_salary': 1500.35,
+          'paid_amount': 1500.0,
+          'balance': 0.35,
+          'status': 'Partial',
+        },
+        {
+          'id': 11,
+          'employee_id': 2,
+          'employee_name': 'Partial Worker',
+          'designation': 'Helper',
+          'gross_salary': 2000.0,
+          'advance_deduction': 0.0,
+          'net_salary': 2000.0,
+          'paid_amount': 1200.0,
+          'balance': 800.0,
+          'status': 'Partial',
+        },
+      ];
+    final cp = CompanyProvider()..isGlobalAdmin = true;
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          Provider<ApiService>.value(value: api),
+          ChangeNotifierProvider<CompanyProvider>.value(value: cp),
+        ],
+        child: MaterialApp(
+          home: PayrollBatchScreen(
+            batch: const {'from_date': '2026-12-01', 'to_date': '2026-12-06', 'create_date': '2026-12-06'},
+            onPayrollUpdated: () {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Full Adv Worker'), findsOneWidget);
+    expect(find.text('Rounded Paise Worker'), findsOneWidget);
+    expect(find.text('Paid'), findsNWidgets(2));
+    expect(find.text('Partial Worker'), findsOneWidget);
+    expect(find.text('Partial'), findsOneWidget);
+    expect(find.text('Bal: ₹800'), findsOneWidget);
+    expect(find.text('Bal: ₹0'), findsNothing);
+  });
+
+  testWidgets('PayrollBatchScreen deletes employee payroll row and EmployeeDetailScreen Account Ledger updates live', (tester) async {
+    bool batchUpdated = false;
+    final api = _FakeHrEnhApiService()
+      ..fakeAdvanceBalance = 500.0
+      ..fakeEmployeePayrolls = [
+        {
+          'id': 10,
+          'employee_id': 1,
+          'from_date': '2026-12-01',
+          'to_date': '2026-12-06',
+          'create_date': '2026-12-06',
+          'net_salary': 1500.0,
+          'paid_amount': 1500.0,
+          'balance': 0.0,
+          'status': 'Paid',
+        },
+      ]
+      ..fakeAccountHistory = [
+        {'id': 101, 'employee_id': 1, 'description': 'Advance', 'amount': 1000.0, 'date': '2026-12-01', 'payroll_id': 0},
+        {'id': 102, 'employee_id': 1, 'description': 'Advance Deduction', 'amount': 500.0, 'date': '2026-12-06', 'payroll_id': 10},
+        {'id': 103, 'employee_id': 1, 'description': 'Payment', 'amount': 1500.0, 'date': '2026-12-06', 'payroll_id': 10},
+      ]
+      ..fakeBatchPayrolls = [
+        {
+          'id': 10,
+          'employee_id': 1,
+          'employee_name': 'Full Adv Worker',
+          'designation': 'Weaver',
+          'gross_salary': 2000.0,
+          'advance_deduction': 500.0,
+          'net_salary': 1500.0,
+          'paid_amount': 1500.0,
+          'balance': 0.0,
+          'status': 'Paid',
+        },
+      ];
+    final cp = CompanyProvider()..isGlobalAdmin = true;
+
+    // 1. Delete from PayrollBatchScreen (Payroll List)
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          Provider<ApiService>.value(value: api),
+          ChangeNotifierProvider<CompanyProvider>.value(value: cp),
+        ],
+        child: MaterialApp(
+          home: PayrollBatchScreen(
+            batch: const {'from_date': '2026-12-01', 'to_date': '2026-12-06', 'create_date': '2026-12-06'},
+            onPayrollUpdated: () => batchUpdated = true,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('payroll_row_delete_10')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('payroll_row_delete_10')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete'));
+    await tester.pumpAndSettle();
+
+    expect(api.deletedPayrollIds, [10]);
+    expect(batchUpdated, isTrue);
+    expect(find.text('No employee records found.'), findsOneWidget);
+
+    // 2. EmployeeDetailScreen -> Account Ledger does NOT show unpaid payroll creation rows,
+    //    combines Payment & Advance Deduction into ONE card, and live-updates on Payroll delete
+    api.fakeAdvanceBalance = 500.0;
+    api.fakeEmployeePayrolls = [
+      {
+        'id': 11,
+        'employee_id': 1,
+        'from_date': '2026-12-07',
+        'to_date': '2026-12-10',
+        'create_date': '2026-12-10',
+        'net_salary': 1500.0,
+        'paid_amount': 1500.0,
+        'balance': 0.0,
+        'status': 'Paid',
+      },
+      {
+        'id': 12,
+        'employee_id': 1,
+        'from_date': '2026-12-11',
+        'to_date': '2026-12-12',
+        'create_date': '2026-12-12',
+        'net_salary': 800.0,
+        'paid_amount': 0.0,
+        'balance': 800.0,
+        'status': 'Unpaid',
+      },
+    ];
+    api.fakeAccountHistory = [
+      {'id': 201, 'employee_id': 1, 'description': 'Advance', 'amount': 1000.0, 'date': '2026-12-01', 'payroll_id': 0, 'payment_account': 'HDFC Bank'},
+      {'id': 202, 'employee_id': 1, 'description': 'Advance Deduction', 'amount': 500.0, 'date': '2026-12-10', 'payroll_id': 11, 'payment_account': 'HDFC Bank'},
+      {'id': 203, 'employee_id': 1, 'description': 'Payment', 'amount': 1500.0, 'date': '2026-12-10', 'payroll_id': 11, 'payment_account': 'HDFC Bank'},
+    ];
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          Provider<ApiService>.value(value: api),
+          ChangeNotifierProvider<CompanyProvider>.value(value: cp),
+        ],
+        child: MaterialApp(
+          home: EmployeeDetailScreen(
+            employee: Map<String, dynamic>.from(api.fakeEmployees.first),
+            onEmployeeUpdated: () {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.descendant(of: find.byType(TabBar), matching: find.text('Account Ledger')));
+    await tester.pumpAndSettle();
+
+    // Unpaid newly created payroll must NOT create a Salary entry in Account Ledger
+    expect(find.textContaining('Salary (2026-12-11 to 2026-12-12)'), findsNothing);
+    expect(find.textContaining('Salary (2026-12-07 to 2026-12-10)'), findsNothing);
+
+    // Combined Payment & Advance card shows both sub-rows under ONE header card
+    expect(find.text('₹500.00'), findsOneWidget);
+    expect(find.textContaining('Purpose: Payment & Advance'), findsOneWidget);
+    expect(find.text('+ 1500.00'), findsOneWidget);
+    expect(find.text('Payment Amount'), findsOneWidget);
+    expect(find.text('- 500.00'), findsOneWidget);
+    expect(find.text('Advance Deduction'), findsOneWidget);
+
+    await api.deletePayroll(11);
+    await tester.pumpAndSettle();
+
+    expect(find.text('₹1000.00'), findsOneWidget);
+    expect(find.textContaining('Purpose: Payment & Advance'), findsNothing);
+    expect(find.textContaining('Purpose: Advance'), findsOneWidget);
   });
 }

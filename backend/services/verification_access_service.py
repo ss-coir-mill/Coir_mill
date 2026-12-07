@@ -153,20 +153,26 @@ class VerificationAccessService:
         if not role_ids:
             return False
 
-        # Check RolePermission mappings
+        # Check RolePermission mappings + per-user overrides
         perms = reg_db.query(models.Permission).filter(
             models.Permission.permission_code.in_(permission_aliases)
         ).all()
-        perm_ids = [p.id for p in perms]
+        perm_ids = {p.id for p in perms}
         if not perm_ids:
             return False
 
-        has_mapping = reg_db.query(models.RolePermission).filter(
-            models.RolePermission.role_id.in_(role_ids),
-            models.RolePermission.permission_id.in_(perm_ids)
-        ).first()
-
-        return has_mapping is not None
+        base_perm_ids = {
+            row[0] for row in reg_db.query(models.RolePermission.permission_id).filter(
+                models.RolePermission.role_id.in_(role_ids),
+                models.RolePermission.permission_id.in_(perm_ids)
+            ).all()
+        }
+        try:
+            from rbac import RBACService
+            eff_ids = RBACService._apply_user_permission_overrides(reg_db, user.id, 0, base_perm_ids)
+            return bool(eff_ids & perm_ids)
+        except Exception:
+            return bool(base_perm_ids)
 
     @classmethod
     def get_user_active_verification_assignments(

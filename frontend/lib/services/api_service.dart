@@ -2352,7 +2352,7 @@ class ApiService {
 
           final list = (decoded['effective_permissions'] as List).map((e) => e.toString()).toList();
 
-          if (list.isNotEmpty) return list;
+          return list;
 
         }
 
@@ -3720,6 +3720,117 @@ class ApiService {
       debugPrint('[ApiService] updateRolePermissions direct DB error: $dbErr');
     }
     return false;
+  }
+
+  Future<List<Map<String, dynamic>>> fetchUserRoleAssignments({int? companyId, int? userId}) async {
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final params = <String>[];
+      if (companyId != null) params.add('company_id=$companyId');
+      if (userId != null) params.add('user_id=$userId');
+      final query = params.isNotEmpty ? '?${params.join('&')}' : '';
+      final uri = Uri.parse('$_baseUrl/user-roles$query');
+      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 12));
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is List) {
+          return decoded.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+        }
+      }
+    } catch (e) {
+      debugPrint('[ApiService] fetchUserRoleAssignments error: $e');
+    }
+    return [];
+  }
+
+  Future<Map<String, dynamic>?> fetchUserPermissionConfig(int userId, {int? companyId}) async {
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final query = (companyId != null && companyId >= 0) ? '?company_id=$companyId' : '';
+      final uri = Uri.parse('$_baseUrl/roles/users/$userId/permissions$query');
+      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is Map) {
+          return Map<String, dynamic>.from(decoded);
+        }
+      } else if (res.statusCode >= 400) {
+        String errorMsg = 'Failed to fetch user permissions (HTTP ${res.statusCode})';
+        try {
+          final errBody = jsonDecode(res.body);
+          if (errBody is Map && errBody['detail'] != null) {
+            errorMsg = errBody['detail'].toString();
+          }
+        } catch (_) {}
+        throw Exception(errorMsg);
+      }
+    } catch (e) {
+      debugPrint('[ApiService] fetchUserPermissionConfig error: $e');
+      rethrow;
+    }
+    return null;
+  }
+
+  Future<Map<String, dynamic>?> updateUserPermissions(
+    int userId,
+    List<int> permissionIds, {
+    int? companyId,
+  }) async {
+    await initBaseUrl();
+    final headers = await _getHeaders();
+    final query = (companyId != null && companyId >= 0) ? '?company_id=$companyId' : '';
+    final uri = Uri.parse('$_baseUrl/roles/users/$userId/permissions$query');
+    final body = jsonEncode({
+      'permission_ids': permissionIds,
+      if (companyId != null && companyId >= 0) 'company_id': companyId,
+    });
+
+    var res = await http.put(uri, headers: headers, body: body).timeout(const Duration(seconds: 25));
+    if (res.statusCode == 405) {
+      res = await http.post(uri, headers: headers, body: body).timeout(const Duration(seconds: 25));
+    }
+
+    if (res.statusCode == 200 || res.statusCode == 201) {
+      final decoded = jsonDecode(res.body);
+      return decoded is Map ? Map<String, dynamic>.from(decoded) : {'status': 'success'};
+    }
+
+    String errorMsg = 'Failed to update user permissions (HTTP ${res.statusCode})';
+    try {
+      final errBody = jsonDecode(res.body);
+      if (errBody is Map && errBody['detail'] != null) {
+        errorMsg = errBody['detail'].toString();
+      } else if (errBody is Map && errBody['message'] != null) {
+        errorMsg = errBody['message'].toString();
+      }
+    } catch (_) {
+      if (res.body.isNotEmpty) errorMsg = res.body;
+    }
+    throw Exception(errorMsg);
+  }
+
+  Future<bool> resetUserPermissions(int userId, {int? companyId, bool clearAll = true}) async {
+    await initBaseUrl();
+    final headers = await _getHeaders();
+    final params = <String>[];
+    if (companyId != null && companyId >= 0) params.add('company_id=$companyId');
+    if (clearAll) params.add('clear_all=true');
+    final query = params.isNotEmpty ? '?${params.join('&')}' : '';
+    final uri = Uri.parse('$_baseUrl/roles/users/$userId/permissions$query');
+    final res = await http.delete(uri, headers: headers).timeout(const Duration(seconds: 20));
+    if (res.statusCode == 200) {
+      return true;
+    }
+    String errorMsg = 'Failed to reset user permissions (HTTP ${res.statusCode})';
+    try {
+      final errBody = jsonDecode(res.body);
+      if (errBody is Map && errBody['detail'] != null) {
+        errorMsg = errBody['detail'].toString();
+      }
+    } catch (_) {}
+    throw Exception(errorMsg);
   }
 
 
@@ -5848,11 +5959,19 @@ class ApiService {
 
 
   Future<bool> deleteEmployee(int id) async {
-
-    await _db.delete('employees', id);
-
-    return true;
-
+    await initBaseUrl();
+    final headers = await _getHeaders();
+    final res = await http
+        .delete(
+          Uri.parse('$_baseUrl/hr/employees/$id'),
+          headers: headers,
+        )
+        .timeout(const Duration(seconds: 25));
+    if (res.statusCode == 200) {
+      SyncService.dataChangeNotifier.value++;
+      return true;
+    }
+    throw Exception(_parseApiError(res, 'Failed to delete employee'));
   }
 
 
@@ -6279,27 +6398,81 @@ class ApiService {
 
 
 
-  /// Clear all payroll/wage data (leaves attendance untouched)
-
+  /// Clear all payroll data for the current company via the backend cleanup endpoint.
   Future<bool> clearPayrollData() async {
-
-    final db = await _db.database;
-
-    await db.delete('wage_records');
-
-    await db.delete('payrolls');
-
-    await db.update('attendances', {'is_closed': 0});
-
-    return true;
-
+    await initBaseUrl();
+    final headers = await _getHeaders();
+    final uri = Uri.parse('$_baseUrl/hr/payroll-clear');
+    final res = await http.delete(uri, headers: headers).timeout(const Duration(seconds: 25));
+    if (res.statusCode == 200) {
+      SyncService.dataChangeNotifier.value++;
+      return true;
+    }
+    throw Exception(_parseApiError(res, 'Failed to clear payroll data'));
   }
 
+  /// Delete a single employee payroll record by ID.
+  Future<void> deleteLedgerTransaction(int id) async {
+    var headers = await _getAuthHeadersWithCompany();
+    final uri = Uri.parse('$_baseUrl/ledger/transactions/$id');
+    var res = await http.delete(uri, headers: headers).timeout(const Duration(seconds: 25));
+    if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+      headers = await _getAuthHeadersWithCompany();
+      res = await http.delete(uri, headers: headers).timeout(const Duration(seconds: 25));
+    }
+    if (res.statusCode >= 400) {
+      throw Exception(_extractApiError(res, 'Failed to delete ledger transaction', uri: uri));
+    }
+    SyncService.notifyDataChanged();
+    InvoiceService.gstInvoiceUpdateNotifier.value++;
+  }
 
+  Future<void> updateEmployeeAdvance(int wageId, Map<String, dynamic> payload) async {
+    var headers = await _getAuthHeadersWithCompany();
+    final uri = Uri.parse('$_baseUrl/hr/advances/$wageId');
+    final encoded = jsonEncode(payload);
+    var res = await http.put(uri, headers: headers, body: encoded).timeout(const Duration(seconds: 25));
+    if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+      headers = await _getAuthHeadersWithCompany();
+      res = await http.put(uri, headers: headers, body: encoded).timeout(const Duration(seconds: 25));
+    }
+    if (res.statusCode >= 400) {
+      throw Exception(_extractApiError(res, 'Failed to update employee advance', uri: uri));
+    }
+    SyncService.notifyDataChanged();
+  }
+
+  Future<void> deleteEmployeeAdvance(int wageId) async {
+    var headers = await _getAuthHeadersWithCompany();
+    final uri = Uri.parse('$_baseUrl/hr/advances/$wageId');
+    var res = await http.delete(uri, headers: headers).timeout(const Duration(seconds: 25));
+    if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+      headers = await _getAuthHeadersWithCompany();
+      res = await http.delete(uri, headers: headers).timeout(const Duration(seconds: 25));
+    }
+    if (res.statusCode >= 400) {
+      throw Exception(_extractApiError(res, 'Failed to delete employee advance', uri: uri));
+    }
+    SyncService.notifyDataChanged();
+  }
+
+  /// Re-opens attendance, removes payroll settlement/Daily Ledger entries (updating Employee Account Ledger),
+  /// and unlinks Job Work & manually disbursed Advance records.
+  Future<void> deletePayroll(int payrollId) async {
+    await initBaseUrl();
+    final headers = await _getHeaders();
+    final uri = Uri.parse('$_baseUrl/hr/payroll/$payrollId');
+    final res = await http.delete(uri, headers: headers).timeout(const Duration(seconds: 25));
+    if (res.statusCode == 200) {
+      SyncService.dataChangeNotifier.value++;
+      return;
+    }
+    throw Exception(_parseApiError(res, 'Failed to delete payroll record'));
+  }
 
   /// Delete a single payroll batch (all payroll rows with matching from/to/create dates).
-  /// Unlinks wage records so they can be reprocessed, re-opens attendance records,
-  /// and removes linked Daily Ledger payroll entries on the backend.
+  /// Re-opens attendance records, removes payroll settlement & Daily Ledger entries (updating Account Ledger),
+  /// and unlinks Job Work & Employee Advance records.
   Future<void> deletePayrollBatch(String fromDate, String toDate, String createDate) async {
     await initBaseUrl();
     final headers = await _getHeaders();
@@ -6419,6 +6592,22 @@ class ApiService {
     });
 
     return true;
+  }
+
+  Future<bool> deleteJobWorkEntry(int id) async {
+    await initBaseUrl();
+    final headers = await _getHeaders();
+    final res = await http
+        .delete(
+          Uri.parse('$_baseUrl/hr/job-work/$id'),
+          headers: headers,
+        )
+        .timeout(const Duration(seconds: 25));
+    if (res.statusCode == 200) {
+      SyncService.dataChangeNotifier.value++;
+      return true;
+    }
+    throw Exception(_parseApiError(res, 'Failed to delete job work entry'));
   }
 
 
@@ -6715,41 +6904,34 @@ class ApiService {
     final records = await db.rawQuery('''
 
       SELECT wage_records.*, 
-
-             transactions.payment_account, 
-
-             transactions.subcategory as payment_account_type,
-
+             COALESCE(transactions.payment_account, pay_txn.payment_account, payrolls.payment_account) AS payment_account, 
+             COALESCE(transactions.subcategory, pay_txn.subcategory) AS payment_account_type,
+             pay_txn.txn_date AS payment_txn_date,
+             payrolls.payment_account AS payroll_payment_account,
              (
-
                SELECT COALESCE(a.opening_balance, 0) + 
-
                  COALESCE(SUM(CASE WHEN t2.txn_type = 'Credit' THEN t2.amount ELSE -t2.amount END), 0)
-
                FROM transactions t2 
-
                LEFT JOIN accounts a ON a.name = t2.payment_account
-
-               WHERE t2.payment_account = transactions.payment_account 
-
-                 AND (t2.txn_date < transactions.txn_date OR (t2.txn_date = transactions.txn_date AND t2.id <= transactions.id))
-
+               WHERE t2.payment_account = COALESCE(transactions.payment_account, pay_txn.payment_account, payrolls.payment_account)
+                 AND (t2.txn_date < COALESCE(transactions.txn_date, pay_txn.txn_date)
+                      OR (t2.txn_date = COALESCE(transactions.txn_date, pay_txn.txn_date) AND t2.id <= COALESCE(transactions.id, pay_txn.id)))
              ) AS balance_after
-
       FROM wage_records 
-
       LEFT JOIN transactions 
-
         ON transactions.related_record_id = wage_records.id 
-
        AND transactions.module = 'HR' 
-
        AND transactions.category = 'Advance'
-
+      LEFT JOIN payrolls
+        ON payrolls.id = wage_records.payroll_id
+       AND wage_records.payroll_id > 0
+      LEFT JOIN transactions pay_txn
+        ON pay_txn.source_module = 'HR_PAYROLL'
+       AND pay_txn.source_transaction_type = 'PAYROLL_PAYMENT'
+       AND pay_txn.source_record_id = wage_records.payroll_id
+       AND wage_records.payroll_id > 0
       WHERE wage_records.employee_id = ? 
-
         AND wage_records.description IN (?, ?, ?)
-
       ORDER BY wage_records.date DESC, wage_records.id DESC
 
     ''', [employeeId, 'Advance', 'Advance Deduction', 'Payment']);
@@ -6950,6 +7132,7 @@ class ApiService {
     String date, {
     String? paymentAccount,
     int? accountId,
+    bool forcePaidWhenZeroBalance = false,
   }) async {
     await initBaseUrl();
     final headers = await _getHeaders();
@@ -6969,6 +7152,22 @@ class ApiService {
         .timeout(const Duration(seconds: 25));
 
     if (res.statusCode == 200) {
+      if (forcePaidWhenZeroBalance) {
+        try {
+          final body = jsonDecode(res.body);
+          final srvStatus = body is Map ? body['status']?.toString() : null;
+          final srvBal = body is Map ? ((body['balance'] as num?)?.toDouble() ?? 0.0) : 0.0;
+          if (srvStatus != 'Paid' || srvBal.abs() > 0.01) {
+            final db = await _db.database;
+            await db.update(
+              'payrolls',
+              {'balance': 0.0, 'status': 'Paid'},
+              where: 'id = ?',
+              whereArgs: [payrollId],
+            );
+          }
+        } catch (_) {}
+      }
       SyncService.dataChangeNotifier.value++;
       return true;
     }
@@ -7218,18 +7417,23 @@ class ApiService {
 
     try {
 
-      if (data.containsKey('paid_amount')) {
-        final existingTxn = await _txnService.getTransactionByRelatedRecord('Purchase', id);
-        final double paid = data['paid_amount'] != null ? double.tryParse(data['paid_amount'].toString()) ?? 0.0 : 0.0;
+      if (data.containsKey('paid_amount') || data.containsKey('payment_account') || data.containsKey('payment_date')) {
+        final existingTxn =
+            await _txnService.getTransactionBySource('PURCHASE', id, 'PURCHASE_PAYMENT') ??
+            await _txnService.getTransactionBySource('RAW_MATERIAL_PURCHASE', id) ??
+            await _txnService.getTransactionByRelatedRecord('Purchase', id);
+        final double paid = data['paid_amount'] != null
+            ? double.tryParse(data['paid_amount'].toString()) ?? 0.0
+            : ((existingTxn?['amount'] as num?)?.toDouble() ?? 0.0);
         if (paid > 0) {
           await _txnService.saveTransaction(
             id: existingTxn?['id'],
-            txnDate: data['date']?.toString().split('T')[0] ?? DateTime.now().toIso8601String().split('T')[0],
+            txnDate: (data['payment_date'] ?? data['date'])?.toString().split('T')[0] ?? DateTime.now().toIso8601String().split('T')[0],
             txnType: 'Debit', // Payment out for purchase
             module: 'Purchase',
             category: 'Raw Material',
             amount: paid,
-            paymentAccount: data['payment_account'] ?? data['payment_method'] ?? 'Petty Cash',
+            paymentAccount: data['payment_account'] ?? data['payment_method'] ?? existingTxn?['payment_account'] ?? 'Petty Cash',
             relatedRecordId: id,
             description: 'Raw Material Purchase - Supplier: ${data['supplier'] ?? 'Unknown'}',
             sourceModule: 'PURCHASE',
@@ -7248,7 +7452,7 @@ class ApiService {
 
     }
 
-    
+    SyncService.notifyDataChanged();
 
     return true;
 
@@ -7305,21 +7509,15 @@ class ApiService {
 
     try {
 
-      final txn = await _txnService.getTransactionByRelatedRecord('Purchase', id);
+      await _txnService.deleteTransactionsForRecord(
 
-      if (txn != null) {
+        sourceModules: const ['PURCHASE', 'RAW_MATERIAL_PURCHASE'],
 
-        await _txnService.deleteTransaction(txn['id']);
+        modules: const ['Purchase'],
 
-      }
+        recordId: id,
 
-      final txnBySrc = await _txnService.getTransactionBySource('PURCHASE', id, 'PURCHASE_PAYMENT');
-
-      if (txnBySrc != null) {
-
-        await _txnService.deleteTransaction(txnBySrc['id']);
-
-      }
+      );
 
     } catch (e) {
 
@@ -7327,7 +7525,7 @@ class ApiService {
 
     }
 
-    
+    SyncService.notifyDataChanged();
 
     return true;
 
@@ -9199,6 +9397,49 @@ class ApiService {
 
 
 
+    // Central Transaction Engine Integration
+
+    try {
+
+      if (data.containsKey('paid_amount') || data.containsKey('payment_account') || data.containsKey('payment_date')) {
+        final existingTxn =
+            await _txnService.getTransactionBySource('SALES', id, 'SALE_RECEIPT') ??
+            await _txnService.getTransactionBySource('SALES', id) ??
+            await _txnService.getTransactionByRelatedRecord('Sales', id);
+        final double paid = data['paid_amount'] != null
+            ? (double.tryParse(data['paid_amount'].toString()) ?? 0.0)
+            : ((existingTxn?['amount'] as num?)?.toDouble() ?? 0.0);
+        if (paid > 0) {
+          await _txnService.saveTransaction(
+            id: existingTxn?['id'],
+            txnDate: (data['payment_date'] ?? data['date'])?.toString().split('T')[0] ?? DateTime.now().toIso8601String().split('T')[0],
+            txnType: 'Credit',
+            module: 'Sales',
+            category: 'Sale Payment',
+            amount: paid,
+            paymentAccount: data['payment_account'] ?? data['payment_method'] ?? existingTxn?['payment_account'] ?? 'Cash',
+            relatedRecordId: id,
+            description: 'Sales Invoice #$id Receipt',
+            sourceModule: 'SALES',
+            sourceSection: 'NEW_SALE',
+            sourceRecordId: id,
+            sourceTransactionType: 'SALE_RECEIPT',
+          );
+        } else if (existingTxn != null && existingTxn['id'] != null) {
+          await _txnService.deleteTransaction(existingTxn['id'] as int);
+        }
+      }
+
+    } catch (e) {
+
+      debugPrint('Error syncing updated Sales Invoice to Daily Ledger: $e');
+
+    }
+
+    SyncService.notifyDataChanged();
+
+    InvoiceService.gstInvoiceUpdateNotifier.value++;
+
     return true;
 
   }
@@ -9265,13 +9506,15 @@ class ApiService {
 
     try {
 
-      final txn = await _txnService.getTransactionByRelatedRecord('Sales', id);
+      await _txnService.deleteTransactionsForRecord(
 
-      if (txn != null) {
+        sourceModules: const ['SALES', 'GST_INVOICE'],
 
-        await _txnService.deleteTransaction(txn['id']);
+        modules: const ['Sales'],
 
-      }
+        recordId: id,
+
+      );
 
     } catch (e) {
 
@@ -9279,7 +9522,9 @@ class ApiService {
 
     }
 
-    
+    SyncService.notifyDataChanged();
+
+    InvoiceService.gstInvoiceUpdateNotifier.value++;
 
     return true;
 
@@ -11401,15 +11646,15 @@ class ApiService {
 
     try {
 
-      final txn = await _txnService.getTransactionBySource('VEHICLE_MANAGEMENT', id, 'VEHICLE_MAINTENANCE') ??
+      await _txnService.deleteTransactionsForRecord(
 
-                  await _txnService.getTransactionByRelatedRecord('Vehicle', id);
+        sourceModules: const ['VEHICLE_MANAGEMENT', 'ASSET_MAINTENANCE'],
 
-      if (txn != null && txn['id'] != null) {
+        modules: const ['Vehicle'],
 
-        await _txnService.deleteTransaction(txn['id'] as int);
+        recordId: id,
 
-      }
+      );
 
     } catch (e) {
 
@@ -11417,7 +11662,7 @@ class ApiService {
 
     }
 
-    
+    SyncService.notifyDataChanged();
 
     return true;
 

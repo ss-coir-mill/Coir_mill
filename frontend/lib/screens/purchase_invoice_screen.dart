@@ -1776,9 +1776,11 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                     children: [
                       Expanded(
                         child: RadioListTile<String>(
+                          key: const Key('pinv_freight_buyer'),
                           contentPadding: EdgeInsets.zero,
                           dense: true,
-                          title: const Text('Buyer (Billed on Invoice)', style: TextStyle(fontSize: 12)),
+                          visualDensity: VisualDensity.compact,
+                          title: const Text('Buyer', style: TextStyle(fontSize: 12)),
                           value: 'Buyer',
                           groupValue: _freightPaidBy,
                           onChanged: (v) => setState(() {
@@ -1789,10 +1791,27 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                       ),
                       Expanded(
                         child: RadioListTile<String>(
+                          key: const Key('pinv_freight_company'),
                           contentPadding: EdgeInsets.zero,
                           dense: true,
-                          title: const Text('Company (Direct / Excluded)', style: TextStyle(fontSize: 12)),
+                          visualDensity: VisualDensity.compact,
+                          title: const Text('Company', style: TextStyle(fontSize: 12)),
                           value: 'Company',
+                          groupValue: _freightPaidBy,
+                          onChanged: (v) => setState(() {
+                            _freightPaidBy = v!;
+                            _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal);
+                          }),
+                        ),
+                      ),
+                      Expanded(
+                        child: RadioListTile<String>(
+                          key: const Key('pinv_freight_none'),
+                          contentPadding: EdgeInsets.zero,
+                          dense: true,
+                          visualDensity: VisualDensity.compact,
+                          title: const Text('None', style: TextStyle(fontSize: 12)),
+                          value: 'None',
                           groupValue: _freightPaidBy,
                           onChanged: (v) => setState(() {
                             _freightPaidBy = v!;
@@ -1837,14 +1856,22 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                         children: [
                           _sumRow('Item Subtotal', _subtotal),
                           _sumRow(
-                            _freightPaidBy == 'Buyer' ? 'Loading Charges' : 'Loading (Direct / Excluded)',
-                            double.tryParse(_loadingCtrl.text) ?? 0,
-                            grey: _freightPaidBy != 'Buyer',
+                            _freightPaidBy == 'Buyer'
+                                ? 'Loading Charges'
+                                : (_freightPaidBy == 'Company' ? 'Less: Loading (Company)' : 'Loading (None / Excluded)'),
+                            _freightPaidBy == 'Company'
+                                ? -(double.tryParse(_loadingCtrl.text) ?? 0)
+                                : (double.tryParse(_loadingCtrl.text) ?? 0),
+                            grey: _freightPaidBy == 'None',
                           ),
                           _sumRow(
-                            _freightPaidBy == 'Buyer' ? 'Freight Charges' : 'Freight (Direct / Excluded)',
-                            double.tryParse(_freightCtrl.text) ?? 0,
-                            grey: _freightPaidBy != 'Buyer',
+                            _freightPaidBy == 'Buyer'
+                                ? 'Freight Charges'
+                                : (_freightPaidBy == 'Company' ? 'Less: Freight (Company)' : 'Freight (None / Excluded)'),
+                            _freightPaidBy == 'Company'
+                                ? -(double.tryParse(_freightCtrl.text) ?? 0)
+                                : (double.tryParse(_freightCtrl.text) ?? 0),
+                            grey: _freightPaidBy == 'None',
                           ),
                           _sumRow('Taxable Amount', summary['taxable_amount'] ?? 0, bold: true),
                           if ((summary['igst'] ?? 0) > 0)

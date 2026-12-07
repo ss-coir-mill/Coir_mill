@@ -17,6 +17,9 @@ class RolePermissionScreen extends StatefulWidget {
 
   static IconData _getGroupIcon(String group) {
     switch (group.toLowerCase()) {
+      case 'dashboard':
+      case 'home':
+        return Icons.dashboard_outlined;
       case 'hr':
         return Icons.people_alt_outlined;
       case 'inventory':
@@ -41,6 +44,9 @@ class RolePermissionScreen extends StatefulWidget {
 
   static String _formatGroupTitle(String group) {
     switch (group.toLowerCase()) {
+      case 'dashboard':
+      case 'home':
+        return 'Home & Dashboard';
       case 'hr':
         return 'HR & Employee';
       case 'inventory':
@@ -145,6 +151,7 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
   List<Map<String, dynamic>> _allPermissions = [];
   List<Map<String, dynamic>> _companies = [];
   List<dynamic> _users = [];
+  List<Map<String, dynamic>> _userRoles = [];
   Set<int> _authorizedVerifierUserIds = {};
 
   // Selected Role & User State
@@ -155,6 +162,10 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
   Map<String, dynamic>? _selectedRole;
   final Set<int> _selectedPermissionIds = {};
   final Set<int> _initialPermissionIds = {};
+  final Set<int> _userBasePermissionIds = {};
+  final Set<int> _userGrantedOverrideIds = {};
+  final Set<int> _userRevokedOverrideIds = {};
+  bool _hasUserOverrides = false;
   final Map<String, bool> _expandedNodeStates = {};
 
   // Filtering & Search
@@ -178,6 +189,7 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
   // Group Definitions (Canonical Top-Level Modules)
   final List<Map<String, dynamic>> _groupMetadata = [
     {'key': 'all', 'title': 'All Modules', 'icon': Icons.apps_outlined, 'color': Colors.blueGrey},
+    {'key': 'dashboard', 'title': 'Home & Dashboard', 'icon': Icons.dashboard_outlined, 'color': Colors.deepPurple},
     {'key': 'hr', 'title': 'HR & Employee', 'icon': Icons.people_alt_outlined, 'color': Colors.blue},
     {'key': 'inventory', 'title': 'Inventory Status', 'icon': Icons.warehouse_outlined, 'color': Colors.amber},
     {'key': 'billing', 'title': 'Billing & Operations', 'icon': Icons.point_of_sale_outlined, 'color': Colors.teal},
@@ -208,8 +220,68 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
     return !_selectedPermissionIds.containsAll(_initialPermissionIds);
   }
 
+  bool get _isUserModeActive => _selectorMode == 'user' && _selectedUserId != null && _selectedUser != null;
+
+  int? _parseIntId(dynamic raw) {
+    if (raw == null) return null;
+    if (raw is int) return raw;
+    return int.tryParse(raw.toString());
+  }
+
+  int _resolveTargetCompanyIdForUser(dynamic user) {
+    final cp = Provider.of<CompanyProvider>(context, listen: false);
+    final role = _findRoleForUser(user);
+    final rScope = (role?['scope'] ?? '').toString().toLowerCase();
+    if (cp.currentCompanyId != null && cp.currentCompanyId! > 0) {
+      if ((rScope == 'organisation' || rScope == 'organization') && user['company_id'] == null) {
+        return 0;
+      }
+      return cp.currentCompanyId!;
+    }
+    final uCompId = (user is Map) ? _parseIntId(user['company_id']) : null;
+    return (uCompId != null && uCompId > 0) ? uCompId : 0;
+  }
+
+  void _clearUserOverrideState() {
+    _userBasePermissionIds.clear();
+    _userGrantedOverrideIds.clear();
+    _userRevokedOverrideIds.clear();
+    _hasUserOverrides = false;
+  }
+
   Map<String, dynamic>? _findRoleForUser(dynamic user) {
     if (user == null || _roles.isEmpty || user is! Map) return null;
+
+    // 0. Canonical UserRole lookup (matches runtime RBAC assignment in user_roles table)
+    final uid = _parseIntId(user['id']);
+    if (uid != null && _userRoles.isNotEmpty) {
+      final cp = Provider.of<CompanyProvider>(context, listen: false);
+      final targetCid = cp.currentCompanyId ?? _parseIntId(user['company_id']);
+      final activeUrs = _userRoles.where((ur) {
+        final urUid = _parseIntId(ur['user_id']);
+        final isActive = ur['is_active'] != false && (ur['status'] ?? 'Active').toString().toLowerCase() != 'inactive';
+        return urUid == uid && isActive && ur['role_id'] != null;
+      }).toList();
+
+      Map<String, dynamic>? preferredUr;
+      if (targetCid != null && targetCid > 0) {
+        preferredUr = activeUrs.firstWhere(
+          (ur) => _parseIntId(ur['company_id']) == targetCid,
+          orElse: () => <String, dynamic>{},
+        );
+      }
+      if (preferredUr == null || preferredUr.isEmpty) {
+        preferredUr = activeUrs.isNotEmpty ? activeUrs.first : <String, dynamic>{};
+      }
+      final canonicalRoleId = _parseIntId(preferredUr['role_id']);
+      if (canonicalRoleId != null) {
+        final urMatch = _roles.firstWhere(
+          (r) => r['id'] == canonicalRoleId,
+          orElse: () => <String, dynamic>{},
+        );
+        if (urMatch.isNotEmpty) return urMatch;
+      }
+    }
 
     // 1. Direct role_id match
     final rawRoleId = user['role_id'];
@@ -287,12 +359,14 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
       final permsFuture = _api.fetchSystemPermissions();
       final compFuture = _api.fetchCompanies().catchError((_) => <Map<String, dynamic>>[]);
       final usersFuture = _api.getUsers().catchError((_) => <dynamic>[]);
+      final userRolesFuture = _api.fetchUserRoleAssignments().catchError((_) => <Map<String, dynamic>>[]);
       final verifiersFuture = _governanceService.getAuthorizedVerifierUserIds().catchError((_) => <int>{});
 
       _roles = List<Map<String, dynamic>>.from(await rolesFuture);
       _allPermissions = List<Map<String, dynamic>>.from(await permsFuture);
       _companies = List<Map<String, dynamic>>.from(await compFuture);
       _users = List<dynamic>.from(await usersFuture);
+      _userRoles = List<Map<String, dynamic>>.from(await userRolesFuture);
       _authorizedVerifierUserIds = await verifiersFuture;
 
       // Hierarchical delegation: non-superadmin users can only view and delegate permissions they currently possess
@@ -366,21 +440,15 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
         final match = _roles.firstWhere((r) => r['id'] == targetId, orElse: () => _roles.first);
         _selectedUserId = null;
         _selectedUser = null;
+        _clearUserOverrideState();
         await _selectRole(match['id'] as int);
       } else if (_users.isNotEmpty) {
         final firstValidUser = _users.firstWhere(
           (u) => _findRoleForUser(u) != null,
-          orElse: () => null,
+          orElse: () => _users.first,
         );
-        if (firstValidUser != null) {
-          final matched = _findRoleForUser(firstValidUser);
-          if (matched != null) {
-            _selectedUserId = (firstValidUser['id'] is int)
-                ? firstValidUser['id'] as int
-                : int.tryParse(firstValidUser['id'].toString());
-            _selectedUser = Map<String, dynamic>.from(firstValidUser);
-            await _selectRole(matched['id'] as int);
-          }
+        if (firstValidUser is Map) {
+          await _selectUser(Map<String, dynamic>.from(firstValidUser), skipUnsavedPrompt: true);
         }
       }
     } catch (e) {
@@ -465,6 +533,7 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
       final grantedIds = await _api.fetchRolePermissions(roleId);
       if (mounted) {
         setState(() {
+          _clearUserOverrideState();
           _selectedPermissionIds.clear();
           _selectedPermissionIds.addAll(grantedIds);
           _initialPermissionIds.clear();
@@ -480,12 +549,141 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
     }
   }
 
+  Future<void> _selectUser(Map<String, dynamic> user, {bool skipUnsavedPrompt = false}) async {
+    final uid = _parseIntId(user['id']);
+    if (uid == null) return;
+
+    if (!skipUnsavedPrompt && _hasUnsavedChanges) {
+      final discard = await _showDiscardChangesDialog();
+      if (!discard) return;
+    }
+
+    final matchedRole = _findRoleForUser(user);
+    final matchedRoleId = matchedRole?['id'] as int?;
+    final targetCid = _resolveTargetCompanyIdForUser(user);
+
+    setState(() {
+      _selectedUserId = uid;
+      _selectedUser = Map<String, dynamic>.from(user);
+      _selectedRoleId = matchedRoleId;
+      _selectedRole = matchedRole;
+      _selectedPermissionIds.clear();
+      _initialPermissionIds.clear();
+      _clearUserOverrideState();
+    });
+
+    try {
+      final cfg = await _api.fetchUserPermissionConfig(uid, companyId: targetCid);
+      if (cfg != null && mounted) {
+        final effIds = (cfg['effective_permission_ids'] as List? ?? [])
+            .map((e) => _parseIntId(e))
+            .whereType<int>()
+            .toSet();
+        final baseIds = (cfg['base_permission_ids'] as List? ?? [])
+            .map((e) => _parseIntId(e))
+            .whereType<int>()
+            .toSet();
+        final grantedOv = (cfg['granted_override_ids'] as List? ?? [])
+            .map((e) => _parseIntId(e))
+            .whereType<int>()
+            .toSet();
+        final revokedOv = (cfg['revoked_override_ids'] as List? ?? [])
+            .map((e) => _parseIntId(e))
+            .whereType<int>()
+            .toSet();
+        final cfgRoleId = _parseIntId(cfg['base_role_id']) ?? matchedRoleId;
+        final cfgRole = cfgRoleId != null
+            ? _roles.firstWhere((r) => r['id'] == cfgRoleId, orElse: () => matchedRole ?? <String, dynamic>{})
+            : matchedRole;
+
+        setState(() {
+          if (cfgRoleId != null) _selectedRoleId = cfgRoleId;
+          if (cfgRole != null && cfgRole.isNotEmpty) _selectedRole = cfgRole;
+          _selectedPermissionIds
+            ..clear()
+            ..addAll(effIds);
+          _initialPermissionIds
+            ..clear()
+            ..addAll(effIds);
+          _userBasePermissionIds
+            ..clear()
+            ..addAll(baseIds);
+          _userGrantedOverrideIds
+            ..clear()
+            ..addAll(grantedOv);
+          _userRevokedOverrideIds
+            ..clear()
+            ..addAll(revokedOv);
+          _hasUserOverrides = cfg['has_custom_overrides'] == true || grantedOv.isNotEmpty || revokedOv.isNotEmpty;
+        });
+        return;
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Note loading per-user overrides (using role defaults): $e')),
+        );
+      }
+    }
+
+    if (matchedRoleId != null) {
+      try {
+        final rolePermIds = await _api.fetchRolePermissions(matchedRoleId);
+        if (mounted) {
+          setState(() {
+            _selectedPermissionIds
+              ..clear()
+              ..addAll(rolePermIds);
+            _initialPermissionIds
+              ..clear()
+              ..addAll(rolePermIds);
+            _userBasePermissionIds
+              ..clear()
+              ..addAll(rolePermIds);
+          });
+        }
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _resetSelectedUserOverrides() async {
+    if (_selectedUserId == null || _selectedUser == null || _isSaving) return;
+    setState(() => _isSaving = true);
+    try {
+      final targetCid = _resolveTargetCompanyIdForUser(_selectedUser!);
+      final ok = await _api.resetUserPermissions(_selectedUserId!, companyId: targetCid, clearAll: true);
+      if (ok && mounted) {
+        await _selectUser(_selectedUser!, skipUnsavedPrompt: true);
+        if (mounted) {
+          final uname = _selectedUser!['name'] ?? _selectedUser!['username'] ?? 'User';
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              backgroundColor: Colors.green.shade700,
+              content: Text('Reset $uname back to Role default permissions.'),
+            ),
+          );
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(backgroundColor: Colors.red.shade700, content: Text('Error resetting permissions: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isSaving = false);
+    }
+  }
+
   Future<bool> _showDiscardChangesDialog() async {
+    final targetDesc = _isUserModeActive
+        ? 'this user (${_selectedUser?['name'] ?? _selectedUser?['username'] ?? 'User'})'
+        : 'this role';
     final result = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Discard Unsaved Changes?'),
-        content: const Text('You have modified permission selections for this role. Switching roles will discard those changes.'),
+        content: Text('You have modified permission selections for $targetDesc. Switching will discard those changes.'),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
@@ -504,8 +702,20 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
 
   bool get _canEditCurrentRole {
     final cp = Provider.of<CompanyProvider>(context, listen: false);
-    if (cp.isSuperAdmin) return true;
     if (cp.isReadOnly) return false;
+
+    if (_isUserModeActive) {
+      if (_isSystemUser(_selectedUser)) return false;
+      if (cp.isSuperAdmin) return true;
+      if (_selectedUserId != null && cp.currentUserId != null && _selectedUserId == cp.currentUserId) {
+        return false;
+      }
+      final uOrgId = _parseIntId(_selectedUser?['organization_id'] ?? _selectedUser?['organisation_id']);
+      if (cp.currentOrgId != null && uOrgId != null && uOrgId != cp.currentOrgId) return false;
+      return true;
+    }
+
+    if (cp.isSuperAdmin) return true;
     if (_selectedRole == null) return false;
 
     final roleName = (_selectedRole!['name'] ?? '').toString();
@@ -529,8 +739,24 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
 
   String? get _editDisabledReason {
     final cp = Provider.of<CompanyProvider>(context, listen: false);
-    if (cp.isSuperAdmin) return null;
     if (cp.isReadOnly) return 'Read-Only Mode: You do not have permission to alter roles or permissions.';
+
+    if (_isUserModeActive) {
+      if (_isSystemUser(_selectedUser)) {
+        return 'System SuperAdmin user always holds full platform permissions and cannot be restricted here.';
+      }
+      if (cp.isSuperAdmin) return null;
+      if (_selectedUserId != null && cp.currentUserId != null && _selectedUserId == cp.currentUserId) {
+        return 'Self-Modification Prohibited: You cannot modify your own permissions.';
+      }
+      final uOrgId = _parseIntId(_selectedUser?['organization_id'] ?? _selectedUser?['organisation_id']);
+      if (cp.currentOrgId != null && uOrgId != null && uOrgId != cp.currentOrgId) {
+        return 'Cross-Organisation Isolation: You cannot modify users belonging to another organisation.';
+      }
+      return null;
+    }
+
+    if (cp.isSuperAdmin) return null;
     if (_selectedRole == null) return null;
 
     final roleName = (_selectedRole!['name'] ?? '').toString();
@@ -551,12 +777,12 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
   }
 
   Future<void> _savePermissions() async {
-    if (_selectedRoleId == null || _isSaving) return;
+    if ((!_isUserModeActive && _selectedRoleId == null) || _isSaving) return;
     if (!_canEditCurrentRole) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           backgroundColor: Colors.red.shade700,
-          content: Text(_editDisabledReason ?? 'You do not have permission to modify this role.'),
+          content: Text(_editDisabledReason ?? 'You do not have permission to modify this configuration.'),
         ),
       );
       return;
@@ -575,6 +801,60 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
     }
 
     try {
+      if (_isUserModeActive && _selectedUserId != null) {
+        final targetCid = _resolveTargetCompanyIdForUser(_selectedUser!);
+        final resp = await _api.updateUserPermissions(
+          _selectedUserId!,
+          toPersist.toList(),
+          companyId: targetCid,
+        );
+        if (resp != null && mounted) {
+          final companyProvider = Provider.of<CompanyProvider>(context, listen: false);
+          await companyProvider.fetchCompanyInfo(_api);
+
+          final grantedOv = (resp['granted_override_ids'] as List? ?? [])
+              .map((e) => _parseIntId(e))
+              .whereType<int>()
+              .toSet();
+          final revokedOv = (resp['revoked_override_ids'] as List? ?? [])
+              .map((e) => _parseIntId(e))
+              .whereType<int>()
+              .toSet();
+
+          setState(() {
+            _initialPermissionIds
+              ..clear()
+              ..addAll(_selectedPermissionIds);
+            _userGrantedOverrideIds
+              ..clear()
+              ..addAll(grantedOv);
+            _userRevokedOverrideIds
+              ..clear()
+              ..addAll(revokedOv);
+            _hasUserOverrides = grantedOv.isNotEmpty || revokedOv.isNotEmpty;
+          });
+
+          if (_effUserId == _selectedUserId) {
+            _loadUserEffectiveReport();
+          }
+
+          final userLabel = _selectedUser!['name'] ?? _selectedUser!['username'] ?? 'User';
+          final roleLabel = _selectedRole?['name'] ?? _selectedUser!['role'] ?? 'role';
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                backgroundColor: Colors.green.shade700,
+                content: Text(
+                  'Saved custom permissions for $userLabel only (${_selectedPermissionIds.length} active; shared "$roleLabel" role unchanged).',
+                ),
+              ),
+            );
+          }
+          return;
+        }
+        throw Exception('Failed to persist user permission overrides.');
+      }
+
       final success = await _api.updateRolePermissions(
         _selectedRoleId!,
         toPersist.toList(),
@@ -592,15 +872,11 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
           }
         });
 
-        final userContextMsg = _selectedUser != null
-            ? ' for ${_selectedUser!['name'] ?? _selectedUser!['username']} (${_selectedRole?['name'] ?? 'role'})'
-            : ' for ${_selectedRole?['name'] ?? 'role'}';
-
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               backgroundColor: Colors.green.shade700,
-              content: Text('Successfully updated permissions (${_selectedPermissionIds.length} granted)$userContextMsg.'),
+              content: Text('Successfully updated permissions (${_selectedPermissionIds.length} granted) for ${_selectedRole?['name'] ?? 'role'}.'),
             ),
           );
         }
@@ -895,10 +1171,17 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                     if (newMode == 'role') {
                       _selectedUserId = null;
                       _selectedUser = null;
+                      _clearUserOverrideState();
                     }
                   });
-                  if (_selectedRoleId != null) {
+                  if (newMode == 'role' && _selectedRoleId != null) {
                     _selectRole(_selectedRoleId!);
+                  } else if (newMode == 'user') {
+                    if (_selectedUser != null) {
+                      _selectUser(_selectedUser!, skipUnsavedPrompt: true);
+                    } else if (availableUsers.isNotEmpty && availableUsers.first is Map) {
+                      _selectUser(Map<String, dynamic>.from(availableUsers.first), skipUnsavedPrompt: true);
+                    }
                   }
                 },
                 style: const ButtonStyle(
@@ -948,27 +1231,8 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                   (u) => ((u['id'] is int) ? u['id'] : int.tryParse(u['id'].toString())) == val,
                   orElse: () => null,
                 );
-                if (targetUser != null) {
-                  final matchedRole = _findRoleForUser(targetUser);
-                  if (matchedRole != null) {
-                    setState(() {
-                      _selectedUserId = val;
-                      _selectedUser = Map<String, dynamic>.from(targetUser);
-                    });
-                    _selectRole(matchedRole['id'] as int);
-                  } else {
-                    setState(() {
-                      _selectedUserId = val;
-                      _selectedUser = Map<String, dynamic>.from(targetUser);
-                      _selectedRoleId = null;
-                      _selectedRole = null;
-                      _selectedPermissionIds.clear();
-                      _initialPermissionIds.clear();
-                    });
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text('No role definition found for: ${targetUser['role']}')),
-                    );
-                  }
+                if (targetUser != null && targetUser is Map) {
+                  _selectUser(Map<String, dynamic>.from(targetUser));
                 }
               }
             },
@@ -1122,10 +1386,17 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                     if (newMode == 'role') {
                       _selectedUserId = null;
                       _selectedUser = null;
+                      _clearUserOverrideState();
                     }
                   });
-                  if (_selectedRoleId != null) {
+                  if (newMode == 'role' && _selectedRoleId != null) {
                     _selectRole(_selectedRoleId!);
+                  } else if (newMode == 'user') {
+                    if (_selectedUser != null) {
+                      _selectUser(_selectedUser!, skipUnsavedPrompt: true);
+                    } else if (filteredUsers.isNotEmpty && filteredUsers.first is Map) {
+                      _selectUser(Map<String, dynamic>.from(filteredUsers.first), skipUnsavedPrompt: true);
+                    }
                   }
                 },
                 style: const ButtonStyle(
@@ -1303,24 +1574,8 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                             ],
                           ),
                           onTap: () {
-                            if (matchedRole != null) {
-                              setState(() {
-                                _selectedUserId = uid;
-                                _selectedUser = Map<String, dynamic>.from(u);
-                              });
-                              _selectRole(matchedRole['id'] as int);
-                            } else {
-                              setState(() {
-                                _selectedUserId = uid;
-                                _selectedUser = Map<String, dynamic>.from(u);
-                                _selectedRoleId = null;
-                                _selectedRole = null;
-                                _selectedPermissionIds.clear();
-                                _initialPermissionIds.clear();
-                              });
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(content: Text('No role definition found in registry for role: $roleStr')),
-                              );
+                            if (u is Map) {
+                              _selectUser(Map<String, dynamic>.from(u));
                             }
                           },
                         );
@@ -1496,7 +1751,7 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
 
   /// Unified scrollable container: the entire page scrolls seamlessly from top to bottom
   Widget _buildUnifiedScrollableEditor({required bool isDesktop}) {
-    if (_selectedRole == null) {
+    if (_selectedRole == null && !_isUserModeActive) {
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(24.0),
@@ -1509,14 +1764,18 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
               ],
               const Icon(Icons.touch_app_outlined, size: 48, color: Colors.grey),
               const SizedBox(height: 12),
-              const Text('Select a role to inspect and configure permissions.', style: TextStyle(fontSize: 15, color: Colors.grey)),
+              const Text('Select a role or user to inspect and configure permissions.', style: TextStyle(fontSize: 15, color: Colors.grey)),
             ],
           ),
         ),
       );
     }
 
-    final role = _selectedRole!;
+    final role = _selectedRole ?? {
+      'name': _selectedUser?['role'] ?? 'Custom User Role',
+      'scope': 'company',
+      'description': 'Customizing per-user permissions only.',
+    };
 
     return SingleChildScrollView(
       physics: const AlwaysScrollableScrollPhysics(),
@@ -1571,8 +1830,8 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
 
     final String badgeText = '$roleScope SCOPE';
     final String explanationText = hasSelectedUser
-        ? 'Configuring permissions for role "$roleName" (Assigned to $userDisplayName). Tree shows permissions for this role.'
-        : 'Configuring permissions for role "$roleName". Tree shows permissions for this role.';
+        ? 'Customizing permissions ONLY for "$userDisplayName" (Base Role: $roleName). Other users with "$roleName" remain unaffected.'
+        : 'Configuring shared permissions for role "$roleName". Changes apply to all users with this role.';
 
     return Container(
       padding: const EdgeInsets.all(16.0),
@@ -1630,6 +1889,23 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                               ),
                             ),
                           ),
+                          if (hasSelectedUser && _hasUserOverrides)
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: Colors.deepPurple.shade50,
+                                borderRadius: BorderRadius.circular(4),
+                                border: Border.all(color: Colors.deepPurple.shade300),
+                              ),
+                              child: Text(
+                                'USER OVERRIDE (+${_userGrantedOverrideIds.length} / -${_userRevokedOverrideIds.length})',
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.bold,
+                                  color: Colors.deepPurple.shade800,
+                                ),
+                              ),
+                            ),
                         ],
                       ),
                       const SizedBox(height: 2),
@@ -1651,9 +1927,14 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                       icon: const Icon(Icons.close, size: 20),
                       onPressed: () {
                         setState(() {
+                          _selectorMode = 'role';
                           _selectedUserId = null;
                           _selectedUser = null;
+                          _clearUserOverrideState();
                         });
+                        if (_selectedRoleId != null) {
+                          _selectRole(_selectedRoleId!);
+                        }
                       },
                     ),
                   ),
@@ -1671,6 +1952,12 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 if (_canEditCurrentRole) _buildPresetDropdown(),
+                if (_isUserModeActive && _hasUserOverrides && _canEditCurrentRole)
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.restore, size: 16),
+                    label: const Text('Reset to Role'),
+                    onPressed: _isSaving ? null : _resetSelectedUserOverrides,
+                  ),
                 ElevatedButton.icon(
                   icon: _isSaving
                       ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
@@ -2059,6 +2346,8 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
   bool _matchesModuleGroup(PermissionTreeNode rootNode) {
     if (_selectedGroupFilter == 'all') return true;
     switch (_selectedGroupFilter) {
+      case 'dashboard':
+        return rootNode.key == 'mod_dashboard';
       case 'hr':
         return rootNode.key == 'mod_hr';
       case 'inventory':
@@ -2697,6 +2986,29 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
     }
 
     final rawTree = [
+      // 0. Home & Dashboard
+      branch(
+        'mod_dashboard',
+        'Home & Dashboard',
+        icon: Icons.dashboard_outlined,
+        color: Colors.deepPurple,
+        children: [
+          branch(
+            'dash_home_branch',
+            'Dashboard & Alerts',
+            children: [
+              leaf('system.dashboard.view', customTitle: 'View Home / Dashboard & KPIs'),
+              leaf(
+                'assets.expiry_notifications.view',
+                customTitle: 'View Expiry Date Notifications (1M, 15d, 7d, 3/2/1d & Expiry Day)',
+              ),
+              leaf('system.reports.view', customTitle: 'View Analytical Business Reports'),
+              leaf('system.reports.export', customTitle: 'Export Management Reports'),
+            ],
+          ),
+        ],
+      ),
+
       // 1. HR & Employee
       branch(
         'mod_hr',
@@ -2937,6 +3249,18 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
               leaf('assets.registry.edit', customTitle: 'Edit Asset'),
               leaf('assets.registry.delete', customTitle: 'Delete Asset', sensitive: true),
               leaf('assets.registry.view_details', customTitle: 'View Asset Details'),
+              branch(
+                'asset_docs_branch',
+                'Asset & Compliance Documents',
+                children: [
+                  leaf('assets.documents.view', customTitle: 'View Asset & Statutory Documents'),
+                  leaf(
+                    'assets.documents.upload',
+                    customTitle: 'Upload Compliance / Service Document (with Expiry Date)',
+                  ),
+                  leaf('assets.documents.delete', customTitle: 'Delete Asset Document', sensitive: true),
+                ],
+              ),
             ],
           ),
           branch(
@@ -3107,22 +3431,22 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
             children: [
               branch(
                 'set_asset_categories_branch',
-                'Asset Categories',
+                'Asset Categories (Fields & Document Expiry)',
                 children: [
                   leaf('assets.config.view', customTitle: 'View Asset Categories'),
-                  leaf('assets.config.create', customTitle: 'Add Asset Category'),
-                  leaf('assets.config.manage', customTitle: 'Edit Asset Category'),
+                  leaf('assets.config.create', customTitle: 'Add Asset Category (with Date & Document Expiry Options)'),
+                  leaf('assets.config.manage', customTitle: 'Edit Asset Category (Fields, Documents & Expiry Rules)'),
                   leaf('assets.config.status', customTitle: 'Active and Deactive Asset Category'),
                   leaf('assets.config.delete', customTitle: 'Delete Asset Category', sensitive: true),
                 ],
               ),
               branch(
                 'set_field_lookup_branch',
-                'Field Lookup',
+                'Field Lookup (Default Core & Custom Date Expiry)',
                 children: [
-                  leaf('assets.lookup.view', customTitle: 'View Field Lookups'),
-                  leaf('assets.lookup.create', customTitle: 'Add Custom Field'),
-                  leaf('assets.lookup.edit', customTitle: 'Edit Custom Field'),
+                  leaf('assets.lookup.view', customTitle: 'View Field Lookups (Core & Suggestion)'),
+                  leaf('assets.lookup.create', customTitle: 'Add Custom / Core Field (with Expiry Date Option)'),
+                  leaf('assets.lookup.edit', customTitle: 'Edit Custom / Core Field (with Expiry Date Option)'),
                   leaf('assets.lookup.status', customTitle: 'Active and Deactive Custom Field'),
                 ],
               ),
@@ -3478,36 +3802,36 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
         if (isSuper)
           const PopupMenuItem(
             value: 'super_admin',
-            child: Text('System Level: SuperAdmin (All 88 permissions)'),
+            child: Text('System Level: SuperAdmin (All permissions)'),
           ),
         if (isSuper || !cp.isCompanyLevelUser)
           const PopupMenuItem(
             value: 'ceo',
-            child: Text('Organisation Level: CEO / OrgAdmin (41 permissions)'),
+            child: Text('Organisation Level: CEO / OrgAdmin'),
           ),
         const PopupMenuItem(
           value: 'admin',
-          child: Text('Company Level: Company Admin (73 permissions)'),
+          child: Text('Company Level: Company Admin'),
         ),
         const PopupMenuItem(
           value: 'manager',
-          child: Text('Company Level: Operations Manager (39 permissions)'),
+          child: Text('Company Level: Operations Manager'),
         ),
         const PopupMenuItem(
           value: 'accountant',
-          child: Text('Company Level: Accountant / Treasury (30 permissions)'),
+          child: Text('Company Level: Accountant / Treasury'),
         ),
         const PopupMenuItem(
           value: 'read_only',
-          child: Text('Read Only: Auditor / Read Only Profile (25 permissions)'),
+          child: Text('Read Only: Auditor / Read Only Profile'),
         ),
         const PopupMenuItem(
           value: 'supervisor',
-          child: Text('Operational: Plant Supervisor (14 permissions)'),
+          child: Text('Operational: Plant Supervisor'),
         ),
         const PopupMenuItem(
           value: 'worker',
-          child: Text('Operational: Job Work Logger (2 permissions)'),
+          child: Text('Operational: Job Work Logger'),
         ),
       ],
     );
@@ -3543,7 +3867,7 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                     const SizedBox(width: 10),
                     Expanded(
                       child: Text(
-                        'Unsaved modifications: $modifiedCount capability toggle(s) changed for ${_selectedRole?['name']}.',
+                        'Unsaved modifications: $modifiedCount capability toggle(s) changed for ${_isUserModeActive ? (_selectedUser?['name'] ?? _selectedUser?['username'] ?? 'User') : (_selectedRole?['name'] ?? 'Role')}.',
                         style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.amber.shade900),
                       ),
                     ),
@@ -3588,7 +3912,7 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
               const SizedBox(width: 10),
               Expanded(
                 child: Text(
-                  'Unsaved modifications: $modifiedCount capability toggle(s) changed for ${_selectedRole?['name']}.',
+                  'Unsaved modifications: $modifiedCount capability toggle(s) changed for ${_isUserModeActive ? (_selectedUser?['name'] ?? _selectedUser?['username'] ?? 'User') : (_selectedRole?['name'] ?? 'Role')}.',
                   style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.amber.shade900),
                 ),
               ),

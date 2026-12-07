@@ -6,6 +6,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:path/path.dart' as p;
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
+import 'package:open_file/open_file.dart';
 import 'package:printing/printing.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'invoice_service.dart';
@@ -1155,16 +1156,27 @@ class PdfInvoiceService {
                         _summaryRow('Subtotal', 'Rs. ${_fmt(subtotal)}'),
                         if (loadingCharges > 0)
                           _summaryRow(
-                            'Loading Charges',
-                            'Rs. ${_fmt(loadingCharges)}',
+                            freightByBuyer
+                                ? 'Loading Charges'
+                                : (freightPaidBy == 'Company'
+                                    ? 'Less: Loading (Company)'
+                                    : 'Loading (None)'),
+                            freightPaidBy == 'Company'
+                                ? '- Rs. ${_fmt(loadingCharges)}'
+                                : 'Rs. ${_fmt(loadingCharges)}',
+                            color: freightPaidBy == 'None' ? PdfColors.grey600 : null,
                           ),
                         if (freightCharges > 0)
                           _summaryRow(
                             freightByBuyer
                                 ? 'Freight Charges (Buyer)'
-                                : 'Freight Charges (Co. Exp)',
-                            'Rs. ${_fmt(freightCharges)}',
-                            color: freightByBuyer ? null : PdfColors.grey600,
+                                : (freightPaidBy == 'Company'
+                                    ? 'Less: Freight (Company)'
+                                    : 'Freight Charges (None)'),
+                            freightPaidBy == 'Company'
+                                ? '- Rs. ${_fmt(freightCharges)}'
+                                : 'Rs. ${_fmt(freightCharges)}',
+                            color: freightPaidBy == 'None' ? PdfColors.grey600 : null,
                           ),
                         _summaryRow(
                           'Taxable Amount',
@@ -1249,8 +1261,7 @@ class PdfInvoiceService {
                               final d = (p['discount'] as num?)?.toDouble() ?? 0.0;
                               if (d > 0) fixedDisc = d;
                             }
-                            final cf = freightPaidBy == 'Company' ? freightCharges : 0.0;
-                            final remBal = (grandTotal - sumPaid - fixedDisc - cf).clamp(0.0, double.infinity);
+                            final remBal = (grandTotal - sumPaid - fixedDisc).clamp(0.0, double.infinity);
                             return <pw.Widget>[
                               if (fixedDisc > 0)
                                 _summaryRow('Discount', 'Rs. ${_fmt(fixedDisc)}'),
@@ -1387,18 +1398,27 @@ class PdfInvoiceService {
       return filename;
     }
 
-    final targetDir = await getSafeDownloadsDirectory();
-
-    // Avoid file name collision by appending _1, _2, etc.
-    String filePath = p.join(targetDir.path, filename);
-    int counter = 1;
-    while (File(filePath).existsSync()) {
-      filePath = p.join(targetDir.path, '${baseFilename}_$counter.pdf');
-      counter++;
+    String uniquePathForDir(Directory dir) {
+      String candidate = p.join(dir.path, filename);
+      int counter = 1;
+      while (File(candidate).existsSync()) {
+        candidate = p.join(dir.path, '${baseFilename}_$counter.pdf');
+        counter++;
+      }
+      return candidate;
     }
 
-    final file = File(filePath);
-    await file.writeAsBytes(bytes);
+    Directory targetDir = await getSafeDownloadsDirectory();
+    String filePath = uniquePathForDir(targetDir);
+    try {
+      await File(filePath).writeAsBytes(bytes);
+    } catch (e) {
+      // Android 10+ Scoped Storage or restricted directory fallback to app documents sandbox
+      debugPrint('Primary PDF directory write failed ($e); falling back to ApplicationDocumentsDirectory');
+      targetDir = await getApplicationDocumentsDirectory();
+      filePath = uniquePathForDir(targetDir);
+      await File(filePath).writeAsBytes(bytes);
+    }
 
     // On mobile (Android / iOS), also trigger native share sheet
     if (!kIsWeb && (Platform.isAndroid || Platform.isIOS)) {
@@ -1412,10 +1432,17 @@ class PdfInvoiceService {
     return filePath;
   }
 
-  /// Resolve the best available downloads/save directory across Windows, Android, Linux, and macOS
+  /// Resolve the best available downloads/save directory across Windows, Android, iOS, Linux, and macOS
   static Future<Directory> getSafeDownloadsDirectory() async {
     if (kIsWeb) {
       throw UnsupportedError('Filesystem directories are not available on Web');
+    }
+
+    // On iOS, Documents directory integrates with UIFileSharingEnabled & Files app cleanly
+    if (Platform.isIOS) {
+      try {
+        return await getApplicationDocumentsDirectory();
+      } catch (_) {}
     }
 
     Directory? dir;
@@ -1435,10 +1462,8 @@ class PdfInvoiceService {
             dir = winDownloads;
           }
         } else if (!kIsWeb && Platform.isAndroid) {
-          final androidDownload = Directory('/storage/emulated/0/Download');
-          if (androidDownload.existsSync()) {
-            dir = androidDownload;
-          }
+          // Prefer app-scoped external storage / documents before public Downloads to avoid Scoped Storage EACCES
+          dir = await getExternalStorageDirectory() ?? await getApplicationDocumentsDirectory();
         } else if (!kIsWeb && (Platform.isMacOS || Platform.isLinux)) {
           final home = Platform.environment['HOME'];
           if (home != null && home.isNotEmpty) {
@@ -1478,6 +1503,11 @@ class PdfInvoiceService {
       if (!kIsWeb && Platform.isWindows) {
         final res = await Process.run('cmd', ['/c', 'start', '', filePath]);
         return res.exitCode == 0;
+      }
+
+      if (!kIsWeb && (Platform.isAndroid || Platform.isIOS)) {
+        final res = await OpenFile.open(filePath);
+        return res.type == ResultType.done;
       }
 
       final uri = Uri.file(filePath);
@@ -2217,15 +2247,23 @@ class PdfInvoiceService {
                         _summaryRow('Item Subtotal', 'Rs. ${_fmt(subtotal)}'),
                         if (loadingCharges > 0)
                           _summaryRow(
-                            freightBilled ? 'Loading Charges' : 'Loading (Direct)',
-                            'Rs. ${_fmt(loadingCharges)}',
-                            color: freightBilled ? null : PdfColors.grey600,
+                            freightBilled
+                                ? 'Loading Charges'
+                                : (freightPaidBy == 'Company' ? 'Less: Loading (Company)' : 'Loading (None)'),
+                            freightPaidBy == 'Company'
+                                ? '- Rs. ${_fmt(loadingCharges)}'
+                                : 'Rs. ${_fmt(loadingCharges)}',
+                            color: freightPaidBy == 'None' ? PdfColors.grey600 : null,
                           ),
                         if (freightCharges > 0)
                           _summaryRow(
-                            freightBilled ? 'Freight Charges (Billed)' : 'Freight (Direct/Vendor)',
-                            'Rs. ${_fmt(freightCharges)}',
-                            color: freightBilled ? null : PdfColors.grey600,
+                            freightBilled
+                                ? 'Freight Charges (Billed)'
+                                : (freightPaidBy == 'Company' ? 'Less: Freight (Company)' : 'Freight (None)'),
+                            freightPaidBy == 'Company'
+                                ? '- Rs. ${_fmt(freightCharges)}'
+                                : 'Rs. ${_fmt(freightCharges)}',
+                            color: freightPaidBy == 'None' ? PdfColors.grey600 : null,
                           ),
                         _summaryRow('Taxable Amount', 'Rs. ${_fmt(taxableAmount)}', isBold: true),
                         pw.Divider(color: PdfColors.grey300, thickness: 0.5),

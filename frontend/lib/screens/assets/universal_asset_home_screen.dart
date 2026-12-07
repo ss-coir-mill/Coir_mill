@@ -1,5 +1,6 @@
 import '../../widgets/maintenance_form_dialog.dart';
 import '../../widgets/maintenance_payment_dialog.dart';
+import '../../widgets/expiry_notifications_panel.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../services/asset_service.dart';
@@ -38,6 +39,7 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
   List<Map<String, dynamic>> _assetTypes = [];
   List<Map<String, dynamic>> _maintenanceRecords = [];
   List<Map<String, dynamic>> _reminders = [];
+  Map<String, dynamic>? _expiryData;
   Map<String, dynamic>? _registerReport;
 
   // Filter States - Tab 1 (Asset List)
@@ -98,6 +100,10 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
         search: _maintSearchCtrl.text.trim().isNotEmpty ? _maintSearchCtrl.text.trim() : null,
       );
       final reminders = await _reportService.getReminders(daysAhead: 90);
+      final expiryNotifs = await _reportService.getExpiryNotifications(
+        maxDaysAhead: 31,
+        referenceDate: DateFormat('yyyy-MM-dd').format(DateTime.now()),
+      );
       final regReport = await _reportService.getAssetRegisterReport();
 
       if (!mounted) return;
@@ -111,6 +117,7 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
         _assets = assets;
         _maintenanceRecords = maintRecords;
         _reminders = reminders;
+        _expiryData = expiryNotifs;
         _registerReport = regReport;
         _isLoading = false;
       });
@@ -1283,6 +1290,15 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
           ),
           const SizedBox(height: 12),
           _buildMetricCard('Total Maintenance Spend', _currencyFormat.format(totalMaintSpend), Icons.payments, Colors.indigo),
+          if (((_expiryData?['items'] as List?) ?? []).isNotEmpty) ...[
+            const SizedBox(height: 20),
+            ExpiryNotificationsPanel(
+              expiryData: _expiryData,
+              isLoading: _isLoading,
+              onRefresh: _loadAllData,
+              onAssetUpdated: _loadAllData,
+            ),
+          ],
           const SizedBox(height: 24),
 
           // Row 3: Category Distribution

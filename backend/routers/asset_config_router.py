@@ -58,6 +58,40 @@ DEFAULT_CORE_FIELDS = [
 ]
 
 
+def _extract_is_expiry_date(validation_rules: Optional[str]) -> bool:
+    """Return True if validation_rules JSON marks this field as an expiry date indicator."""
+    if not validation_rules:
+        return False
+    try:
+        vr = json.loads(validation_rules)
+        if isinstance(vr, dict):
+            return bool(vr.get("is_expiry_date", False))
+    except Exception:
+        pass
+    return False
+
+
+def _merge_expiry_validation_rules(
+    existing_rules: Optional[str],
+    is_expiry_date: Optional[bool],
+) -> Optional[str]:
+    """Merge is_expiry_date flag into validation_rules JSON string cleanly."""
+    vr: Dict[str, Any] = {}
+    if existing_rules:
+        try:
+            parsed = json.loads(existing_rules)
+            if isinstance(parsed, dict):
+                vr = parsed
+        except Exception:
+            vr = {}
+    if is_expiry_date is not None:
+        if is_expiry_date:
+            vr["is_expiry_date"] = True
+        else:
+            vr.pop("is_expiry_date", None)
+    return json.dumps(vr) if vr else None
+
+
 class AssetTypeBase(BaseModel):
     name: str = Field(..., max_length=100)
     code: str = Field(..., max_length=50)
@@ -143,6 +177,7 @@ class AssetFieldDefBase(BaseModel):
     placeholder: Optional[str] = None
     help_text: Optional[str] = None
     validation_rules: Optional[str] = None
+    is_expiry_date: bool = False
     lookup_category: Optional[str] = None
     options_json: Optional[str] = None
     sort_order: int = 0
@@ -150,6 +185,7 @@ class AssetFieldDefBase(BaseModel):
     is_locked: Optional[bool] = False
     is_admin_protected: Optional[bool] = False
     source: Optional[str] = None
+    target: Optional[str] = "asset"
 
 
 class AssetFieldDefCreate(AssetFieldDefBase):
@@ -167,6 +203,7 @@ class AssetFieldDefUpdate(BaseModel):
     placeholder: Optional[str] = None
     help_text: Optional[str] = None
     validation_rules: Optional[str] = None
+    is_expiry_date: Optional[bool] = None
     lookup_category: Optional[str] = None
     options_json: Optional[str] = None
     sort_order: Optional[int] = None
@@ -198,6 +235,7 @@ class AssetLookupFieldBase(BaseModel):
     default_value: Optional[str] = None
     options_json: Optional[str] = None
     validation_rules: Optional[str] = None
+    is_expiry_date: bool = False
     is_required_by_default: bool = False
     allow_required_toggle: bool = True
     allow_visibility_toggle: bool = True
@@ -236,6 +274,8 @@ class AssetLookupFieldUpdate(BaseModel):
     is_required_by_default: Optional[bool] = None
     is_active: Optional[bool] = None
     sort_order: Optional[int] = None
+    validation_rules: Optional[str] = None
+    is_expiry_date: Optional[bool] = None
     is_admin_protected: Optional[bool] = None
 
 
@@ -344,6 +384,8 @@ class UnifiedFieldInput(BaseModel):
     default_value: Optional[str] = None
     placeholder: Optional[str] = None
     options_json: Optional[str] = None
+    validation_rules: Optional[str] = None
+    is_expiry_date: bool = False
     sort_order: int = 0
 
 
@@ -561,7 +603,8 @@ def _verify_can_create_category(db: Session, user: models.User, company_id: int)
         "*:*", "*",
         "assets:*", "universal_assets:*",
         "universal_assets.category.create", "universal_assets.config.create",
-        "universal_assets.create", "universal_assets.category.add"
+        "universal_assets.create", "universal_assets.category.add",
+        "assets.config.create", "assets.config.manage"
     )):
         raise HTTPException(status_code=403, detail="Permission denied: explicit Category Create permission is required.")
 
@@ -575,7 +618,8 @@ def _verify_can_add_extensions(db: Session, user: models.User, company_id: int):
         "*:*", "*",
         "assets:*", "universal_assets:*",
         "universal_assets.category.add", "universal_assets.category.create",
-        "universal_assets.form_builder.manage", "universal_assets.config.edit"
+        "universal_assets.form_builder.manage", "universal_assets.config.edit",
+        "assets.config.create", "assets.config.manage", "assets.lookup.create"
     )):
         raise HTTPException(status_code=403, detail="Permission denied: explicit Category Add permission is required.")
 
@@ -589,7 +633,9 @@ def _verify_can_edit_category(db: Session, user: models.User, company_id: int):
         "*:*", "*",
         "assets:*", "universal_assets:*",
         "universal_assets.category.edit", "universal_assets.config.edit",
-        "universal_assets.form_builder.manage"
+        "universal_assets.form_builder.manage",
+        "assets.config.manage", "assets.config.status",
+        "assets.lookup.edit", "assets.lookup.status"
     )):
         raise HTTPException(status_code=403, detail="Permission denied: explicit Category Edit permission is required.")
 
@@ -604,7 +650,8 @@ def _verify_can_delete_category(db: Session, user: models.User, company_id: int)
     if not any(p in effective for p in (
         "*:*", "*",
         "assets:*", "universal_assets:*",
-        "universal_assets.category.delete", "universal_assets.config.delete"
+        "universal_assets.category.delete", "universal_assets.config.delete",
+        "assets.config.delete"
     )):
         raise HTTPException(status_code=403, detail="Permission denied: explicit Category Delete permission is required.")
 
@@ -617,7 +664,10 @@ def _verify_can_view_config(db: Session, user: models.User, company_id: int):
         "assets:*", "universal_assets:*",
         "universal_assets.category.view", "universal_assets.config.view",
         "universal_assets.view", "assets.view",
-        "universal_assets.category.create", "universal_assets.category.add"
+        "universal_assets.category.create", "universal_assets.category.add",
+        "assets.config.view", "assets.config.create", "assets.config.manage",
+        "assets.lookup.view", "assets.lookup.create", "assets.lookup.edit",
+        "assets.registry.view"
     )):
         raise HTTPException(status_code=403, detail="Permission denied: access to asset categories is not permitted.")
 
@@ -666,6 +716,8 @@ def _create_version_snapshot(asset_type: AssetType, user_id: Optional[int], chan
                 "is_locked": is_locked,
                 "is_admin_protected": is_locked,
                 "description": cf.help_text or cf.placeholder or "",
+                "validation_rules": cf.validation_rules,
+                "is_expiry_date": _extract_is_expiry_date(cf.validation_rules),
                 "sort_order": cf.sort_order,
                 "target": "core"
             })
@@ -675,7 +727,8 @@ def _create_version_snapshot(asset_type: AssetType, user_id: Optional[int], chan
                 cf,
                 is_locked=(cf["field_code"] in protected_codes),
                 is_admin_protected=(cf["field_code"] in protected_codes),
-                is_required=(True if cf["field_code"] in protected_codes else cf.get("is_required", False))
+                is_required=(True if cf["field_code"] in protected_codes else cf.get("is_required", False)),
+                is_expiry_date=bool(cf.get("is_expiry_date", False))
             )
             for cf in DEFAULT_CORE_FIELDS
         ]
@@ -717,6 +770,8 @@ def _create_version_snapshot(asset_type: AssetType, user_id: Optional[int], chan
                 "unit": f.unit,
                 "is_required": f.is_required,
                 "options_json": f.options_json,
+                "validation_rules": f.validation_rules,
+                "is_expiry_date": _extract_is_expiry_date(f.validation_rules),
                 "default_value": f.default_value,
                 "sort_order": f.sort_order,
                 "scope": f.scope,
@@ -753,6 +808,8 @@ def _create_version_snapshot(asset_type: AssetType, user_id: Optional[int], chan
                 "unit": f.unit,
                 "is_required": f.is_required,
                 "options_json": f.options_json,
+                "validation_rules": f.validation_rules,
+                "is_expiry_date": _extract_is_expiry_date(f.validation_rules),
                 "default_value": f.default_value,
                 "placeholder": getattr(f, "placeholder", None),
                 "sort_order": f.sort_order,
@@ -965,6 +1022,8 @@ def create_unified_asset_category(
                         cf["unit"] = std.get("unit")
                 
                 vr = {"is_locked": True, "is_admin_protected": True, "locked_by": "admin"} if is_locked else {}
+                if cf.get("is_expiry_date") or _extract_is_expiry_date(cf.get("validation_rules")):
+                    vr["is_expiry_date"] = True
                 c_field = AssetFieldDefinition(
                     asset_type_id=new_type.id,
                     section_id=core_section.id,
@@ -1013,6 +1072,7 @@ def create_unified_asset_category(
             else:
                 f_code = re.sub(r'[^A-Za-z0-9]+', '_', f_name).strip('_').lower()
 
+            f_rules = _merge_expiry_validation_rules(f.validation_rules, f.is_expiry_date)
             f_def = AssetFieldDefinition(
                 asset_type_id=new_type.id,
                 section_id=default_section.id,
@@ -1026,6 +1086,7 @@ def create_unified_asset_category(
                 is_required=f.is_required,
                 default_value=f.default_value,
                 placeholder=f.placeholder,
+                validation_rules=f_rules,
                 options_json=f.options_json,
                 sort_order=f.sort_order if f.sort_order is not None else idx,
                 target="asset",
@@ -1102,6 +1163,7 @@ def create_unified_asset_category(
                 else:
                     mf_code = re.sub(r'[^A-Za-z0-9]+', '_', mf_name).strip('_').lower()
 
+                mf_rules = _merge_expiry_validation_rules(mf.validation_rules, mf.is_expiry_date)
                 m_field = AssetFieldDefinition(
                     asset_type_id=new_type.id,
                     section_id=maint_section.id,
@@ -1115,6 +1177,7 @@ def create_unified_asset_category(
                     is_required=mf.is_required,
                     default_value=mf.default_value,
                     placeholder=mf.placeholder,
+                    validation_rules=mf_rules,
                     options_json=mf.options_json,
                     sort_order=mf.sort_order if mf.sort_order is not None else idx,
                     target="maintenance",
@@ -1595,7 +1658,10 @@ def list_fields(
     )
     if not include_inactive:
         query = query.filter(AssetFieldDefinition.is_active == True)
-    return query.order_by(AssetFieldDefinition.sort_order.asc()).all()
+    rows = query.order_by(AssetFieldDefinition.sort_order.asc()).all()
+    for row in rows:
+        setattr(row, "is_expiry_date", _extract_is_expiry_date(row.validation_rules))
+    return rows
 
 
 @router.post("/types/{type_id}/fields", response_model=AssetFieldDefOut, status_code=status.HTTP_201_CREATED)
@@ -1649,7 +1715,7 @@ def create_field(
         default_value=payload.default_value,
         placeholder=payload.placeholder,
         help_text=payload.help_text,
-        validation_rules=payload.validation_rules,
+        validation_rules=_merge_expiry_validation_rules(payload.validation_rules, payload.is_expiry_date),
         lookup_category=payload.lookup_category,
         options_json=payload.options_json,
         sort_order=payload.sort_order,
@@ -1658,6 +1724,7 @@ def create_field(
     db.add(new_field)
     db.commit()
     db.refresh(new_field)
+    setattr(new_field, "is_expiry_date", _extract_is_expiry_date(new_field.validation_rules))
     return new_field
 
 
@@ -1716,11 +1783,16 @@ def update_field(
         raise HTTPException(status_code=403, detail="Cannot modify field belonging to another company.")
 
     update_dict = payload.dict(exclude_unset=True)
+    is_expiry_val = update_dict.pop("is_expiry_date", None)
+    base_rules = update_dict.pop("validation_rules", field_def.validation_rules)
+    if "validation_rules" in payload.__fields_set__ or is_expiry_val is not None:
+        field_def.validation_rules = _merge_expiry_validation_rules(base_rules, is_expiry_val)
     for k, v in update_dict.items():
         setattr(field_def, k, v)
     field_def.updated_at = datetime.utcnow()
     db.commit()
     db.refresh(field_def)
+    setattr(field_def, "is_expiry_date", _extract_is_expiry_date(field_def.validation_rules))
     return field_def
 
 
@@ -2033,6 +2105,7 @@ def get_lookup_library(
         
         setattr(f, "source", source_name)
         setattr(f, "is_admin_protected", is_prot)
+        setattr(f, "is_expiry_date", _extract_is_expiry_date(f.validation_rules))
         if is_prot:
             f.is_required_by_default = True
         result.append(f)
@@ -2141,7 +2214,7 @@ def create_lookup_field(
         unit=payload.unit.strip() if payload.unit else None,
         default_value=payload.default_value,
         options_json=payload.options_json,
-        validation_rules=payload.validation_rules,
+        validation_rules=_merge_expiry_validation_rules(payload.validation_rules, payload.is_expiry_date),
         is_required_by_default=payload.is_required_by_default or is_prot,
         allow_required_toggle=payload.allow_required_toggle and not is_prot,
         allow_visibility_toggle=payload.allow_visibility_toggle and not is_prot,
@@ -2157,6 +2230,7 @@ def create_lookup_field(
     
     setattr(new_field, "source", "core" if is_core_create else ("custom" if new_field.is_custom else "suggestion"))
     setattr(new_field, "is_admin_protected", is_prot)
+    setattr(new_field, "is_expiry_date", _extract_is_expiry_date(new_field.validation_rules))
     return new_field
 
 
@@ -2234,6 +2308,9 @@ def update_lookup_field(
             field.is_required_by_default = payload.is_required_by_default or (code_lower in protected_codes)
         if payload.sort_order is not None:
             field.sort_order = payload.sort_order
+        if payload.validation_rules is not None or payload.is_expiry_date is not None:
+            base_rules = payload.validation_rules if payload.validation_rules is not None else field.validation_rules
+            field.validation_rules = _merge_expiry_validation_rules(base_rules, payload.is_expiry_date)
     else:
         # Suggestion / custom fields
         if payload.display_label is not None:
@@ -2257,6 +2334,9 @@ def update_lookup_field(
             field.is_active = payload.is_active
         if payload.sort_order is not None:
             field.sort_order = payload.sort_order
+        if payload.validation_rules is not None or payload.is_expiry_date is not None:
+            base_rules = payload.validation_rules if payload.validation_rules is not None else field.validation_rules
+            field.validation_rules = _merge_expiry_validation_rules(base_rules, payload.is_expiry_date)
 
     field.updated_at = datetime.utcnow()
     db.commit()
@@ -2266,6 +2346,7 @@ def update_lookup_field(
     source_val = "core" if (field.category == "Core Configuration Fields" or is_core) else ("custom" if field.is_custom else "suggestion")
     setattr(field, "source", source_val)
     setattr(field, "is_admin_protected", is_prot)
+    setattr(field, "is_expiry_date", _extract_is_expiry_date(field.validation_rules))
     return field
 
 
@@ -2367,6 +2448,7 @@ def add_field_from_lookup_library(
         existing.updated_at = datetime.utcnow()
         db.commit()
         db.refresh(existing)
+        setattr(existing, "is_expiry_date", _extract_is_expiry_date(existing.validation_rules))
         return existing
 
     new_field = AssetFieldDefinition(
@@ -2391,6 +2473,7 @@ def add_field_from_lookup_library(
     db.add(new_field)
     db.commit()
     db.refresh(new_field)
+    setattr(new_field, "is_expiry_date", _extract_is_expiry_date(new_field.validation_rules))
     return new_field
 
 
@@ -2653,14 +2736,19 @@ def get_form_schema(
                                 unit=f.get("unit"),
                                 is_required=f.get("is_required", False),
                                 default_value=f.get("default_value"),
+                                validation_rules=f.get("validation_rules"),
+                                is_expiry_date=bool(f.get("is_expiry_date") or _extract_is_expiry_date(f.get("validation_rules"))),
                                 options_json=f.get("options_json"),
                                 sort_order=f.get("sort_order", 0),
-                                is_active=True
+                                is_active=True,
+                                target=(f.get("target") or "asset"),
                             )
-                            for f in snap_data.get("fields", []) if f.get("section_id") == s["id"]
+                            for f in snap_data.get("fields", [])
+                            if f.get("section_id") == s["id"] and (f.get("target") or "asset") == "asset"
                         ]
                     )
                     for s in snap_data.get("sections", [])
+                    if (s.get("section_code") or "").strip().lower() not in ("maintenance_specs", "maintenance", "core_specs")
                 ]
                 unsectioned = [
                     AssetFieldDefOut(
@@ -2675,6 +2763,8 @@ def get_form_schema(
                         unit=f.get("unit"),
                         is_required=f.get("is_required", False),
                         default_value=f.get("default_value"),
+                        validation_rules=f.get("validation_rules"),
+                        is_expiry_date=bool(f.get("is_expiry_date") or _extract_is_expiry_date(f.get("validation_rules"))),
                         options_json=f.get("options_json"),
                         sort_order=f.get("sort_order", 0),
                         is_active=True
@@ -2761,6 +2851,7 @@ def get_form_schema(
         if is_l:
             f_out.is_required = True
         f_out.source = "core" if getattr(f, "target", "asset") == "core" else ("library" if getattr(f, "lookup_field_id", None) else "custom")
+        f_out.is_expiry_date = _extract_is_expiry_date(f.validation_rules)
         if f.section_id is not None:
             fields_by_section.setdefault(f.section_id, []).append(f_out)
         else:
@@ -2768,6 +2859,8 @@ def get_form_schema(
 
     section_schemas: List[DynamicFormSectionSchema] = []
     for s in sections:
+        if (s.section_code or "").strip().lower() in ("maintenance_specs", "maintenance", "core_specs"):
+            continue
         section_schemas.append(
             DynamicFormSectionSchema(
                 section=AssetSectionOut.from_orm(s),
@@ -2803,6 +2896,8 @@ def get_form_schema(
                 "is_locked": is_locked,
                 "is_admin_protected": is_locked,
                 "description": cf.help_text or cf.placeholder or "",
+                "validation_rules": cf.validation_rules,
+                "is_expiry_date": _extract_is_expiry_date(cf.validation_rules),
                 "sort_order": cf.sort_order,
                 "target": "core"
             })
@@ -2813,7 +2908,8 @@ def get_form_schema(
                 cf,
                 is_locked=(cf["field_code"] in protected_codes),
                 is_admin_protected=(cf["field_code"] in protected_codes),
-                is_required=(True if cf["field_code"] in protected_codes else cf.get("is_required", False))
+                is_required=(True if cf["field_code"] in protected_codes else cf.get("is_required", False)),
+                is_expiry_date=bool(cf.get("is_expiry_date", False))
             )
             for cf in DEFAULT_CORE_FIELDS
         ]
@@ -2838,15 +2934,54 @@ def get_default_core_fields(
     """Retrieve standard core configuration fields with their Admin-Protected status."""
     protected_codes = set(get_admin_protected_default_core_field_codes(db, x_company_id))
     user_scope, can_manage = get_user_scope_and_admin_capability(db, current_user, x_company_id)
+    _ensure_lookup_library_seeded(db)
+    core_lookups = db.query(AssetLookupField).filter(
+        AssetLookupField.category == "Core Configuration Fields",
+        AssetLookupField.is_active == True,
+    ).order_by(AssetLookupField.sort_order.asc()).all()
+    core_lookup_by_code = {lf.field_code.lower(): lf for lf in core_lookups}
+
     result = []
+    seen_codes = set()
     for cf in DEFAULT_CORE_FIELDS:
         c_copy = dict(cf)
+        code_l = c_copy["field_code"].lower()
+        seen_codes.add(code_l)
+        lf = core_lookup_by_code.get(code_l)
+        if lf:
+            c_copy["field_name"] = lf.display_label or lf.field_name or c_copy["field_name"]
+            c_copy["description"] = lf.description if lf.description is not None else c_copy.get("description")
+            c_copy["unit"] = lf.unit
+            c_copy["is_expiry_date"] = _extract_is_expiry_date(lf.validation_rules)
+            c_copy["validation_rules"] = lf.validation_rules
+        else:
+            c_copy["is_expiry_date"] = bool(c_copy.get("is_expiry_date", False))
         is_locked = c_copy["field_code"] in protected_codes
         c_copy["is_locked"] = is_locked
         c_copy["is_admin_protected"] = is_locked
         if is_locked:
             c_copy["is_required"] = True
+        elif lf:
+            c_copy["is_required"] = bool(lf.is_required_by_default)
         result.append(c_copy)
+
+    for lf in core_lookups:
+        code_l = lf.field_code.lower()
+        if code_l in seen_codes:
+            continue
+        is_locked = code_l in protected_codes
+        result.append({
+            "field_name": lf.display_label or lf.field_name,
+            "field_code": lf.field_code,
+            "field_type": lf.data_type or "text",
+            "unit": lf.unit,
+            "description": lf.description or "",
+            "is_required": True if is_locked else bool(lf.is_required_by_default),
+            "is_locked": is_locked,
+            "is_admin_protected": is_locked,
+            "is_expiry_date": _extract_is_expiry_date(lf.validation_rules),
+            "validation_rules": lf.validation_rules,
+        })
     return {
         "status": "success",
         "core_fields": result,
@@ -3633,6 +3768,8 @@ def get_category_full_config(
             "default_value": f.default_value,
             "placeholder": f.placeholder,
             "options_json": f.options_json,
+            "validation_rules": f.validation_rules,
+            "is_expiry_date": _extract_is_expiry_date(f.validation_rules),
             "sort_order": f.sort_order,
             "lookup_field_id": f.lookup_field_id,
             "source": "library" if f.lookup_field_id else "custom",
@@ -3654,6 +3791,8 @@ def get_category_full_config(
             "default_value": f.default_value,
             "placeholder": f.placeholder,
             "options_json": f.options_json,
+            "validation_rules": f.validation_rules,
+            "is_expiry_date": _extract_is_expiry_date(f.validation_rules),
             "sort_order": f.sort_order,
             "lookup_field_id": f.lookup_field_id,
             "target": "maintenance"
@@ -3741,6 +3880,8 @@ def get_category_full_config(
                 "is_locked": is_locked,
                 "is_admin_protected": is_locked,
                 "description": f.help_text or f.placeholder or "",
+                "validation_rules": f.validation_rules,
+                "is_expiry_date": _extract_is_expiry_date(f.validation_rules),
                 "sort_order": f.sort_order,
                 "target": "core"
             })
@@ -3760,6 +3901,7 @@ def get_category_full_config(
                 is_locked = c_item.get("is_locked") or c_item.get("is_admin_protected") or (code in protected_codes)
                 c_item["is_locked"] = is_locked
                 c_item["is_admin_protected"] = is_locked
+                c_item["is_expiry_date"] = bool(c_item.get("is_expiry_date") or _extract_is_expiry_date(c_item.get("validation_rules")))
                 if is_locked:
                     c_item["is_required"] = True
                 core_fields.append(c_item)
@@ -3769,7 +3911,8 @@ def get_category_full_config(
                     cf,
                     is_locked=(cf["field_code"] in protected_codes),
                     is_admin_protected=(cf["field_code"] in protected_codes),
-                    is_required=(True if cf["field_code"] in protected_codes else cf.get("is_required", False))
+                    is_required=(True if cf["field_code"] in protected_codes else cf.get("is_required", False)),
+                    is_expiry_date=bool(cf.get("is_expiry_date", False))
                 )
                 for cf in DEFAULT_CORE_FIELDS
             ]
@@ -4032,6 +4175,8 @@ def update_unified_asset_category(
             cf_code = (cf.get("field_code") or re.sub(r'[^A-Za-z0-9]+', '_', cf_name)).strip('_').lower()
             is_locked = (cf_code in protected_codes) or bool(cf.get("is_locked") or cf.get("is_admin_protected"))
             vr = {"is_locked": True, "is_admin_protected": True, "locked_by": "admin"} if is_locked else {}
+            if cf.get("is_expiry_date") or _extract_is_expiry_date(cf.get("validation_rules")):
+                vr["is_expiry_date"] = True
             c_field = AssetFieldDefinition(
                 asset_type_id=type_id,
                 section_id=core_section.id,
@@ -4071,6 +4216,7 @@ def update_unified_asset_category(
             is_required=f.is_required,
             default_value=f.default_value,
             placeholder=f.placeholder,
+            validation_rules=_merge_expiry_validation_rules(f.validation_rules, f.is_expiry_date),
             options_json=f.options_json,
             sort_order=f.sort_order if f.sort_order is not None else idx,
             target="asset",
@@ -4101,6 +4247,7 @@ def update_unified_asset_category(
                 is_required=mf.is_required,
                 default_value=mf.default_value,
                 placeholder=mf.placeholder,
+                validation_rules=_merge_expiry_validation_rules(mf.validation_rules, mf.is_expiry_date),
                 options_json=mf.options_json,
                 sort_order=mf.sort_order if mf.sort_order is not None else idx,
                 target="maintenance",

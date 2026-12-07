@@ -293,6 +293,11 @@ class InvoiceBase(BaseModel):
     client_id: int
     total_amount: float
     additional_notes: Optional[str] = None
+    paid_amount: Optional[float] = None
+    discount: Optional[float] = None
+    payment_status: Optional[str] = None
+    payment_date: Optional[str] = None
+    payment_account: Optional[str] = None
 
 class InvoiceCreate(InvoiceBase):
     items: List[InvoiceItemCreate]

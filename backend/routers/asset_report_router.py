@@ -12,7 +12,8 @@ Reports:
 
 import io
 import csv
-from datetime import datetime, timedelta
+import json
+from datetime import datetime, date, timedelta
 from typing import List, Optional, Dict, Any
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import Response
@@ -31,6 +32,7 @@ from models_assets import (
     AssetMaintenancePayment,
     AssetFieldValue,
     AssetFieldDefinition,
+    AssetLookupField,
     UniversalAssetDocument,
     AssetDocumentRequirement,
     AssetDocumentNotification,
@@ -125,6 +127,35 @@ class DocumentExpiryReportOut(BaseModel):
     items: List[DocumentExpiryItem]
 
 
+class ExpiryNotificationItem(BaseModel):
+    id: str
+    source_type: str  # document, date_field, core_date_field, maintenance_date_field
+    asset_id: int
+    asset_code: str
+    asset_name: str
+    asset_type_name: str
+    category: str
+    title: str
+    subtitle: Optional[str] = None
+    expiry_date: str  # YYYY-MM-DD
+    days_remaining: int
+    milestone_key: str  # expired, expiry_day, 1_day, 2_days, 3_days, 7_days, 15_days, 1_month
+    milestone_label: str
+    severity: str  # expired, critical, high, warning, notice, upcoming
+    is_exact_milestone: bool = False
+    document_id: Optional[int] = None
+    field_code: Optional[str] = None
+    maintenance_id: Optional[int] = None
+
+
+class ExpiryNotificationsReportOut(BaseModel):
+    reference_date: str
+    max_days_ahead: int
+    total_alerts: int
+    milestone_counts: Dict[str, int]
+    items: List[ExpiryNotificationItem]
+
+
 # =========================================================================
 # RBAC Access Guard (Strict Deny-by-Default, No Admin Bypass)
 # =========================================================================
@@ -139,7 +170,10 @@ def _verify_report_access(db: Session, user: models.User, company_id: int):
         "*:*", "*",
         "assets:*", "universal_assets:*",
         "assets.view", "universal_assets.view",
-        "assets.report.view", "reports.view"
+        "assets.report.view", "reports.view",
+        "assets.overview.view", "assets.reminders.view",
+        "assets.expiry_notifications.view", "assets.registry.view",
+        "assets.reports.export",
     )):
         return True
 
@@ -160,6 +194,28 @@ def get_asset_register_report(
 ):
     """Generate universal asset register with valuation and maintenance totals."""
     _verify_report_access(db, current_user, company_id)
+
+    effective = RBACService.get_user_effective_permissions(db, current_user.id, company_id)
+    if not (
+        RBACService.is_read_only_user(db, current_user, company_id)
+        or current_user.role in ("ReadOnly", "Viewer")
+        or any(
+            p in effective
+            for p in (
+                "*:*", "*",
+                "assets:*", "universal_assets:*",
+                "assets.view", "universal_assets.view",
+                "assets.expiry_notifications.view",
+                "assets.reminders.view",
+                "assets.overview.view",
+                "assets.report.view", "reports.view",
+            )
+        )
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="Permission denied: requires 'assets.expiry_notifications.view' permission.",
+        )
 
     query = db.query(UniversalAsset).filter(
         UniversalAsset.company_id == company_id,
@@ -258,6 +314,28 @@ def get_asset_tco_report(
     """
     _verify_report_access(db, current_user, company_id)
 
+    effective = RBACService.get_user_effective_permissions(db, current_user.id, company_id)
+    if not (
+        RBACService.is_read_only_user(db, current_user, company_id)
+        or current_user.role in ("ReadOnly", "Viewer")
+        or any(
+            p in effective
+            for p in (
+                "*:*", "*",
+                "assets:*", "universal_assets:*",
+                "assets.view", "universal_assets.view",
+                "assets.expiry_notifications.view",
+                "assets.reminders.view",
+                "assets.overview.view",
+                "assets.report.view", "reports.view",
+            )
+        )
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="Permission denied: requires 'assets.expiry_notifications.view' permission.",
+        )
+
     assets = db.query(UniversalAsset).filter(
         UniversalAsset.company_id == company_id,
         UniversalAsset.is_active == True
@@ -317,6 +395,28 @@ def get_asset_reminders(
     Get upcoming and overdue scheduled maintenance services within the specified window.
     """
     _verify_report_access(db, current_user, company_id)
+
+    effective = RBACService.get_user_effective_permissions(db, current_user.id, company_id)
+    if not (
+        RBACService.is_read_only_user(db, current_user, company_id)
+        or current_user.role in ("ReadOnly", "Viewer")
+        or any(
+            p in effective
+            for p in (
+                "*:*", "*",
+                "assets:*", "universal_assets:*",
+                "assets.view", "universal_assets.view",
+                "assets.expiry_notifications.view",
+                "assets.reminders.view",
+                "assets.overview.view",
+                "assets.report.view", "reports.view",
+            )
+        )
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="Permission denied: requires 'assets.expiry_notifications.view' permission.",
+        )
 
     today = datetime.utcnow().date()
     cutoff = today + timedelta(days=days_ahead)
@@ -397,6 +497,28 @@ def get_document_expiries(
     Automatically records stage transitions in asset_document_notifications to prevent duplicate alerts.
     """
     _verify_report_access(db, current_user, company_id)
+
+    effective = RBACService.get_user_effective_permissions(db, current_user.id, company_id)
+    if not (
+        RBACService.is_read_only_user(db, current_user, company_id)
+        or current_user.role in ("ReadOnly", "Viewer")
+        or any(
+            p in effective
+            for p in (
+                "*:*", "*",
+                "assets:*", "universal_assets:*",
+                "assets.view", "universal_assets.view",
+                "assets.expiry_notifications.view",
+                "assets.reminders.view",
+                "assets.overview.view",
+                "assets.report.view", "reports.view",
+            )
+        )
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="Permission denied: requires 'assets.expiry_notifications.view' permission.",
+        )
 
     today = datetime.utcnow().date()
 
@@ -504,6 +626,389 @@ def get_document_expiries(
     )
 
 
+def _parse_date_only(raw_val: Any) -> Optional[date]:
+    """Parse datetime/date/ISO string cleanly to a date object."""
+    if raw_val is None:
+        return None
+    if isinstance(raw_val, datetime):
+        return raw_val.date()
+    if isinstance(raw_val, date):
+        return raw_val
+    if isinstance(raw_val, str):
+        s = raw_val.strip()
+        if not s:
+            return None
+        try:
+            return datetime.fromisoformat(s.replace("Z", "+00:00")).date()
+        except Exception:
+            pass
+        for fmt in ("%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y"):
+            try:
+                return datetime.strptime(s[:10], fmt).date()
+            except Exception:
+                continue
+    return None
+
+
+def _is_expiry_flagged_rules(validation_rules: Optional[str]) -> bool:
+    if not validation_rules:
+        return False
+    try:
+        parsed = json.loads(validation_rules)
+        if isinstance(parsed, dict):
+            return bool(parsed.get("is_expiry_date", False))
+    except Exception:
+        pass
+    return False
+
+
+def _classify_expiry_milestone(diff: int) -> tuple:
+    """
+    Classify days remaining into the requested notification milestone windows:
+    - Expired (< 0)
+    - Expiry Day (0)
+    - 1, 2, 3 days before
+    - 7 days before (4..7)
+    - 15 days before (8..15)
+    - 1 month before (16..31)
+    """
+    if diff < 0:
+        overdue = abs(diff)
+        return (
+            "expired",
+            f"Expired {overdue} day{'s' if overdue != 1 else ''} ago",
+            "expired",
+            True,
+        )
+    if diff == 0:
+        return ("expiry_day", "Expires Today (Expiry Day)", "critical", True)
+    if diff == 1:
+        return ("1_day", "1 Day Before Expiry", "critical", True)
+    if diff == 2:
+        return ("2_days", "2 Days Before Expiry", "critical", True)
+    if diff == 3:
+        return ("3_days", "3 Days Before Expiry", "high", True)
+    if diff <= 7:
+        label = "7 Days Before Expiry" if diff == 7 else f"7-Day Reminder ({diff} days left)"
+        return ("7_days", label, "warning", diff == 7)
+    if diff <= 15:
+        label = "15 Days Before Expiry" if diff == 15 else f"15-Day Reminder ({diff} days left)"
+        return ("15_days", label, "notice", diff == 15)
+    label = "1 Month Before Expiry" if diff in (30, 31) else f"1-Month Reminder ({diff} days left)"
+    return ("1_month", label, "upcoming", diff in (30, 31))
+
+
+@router.get("/expiry-notifications", response_model=ExpiryNotificationsReportOut)
+def get_dashboard_expiry_notifications(
+    max_days_ahead: int = Query(31, ge=0, le=365),
+    milestone: Optional[str] = Query(None),
+    exact_only: bool = Query(False),
+    reference_date: Optional[str] = Query(None),
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db),
+):
+    """
+    Unified Expiry Date Notifications feed for Home/Dashboard across:
+    - Asset & Maintenance Documents (where track_expiry is enabled or ad-hoc expiry_date exists)
+    - Custom/Suggestion & Core Date Fields marked 'Indicates Expiry Date'
+    - Maintenance Date Fields marked 'Indicates Expiry Date'
+    """
+    _verify_report_access(db, current_user, company_id)
+
+    effective = RBACService.get_user_effective_permissions(db, current_user.id, company_id)
+    if not (
+        RBACService.is_read_only_user(db, current_user, company_id)
+        or current_user.role in ("ReadOnly", "Viewer")
+        or any(
+            p in effective
+            for p in (
+                "*:*", "*",
+                "assets:*", "universal_assets:*",
+                "assets.view", "universal_assets.view",
+                "assets.expiry_notifications.view",
+                "assets.reminders.view",
+                "assets.overview.view",
+                "assets.report.view", "reports.view",
+            )
+        )
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="Permission denied: requires 'assets.expiry_notifications.view' permission.",
+        )
+
+    today = _parse_date_only(reference_date) or datetime.utcnow().date()
+
+    assets = db.query(UniversalAsset).filter(
+        UniversalAsset.company_id == company_id,
+        UniversalAsset.is_active == True,
+    ).all()
+    if not assets:
+        return ExpiryNotificationsReportOut(
+            reference_date=today.isoformat(),
+            max_days_ahead=max_days_ahead,
+            total_alerts=0,
+            milestone_counts={
+                "expired": 0,
+                "expiry_day": 0,
+                "1_day": 0,
+                "2_days": 0,
+                "3_days": 0,
+                "7_days": 0,
+                "15_days": 0,
+                "1_month": 0,
+            },
+            items=[],
+        )
+
+    assets_map = {a.id: a for a in assets}
+    asset_ids = list(assets_map.keys())
+    type_ids = {a.asset_type_id for a in assets if a.asset_type_id}
+    types_map = (
+        {t.id: t for t in db.query(AssetType).filter(AssetType.id.in_(type_ids)).all()}
+        if type_ids
+        else {}
+    )
+
+    items: List[ExpiryNotificationItem] = []
+
+    def _append_item(
+        item_id: str,
+        source_type: str,
+        asset: UniversalAsset,
+        title: str,
+        subtitle: Optional[str],
+        exp_d: date,
+        document_id: Optional[int] = None,
+        field_code: Optional[str] = None,
+        maintenance_id: Optional[int] = None,
+    ):
+        diff = (exp_d - today).days
+        if diff > max_days_ahead:
+            return
+        m_key, m_label, severity, is_exact = _classify_expiry_milestone(diff)
+        if exact_only and not is_exact:
+            return
+        t_obj = types_map.get(asset.asset_type_id)
+        items.append(
+            ExpiryNotificationItem(
+                id=item_id,
+                source_type=source_type,
+                asset_id=asset.id,
+                asset_code=asset.asset_code,
+                asset_name=asset.name,
+                asset_type_name=t_obj.name if t_obj else "Asset",
+                category=t_obj.category if t_obj else "General",
+                title=title,
+                subtitle=subtitle,
+                expiry_date=exp_d.isoformat(),
+                days_remaining=diff,
+                milestone_key=m_key,
+                milestone_label=m_label,
+                severity=severity,
+                is_exact_milestone=is_exact,
+                document_id=document_id,
+                field_code=field_code,
+                maintenance_id=maintenance_id,
+            )
+        )
+
+    # 1. Documents (Asset & Maintenance docs with expiry_date)
+    docs = db.query(UniversalAssetDocument).filter(
+        UniversalAssetDocument.company_id == company_id,
+        UniversalAssetDocument.asset_id.in_(asset_ids),
+        UniversalAssetDocument.is_active == True,
+        UniversalAssetDocument.is_current_version == True,
+        UniversalAssetDocument.expiry_date != None,
+    ).all()
+    req_ids = {d.requirement_id for d in docs if d.requirement_id}
+    reqs_map = (
+        {r.id: r for r in db.query(AssetDocumentRequirement).filter(AssetDocumentRequirement.id.in_(req_ids)).all()}
+        if req_ids
+        else {}
+    )
+    for d in docs:
+        asset = assets_map.get(d.asset_id)
+        if not asset:
+            continue
+        req = reqs_map.get(d.requirement_id) if d.requirement_id else None
+        if req is not None and not req.track_expiry:
+            continue
+        exp_d = _parse_date_only(d.expiry_date)
+        if not exp_d:
+            continue
+        doc_label = req.document_name if req else d.title
+        sub = f"Document • {d.document_category}"
+        if d.document_number:
+            sub += f" • Ref: {d.document_number}"
+        _append_item(
+            item_id=f"doc_{d.id}",
+            source_type="document",
+            asset=asset,
+            title=doc_label,
+            subtitle=sub,
+            exp_d=exp_d,
+            document_id=d.id,
+            maintenance_id=d.maintenance_id,
+        )
+
+    # 2. Field definitions marked is_expiry_date=True (asset, core, maintenance)
+    field_defs = (
+        db.query(AssetFieldDefinition)
+        .filter(
+            AssetFieldDefinition.asset_type_id.in_(type_ids),
+            AssetFieldDefinition.is_active == True,
+            AssetFieldDefinition.field_type == "date",
+        )
+        .all()
+        if type_ids
+        else []
+    )
+    expiry_field_defs = [fd for fd in field_defs if _is_expiry_flagged_rules(fd.validation_rules)]
+    has_core_defs_by_type = {fd.asset_type_id for fd in field_defs if getattr(fd, "target", "asset") == "core"}
+
+    # Fallback check: if legacy category has no core field defs, check Central Core Lookup for purchase_date
+    purchase_date_lookup = db.query(AssetLookupField).filter(
+        AssetLookupField.category == "Core Configuration Fields",
+        AssetLookupField.field_code == "purchase_date",
+        AssetLookupField.is_active == True,
+    ).first()
+    purchase_date_lookup_is_expiry = (
+        _is_expiry_flagged_rules(purchase_date_lookup.validation_rules)
+        if purchase_date_lookup
+        else False
+    )
+
+    core_purchase_expiry_types = {
+        fd.asset_type_id
+        for fd in expiry_field_defs
+        if getattr(fd, "target", "asset") == "core" and (fd.field_code or "").lower() == "purchase_date"
+    }
+    core_purchase_label_by_type = {
+        fd.asset_type_id: fd.field_name
+        for fd in expiry_field_defs
+        if getattr(fd, "target", "asset") == "core" and (fd.field_code or "").lower() == "purchase_date"
+    }
+
+    for asset in assets:
+        is_core_exp = (
+            asset.asset_type_id in core_purchase_expiry_types
+            or (asset.asset_type_id not in has_core_defs_by_type and purchase_date_lookup_is_expiry)
+        )
+        if is_core_exp and asset.purchase_date is not None:
+            exp_d = _parse_date_only(asset.purchase_date)
+            if exp_d:
+                label = core_purchase_label_by_type.get(asset.asset_type_id, "Purchase / Acquisition Date")
+                _append_item(
+                    item_id=f"core_purchase_date_{asset.id}",
+                    source_type="core_date_field",
+                    asset=asset,
+                    title=label,
+                    subtitle="Default Core Date Field",
+                    exp_d=exp_d,
+                    field_code="purchase_date",
+                )
+
+    # 3. Dynamic asset & custom core field values marked is_expiry_date=True
+    asset_target_defs = {
+        fd.id: fd
+        for fd in expiry_field_defs
+        if getattr(fd, "target", "asset") in ("asset", "core")
+    }
+    if asset_target_defs:
+        fvals = db.query(AssetFieldValue).filter(
+            AssetFieldValue.asset_id.in_(asset_ids),
+            AssetFieldValue.field_def_id.in_(list(asset_target_defs.keys())),
+        ).all()
+        for fv in fvals:
+            asset = assets_map.get(fv.asset_id)
+            fd = asset_target_defs.get(fv.field_def_id)
+            if not asset or not fd:
+                continue
+            exp_d = _parse_date_only(fv.value_date) or _parse_date_only(fv.value_text)
+            if not exp_d:
+                continue
+            is_core_tgt = getattr(fd, "target", "asset") == "core"
+            _append_item(
+                item_id=f"fval_{fv.id}",
+                source_type="core_date_field" if is_core_tgt else "date_field",
+                asset=asset,
+                title=fd.field_name,
+                subtitle="Core Date Field" if is_core_tgt else "Asset Date Field",
+                exp_d=exp_d,
+                field_code=fd.field_code,
+            )
+
+    # 4. Maintenance date fields marked is_expiry_date=True
+    maint_defs_by_type: Dict[int, List[AssetFieldDefinition]] = {}
+    for fd in expiry_field_defs:
+        if getattr(fd, "target", "asset") == "maintenance":
+            maint_defs_by_type.setdefault(fd.asset_type_id, []).append(fd)
+    if maint_defs_by_type:
+        maint_records = db.query(AssetMaintenanceRecord).filter(
+            AssetMaintenanceRecord.company_id == company_id,
+            AssetMaintenanceRecord.asset_id.in_(asset_ids),
+            AssetMaintenanceRecord.custom_fields_json != None,
+        ).all()
+        for mr in maint_records:
+            asset = assets_map.get(mr.asset_id)
+            if not asset:
+                continue
+            defs = maint_defs_by_type.get(asset.asset_type_id, [])
+            if not defs:
+                continue
+            try:
+                cf_data = json.loads(mr.custom_fields_json) if mr.custom_fields_json else {}
+            except Exception:
+                cf_data = {}
+            if not isinstance(cf_data, dict):
+                continue
+            for fd in defs:
+                exp_d = _parse_date_only(cf_data.get(fd.field_code))
+                if not exp_d:
+                    continue
+                _append_item(
+                    item_id=f"maint_{mr.id}_{fd.field_code}",
+                    source_type="maintenance_date_field",
+                    asset=asset,
+                    title=fd.field_name,
+                    subtitle="Maintenance Date Field",
+                    exp_d=exp_d,
+                    field_code=fd.field_code,
+                    maintenance_id=mr.id,
+                )
+
+    items.sort(key=lambda x: (x.days_remaining, x.asset_name.lower(), x.title.lower()))
+
+    counts = {
+        "expired": 0,
+        "expiry_day": 0,
+        "1_day": 0,
+        "2_days": 0,
+        "3_days": 0,
+        "7_days": 0,
+        "15_days": 0,
+        "1_month": 0,
+    }
+    for it in items:
+        if it.milestone_key in counts:
+            counts[it.milestone_key] += 1
+
+    filtered = items
+    if milestone and milestone.strip():
+        ms = milestone.strip().lower()
+        filtered = [it for it in items if it.milestone_key == ms]
+
+    return ExpiryNotificationsReportOut(
+        reference_date=today.isoformat(),
+        max_days_ahead=max_days_ahead,
+        total_alerts=len(items),
+        milestone_counts=counts,
+        items=filtered,
+    )
+
+
 # =========================================================================
 # 5. CSV Export
 # =========================================================================
@@ -516,6 +1021,28 @@ def export_asset_register_csv(
 ):
     """Export complete Universal Asset Register to CSV."""
     _verify_report_access(db, current_user, company_id)
+
+    effective = RBACService.get_user_effective_permissions(db, current_user.id, company_id)
+    if not (
+        RBACService.is_read_only_user(db, current_user, company_id)
+        or current_user.role in ("ReadOnly", "Viewer")
+        or any(
+            p in effective
+            for p in (
+                "*:*", "*",
+                "assets:*", "universal_assets:*",
+                "assets.view", "universal_assets.view",
+                "assets.expiry_notifications.view",
+                "assets.reminders.view",
+                "assets.overview.view",
+                "assets.report.view", "reports.view",
+            )
+        )
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="Permission denied: requires 'assets.expiry_notifications.view' permission.",
+        )
 
     report = get_asset_register_report(None, None, company_id, current_user, db)
 

@@ -4,6 +4,20 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 class AssetReportService {
+  static http.Client? _testClient;
+
+  @visibleForTesting
+  static void setClientForTesting(http.Client? client) {
+    _testClient = client;
+  }
+
+  Future<http.Response> _get(Uri uri, Map<String, String> headers) {
+    if (_testClient != null) {
+      return _testClient!.get(uri, headers: headers).timeout(const Duration(seconds: 15));
+    }
+    return http.get(uri, headers: headers).timeout(const Duration(seconds: 15));
+  }
+
   String _baseUrl = 'https://coir-mill.onrender.com';
 
   Future<void> _initBaseUrl() async {
@@ -103,13 +117,42 @@ class AssetReportService {
       if (stage != null && stage.isNotEmpty) params['stage'] = stage;
 
       final uri = Uri.parse('$_baseUrl/api/v1/asset-reports/document-expiries').replace(queryParameters: params.isNotEmpty ? params : null);
-      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 15));
+      final res = await _get(uri, headers);
 
       if (res.statusCode == 200) {
         return Map<String, dynamic>.from(jsonDecode(res.body) as Map);
       }
     } catch (e) {
       debugPrint('[AssetReportService] getDocumentExpiries error: $e');
+    }
+    return null;
+  }
+
+  // ── Unified Expiry Notifications (Documents & Custom/Default Date Fields) ─
+  Future<Map<String, dynamic>?> getExpiryNotifications({
+    int maxDaysAhead = 31,
+    String? milestone,
+    String? referenceDate,
+    bool exactOnly = false,
+  }) async {
+    try {
+      await _initBaseUrl();
+      final headers = await _getHeaders();
+      final params = <String, String>{
+        'max_days_ahead': maxDaysAhead.toString(),
+      };
+      if (milestone != null && milestone.isNotEmpty) params['milestone'] = milestone;
+      if (referenceDate != null && referenceDate.isNotEmpty) params['reference_date'] = referenceDate;
+      if (exactOnly) params['exact_only'] = 'true';
+
+      final uri = Uri.parse('$_baseUrl/api/v1/asset-reports/expiry-notifications').replace(queryParameters: params);
+      final res = await _get(uri, headers);
+
+      if (res.statusCode == 200) {
+        return Map<String, dynamic>.from(jsonDecode(res.body) as Map);
+      }
+    } catch (e) {
+      debugPrint('[AssetReportService] getExpiryNotifications error: $e');
     }
     return null;
   }

@@ -13,7 +13,8 @@ String generateInvoiceHtml(
   final customer = inv['customer'] ?? {};
   final bool isInterState =
       (inv['is_inter_state'] ?? 0) == 1 || (inv['is_inter_state'] == true);
-  final bool freightByBuyer = (inv['freight_paid_by'] ?? 'Buyer') == 'Buyer';
+  final String freightPaidBy = (inv['freight_paid_by'] ?? 'Buyer').toString();
+  final bool freightByBuyer = freightPaidBy == 'Buyer';
   final double subtotal = _toD(inv['subtotal']);
   final double loading = _toD(inv['loading_charges']);
   final double freight = _toD(inv['freight_charges']);
@@ -72,14 +73,22 @@ String generateInvoiceHtml(
       if (freight > 0)
         freightRow +=
             '<tr><td>Freight Charges</td><td class="right">₹${_fmt(freight)}</td></tr>';
-    } else {
-      // Company pays freight — show greyed-out info
+    } else if (freightPaidBy == 'Company') {
+      // Company pays loading & freight — deducted from grand total
       if (loading > 0)
         freightRow +=
-            '<tr class="company-expense"><td>Loading Charges <span class="note">(Company Expense)</span></td><td class="right">₹${_fmt(loading)}</td></tr>';
+            '<tr><td>Less: Loading Charges <span class="note">(Company)</span></td><td class="right">-₹${_fmt(loading)}</td></tr>';
       if (freight > 0)
         freightRow +=
-            '<tr class="company-expense"><td>Freight Charges <span class="note">(Company Expense)</span></td><td class="right">₹${_fmt(freight)}</td></tr>';
+            '<tr><td>Less: Freight Charges <span class="note">(Company)</span></td><td class="right">-₹${_fmt(freight)}</td></tr>';
+    } else {
+      // None — show greyed-out info (not added or deducted)
+      if (loading > 0)
+        freightRow +=
+            '<tr class="company-expense"><td>Loading Charges <span class="note">(None / Excluded)</span></td><td class="right">₹${_fmt(loading)}</td></tr>';
+      if (freight > 0)
+        freightRow +=
+            '<tr class="company-expense"><td>Freight Charges <span class="note">(None / Excluded)</span></td><td class="right">₹${_fmt(freight)}</td></tr>';
     }
   }
 
@@ -248,7 +257,7 @@ String generateInvoiceHtml(
       <p><strong>Gross Weight:</strong> ${_fmt(weight)} kg &nbsp; Adj: ${weightAdj >= 0 ? '+' : ''}${_fmt(weightAdj)} kg</p>
       <p><strong>Net Weight:</strong> ${_fmt(totalWeight)} kg</p>
       <p><strong>Freight Paid By:</strong>&nbsp;
-        <span class="freight-badge ${freightByBuyer ? 'freight-buyer' : 'freight-company'}">${freightByBuyer ? 'Buyer' : 'Company'}</span>
+        <span class="freight-badge ${freightByBuyer ? 'freight-buyer' : 'freight-company'}">$freightPaidBy</span>
       </p>
     </div>
   </div>
