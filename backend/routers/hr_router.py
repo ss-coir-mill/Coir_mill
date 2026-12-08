@@ -151,8 +151,10 @@ def preview_conversion_rate(
     current_user: models.User = Depends(require_permission("hr.employees", "view")),
     db: Session = Depends(get_tenant_db),
 ):
-    if daily_working_hours <= 0:
-        raise HTTPException(status_code=400, detail="Daily Working Hours must be greater than 0")
+    if wage_rate < 0:
+        raise HTTPException(status_code=400, detail="Wage Rate cannot be negative")
+    if daily_working_hours < 0:
+        raise HTTPException(status_code=400, detail="Daily Working Hours cannot be negative")
     _ensure_default_working_hours(db, company_id)
     settings = load_hr_schedule_settings(db, company_id)
     ref = parse_date_only(reference_date) or date.today()
@@ -167,6 +169,67 @@ def preview_conversion_rate(
     return {"conversion_rate": rate, **meta}
 
 
+def _resolve_employee_conversion_rate_input(
+    *,
+    reg_db: Session,
+    current_user: models.User,
+    company_id: int,
+    auto_rate: float,
+    req_mode: str,
+    pr_provided: bool,
+    submitted_pr: Optional[float],
+    current_mode: str = "auto",
+    current_pr: float = 0.0,
+) -> tuple[str, float]:
+    """
+    Resolves (permission_rate_mode, permission_rate) for create/update.
+    All users with create/edit permission may set conversion rate to 0 Rs;
+    non-zero manual overrides require `hr.employees.override_conversion_rate`.
+    """
+    if submitted_pr is not None and submitted_pr < 0:
+        raise HTTPException(status_code=400, detail="Conversion Rate cannot be negative")
+
+    normalized_mode = req_mode if req_mode in ("auto", "manual") else (current_mode if current_mode in ("auto", "manual") else "auto")
+    if normalized_mode == "auto" and not pr_provided:
+        return "auto", auto_rate
+
+    pr_val = float(submitted_pr) if (pr_provided and submitted_pr is not None) else current_pr
+    is_explicit_zero = pr_provided and submitted_pr is not None and abs(pr_val) < 0.0001
+    if is_explicit_zero and (normalized_mode == "manual" or abs(auto_rate) > 0.01):
+        # Allow any authorized employee creator/editor to set 0 Rs conversion rate.
+        return "manual", 0.0
+
+    manual_requested = (
+        (normalized_mode == "manual" and not is_explicit_zero)
+        or (
+            pr_provided
+            and submitted_pr is not None
+            and normalized_mode != "auto"
+            and pr_val > 0
+            and abs(pr_val - auto_rate) > 0.01
+            and (current_mode != "manual" or abs(pr_val - current_pr) > 0.01)
+        )
+    )
+    if manual_requested:
+        # Check override RBAC only if user is newly setting or changing a non-zero manual override.
+        needs_rbac = (
+            current_mode != "manual"
+            or (pr_provided and submitted_pr is not None and abs(pr_val - current_pr) > 0.01)
+        )
+        if needs_rbac and not RBACService.has_permission(reg_db, current_user, company_id, "hr.employees", "override_conversion_rate"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access Denied: Requires 'hr.employees.override_conversion_rate' permission to manually override Conversion Rate.",
+            )
+        final_pr = pr_val if (pr_provided and submitted_pr is not None and pr_val > 0) else (current_pr if current_mode == "manual" and current_pr >= 0 else auto_rate)
+        return "manual", float(final_pr)
+
+    if normalized_mode == "manual":
+        return "manual", float(pr_val if pr_provided else current_pr)
+
+    return "auto", auto_rate
+
+
 @router.post("/employees", response_model=schemas.Employee)
 def create_employee(
     emp: schemas.EmployeeCreate,
@@ -177,8 +240,8 @@ def create_employee(
 ):
     if not emp.wage_type or emp.wage_type.strip() == "":
         raise HTTPException(status_code=400, detail="Wage Type is required")
-    if emp.wage_rate is None or emp.wage_rate <= 0:
-        raise HTTPException(status_code=400, detail="Wage Rate must be greater than 0")
+    if emp.wage_rate is None or emp.wage_rate < 0:
+        raise HTTPException(status_code=400, detail="Wage Rate cannot be negative")
 
     _ensure_default_working_hours(db, company_id)
     settings = load_hr_schedule_settings(db, company_id)
@@ -186,8 +249,8 @@ def create_employee(
     raw_dh = emp.daily_working_hours
     if raw_dh is None:
         raw_dh = settings.std_hours_per_day
-    if raw_dh <= 0:
-        raise HTTPException(status_code=400, detail="Daily Working Hours must be greater than 0")
+    if raw_dh < 0:
+        raise HTTPException(status_code=400, detail="Daily Working Hours cannot be negative")
 
     auto_rate, _ = compute_auto_conversion_rate(
         wage_type=emp.wage_type,
@@ -203,26 +266,21 @@ def create_employee(
     payload["daily_working_hours"] = float(raw_dh)
     payload["calculated_permission_rate"] = auto_rate
 
+    pr_provided = "permission_rate" in emp.model_fields_set
     req_mode = (emp.permission_rate_mode or "").strip().lower()
-    submitted_pr = float(emp.permission_rate or 0.0)
-    if submitted_pr < 0:
-        raise HTTPException(status_code=400, detail="Conversion Rate cannot be negative")
-
-    is_manual_override = req_mode == "manual" or (
-        req_mode != "auto" and submitted_pr > 0 and abs(submitted_pr - auto_rate) > 0.05
+    mode_val, pr_val = _resolve_employee_conversion_rate_input(
+        reg_db=reg_db,
+        current_user=current_user,
+        company_id=company_id,
+        auto_rate=auto_rate,
+        req_mode=req_mode if req_mode in ("auto", "manual") else "",
+        pr_provided=pr_provided,
+        submitted_pr=float(emp.permission_rate) if (pr_provided and emp.permission_rate is not None) else None,
+        current_mode="auto",
+        current_pr=auto_rate,
     )
-
-    if is_manual_override:
-        if not RBACService.has_permission(reg_db, current_user, company_id, "hr.employees", "override_conversion_rate"):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Access Denied: Requires 'hr.employees.override_conversion_rate' permission to manually override Conversion Rate.",
-            )
-        payload["permission_rate_mode"] = "manual"
-        payload["permission_rate"] = submitted_pr if submitted_pr > 0 else auto_rate
-    else:
-        payload["permission_rate_mode"] = "auto"
-        payload["permission_rate"] = auto_rate
+    payload["permission_rate_mode"] = mode_val
+    payload["permission_rate"] = pr_val
 
     db_emp = models.Employee(company_id=company_id, **payload)
     db.add(db_emp)
@@ -281,21 +339,22 @@ def update_employee(
             raise HTTPException(status_code=400, detail="Wage Type is required")
         update_data["wage_type"] = normalize_wage_type(update_data["wage_type"])
     if "wage_rate" in update_data:
-        if update_data["wage_rate"] is None or update_data["wage_rate"] <= 0:
-            raise HTTPException(status_code=400, detail="Wage Rate must be greater than 0")
+        if update_data["wage_rate"] is None or update_data["wage_rate"] < 0:
+            raise HTTPException(status_code=400, detail="Wage Rate cannot be negative")
     if "daily_working_hours" in update_data:
-        if update_data["daily_working_hours"] is None or update_data["daily_working_hours"] <= 0:
-            raise HTTPException(status_code=400, detail="Daily Working Hours must be greater than 0")
+        if update_data["daily_working_hours"] is None or update_data["daily_working_hours"] < 0:
+            raise HTTPException(status_code=400, detail="Daily Working Hours cannot be negative")
     if "permission_rate" in update_data and update_data["permission_rate"] is not None and update_data["permission_rate"] < 0:
         raise HTTPException(status_code=400, detail="Conversion Rate cannot be negative")
 
     # Compensation & Working Hours RBAC check
+    existing_dh = float(emp.daily_working_hours if emp.daily_working_hours is not None else 8.0)
     comp_changed = (
         ("wage_type" in update_data and update_data["wage_type"] != emp.wage_type)
-        or ("wage_rate" in update_data and abs(float(update_data["wage_rate"]) - float(emp.wage_rate or 0.0)) > 0.001)
+        or ("wage_rate" in update_data and abs(float(update_data["wage_rate"]) - float(emp.wage_rate if emp.wage_rate is not None else 0.0)) > 0.001)
         or (
             "daily_working_hours" in update_data
-            and abs(float(update_data["daily_working_hours"]) - float(emp.daily_working_hours or 8.0)) > 0.001
+            and abs(float(update_data["daily_working_hours"]) - existing_dh) > 0.001
         )
     )
     if comp_changed:
@@ -317,8 +376,12 @@ def update_employee(
     }
 
     eff_wt = update_data.get("wage_type", emp.wage_type)
-    eff_wr = float(update_data.get("wage_rate", emp.wage_rate or 0.0))
-    eff_dh = float(update_data.get("daily_working_hours", emp.daily_working_hours or settings.std_hours_per_day))
+    eff_wr = float(update_data["wage_rate"] if "wage_rate" in update_data else (emp.wage_rate if emp.wage_rate is not None else 0.0))
+    eff_dh = float(
+        update_data["daily_working_hours"]
+        if "daily_working_hours" in update_data
+        else (emp.daily_working_hours if emp.daily_working_hours is not None else settings.std_hours_per_day)
+    )
     auto_rate, _ = compute_auto_conversion_rate(
         wage_type=eff_wt,
         wage_rate=eff_wr,
@@ -328,45 +391,32 @@ def update_employee(
         off_weekdays=settings.off_weekdays,
     )
 
-    req_mode = (update_data.get("permission_rate_mode") or emp.permission_rate_mode or "auto").strip().lower()
-    if req_mode not in ("auto", "manual"):
-        req_mode = "auto"
+    old_mode = (emp.permission_rate_mode or "auto").strip().lower()
+    if old_mode not in ("auto", "manual"):
+        old_mode = "auto"
+    old_pr = float(emp.permission_rate if emp.permission_rate is not None else 0.0)
+    raw_req_mode = (update_data.get("permission_rate_mode") or "").strip().lower() if "permission_rate_mode" in update_data else ""
+    pr_provided = "permission_rate" in update_data and update_data["permission_rate"] is not None
+    submitted_pr = float(update_data["permission_rate"]) if pr_provided else None
 
-    submitted_pr = update_data.get("permission_rate")
-    old_pr = float(emp.permission_rate or 0.0)
-    manual_change_requested = (
-        ("permission_rate_mode" in update_data and req_mode == "manual" and emp.permission_rate_mode != "manual")
-        or (
-            submitted_pr is not None
-            and req_mode == "manual"
-            and abs(float(submitted_pr) - old_pr) > 0.01
-        )
-        or (
-            submitted_pr is not None
-            and "permission_rate_mode" not in update_data
-            and abs(float(submitted_pr) - auto_rate) > 0.05
-            and abs(float(submitted_pr) - old_pr) > 0.01
-        )
+    mode_val, pr_val = _resolve_employee_conversion_rate_input(
+        reg_db=reg_db,
+        current_user=current_user,
+        company_id=company_id,
+        auto_rate=auto_rate,
+        req_mode=raw_req_mode,
+        pr_provided=pr_provided,
+        submitted_pr=submitted_pr,
+        current_mode=old_mode,
+        current_pr=old_pr,
     )
-    if manual_change_requested:
-        if not RBACService.has_permission(reg_db, current_user, company_id, "hr.employees", "override_conversion_rate"):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Access Denied: Requires 'hr.employees.override_conversion_rate' permission to manually override Conversion Rate.",
-            )
-        req_mode = "manual"
 
     for key, value in update_data.items():
         setattr(emp, key, value)
 
     emp.calculated_permission_rate = auto_rate
-    if req_mode == "manual":
-        emp.permission_rate_mode = "manual"
-        if submitted_pr is not None and float(submitted_pr) > 0:
-            emp.permission_rate = float(submitted_pr)
-    else:
-        emp.permission_rate_mode = "auto"
-        emp.permission_rate = auto_rate
+    emp.permission_rate_mode = mode_val
+    emp.permission_rate = pr_val
 
     after_state = {
         "wage_type": emp.wage_type,

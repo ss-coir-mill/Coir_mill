@@ -168,9 +168,10 @@ def get_month_working_days(
 
 def resolve_employee_daily_hours(emp: Any, settings: Optional[HrScheduleSettings] = None) -> float:
     raw = getattr(emp, "daily_working_hours", None) if not isinstance(emp, dict) else emp.get("daily_working_hours")
-    val = _parse_float(raw, 0.0)
-    if val > 0:
-        return val
+    if raw is not None and str(raw).strip() != "":
+        val = _parse_float(raw, -1.0)
+        if val >= 0:
+            return val
     return settings.std_hours_per_day if settings else 8.0
 
 
@@ -224,9 +225,7 @@ def compute_auto_conversion_rate(
     """
     wt = normalize_wage_type(wage_type)
     rate = max(0.0, float(wage_rate or 0.0))
-    hours = float(daily_working_hours or 0.0)
-    if hours <= 0:
-        hours = 8.0
+    hours = max(0.0, float(daily_working_hours if daily_working_hours is not None else 8.0))
     ref = reference_date or dt.date.today()
     w_days = max(1.0, min(7.0, float(working_days_per_week or 6.0)))
     offs = off_weekdays if off_weekdays is not None else get_weekly_off_weekdays(w_days)
@@ -235,6 +234,17 @@ def compute_auto_conversion_rate(
         conv = rate
         app_days = 1.0
         period_days = 1
+    elif hours <= 0:
+        conv = 0.0
+        if wt == "Weekly":
+            app_days = w_days
+            period_days = 7
+        elif wt == "Monthly":
+            app_days = float(get_month_working_days(ref.year, ref.month, w_days, offs))
+            period_days = calendar.monthrange(ref.year, ref.month)[1]
+        else:
+            app_days = 1.0
+            period_days = 1
     elif wt == "Daily":
         conv = rate / hours
         app_days = 1.0
@@ -291,7 +301,7 @@ def resolve_effective_conversion_rate(
     )
 
     if mode == "manual":
-        effective = stored_pr if stored_pr > 0 else auto_rate
+        effective = stored_pr if stored_pr >= 0 else auto_rate
         return round(effective, 4), auto_rate, "manual", meta
 
     if not mode and stored_pr > 0:
@@ -343,7 +353,7 @@ def _compute_worked_day_pay_and_perm(
     elif emp_dh > 0:
         daily_earned = daily_base_unit * (actual_hours / emp_dh)
     else:
-        daily_earned = 0.0
+        daily_earned = (daily_base_unit * 0.5) if norm_lower == "half day" else daily_base_unit
 
     expected_shift_hours = (emp_dh * 0.5) if norm_lower == "half day" else emp_dh
     # Shortfall below expected shift hours is already uncompensated in daily_earned;

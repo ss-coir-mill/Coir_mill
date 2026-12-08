@@ -29,7 +29,7 @@ class TransactionService {
                    SELECT SUM(CASE WHEN t.txn_type = 'Credit' THEN t.amount ELSE -t.amount END)
                    FROM transactions t
                    WHERE t.payment_account = a.name
-                     AND (t.company_id = a.company_id OR t.company_id IS NULL)
+                     AND ${compId != null ? '(t.company_id = ? OR t.company_id IS NULL)' : '(t.company_id = a.company_id OR t.company_id IS NULL)'}
                  ), 0)
                ) AS current_balance
         FROM accounts a
@@ -38,7 +38,7 @@ class TransactionService {
         ORDER BY CASE WHEN a.name = 'Petty Cash' THEN 0 ELSE 1 END, a.name ASC
       ''';
 
-      final raw = await db.rawQuery(queryStr, compId != null ? [compId] : []);
+      final raw = await db.rawQuery(queryStr, compId != null ? [compId, compId] : []);
       if (raw.isNotEmpty) {
         return await _enrichAccountsWithConfig(db, compId, raw);
       }
@@ -613,18 +613,20 @@ class TransactionService {
     } else {
       accounts = await db.query(
         'accounts',
-        where: compId != null ? 'name = ? AND (company_id = ? OR company_id IS NULL)' : 'name = ?',
+        where: compId != null
+            ? 'name = ? AND (active >= 0 OR active IS NULL) AND (company_id = ? OR company_id IS NULL)'
+            : 'name = ? AND (active >= 0 OR active IS NULL)',
         whereArgs: compId != null ? [accountName, compId] : [accountName],
         orderBy: compId != null ? 'CASE WHEN company_id = $compId THEN 0 ELSE 1 END' : 'id ASC',
         limit: 1,
       );
     }
     if (accounts.isEmpty) return;
-    
+
     final acc = accounts.first;
     final targetName = acc['name']?.toString() ?? accountName;
     final openingBalance = (acc['opening_balance'] as num?)?.toDouble() ?? 0.0;
-    
+
     // Sum all transactions for this payment account within this company scope
     final txns = await db.query(
       'transactions',
@@ -633,7 +635,7 @@ class TransactionService {
     );
     double totalCredit = 0.0;
     double totalDebit = 0.0;
-    
+
     for (var txn in txns) {
       final amt = (txn['amount'] as num?)?.toDouble() ?? 0.0;
       if (txn['txn_type'] == 'Credit') {
@@ -642,8 +644,8 @@ class TransactionService {
         totalDebit += amt;
       }
     }
-    
-    final newBalance = openingBalance + totalCredit - totalDebit;
+
+    final newBalance = double.parse((openingBalance + totalCredit - totalDebit).toStringAsFixed(2));
     
     await db.update(
       'accounts',

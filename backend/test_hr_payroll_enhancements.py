@@ -168,12 +168,14 @@ def hr_env():
 
 def test_01_employee_daily_hours_validation_and_persistence(hr_env):
     hdrs = hr_env["admin_hdrs"]
-    bad = client.post(
+    zero_hrs = client.post(
         "/hr/employees",
-        json={"name": "Invalid Hrs", "designation": "Helper", "wage_type": "Daily", "wage_rate": 800, "daily_working_hours": 0},
+        json={"name": "Zero Hrs Emp", "designation": "Helper", "wage_type": "Daily", "wage_rate": 800, "daily_working_hours": 0},
         headers=hdrs,
     )
-    assert bad.status_code == 400
+    assert zero_hrs.status_code == 200, zero_hrs.text
+    assert zero_hrs.json()["daily_working_hours"] == pytest.approx(0.0)
+    assert zero_hrs.json()["permission_rate"] == pytest.approx(0.0)
 
     neg = client.post(
         "/hr/employees",
@@ -2398,6 +2400,109 @@ def test_20_daily_ledger_modify_update_cascades_bidirectional_across_modules(hr_
         assert db.query(models.Account).filter(models.Account.id == acc_b_id).first().current_balance == pytest.approx(4600.0)
     finally:
         db.close()
+
+
+def test_21_zero_rate_hours_conversion_and_employee_info_preservation(hr_env):
+    admin_hdrs = hr_env["admin_hdrs"]
+    basic_hdrs = hr_env["basic_hdrs"]
+
+    # 1. Basic user (without override_conversion_rate) CAN create employee with 0 wage, 0 hours, 0 conversion rate
+    zero_emp_res = client.post(
+        "/hr/employees",
+        json={
+            "name": "All Zero Worker",
+            "designation": "Trainee",
+            "wage_type": "Daily",
+            "wage_rate": 0.0,
+            "daily_working_hours": 0.0,
+            "permission_rate": 0.0,
+            "permission_rate_mode": "manual",
+        },
+        headers=basic_hdrs,
+    )
+    assert zero_emp_res.status_code == 200, zero_emp_res.text
+    z_emp = zero_emp_res.json()
+    assert z_emp["wage_rate"] == pytest.approx(0.0)
+    assert z_emp["daily_working_hours"] == pytest.approx(0.0)
+    assert z_emp["permission_rate"] == pytest.approx(0.0)
+    assert z_emp["permission_rate_mode"] == "manual"
+
+    # 2. Updating unrelated Employee Info (e.g. phone) preserves 0 hours, 0 wage, and 0 conversion rate
+    upd_phone = client.put(
+        f"/hr/employees/{z_emp['id']}",
+        json={"phone": "9876543210"},
+        headers=basic_hdrs,
+    )
+    assert upd_phone.status_code == 200, upd_phone.text
+    u_zero = upd_phone.json()
+    assert u_zero["phone"] == "9876543210"
+    assert u_zero["daily_working_hours"] == pytest.approx(0.0)
+    assert u_zero["wage_rate"] == pytest.approx(0.0)
+    assert u_zero["permission_rate"] == pytest.approx(0.0)
+    assert u_zero["permission_rate_mode"] == "manual"
+
+    # 3. Basic user CAN set 0 Rs conversion rate on an 800/day employee without override_conversion_rate
+    emp_zero_conv_res = client.post(
+        "/hr/employees",
+        json={
+            "name": "Zero Conv Worker",
+            "designation": "Packer",
+            "wage_type": "Daily",
+            "wage_rate": 800.0,
+            "daily_working_hours": 8.0,
+            "permission_rate": 0.0,
+            "permission_rate_mode": "manual",
+        },
+        headers=basic_hdrs,
+    )
+    assert emp_zero_conv_res.status_code == 200, emp_zero_conv_res.text
+    zc_emp = emp_zero_conv_res.json()
+    assert zc_emp["wage_rate"] == pytest.approx(800.0)
+    assert zc_emp["permission_rate"] == pytest.approx(0.0)
+    assert zc_emp["permission_rate_mode"] == "manual"
+
+    # Non-zero manual override is still blocked for basic user without override_conversion_rate
+    denied_nonzero = client.post(
+        "/hr/employees",
+        json={
+            "name": "Custom Nonzero Blocked",
+            "designation": "Packer",
+            "wage_type": "Daily",
+            "wage_rate": 800.0,
+            "daily_working_hours": 8.0,
+            "permission_rate": 250.0,
+            "permission_rate_mode": "manual",
+        },
+        headers=basic_hdrs,
+    )
+    assert denied_nonzero.status_code == 403
+
+    # 4. Attendance & payroll with 0 Rs conversion rate yields 0 permission deduction; 0 wage/hours computes 0 cleanly
+    att_zc = client.post(
+        "/hr/attendance",
+        json={
+            "employee_id": zc_emp["id"],
+            "date": "2026-12-01T09:00:00",
+            "status": "Present",
+            "hours_worked": 8.0,
+            "permission_hours": 2.0,
+            "permission_reason": "Zero rate check",
+        },
+        headers=admin_hdrs,
+    )
+    assert att_zc.status_code == 200, att_zc.text
+    assert att_zc.json()["calculated_daily_salary"] == pytest.approx(800.0)
+    summary_zc = client.get("/hr/attendance/daily-summary?date_str=2026-12-01", headers=admin_hdrs).json()
+    row_zc = next(r for r in summary_zc if r["employee_id"] == zc_emp["id"])
+    assert row_zc["effective_conversion_rate"] == pytest.approx(0.0)
+    assert row_zc["permission_deduction"] == pytest.approx(0.0)
+    assert row_zc["final_payable_salary"] == pytest.approx(800.0)
+
+    # Preview conversion rate accepts 0 daily_working_hours and 0 wage_rate cleanly
+    prev_zero = client.get("/hr/conversion-rate/preview?wage_type=Daily&wage_rate=0&daily_working_hours=0", headers=basic_hdrs)
+    assert prev_zero.status_code == 200
+    assert prev_zero.json()["conversion_rate"] == pytest.approx(0.0)
+
 
 
 

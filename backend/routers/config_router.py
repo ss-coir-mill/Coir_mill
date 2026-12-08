@@ -2,12 +2,12 @@ import shutil
 import os
 from typing import Optional
 from datetime import datetime
-from fastapi import APIRouter, Depends, UploadFile, File, HTTPException
-from sqlalchemy import func
+from fastapi import APIRouter, Body, Depends, UploadFile, File, HTTPException
+from sqlalchemy import func, inspect, or_, text
 from sqlalchemy.orm import Session
 import models, schemas, database, auth
 import registry_schemas as reg_schemas
-from tenant_db_manager import get_tenant_db
+from tenant_db_manager import get_tenant_db, get_registry_db
 from rbac import require_permission, RBACService
 
 DEFAULT_PAYMENT_MODES = [
@@ -114,6 +114,23 @@ def _check_lookup_permission(db: Session, user: models.User, company_id: int, ca
         if "hr.wage_based_pay.configure" in effective or "hr.wages.configure" in effective or "hr.wage_based_pay:configure" in effective or "hr.wages:configure" in effective:
             return True
         if action in read_actions and ("hr.wages.view" in effective or "hr.wages:view" in effective or "hr.wages.read" in effective or "hr.wages:read" in effective or "lookup.wage_based_pay.view" in effective or "lookup.wage_type.view" in effective):
+            return True
+
+    # Allow Finance / Ledger Accounts users to manage Payment Account lookups
+    if clean_cat in ("payment_account", "payment_account_type"):
+        acc_perms = {
+            f"ledger.accounts.{action}",
+            f"ledger.accounts.{clean_act}",
+            "ledger.accounts.manage",
+            "ledger.accounts:manage",
+            f"ledger.{action}",
+            f"ledger.{clean_act}",
+            "ledger.manage",
+            "ledger:manage",
+        }
+        if action in read_actions:
+            acc_perms.update({"ledger.accounts.view", "ledger.accounts.read", "ledger.view", "ledger.read"})
+        if acc_perms.intersection(effective):
             return True
 
     # Fallback to config / settings management permissions
@@ -377,19 +394,168 @@ def update_config_item(
     return item
 
 
+def _account_has_fk_references(db: Session, account_id: int) -> bool:
+    """Checks whether any FK table (e.g., daily_ledger_balances) references accounts.id without deleting child data."""
+    try:
+        insp = inspect(db.bind)
+        existing_tables = set(insp.get_table_names())
+    except Exception:
+        return False
+
+    checked_pairs: set[tuple[str, str]] = set()
+    ref_pairs: list[tuple[str, str]] = [("daily_ledger_balances", "account_id")]
+    for tbl in existing_tables:
+        if tbl == "accounts":
+            continue
+        try:
+            for fk in insp.get_foreign_keys(tbl) or []:
+                if fk.get("referred_table") == "accounts":
+                    for col in (fk.get("constrained_columns") or []):
+                        ref_pairs.append((tbl, col))
+        except Exception:
+            continue
+
+    for tbl, col in ref_pairs:
+        if tbl not in existing_tables or (tbl, col) in checked_pairs:
+            continue
+        checked_pairs.add((tbl, col))
+        try:
+            row = db.execute(
+                text(f"SELECT 1 FROM `{tbl}` WHERE `{col}` = :aid LIMIT 1"),
+                {"aid": int(account_id)},
+            ).fetchone()
+            if row is not None:
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def _safe_delete_payment_account(
+    db: Session,
+    company_id: int,
+    *,
+    account_id: Optional[int] = None,
+    config_id: Optional[int] = None,
+    name: Optional[str] = None,
+) -> dict:
+    """
+    Removes a Payment Account from active listings (`app_configurations` and `accounts`)
+    without deleting any existing transactions, invoices, payrolls, or reconciliation history.
+    Accounts referenced by FK history (e.g. `daily_ledger_balances`) are archived (`active = -1`).
+    """
+    target_name = (name or "").strip()
+    cfg_rows = []
+    if config_id is not None:
+        cfg_by_id = db.query(models.AppConfiguration).filter(
+            models.AppConfiguration.id == int(config_id),
+            models.AppConfiguration.category == "Payment Account",
+        ).first()
+        if cfg_by_id:
+            cfg_rows.append(cfg_by_id)
+            if not target_name and cfg_by_id.name:
+                target_name = cfg_by_id.name.strip()
+
+    acc_rows = []
+    if account_id is not None:
+        acc_by_id = db.query(models.Account).filter(
+            models.Account.id == int(account_id),
+            or_(models.Account.company_id == company_id, models.Account.company_id.is_(None)),
+        ).first()
+        if acc_by_id:
+            acc_rows.append(acc_by_id)
+            if not target_name and acc_by_id.name:
+                target_name = acc_by_id.name.strip()
+
+    if target_name:
+        extra_cfgs = db.query(models.AppConfiguration).filter(
+            models.AppConfiguration.category == "Payment Account",
+            func.lower(models.AppConfiguration.name) == target_name.lower(),
+            or_(models.AppConfiguration.company_id == company_id, models.AppConfiguration.company_id.is_(None)),
+        ).all()
+        seen_cfg_ids = {c.id for c in cfg_rows}
+        for c in extra_cfgs:
+            if c.id not in seen_cfg_ids:
+                cfg_rows.append(c)
+                seen_cfg_ids.add(c.id)
+
+        extra_accs = db.query(models.Account).filter(
+            func.lower(models.Account.name) == target_name.lower(),
+            or_(models.Account.company_id == company_id, models.Account.company_id.is_(None)),
+        ).all()
+        seen_acc_ids = {a.id for a in acc_rows}
+        for a in extra_accs:
+            if a.id not in seen_acc_ids:
+                acc_rows.append(a)
+                seen_acc_ids.add(a.id)
+
+    if not cfg_rows and not acc_rows:
+        raise HTTPException(status_code=404, detail="Payment Account not found.")
+
+    for c in cfg_rows:
+        db.delete(c)
+
+    archived_any = False
+    for a in acc_rows:
+        if _account_has_fk_references(db, int(a.id)):
+            a.active = -1
+            archived_any = True
+        else:
+            db.delete(a)
+
+    db.commit()
+    return {
+        "status": "deleted",
+        "archived": archived_any,
+        "preserved_existing_data": True,
+        "name": target_name,
+    }
+
+
+@router.post("/payment-accounts/delete")
+def delete_payment_account(
+    payload: dict = Body(...),
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(get_tenant_db),
+    reg_db: Session = Depends(get_registry_db),
+):
+    """Deletes (or safely archives if FK-referenced) a Payment Account without deleting existing ledger data."""
+    _check_lookup_permission(reg_db, current_user, company_id, "Payment Account", "delete")
+    account_id = payload.get("account_id")
+    config_id = payload.get("config_id")
+    name = payload.get("name")
+    return _safe_delete_payment_account(
+        db,
+        company_id,
+        account_id=int(account_id) if account_id is not None else None,
+        config_id=int(config_id) if config_id is not None else None,
+        name=str(name) if name is not None else None,
+    )
+
+
 @router.delete("/items/{item_id}")
 def delete_config_item(
     item_id: int,
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
-    db: Session = Depends(get_tenant_db)
+    db: Session = Depends(get_tenant_db),
+    reg_db: Session = Depends(get_registry_db),
 ):
     item = db.query(models.AppConfiguration).filter(models.AppConfiguration.id == item_id).first()
     if not item:
         raise HTTPException(status_code=404, detail="Configuration item not found.")
 
     # Check lookup permission
-    _check_lookup_permission(db, current_user, company_id, item.category, "delete")
+    _check_lookup_permission(reg_db, current_user, company_id, item.category, "delete")
+
+    if (item.category or "").strip() == "Payment Account":
+        return _safe_delete_payment_account(
+            db,
+            company_id,
+            config_id=item.id,
+            name=item.name,
+        )
 
     db.delete(item)
     db.commit()

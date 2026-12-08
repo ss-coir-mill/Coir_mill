@@ -75,6 +75,62 @@ def reconcile_schema(engine: Engine):
                         except Exception as add_col_err:
                             print(f"[SchemaReconciler]   Note adding {table_name}.{col.name}: {add_col_err}")
 
+            # Step 2b: Ensure critical financial columns on MySQL use 64-bit DOUBLE (prevents 32-bit FLOAT rounding on rupee point values)
+            if engine.dialect.name == "mysql":
+                precision_targets = [
+                    ("accounts", "opening_balance"),
+                    ("accounts", "current_balance"),
+                    ("transactions", "amount"),
+                ]
+                try:
+                    dtype_rows = conn.execute(
+                        text(
+                            "SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE "
+                            "FROM INFORMATION_SCHEMA.COLUMNS "
+                            "WHERE TABLE_SCHEMA = DATABASE() "
+                            "AND TABLE_NAME IN ('accounts', 'transactions')"
+                        )
+                    ).fetchall()
+                    dtype_map = {(r[0], r[1]): str(r[2] or "").lower() for r in dtype_rows}
+                    for tbl, col_name in precision_targets:
+                        if dtype_map.get((tbl, col_name)) == "float":
+                            print(f"[SchemaReconciler] Upgrading {tbl}.{col_name} from FLOAT to DOUBLE for exact decimal precision...")
+                            conn.execute(text(f"ALTER TABLE `{tbl}` MODIFY COLUMN `{col_name}` DOUBLE DEFAULT 0"))
+                            conn.commit()
+                    # Heal any existing Payment Account rows whose FLOAT value was rounded compared to exact JSON opening_balance
+                    if "accounts" in existing_tables:
+                        import json
+                        acc_rows = conn.execute(
+                            text("SELECT id, company_id, name, opening_balance, current_balance, extra_data FROM accounts WHERE extra_data IS NOT NULL")
+                        ).fetchall()
+                        for aid, cid, aname, db_open, db_curr, extra_raw in acc_rows:
+                            try:
+                                ed = json.loads(extra_raw) if isinstance(extra_raw, str) else extra_raw
+                                if isinstance(ed, dict) and ed.get("opening_balance") is not None:
+                                    exact_open = round(float(ed["opening_balance"]), 2)
+                                    curr_open = float(db_open or 0.0)
+                                    if 0.0001 < abs(exact_open - curr_open) <= 2.0:
+                                        tx_rows = conn.execute(
+                                            text(
+                                                "SELECT txn_type, amount FROM transactions "
+                                                "WHERE payment_account = :pname AND (company_id = :cid OR company_id IS NULL)"
+                                            ),
+                                            {"pname": aname, "cid": cid},
+                                        ).fetchall()
+                                        credits = sum(float(t[1] or 0.0) for t in tx_rows if str(t[0] or "").strip().lower() == "credit")
+                                        debits = sum(float(t[1] or 0.0) for t in tx_rows if str(t[0] or "").strip().lower() == "debit")
+                                        new_curr = round(exact_open + credits - debits, 2)
+                                        conn.execute(
+                                            text("UPDATE accounts SET opening_balance = :ob, current_balance = :cb WHERE id = :aid"),
+                                            {"ob": exact_open, "cb": new_curr, "aid": aid},
+                                        )
+                                        conn.commit()
+                                        print(f"[SchemaReconciler] Restored exact opening_balance={exact_open} on account #{aid} ({aname})")
+                            except Exception:
+                                pass
+                except Exception as prec_err:
+                    print(f"[SchemaReconciler] Note upgrading float precision: {prec_err}")
+
             # Step 3: Ensure at least one default organization exists
             default_org_id = None
             if "organizations" in existing_tables:

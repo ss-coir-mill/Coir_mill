@@ -272,7 +272,14 @@ def _verify_sync_action_permission(
             req_perms = [("assets.registry", "delete")]
 
     elif tbl in ("accounts", "payment_accounts"):
-        req_perms = [("ledger.accounts", "manage")]
+        if act == "insert":
+            req_perms = [("ledger.accounts", "create"), ("ledger.accounts", "manage"), ("ledger", "create"), ("ledger", "manage"), ("lookup.payment_account", "create")]
+        elif act == "update":
+            req_perms = [("ledger.accounts", "edit"), ("ledger.accounts", "update"), ("ledger.accounts", "manage"), ("ledger", "update"), ("ledger", "manage"), ("lookup.payment_account", "edit")]
+        elif act == "delete":
+            req_perms = [("ledger.accounts", "delete"), ("ledger.accounts", "manage"), ("ledger", "delete"), ("ledger", "manage"), ("lookup.payment_account", "delete")]
+        else:
+            req_perms = [("ledger.accounts", "view"), ("ledger.accounts", "manage"), ("ledger", "read"), ("ledger", "manage")]
 
     elif tbl in ("inventory_ledger", "stock_adjustments"):
         req_perms = [
@@ -1406,6 +1413,13 @@ def db_update(
                 _recalculate_account_balance_sync(db, c_id or company_id, acc_name)
             if data.get("payment_account"):
                 _recalculate_account_balance_sync(db, company_id, data.get("payment_account"))
+        elif table.lower() == "accounts" and where:
+            try:
+                for r in id_rows:
+                    if r and r[0]:
+                        _recalculate_account_balance_sync(db, company_id, "", account_id=int(r[0]))
+            except Exception:
+                pass
 
         return {"rows_affected": res.rowcount, "status": "success"}
     except Exception as e:
@@ -1479,6 +1493,28 @@ def db_delete(
             for r in id_rows:
                 if r and r[0]:
                     cleanup_employee_fk_references(db, int(r[0]))
+        elif table.lower() == "accounts" and where and id_rows:
+            from routers.config_router import _account_has_fk_references
+            hard_delete_ids = []
+            archived_count = 0
+            for r in id_rows:
+                if not r or not r[0]:
+                    continue
+                aid = int(r[0])
+                if _account_has_fk_references(db, aid):
+                    db.execute(text("UPDATE `accounts` SET active = -1 WHERE id = :aid"), {"aid": aid})
+                    archived_count += 1
+                else:
+                    hard_delete_ids.append(aid)
+            if hard_delete_ids:
+                ids_str = ", ".join(str(x) for x in hard_delete_ids)
+                res = db.execute(text(f"DELETE FROM `accounts` WHERE id IN ({ids_str})"))
+                rows_affected = res.rowcount + archived_count
+            else:
+                rows_affected = archived_count
+            res = type("_SyncRes", (), {"rowcount": rows_affected})()
+            # Skip generic SQL DELETE below since we handled both archived & hard-deleted IDs
+            sql = ""
         elif table.lower() == "transactions" and txn_ids_to_cascade:
             from services.ledger_cascade_service import cascade_delete_from_transaction
             for tid in txn_ids_to_cascade:
@@ -1497,7 +1533,8 @@ def db_delete(
                     module_names=("HR", "Payroll", "HR & Payroll"),
                     source_txn_types=("EMPLOYEE_ADVANCE",),
                 )
-        res = db.execute(text(sql), params)
+        if sql:
+            res = db.execute(text(sql), params)
 
         # Apply post-mutation transitions (e.g., tombstone soft-delete, consume unlock grants)
         if where:

@@ -57,11 +57,15 @@ class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
 
     final balanceMap = <String, double>{};
     final openingMap = <String, double>{};
+    final accountIdMap = <String, dynamic>{};
     for (var acc in dbAccounts) {
       final name = (acc['name'] ?? '').toString().trim().toLowerCase();
       if (name.isNotEmpty) {
         balanceMap[name] = (acc['current_balance'] as num?)?.toDouble() ?? 0.0;
         openingMap[name] = (acc['opening_balance'] as num?)?.toDouble() ?? 0.0;
+        if (acc['id'] != null) {
+          accountIdMap[name] = acc['id'];
+        }
       }
     }
 
@@ -69,6 +73,9 @@ class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
     for (var ca in data) {
       final item = Map<String, dynamic>.from(ca);
       final nameKey = (item['name'] ?? '').toString().trim().toLowerCase();
+      if (accountIdMap.containsKey(nameKey) && item['account_id'] == null) {
+        item['account_id'] = accountIdMap[nameKey];
+      }
       if (balanceMap.containsKey(nameKey)) {
         item['current_balance'] = balanceMap[nameKey];
       }
@@ -85,6 +92,8 @@ class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
       if (!configNames.contains(nameKey) && nameKey.isNotEmpty) {
         merged.add({
           'id': da['id'],
+          'account_id': da['id'],
+          'source_table': 'accounts',
           'name': da['name'],
           'status': (da['active'] == 1 || da['active'] == null) ? 'Active' : 'Inactive',
           'opening_balance': da['opening_balance'],
@@ -130,8 +139,11 @@ class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
     final confirm = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Delete Account'),
-        content: Text('Are you sure you want to delete "${item['name']}"?'),
+        title: const Text('Delete Payment Account'),
+        content: Text(
+          'Are you sure you want to delete "${item['name']}"?\n\n'
+          'Existing transactions, invoices, payrolls, and ledger history for this account will NOT be deleted.',
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
@@ -145,11 +157,31 @@ class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
       ),
     );
 
-    if (confirm == true) {
+    if (confirm == true && mounted) {
       setState(() => _isLoading = true);
-      final api = Provider.of<ApiService>(context, listen: false);
-      await api.deleteAppConfiguration(item['id']);
-      _loadData();
+      try {
+        final api = Provider.of<ApiService>(context, listen: false);
+        await api.deletePaymentAccount(item);
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Payment Account "${item['name']}" deleted. Existing data preserved.'),
+              backgroundColor: Colors.green.shade700,
+            ),
+          );
+        }
+        await _loadData();
+      } catch (e) {
+        if (mounted) {
+          setState(() => _isLoading = false);
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(e.toString().replaceFirst('Exception: ', '')),
+              backgroundColor: Colors.red.shade700,
+            ),
+          );
+        }
+      }
     }
   }
 
@@ -230,18 +262,19 @@ class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
                       itemBuilder: (ctx, i) {
                         final item = filtered[i];
                         final isActive = item['status'] == 'Active';
-                        final currentBal = (item['current_balance'] as num?)?.toDouble() ?? 0.0;
+                        final currentBal = double.parse(((item['current_balance'] is num ? (item['current_balance'] as num).toDouble() : double.tryParse(item['current_balance']?.toString() ?? '')) ?? 0.0).toStringAsFixed(2));
 
                         Map<String, dynamic> extraData = {};
                         if (item['extra_data'] != null) {
                           try {
-                            extraData = jsonDecode(item['extra_data']);
-                          } catch (e) {}
+                            extraData = item['extra_data'] is Map
+                                ? Map<String, dynamic>.from(item['extra_data'])
+                                : jsonDecode(item['extra_data'].toString());
+                          } catch (_) {}
                         }
 
-                        final openBal = (item['opening_balance'] as num?)?.toDouble() ??
-                            (extraData['opening_balance'] as num?)?.toDouble() ??
-                            0.0;
+                        final rawOpen = item['opening_balance'] ?? extraData['opening_balance'];
+                        final openBal = double.parse(((rawOpen is num ? rawOpen.toDouble() : double.tryParse(rawOpen?.toString() ?? '')) ?? 0.0).toStringAsFixed(2));
 
                         final accType = extraData['account_type'] ?? (item['name'].toString().toLowerCase().contains('cash') ? 'Petty Cash' : 'Bank');
                         final isBank = accType != 'Petty Cash' && accType != 'Cash';
@@ -468,9 +501,8 @@ class _PaymentAccountAddEditDialogState extends State<_PaymentAccountAddEditDial
     _accNumberCtrl = TextEditingController(text: extraData['account_number']?.toString() ?? '');
     _ifscCtrl = TextEditingController(text: extraData['ifsc']?.toString() ?? '');
     _branchCtrl = TextEditingController(text: extraData['branch']?.toString() ?? '');
-    final initialOpeningBal = (extraData['opening_balance'] as num?)?.toDouble() ??
-        (item?['opening_balance'] as num?)?.toDouble() ??
-        0.0;
+    final rawOpen = item?['opening_balance'] ?? extraData['opening_balance'];
+    final initialOpeningBal = (rawOpen is num ? rawOpen.toDouble() : double.tryParse(rawOpen?.toString() ?? '')) ?? 0.0;
     _openingBalanceCtrl = TextEditingController(text: initialOpeningBal.toStringAsFixed(2));
 
     _accType = extraData['account_type']?.toString() ??
@@ -504,6 +536,14 @@ class _PaymentAccountAddEditDialogState extends State<_PaymentAccountAddEditDial
       setState(() => _dialogError = 'Account Alias (Name) is required.');
       return;
     }
+    final openText = _openingBalanceCtrl.text.trim().replaceAll(',', '').replaceAll(' ', '');
+    final parsedOpen = openText.isEmpty ? 0.0 : double.tryParse(openText);
+    if (parsedOpen == null) {
+      setState(() => _dialogError = 'Please enter a valid numeric Opening Balance.');
+      return;
+    }
+    final exactOpenBal = double.parse(parsedOpen.toStringAsFixed(2));
+
     setState(() {
       _isSaving = true;
       _dialogError = null;
@@ -517,7 +557,7 @@ class _PaymentAccountAddEditDialogState extends State<_PaymentAccountAddEditDial
       'ifsc': _ifscCtrl.text.trim(),
       'branch': _branchCtrl.text.trim(),
       'account_type': _accType,
-      'opening_balance': double.tryParse(_openingBalanceCtrl.text.trim()) ?? 0.0,
+      'opening_balance': exactOpenBal,
     };
 
     final data = {

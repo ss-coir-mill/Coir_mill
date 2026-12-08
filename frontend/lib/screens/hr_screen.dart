@@ -115,8 +115,12 @@ class _AttendanceTabState extends State<AttendanceTab> {
   }
 
   double _empDailyHours(Map<String, dynamic> emp) {
-    final dh = (emp['daily_working_hours'] as num?)?.toDouble() ?? 0.0;
-    return dh > 0 ? dh : 8.0;
+    final raw = emp['daily_working_hours'];
+    if (raw != null && raw.toString().trim().isNotEmpty) {
+      final dh = (raw as num?)?.toDouble() ?? double.tryParse(raw.toString()) ?? 8.0;
+      if (dh >= 0) return dh;
+    }
+    return 8.0;
   }
 
   Future<void> _loadData() async {
@@ -2684,8 +2688,9 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
             cp.hasPermission('hr.attendance', 'permission_entry'));
 
     final String wageType = emp['wage_type']?.toString() ?? 'Daily';
-    final double empDailyHours = ((emp['daily_working_hours'] as num?)?.toDouble() ?? 0.0) > 0
-        ? (emp['daily_working_hours'] as num).toDouble()
+    final rawDh = emp['daily_working_hours'];
+    final double empDailyHours = (rawDh != null && ((rawDh as num?)?.toDouble() ?? -1) >= 0)
+        ? (rawDh as num).toDouble()
         : 8.0;
     final bool isHolDay = _holidaysOn(date).isNotEmpty;
     final List<String> statusOptions = [

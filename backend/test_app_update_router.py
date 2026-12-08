@@ -89,9 +89,9 @@ def test_get_default_app_version(update_env):
         resp = client.get("/app/version")
     assert resp.status_code == 200
     data = resp.json()
-    assert data["latest_version"] == "1.0.8"
-    assert data["build_number"] >= 9
-    assert data["tag"] == "v1.0.8"
+    assert data["latest_version"] == "1.0.9"
+    assert data["build_number"] >= 10
+    assert data["tag"] == "v1.0.9"
 
 
 def test_put_app_version_rbac_and_persistence(update_env):

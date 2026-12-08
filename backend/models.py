@@ -649,8 +649,8 @@ class Account(Base):
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String(255), nullable=False, index=True)
     type = Column(String(255), default='Cash')
-    opening_balance = Column(Float, default=0.0)
-    current_balance = Column(Float, default=0.0)
+    opening_balance = Column(Float(53), default=0.0)
+    current_balance = Column(Float(53), default=0.0)
     active = Column(Integer, default=1)
     extra_data = Column(Text, nullable=True)
     created_at = Column(String(255), nullable=True)
@@ -667,7 +667,7 @@ class Transaction(Base):
     category = Column(String(255), nullable=True)
     subcategory = Column(String(255), nullable=True)
     detail = Column(String(255), nullable=True)
-    amount = Column(Float, default=0.0)
+    amount = Column(Float(53), default=0.0)
     payment_account = Column(String(255), nullable=True)
     related_record_id = Column(Integer, nullable=True)
     reference = Column(String(255), nullable=True)
@@ -890,7 +890,7 @@ class PurchaseInvoiceItem(Base):
     cgst_amount = Column(Float, default=0.0)
     sgst_amount = Column(Float, default=0.0)
     igst_amount = Column(Float, default=0.0)
-    amount = Column(Float, default=0.0)
+    amount = Column(Float(53), default=0.0)
 
 class VehicleDocument(Base):
     __tablename__ = 'vehicle_documents'

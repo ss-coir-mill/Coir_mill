@@ -10387,6 +10387,10 @@ class ApiService {
 
           query += ' AND active = 0';
 
+        } else {
+
+          query += ' AND (active >= 0 OR active IS NULL)';
+
         }
 
         query += " ORDER BY CASE WHEN name = 'Petty Cash' THEN 0 ELSE 1 END, name ASC";
@@ -10396,6 +10400,8 @@ class ApiService {
         return accs.map((a) => {
 
           'id': a['id'],
+
+          'account_id': a['id'],
 
           'name': a['name']?.toString() ?? '',
 
@@ -10419,7 +10425,7 @@ class ApiService {
 
           final accs = await db.rawQuery(
 
-            "SELECT * FROM accounts WHERE (company_id = ?) ORDER BY CASE WHEN name = 'Petty Cash' THEN 0 ELSE 1 END, name ASC",
+            "SELECT * FROM accounts WHERE (company_id = ?) AND (active >= 0 OR active IS NULL) ORDER BY CASE WHEN name = 'Petty Cash' THEN 0 ELSE 1 END, name ASC",
 
             [compId],
 
@@ -10428,6 +10434,8 @@ class ApiService {
           return accs.map((a) => {
 
             'id': a['id'],
+
+            'account_id': a['id'],
 
             'name': a['name']?.toString() ?? '',
 
@@ -10635,18 +10643,12 @@ class ApiService {
 
       
 
-      // Immediately recalculate balance with the new opening balance
-
+      // Immediately recalculate balance with the new opening balance for this exact account ID
       try {
-
         final txnService = TransactionService();
-
-        await txnService.recalculatePaymentAccountBalance(data['name']);
-
+        await txnService.recalculatePaymentAccountBalance(data['name'], id);
       } catch (e) {
-
         debugPrint('Error recalculating payment account balance: $e');
-
       }
 
 
@@ -10712,6 +10714,127 @@ class ApiService {
   }
 
 
+
+  /// Deletes (or safely archives if referenced by historical ledger FKs) a Payment Account
+  /// without removing any existing transactions, invoices, payrolls, or reconciliation history.
+  Future<Map<String, dynamic>> deletePaymentAccount(Map<String, dynamic> item) async {
+    final int? rawId = item['id'] is int ? item['id'] as int : int.tryParse(item['id']?.toString() ?? '');
+    final int? accId = item['account_id'] is int
+        ? item['account_id'] as int
+        : (int.tryParse(item['account_id']?.toString() ?? '') ?? (item['source_table'] == 'accounts' ? rawId : null));
+    final int? cfgId = item['config_id'] is int
+        ? item['config_id'] as int
+        : (int.tryParse(item['config_id']?.toString() ?? '') ?? (item['source_table'] == 'accounts' ? null : rawId));
+    final String name = (item['name'] ?? '').toString().trim();
+
+    Map<String, dynamic> result = {
+      'status': 'deleted',
+      'archived': false,
+      'preserved_existing_data': true,
+    };
+
+    bool backendHandled = false;
+    var headers = await _getAuthHeadersWithCompany();
+    final uri = Uri.parse('$_baseUrl/config/payment-accounts/delete');
+    final body = jsonEncode({
+      if (accId != null) 'account_id': accId,
+      if (cfgId != null) 'config_id': cfgId,
+      if (name.isNotEmpty) 'name': name,
+    });
+
+    try {
+      var res = await http.post(uri, headers: headers, body: body).timeout(const Duration(seconds: 20));
+      if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+        headers = await _getAuthHeadersWithCompany();
+        res = await http.post(uri, headers: headers, body: body).timeout(const Duration(seconds: 20));
+      }
+      if (res.statusCode >= 400) {
+        throw Exception(_extractApiError(res, 'Failed to delete payment account', uri: uri));
+      }
+      final decoded = jsonDecode(res.body);
+      if (decoded is Map<String, dynamic>) {
+        result = decoded;
+      }
+      backendHandled = true;
+    } catch (e) {
+      final msg = e.toString();
+      if (msg.contains('Permission denied') ||
+          msg.contains('Access Denied') ||
+          msg.contains('Read-only') ||
+          msg.contains('not found') ||
+          msg.contains('Failed to delete payment account')) {
+        rethrow;
+      }
+      debugPrint('[ApiService] Offline fallback for deletePaymentAccount: $e');
+    }
+
+    final db = await _db.database;
+    final compId = await _getCompanyId();
+    final archived = result['archived'] == true;
+
+    // Update local accounts cache WITHOUT deleting any transactions or ledger history
+    if (accId != null) {
+      if (archived) {
+        await db.update('accounts', {'active': -1}, where: 'id = ?', whereArgs: [accId]);
+      } else {
+        if (!backendHandled) {
+          final accRows = await db.query('accounts', where: 'id = ?', whereArgs: [accId]);
+          for (final ar in accRows) {
+            await db.insert('deleted_records', {
+              'table_name': 'accounts',
+              'record_id': accId,
+              'offline_id': ar['offline_id']?.toString(),
+              'entity_name': name,
+              'deleted_at': DateTime.now().toIso8601String(),
+            });
+          }
+        }
+        await db.delete('accounts', where: 'id = ?', whereArgs: [accId]);
+      }
+    }
+    if (name.isNotEmpty) {
+      final byName = await db.query(
+        'accounts',
+        where: compId != null ? 'LOWER(name) = LOWER(?) AND (company_id = ? OR company_id IS NULL)' : 'LOWER(name) = LOWER(?)',
+        whereArgs: compId != null ? [name, compId] : [name],
+      );
+      for (final ma in byName) {
+        final aid = ma['id'];
+        if (archived) {
+          await db.update('accounts', {'active': -1}, where: 'id = ?', whereArgs: [aid]);
+        } else {
+          if (!backendHandled) {
+            await db.insert('deleted_records', {
+              'table_name': 'accounts',
+              'record_id': aid,
+              'offline_id': ma['offline_id']?.toString(),
+              'entity_name': name,
+              'deleted_at': DateTime.now().toIso8601String(),
+            });
+          }
+          await db.delete('accounts', where: 'id = ?', whereArgs: [aid]);
+        }
+      }
+    }
+
+    // Remove matching Payment Account entry from local app_configurations cache cleanly
+    if (name.isNotEmpty) {
+      await db.delete(
+        'app_configurations',
+        where: compId != null
+            ? "category = 'Payment Account' AND LOWER(name) = LOWER(?) AND (company_id = ? OR company_id IS NULL)"
+            : "category = 'Payment Account' AND LOWER(name) = LOWER(?)",
+        whereArgs: compId != null ? [name, compId] : [name],
+      );
+    }
+
+    await loadAppConfigurationsCache();
+    SyncService.notifyDataChanged();
+    if (!backendHandled) {
+      SyncService.triggerAutoSync(debounceSeconds: 1);
+    }
+    return result;
+  }
 
   Future<bool> deleteAppConfiguration(int id) async {
 

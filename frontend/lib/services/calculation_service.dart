@@ -129,12 +129,14 @@ class CalculationService {
     String? weeklyOffDaysStr,
   }) {
     final wt = wageType.trim().toLowerCase();
-    final dh = dailyWorkingHours > 0 ? dailyWorkingHours : 8.0;
+    final dh = dailyWorkingHours >= 0 ? dailyWorkingHours : 8.0;
     final ref = referenceDate ?? DateTime.now();
     final wDays = workingDaysPerWeek.clamp(1.0, 7.0);
     double raw = 0.0;
     if (wt == 'hourly') {
       raw = wageRate;
+    } else if (dh <= 0 || wageRate <= 0) {
+      raw = 0.0;
     } else if (wt == 'daily') {
       raw = wageRate / dh;
     } else if (wt == 'weekly') {
@@ -208,7 +210,7 @@ class CalculationService {
     double holidayAdditionalPayValue = 0.0,
   }) {
     final wt = wageType.trim().toLowerCase();
-    final dh = dailyWorkingHours > 0 ? dailyWorkingHours : 8.0;
+    final dh = dailyWorkingHours >= 0 ? dailyWorkingHours : 8.0;
     final stLower = status.trim().toLowerCase();
     double permHrs = permissionHours < 0 ? 0.0 : permissionHours;
 
@@ -234,7 +236,7 @@ class CalculationService {
         (conversionRateMode.trim().isEmpty &&
             storedConversionRate > 0 &&
             (storedConversionRate - autoRate).abs() > 0.05);
-    final effRate = (isManual && storedConversionRate > 0) ? storedConversionRate : autoRate;
+    final effRate = (isManual && storedConversionRate >= 0) ? storedConversionRate : autoRate;
 
     final mDays = getApplicableMonthWorkingDays(
       attDate.year,
@@ -266,6 +268,8 @@ class CalculationService {
         calcDaily = actualHours * wageRate;
       } else if (dh > 0) {
         calcDaily = dailyUnit * (actualHours / dh);
+      } else {
+        calcDaily = stLower == 'half day' ? (dailyUnit * 0.5) : dailyUnit;
       }
       final expectedShiftHours = stLower == 'half day' ? (dh * 0.5) : dh;
       final accountedShortfall = (expectedShiftHours - actualHours) > 0 ? (expectedShiftHours - actualHours) : 0.0;

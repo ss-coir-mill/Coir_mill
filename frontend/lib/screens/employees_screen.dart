@@ -361,7 +361,7 @@ class _EmployeesTabState extends State<EmployeesTab> {
     void recomputeAddAutoRate(StateSetter setDialogState) {
       final wr = double.tryParse(wageRateCtrl.text.trim()) ?? 0.0;
       final dh = double.tryParse(dailyHoursCtrl.text.trim()) ?? 0.0;
-      if (wr > 0 && dh > 0) {
+      if (wr > 0 && (dh > 0 || selectedWageType.toLowerCase() == 'hourly')) {
         autoConversionRate = CalculationService.computeAutoConversionRate(
           wageType: selectedWageType,
           wageRate: wr,
@@ -374,7 +374,7 @@ class _EmployeesTabState extends State<EmployeesTab> {
         autoConversionRate = 0.0;
       }
       if (conversionMode == 'auto') {
-        permissionRateCtrl.text = autoConversionRate > 0 ? autoConversionRate.toStringAsFixed(2) : '';
+        permissionRateCtrl.text = autoConversionRate > 0 ? autoConversionRate.toStringAsFixed(2) : '0';
       }
       setDialogState(() {});
     }
@@ -532,7 +532,7 @@ class _EmployeesTabState extends State<EmployeesTab> {
                         labelText: 'Daily Working Hours *',
                         border: OutlineInputBorder(),
                         suffixText: 'hrs / day',
-                        helperText: 'Standard working hours per day (must be > 0)',
+                        helperText: 'Working hours per day (0 allowed)',
                         isDense: true,
                       ),
                     ),
@@ -549,12 +549,12 @@ class _EmployeesTabState extends State<EmployeesTab> {
                         prefixText: '₹ ',
                         suffixText: unit,
                         helperText: selectedWageType == 'Hourly'
-                            ? 'Salary for 1 hour (e.g. 150)'
+                            ? 'Salary for 1 hour (e.g. 150, or 0)'
                             : selectedWageType == 'Daily'
-                            ? 'Salary for 1 day (e.g. 800)'
+                            ? 'Salary for 1 day (e.g. 800, or 0)'
                             : selectedWageType == 'Weekly'
-                            ? 'Salary for 1 week (e.g. 4800)'
-                            : 'Salary for 1 calendar month (e.g. 25000)',
+                            ? 'Salary for 1 week (e.g. 4800, or 0)'
+                            : 'Salary for 1 calendar month (e.g. 25000, or 0)',
                         isDense: true,
                       ),
                     ),
@@ -586,6 +586,22 @@ class _EmployeesTabState extends State<EmployeesTab> {
                                 ),
                               ),
                             ),
+                            if (conversionMode != 'manual' || (double.tryParse(permissionRateCtrl.text.trim()) ?? -1) != 0) ...[
+                              const SizedBox(width: 6),
+                              TextButton(
+                                style: TextButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 0),
+                                  minimumSize: const Size(0, 24),
+                                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                ),
+                                onPressed: () {
+                                  conversionMode = 'manual';
+                                  permissionRateCtrl.text = '0';
+                                  setDialogState(() {});
+                                },
+                                child: const Text('Set ₹0', style: TextStyle(fontSize: 11)),
+                              ),
+                            ],
                             if (conversionMode == 'manual') ...[
                               const SizedBox(width: 6),
                               TextButton(
@@ -608,11 +624,10 @@ class _EmployeesTabState extends State<EmployeesTab> {
                     const SizedBox(height: 6),
                     TextField(
                       controller: permissionRateCtrl,
-                      readOnly: !canOverrideRate,
                       keyboardType: const TextInputType.numberWithOptions(decimal: true),
                       onChanged: (val) {
-                        if (!canOverrideRate) return;
-                        final parsed = double.tryParse(val.trim());
+                        final trimmed = val.trim();
+                        final parsed = trimmed.isEmpty ? 0.0 : double.tryParse(trimmed);
                         if (parsed != null && (parsed - autoConversionRate).abs() > 0.01) {
                           setDialogState(() => conversionMode = 'manual');
                         } else {
@@ -634,8 +649,8 @@ class _EmployeesTabState extends State<EmployeesTab> {
                           },
                         ),
                         helperText: canOverrideRate
-                            ? 'Auto = ₹${autoConversionRate.toStringAsFixed(2)}/hr (editable override)'
-                            : 'Auto = ₹${autoConversionRate.toStringAsFixed(2)}/hr (override restricted)',
+                            ? 'Auto = ₹${autoConversionRate.toStringAsFixed(2)}/hr (0 or custom override allowed)'
+                            : 'Auto = ₹${autoConversionRate.toStringAsFixed(2)}/hr (enter 0 for ₹0/hr)',
                       ),
                     ),
                   ],
@@ -661,24 +676,36 @@ class _EmployeesTabState extends State<EmployeesTab> {
                       );
                       return;
                     }
-                    final dailyHrs = double.tryParse(dailyHoursCtrl.text.trim());
-                    if (dailyHrs == null || dailyHrs <= 0) {
+                    final dhText = dailyHoursCtrl.text.trim();
+                    final dailyHrs = dhText.isEmpty ? 0.0 : double.tryParse(dhText);
+                    if (dailyHrs == null || dailyHrs < 0) {
                       setDialogState(
-                        () => errorMessage = 'Daily Working Hours must be greater than 0',
+                        () => errorMessage = 'Daily Working Hours cannot be negative',
                       );
                       return;
                     }
-                    final rate = double.tryParse(wageRateCtrl.text.trim());
-                    if (rate == null || rate <= 0) {
+                    final rateText = wageRateCtrl.text.trim();
+                    final rate = rateText.isEmpty ? 0.0 : double.tryParse(rateText);
+                    if (rate == null || rate < 0) {
                       setDialogState(
-                        () => errorMessage = 'Wage Rate must be greater than 0',
+                        () => errorMessage = 'Wage Rate cannot be negative',
                       );
                       return;
                     }
-                    final parsedConv = double.tryParse(permissionRateCtrl.text.trim());
-                    if (parsedConv != null && parsedConv < 0) {
+                    final prText = permissionRateCtrl.text.trim();
+                    final parsedConv = prText.isEmpty ? (conversionMode == 'manual' ? 0.0 : autoConversionRate) : double.tryParse(prText);
+                    if (parsedConv == null || parsedConv < 0) {
                       setDialogState(
                         () => errorMessage = 'Conversion Rate cannot be negative',
+                      );
+                      return;
+                    }
+                    if (!canOverrideRate &&
+                        conversionMode == 'manual' &&
+                        parsedConv > 0 &&
+                        (parsedConv - autoConversionRate).abs() > 0.01) {
+                      setDialogState(
+                        () => errorMessage = 'Only ₹0 or Auto Conversion Rate is allowed without override permission',
                       );
                       return;
                     }
@@ -1093,34 +1120,35 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
       text: emp['designation']?.toString() ?? '',
     );
     _phoneCtrl = TextEditingController(text: emp['phone']?.toString() ?? '');
-    final wt = emp['wage_type']?.toString() ?? 'Daily';
-    _selectedWageType = (wt == 'Per Unit' || wt.isEmpty) ? 'Daily' : wt;
-    final dh = (emp['daily_working_hours'] as num?)?.toDouble() ?? 8.0;
+    final wt = (emp['wage_type']?.toString() ?? '').trim();
+    _selectedWageType = wt.isEmpty ? 'Daily' : wt;
+    final rawDh = emp['daily_working_hours'];
+    final dh = (rawDh as num?)?.toDouble() ?? 8.0;
     _dailyHoursCtrl = TextEditingController(
-      text: dh > 0 ? dh.toStringAsFixed(dh == dh.roundToDouble() ? 0 : 2) : '8',
+      text: dh >= 0 ? dh.toStringAsFixed(dh == dh.roundToDouble() ? 0 : 2) : '8',
     );
     final wr = (emp['wage_rate'] as num?)?.toDouble() ?? 0.0;
     _wageRateCtrl = TextEditingController(
-      text: wr > 0 ? wr.toStringAsFixed(wr == wr.roundToDouble() ? 0 : 2) : '',
+      text: wr >= 0 ? wr.toStringAsFixed(wr == wr.roundToDouble() ? 0 : 2) : '0',
     );
     _autoCalculatedRate = CalculationService.computeAutoConversionRate(
       wageType: _selectedWageType,
       wageRate: wr,
-      dailyWorkingHours: dh > 0 ? dh : 8.0,
+      dailyWorkingHours: dh >= 0 ? dh : 8.0,
       workingDaysPerWeek: _weekWorkingDays,
       referenceDate: DateTime.now(),
       weeklyOffDaysStr: _weeklyOffStr,
     );
     final pr = (emp['permission_rate'] as num?)?.toDouble() ?? 0.0;
     final storedMode = (emp['permission_rate_mode']?.toString() ?? '').trim().toLowerCase();
-    if (storedMode == 'manual' || (storedMode.isEmpty && pr > 0 && (pr - _autoCalculatedRate).abs() > 0.05)) {
+    if (storedMode == 'manual' || (storedMode.isEmpty && emp['permission_rate'] != null && (pr - _autoCalculatedRate).abs() > 0.05)) {
       _permissionRateMode = 'manual';
     } else {
       _permissionRateMode = 'auto';
     }
-    final effPr = (_permissionRateMode == 'manual' && pr > 0) ? pr : _autoCalculatedRate;
+    final effPr = (_permissionRateMode == 'manual' && pr >= 0) ? pr : _autoCalculatedRate;
     _permissionRateCtrl = TextEditingController(
-      text: effPr > 0 ? effPr.toStringAsFixed(2) : '',
+      text: effPr == 0 ? '0' : effPr.toStringAsFixed(2),
     );
     _addressCtrl = TextEditingController(
       text: emp['address']?.toString() ?? '',
@@ -1154,7 +1182,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
   void _recomputeEditAutoRate() {
     final wr = double.tryParse(_wageRateCtrl.text.trim()) ?? 0.0;
     final dh = double.tryParse(_dailyHoursCtrl.text.trim()) ?? 0.0;
-    if (wr > 0 && dh > 0) {
+    if (wr > 0 && (dh > 0 || _selectedWageType.toLowerCase() == 'hourly')) {
       _autoCalculatedRate = CalculationService.computeAutoConversionRate(
         wageType: _selectedWageType,
         wageRate: wr,
@@ -1167,7 +1195,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
       _autoCalculatedRate = 0.0;
     }
     if (_permissionRateMode == 'auto') {
-      _permissionRateCtrl.text = _autoCalculatedRate > 0 ? _autoCalculatedRate.toStringAsFixed(2) : '';
+      _permissionRateCtrl.text = _autoCalculatedRate > 0 ? _autoCalculatedRate.toStringAsFixed(2) : '0';
     }
   }
 
@@ -1209,18 +1237,62 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
   }
 
   Future<void> _saveEmployeeInfo() async {
-    final dailyHours = double.tryParse(_dailyHoursCtrl.text.trim());
-    if (dailyHours == null || dailyHours <= 0) {
+    final cp = Provider.of<CompanyProvider>(context, listen: false);
+    final bool isVerifLocked =
+        (_empData['is_verified'] == true || _empData['is_locked'] == true) &&
+        !cp.isCompanyAdmin &&
+        !cp.hasPermission('hr', 'manage');
+    final bool canEditComp = !cp.isReadOnly &&
+        !isVerifLocked &&
+        (cp.isSuperAdmin ||
+            cp.isCompanyAdmin ||
+            cp.hasPermission('hr', 'manage') ||
+            cp.hasPermission('hr.employees', 'configure_compensation') ||
+            cp.hasPermission('hr.employees', 'edit') ||
+            cp.hasPermission('hr', 'update'));
+    final bool canOverrideConv = !cp.isReadOnly &&
+        !isVerifLocked &&
+        (cp.isSuperAdmin ||
+            cp.isCompanyAdmin ||
+            cp.hasPermission('hr', 'manage') ||
+            cp.hasPermission('hr.employees', 'override_conversion_rate'));
+
+    final dhText = _dailyHoursCtrl.text.trim();
+    final dailyHours = dhText.isEmpty ? 0.0 : double.tryParse(dhText);
+    if (canEditComp && (dailyHours == null || dailyHours < 0)) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Daily Working Hours must be greater than 0')),
+        const SnackBar(content: Text('Daily Working Hours cannot be negative')),
       );
       return;
     }
-    final rate = double.tryParse(_wageRateCtrl.text.trim());
-    if (rate == null || rate <= 0) {
+    final wrText = _wageRateCtrl.text.trim();
+    final rate = wrText.isEmpty ? 0.0 : double.tryParse(wrText);
+    if (canEditComp && (rate == null || rate < 0)) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Please enter a valid Wage Rate greater than 0'),
+          content: Text('Please enter a valid Wage Rate (0 or greater)'),
+        ),
+      );
+      return;
+    }
+    final prText = _permissionRateCtrl.text.trim();
+    final parsedConv = prText.isEmpty
+        ? (_permissionRateMode == 'manual' ? 0.0 : _autoCalculatedRate)
+        : double.tryParse(prText);
+    if (canEditComp && (parsedConv == null || parsedConv < 0)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Conversion Rate cannot be negative')),
+      );
+      return;
+    }
+    if (canEditComp &&
+        !canOverrideConv &&
+        _permissionRateMode == 'manual' &&
+        (parsedConv ?? 0.0) > 0 &&
+        ((parsedConv ?? 0.0) - _autoCalculatedRate).abs() > 0.01) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Only ₹0 or Auto Conversion Rate is allowed without override permission'),
         ),
       );
       return;
@@ -1230,16 +1302,13 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
     final oldWt = (_empData['wage_type']?.toString() ?? 'Daily').trim();
     final oldWr = (_empData['wage_rate'] as num?)?.toDouble() ?? 0.0;
     final oldDh = (_empData['daily_working_hours'] as num?)?.toDouble() ?? 8.0;
-    final sourceChanged = (_selectedWageType != oldWt) ||
-        (rate - oldWr).abs() > 0.01 ||
-        (dailyHours - oldDh).abs() > 0.01;
+    final sourceChanged = canEditComp &&
+        ((_selectedWageType != oldWt) ||
+            ((rate ?? oldWr) - oldWr).abs() > 0.01 ||
+            ((dailyHours ?? oldDh) - oldDh).abs() > 0.01);
     if (sourceChanged && _permissionRateMode == 'manual' && mounted) {
-      final cp = Provider.of<CompanyProvider>(context, listen: false);
-      final canOverride = cp.isSuperAdmin ||
-          cp.isCompanyAdmin ||
-          cp.hasPermission('hr', 'manage') ||
-          cp.hasPermission('hr.employees', 'override_conversion_rate');
-      if (canOverride) {
+      final canResetOrKeep = canOverrideConv || ((parsedConv ?? 0.0) == 0);
+      if (canResetOrKeep) {
         final choice = await showDialog<String>(
           context: context,
           builder: (ctx) => AlertDialog(
@@ -1274,22 +1343,27 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
     try {
       final api = Provider.of<ApiService>(context, listen: false);
       final empId = int.tryParse(_empData['id'].toString()) ?? _empData['id'] as int;
-      final parsedConv = double.tryParse(_permissionRateCtrl.text.trim()) ?? _autoCalculatedRate;
-      final updatedData = {
+      final finalPrText = _permissionRateCtrl.text.trim();
+      final finalConv = finalPrText.isEmpty
+          ? (_permissionRateMode == 'manual' ? 0.0 : _autoCalculatedRate)
+          : (double.tryParse(finalPrText) ?? _autoCalculatedRate);
+      final updatedData = <String, dynamic>{
         'name': _nameCtrl.text.trim(),
         'designation': _desigCtrl.text.trim(),
         'phone': _phoneCtrl.text.trim(),
-        'wage_type': _selectedWageType,
-        'wage_rate': rate,
-        'daily_working_hours': dailyHours,
-        'permission_rate': _permissionRateMode == 'manual' ? parsedConv : _autoCalculatedRate,
-        'permission_rate_mode': _permissionRateMode,
-        'calculated_permission_rate': _autoCalculatedRate,
         'address': _addressCtrl.text.trim(),
         'joining_date': _joiningDateCtrl.text.trim(),
         'blood_group': _bloodGroupCtrl.text.trim(),
         'emergency_contact': _emergencyContactCtrl.text.trim(),
         'aadhaar_number': _aadhaarCtrl.text.trim(),
+        if (canEditComp) ...{
+          'wage_type': _selectedWageType,
+          'wage_rate': rate ?? oldWr,
+          'daily_working_hours': dailyHours ?? oldDh,
+          'permission_rate': _permissionRateMode == 'manual' ? finalConv : _autoCalculatedRate,
+          'permission_rate_mode': _permissionRateMode,
+          'calculated_permission_rate': _autoCalculatedRate,
+        },
       };
       await api.updateEmployee(empId, updatedData);
       if (mounted) {
@@ -1564,8 +1638,10 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
       'Weekly',
       'Monthly',
     ]);
-    // Ensure the current wage type is in the list
-    if (!wageTypes.contains(_selectedWageType)) {
+    // Preserve existing wage type instead of overwriting custom/legacy values
+    if (_selectedWageType.isNotEmpty && !wageTypes.contains(_selectedWageType)) {
+      wageTypes = [...wageTypes, _selectedWageType];
+    } else if (_selectedWageType.isEmpty) {
       _selectedWageType = wageTypes.isNotEmpty ? wageTypes.first : 'Daily';
     }
 
@@ -1715,7 +1791,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                           labelText: 'Daily Working Hours *',
                           border: OutlineInputBorder(),
                           suffixText: 'hrs / day',
-                          helperText: 'Standard working hours per day (> 0)',
+                          helperText: 'Working hours per day (0 allowed)',
                           isDense: true,
                         ),
                       ),
@@ -1733,12 +1809,12 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                           prefixText: '₹ ',
                           suffixText: unit,
                           helperText: _selectedWageType == 'Hourly'
-                              ? 'Salary for 1 hour (e.g. 150)'
+                              ? 'Salary for 1 hour (e.g. 150, or 0)'
                               : _selectedWageType == 'Daily'
-                              ? 'Salary for 1 day (e.g. 800)'
+                              ? 'Salary for 1 day (e.g. 800, or 0)'
                               : _selectedWageType == 'Weekly'
-                              ? 'Salary for 1 week (e.g. 4800)'
-                              : 'Salary for 1 calendar month (e.g. 25000)',
+                              ? 'Salary for 1 week (e.g. 4800, or 0)'
+                              : 'Salary for 1 calendar month (e.g. 25000, or 0)',
                           isDense: true,
                         ),
                       ),
@@ -1770,6 +1846,21 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                                   ),
                                 ),
                               ),
+                              if (canEditComp && (_permissionRateMode != 'manual' || (double.tryParse(_permissionRateCtrl.text.trim()) ?? -1) != 0)) ...[
+                                const SizedBox(width: 6),
+                                TextButton(
+                                  style: TextButton.styleFrom(
+                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 0),
+                                    minimumSize: const Size(0, 24),
+                                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                  ),
+                                  onPressed: () => setTabState(() {
+                                    _permissionRateMode = 'manual';
+                                    _permissionRateCtrl.text = '0';
+                                  }),
+                                  child: const Text('Set ₹0', style: TextStyle(fontSize: 11)),
+                                ),
+                              ],
                               if (_permissionRateMode == 'manual' && canEditComp) ...[
                                 const SizedBox(width: 6),
                                 TextButton(
@@ -1792,11 +1883,12 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                       const SizedBox(height: 6),
                       TextField(
                         controller: _permissionRateCtrl,
-                        readOnly: !canOverrideConv,
+                        readOnly: !canEditComp,
                         keyboardType: const TextInputType.numberWithOptions(decimal: true),
                         onChanged: (val) {
-                          if (!canOverrideConv) return;
-                          final parsed = double.tryParse(val.trim());
+                          if (!canEditComp) return;
+                          final trimmed = val.trim();
+                          final parsed = trimmed.isEmpty ? 0.0 : double.tryParse(trimmed);
                           setTabState(() {
                             if (parsed != null && (parsed - _autoCalculatedRate).abs() > 0.01) {
                               _permissionRateMode = 'manual';
@@ -1821,7 +1913,9 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                                     })
                                 : null,
                           ),
-                          helperText: 'Auto = ₹${_autoCalculatedRate.toStringAsFixed(2)}/hr (${_permissionRateMode == 'manual' ? 'Manual override active' : 'Synced automatically'})',
+                          helperText: canOverrideConv
+                              ? 'Auto = ₹${_autoCalculatedRate.toStringAsFixed(2)}/hr (${_permissionRateMode == 'manual' ? 'Manual override active' : '0 or custom allowed'})'
+                              : 'Auto = ₹${_autoCalculatedRate.toStringAsFixed(2)}/hr (enter 0 for ₹0/hr)',
                         ),
                       ),
                     ],

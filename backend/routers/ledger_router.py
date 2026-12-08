@@ -187,7 +187,8 @@ def get_accounts(
     db: Session = Depends(get_tenant_db)
 ):
     accounts = db.query(models.Account).filter(
-        models.Account.company_id == company_id
+        models.Account.company_id == company_id,
+        or_(models.Account.active >= 0, models.Account.active.is_(None)),
     ).all()
     return accounts
 
