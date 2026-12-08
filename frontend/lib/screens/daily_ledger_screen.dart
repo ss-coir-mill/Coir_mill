@@ -15,14 +15,16 @@ import '../services/governance_service.dart';
 import '../widgets/request_edit_delete_dialog.dart';
 
 class DailyLedgerScreen extends StatefulWidget {
-  const DailyLedgerScreen({super.key});
+  final TransactionService? txnService;
+
+  const DailyLedgerScreen({super.key, this.txnService});
 
   @override
   State<DailyLedgerScreen> createState() => _DailyLedgerScreenState();
 }
 
 class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
-  final TransactionService _txnService = TransactionService();
+  late final TransactionService _txnService;
   final AssetMaintenanceService _assetMaintService = AssetMaintenanceService();
   final GovernanceService _governanceService = GovernanceService(ApiService());
   bool _isVerificationEnabled = false;
@@ -202,10 +204,13 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
     }
   }
 
-  // Filters
+  // Top-right balance viewer selection (does NOT filter transaction records)
+  String? _balanceViewAccount;
+
+  // Transaction list filters (separate from View Balance)
   DateTime? _fromDate;
   DateTime? _toDate;
-  String? _selectedAccount;
+  String? _filterAccount;
   String? _selectedTxnType;
   String? _selectedModule;
 
@@ -214,6 +219,7 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
   @override
   void initState() {
     super.initState();
+    _txnService = widget.txnService ?? TransactionService();
     _loadData();
     _syncListener = () {
       if (mounted && !_isLoading) {
@@ -250,7 +256,7 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
       final txns = await _txnService.getTransactions(
         fromDate: fromStr,
         toDate: toStr,
-        paymentAccount: _selectedAccount,
+        paymentAccount: _filterAccount,
         txnType: _selectedTxnType,
         module: _selectedModule,
       );
@@ -384,25 +390,30 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                                     label: const Text('Search'),
                                     onPressed: _showSearchDialog,
                                   ),
-                                  if (_selectedAccount != null && _selectedAccount!.isNotEmpty)
+                                  OutlinedButton.icon(
+                                    icon: const Icon(Icons.filter_list),
+                                    label: const Text('Filter'),
+                                    onPressed: _showSearchDialog,
+                                  ),
+                                  if (_filterAccount != null && _filterAccount!.isNotEmpty)
                                     Chip(
-                                      avatar: const Icon(Icons.account_balance_wallet, size: 14, color: Colors.teal),
-                                      label: Text(_selectedAccount!, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                                      avatar: const Icon(Icons.filter_alt, size: 14, color: Colors.teal),
+                                      label: Text('Account: $_filterAccount', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
                                       deleteIcon: const Icon(Icons.close, size: 14),
                                       onDeleted: () {
-                                        setState(() => _selectedAccount = null);
+                                        setState(() => _filterAccount = null);
                                         _loadData();
                                       },
                                       backgroundColor: Colors.teal.shade50,
                                       visualDensity: VisualDensity.compact,
                                     ),
-                                  if (_fromDate != null || _toDate != null || _selectedTxnType != null || _selectedModule != null)
+                                  if (_fromDate != null || _toDate != null || _filterAccount != null || _selectedTxnType != null || _selectedModule != null)
                                     TextButton.icon(
                                       icon: const Icon(Icons.clear, color: Colors.red),
                                       label: const Text('Clear', style: TextStyle(color: Colors.red)),
                                       onPressed: () {
                                         setState(() {
-                                          _fromDate = null; _toDate = null; _selectedAccount = null; _selectedTxnType = null; _selectedModule = null;
+                                          _fromDate = null; _toDate = null; _filterAccount = null; _selectedTxnType = null; _selectedModule = null;
                                         });
                                         _loadData();
                                       },
@@ -464,23 +475,55 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
 
 
 
-  Widget _buildTopRightPaymentAccountSelector() {
-    final hasSelection = _selectedAccount != null && _selectedAccount!.isNotEmpty;
+  List<Map<String, dynamic>> _resolvedBalanceAccounts() {
+    if (_accountsWithBalances.isNotEmpty) {
+      // Ensure any active payment accounts not yet returned by raw query fall back to configured default balances
+      final knownNames = _accountsWithBalances
+          .map((a) => (a['name'] ?? '').toString().trim().toLowerCase())
+          .toSet();
+      final combined = List<Map<String, dynamic>>.from(_accountsWithBalances);
+      for (final pa in _paymentAccounts) {
+        final name = (pa['name'] ?? '').toString().trim();
+        if (name.isNotEmpty && !knownNames.contains(name.toLowerCase()) && (pa['status'] ?? 'Active') == 'Active') {
+          combined.add(Map<String, dynamic>.from(pa));
+        }
+      }
+      return combined;
+    }
+    return _paymentAccounts
+        .where((pa) => (pa['status'] ?? 'Active') == 'Active')
+        .map((pa) => Map<String, dynamic>.from(pa))
+        .toList();
+  }
 
-    // Find active account or compute total
+  double _accountBalanceValue(Map<String, dynamic> acc) {
+    final curr = acc['current_balance'];
+    if (curr is num) return curr.toDouble();
+    final parsedCurr = double.tryParse(curr?.toString() ?? '');
+    if (parsedCurr != null) return parsedCurr;
+    final open = acc['opening_balance'];
+    if (open is num) return open.toDouble();
+    return double.tryParse(open?.toString() ?? '') ?? 0.0;
+  }
+
+  Widget _buildTopRightPaymentAccountSelector() {
+    final balanceAccounts = _resolvedBalanceAccounts();
+    final hasSelection = _balanceViewAccount != null && _balanceViewAccount!.isNotEmpty;
+
+    // View Balance only (does NOT filter Daily Ledger transaction records)
     double currentBal = 0.0;
     if (hasSelection) {
-      final acc = _accountsWithBalances.firstWhere(
-        (e) => (e['name'] ?? '').toString().trim().toLowerCase() == _selectedAccount!.trim().toLowerCase(),
+      final acc = balanceAccounts.firstWhere(
+        (e) => (e['name'] ?? '').toString().trim().toLowerCase() == _balanceViewAccount!.trim().toLowerCase(),
         orElse: () => <String, dynamic>{},
       );
       if (acc.isNotEmpty) {
-        currentBal = (acc['current_balance'] as num?)?.toDouble() ?? 0.0;
+        currentBal = _accountBalanceValue(acc);
       }
     } else {
-      currentBal = _accountsWithBalances.fold<double>(
+      currentBal = balanceAccounts.fold<double>(
         0.0,
-        (sum, a) => sum + ((a['current_balance'] as num?)?.toDouble() ?? 0.0),
+        (sum, a) => sum + _accountBalanceValue(a),
       );
     }
 
@@ -489,20 +532,19 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 8.0, horizontal: 4.0),
       child: PopupMenuButton<String?>(
-        tooltip: 'Select Payment Account & View Balance',
-        initialValue: _selectedAccount,
+        tooltip: 'View Payment Account Balance (Does not filter records)',
+        initialValue: _balanceViewAccount,
         offset: const Offset(0, 42),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
         onSelected: (val) {
           setState(() {
-            _selectedAccount = val;
+            _balanceViewAccount = val;
           });
-          _loadData();
         },
         itemBuilder: (context) {
-          final totalAll = _accountsWithBalances.fold<double>(
+          final totalAll = balanceAccounts.fold<double>(
             0.0,
-            (sum, a) => sum + ((a['current_balance'] as num?)?.toDouble() ?? 0.0),
+            (sum, a) => sum + _accountBalanceValue(a),
           );
 
           return [
@@ -538,13 +580,16 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
               ),
             ),
             const PopupMenuDivider(),
-            ..._accountsWithBalances.map((acc) {
+            ...balanceAccounts.map((acc) {
               final name = acc['name']?.toString() ?? '';
-              final bal = (acc['current_balance'] as num?)?.toDouble() ?? 0.0;
+              final bal = _accountBalanceValue(acc);
+              final openBal = (acc['opening_balance'] as num?)?.toDouble() ??
+                  double.tryParse(acc['opening_balance']?.toString() ?? '') ??
+                  0.0;
               final isBank = (acc['type']?.toString().toLowerCase().contains('bank') ?? false) ||
                   name.toLowerCase().contains('bank');
               final isSelected = hasSelection &&
-                  _selectedAccount!.trim().toLowerCase() == name.trim().toLowerCase();
+                  _balanceViewAccount!.trim().toLowerCase() == name.trim().toLowerCase();
 
               return PopupMenuItem<String?>(
                 value: name,
@@ -557,13 +602,23 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                     ),
                     const SizedBox(width: 8),
                     Expanded(
-                      child: Text(
-                        name,
-                        style: TextStyle(
-                          fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
-                          color: isSelected ? Colors.teal.shade900 : Colors.black87,
-                          fontSize: 13,
-                        ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            name,
+                            style: TextStyle(
+                              fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
+                              color: isSelected ? Colors.teal.shade900 : Colors.black87,
+                              fontSize: 13,
+                            ),
+                          ),
+                          Text(
+                            'Default Opening: ₹${openBal.toStringAsFixed(2)}',
+                            style: TextStyle(fontSize: 10.5, color: Colors.grey.shade600),
+                          ),
+                        ],
                       ),
                     ),
                     const SizedBox(width: 8),
@@ -614,7 +669,7 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
             children: [
               Icon(
                 hasSelection
-                    ? ((_selectedAccount?.toLowerCase().contains('bank') ?? false)
+                    ? ((_balanceViewAccount?.toLowerCase().contains('bank') ?? false)
                         ? Icons.account_balance
                         : Icons.payments)
                     : Icons.account_balance_wallet,
@@ -625,7 +680,7 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
               ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 92),
                 child: Text(
-                  hasSelection ? _selectedAccount! : 'All Accounts',
+                  hasSelection ? _balanceViewAccount! : 'All Accounts',
                   style: TextStyle(
                     fontWeight: FontWeight.bold,
                     fontSize: 11,
@@ -833,7 +888,7 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
         return StatefulBuilder(
           builder: (context, setDialogState) {
             return AlertDialog(
-              title: const Text('Search Transactions'),
+              title: const Text('Filter & Search Transactions'),
               content: SingleChildScrollView(
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
@@ -842,7 +897,7 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                     const SizedBox(height: 12),
                     _buildDatePicker('To', _toDate, (d) => setDialogState(() => _toDate = d)),
                     const SizedBox(height: 12),
-                    _buildDropdown('Account', _selectedAccount, availableAccountNames, (v) => setDialogState(() => _selectedAccount = v)),
+                    _buildDropdown('Payment Account', _filterAccount, availableAccountNames, (v) => setDialogState(() => _filterAccount = v)),
                     const SizedBox(height: 12),
                     _buildDropdown('Type', _selectedTxnType, ['Debit', 'Credit'], (v) => setDialogState(() => _selectedTxnType = v)),
                     const SizedBox(height: 12),
@@ -854,7 +909,7 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                 TextButton(
                   onPressed: () {
                     setState(() {
-                      _fromDate = null; _toDate = null; _selectedAccount = null; _selectedTxnType = null; _selectedModule = null;
+                      _fromDate = null; _toDate = null; _filterAccount = null; _selectedTxnType = null; _selectedModule = null;
                     });
                     Navigator.pop(context);
                     _loadData();
@@ -866,7 +921,7 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                     Navigator.pop(context);
                     _loadData();
                   },
-                  child: const Text('Search'),
+                  child: const Text('Apply Filter'),
                 ),
               ],
             );
@@ -1622,7 +1677,7 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                         ),
                         onPressed: () {
                           Navigator.pop(ctx);
-                          setState(() => _selectedAccount = account);
+                          setState(() => _filterAccount = account);
                           _loadData();
                         },
                       ),
