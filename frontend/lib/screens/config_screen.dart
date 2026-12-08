@@ -333,6 +333,26 @@ class ConfigScreen extends StatelessWidget {
             'Payment Mode',
           ),
         ),
+      if (isSys || company.hasPermission('ledger.daily', 'view') || company.hasPermission('ledger.daily', 'manage') || company.hasPermission('ledger', 'manage') || company.hasLookupPermission('General Expense Category', 'view') || company.hasLookupPermission('General Expense Category', 'manage'))
+        _buildConfigItem(
+          'General Expense Categories',
+          Icons.receipt_long_outlined,
+          () => _pushAppConfig(
+            context,
+            'General Expense Categories',
+            'General Expense Category',
+          ),
+        ),
+      if (isSys || company.hasPermission('ledger.daily', 'view') || company.hasPermission('ledger.daily', 'manage') || company.hasPermission('ledger', 'manage') || company.hasLookupPermission('General Income Category', 'view') || company.hasLookupPermission('General Income Category', 'manage'))
+        _buildConfigItem(
+          'General Income Categories',
+          Icons.trending_up_outlined,
+          () => _pushAppConfig(
+            context,
+            'General Income Categories',
+            'General Income Category',
+          ),
+        ),
     ];
 
     final hrItems = <Widget>[
@@ -587,8 +607,20 @@ class _AppConfigListState extends State<AppConfigList> {
                   autofocus: true,
                   enabled: !isSaving,
                   decoration: InputDecoration(
-                    labelText: widget.category == 'Payment Mode' ? 'Payment Mode Name *' : 'Name *',
-                    hintText: widget.category == 'Payment Mode' ? 'e.g. UPI, Bank Transfer, RTGS' : null,
+                    labelText: widget.category == 'Payment Mode'
+                        ? 'Payment Mode Name *'
+                        : widget.category == 'General Expense Category'
+                            ? 'Expense Category Name *'
+                            : widget.category == 'General Income Category'
+                                ? 'Income Category Name *'
+                                : 'Name *',
+                    hintText: widget.category == 'Payment Mode'
+                        ? 'e.g. UPI, Bank Transfer, RTGS'
+                        : widget.category == 'General Expense Category'
+                            ? 'e.g. Office Supplies, Electricity, Travel'
+                            : widget.category == 'General Income Category'
+                                ? 'e.g. Scrap Sale, Bank Interest, Rental'
+                                : null,
                     border: const OutlineInputBorder(),
                   ),
                 ),

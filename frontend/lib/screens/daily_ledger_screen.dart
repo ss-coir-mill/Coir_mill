@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:intl/intl.dart';
@@ -6,6 +7,8 @@ import '../services/transaction_service.dart';
 import '../services/api_service.dart';
 import '../services/asset_maintenance_service.dart';
 import '../services/sync_service.dart';
+import '../services/daily_ledger_export_service.dart';
+import '../services/pdf_invoice_service.dart';
 import '../providers/company_provider.dart';
 import 'access_denied_screen.dart';
 import 'transaction_module_selection_screen.dart';
@@ -394,6 +397,11 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                                     icon: const Icon(Icons.filter_list),
                                     label: const Text('Filter'),
                                     onPressed: _showSearchDialog,
+                                  ),
+                                  OutlinedButton.icon(
+                                    icon: const Icon(Icons.download_rounded),
+                                    label: const Text('Download'),
+                                    onPressed: _showDownloadReportDialog,
                                   ),
                                   if (_filterAccount != null && _filterAccount!.isNotEmpty)
                                     Chip(
@@ -931,6 +939,432 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
     );
   }
 
+  Future<void> _showDownloadReportDialog() async {
+    final now = DateTime.now();
+    LedgerExportPeriod selectedPeriod = LedgerExportPeriod.specificDay;
+    LedgerExportFormat selectedFormat = LedgerExportFormat.pdf;
+    DateTime specificDay = _fromDate ?? now;
+    DateTime rangeFrom = _fromDate ?? DateTime(now.year, now.month, 1);
+    DateTime rangeTo = _toDate ?? now;
+    int selectedYear = now.year;
+    int selectedMonth = now.month;
+    int selectedQuarter = ((now.month - 1) ~/ 3) + 1;
+
+    String? exportAccount = _filterAccount;
+    String? exportTxnType = _selectedTxnType;
+    String? exportModule = _selectedModule;
+    bool isExporting = false;
+    String? dialogError;
+
+    final registeredModules = TransactionSourceRegistry.getSources().map((s) => s.displayName).toList();
+    final availableAccountNames = (_accountsWithBalances.isNotEmpty
+            ? _accountsWithBalances.map((e) => e['name'].toString())
+            : _paymentAccounts.map((e) => e['name'].toString()))
+        .where((n) => n.trim().isNotEmpty)
+        .toSet()
+        .toList();
+
+    final years = List<int>.generate(8, (i) => now.year - 6 + i).reversed.toList();
+
+    await showDialog<void>(
+      context: context,
+      builder: (dialogCtx) {
+        return StatefulBuilder(
+          builder: (dialogCtx, setDialogState) {
+            final resolvedRange = DailyLedgerExportService.resolveExportDateRange(
+              period: selectedPeriod,
+              specificDay: specificDay,
+              fromDate: rangeFrom,
+              toDate: rangeTo,
+              year: selectedYear,
+              month: selectedMonth,
+              quarter: selectedQuarter,
+            );
+
+            Widget periodChip(LedgerExportPeriod period, String label, IconData icon) {
+              final selected = selectedPeriod == period;
+              return ChoiceChip(
+                avatar: Icon(icon, size: 15, color: selected ? Colors.white : Colors.teal.shade700),
+                label: Text(label, style: TextStyle(fontSize: 12, color: selected ? Colors.white : Colors.black87)),
+                selected: selected,
+                selectedColor: Colors.teal.shade700,
+                backgroundColor: Colors.grey.shade100,
+                onSelected: isExporting ? null : (_) => setDialogState(() => selectedPeriod = period),
+              );
+            }
+
+            return AlertDialog(
+              title: const Row(
+                children: [
+                  Icon(Icons.download_rounded, color: Colors.teal),
+                  SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Download Daily Ledger & Report',
+                      style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                ],
+              ),
+              content: SizedBox(
+                width: 440,
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Select Report Period',
+                        style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.black87),
+                      ),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          periodChip(LedgerExportPeriod.specificDay, 'Specific Day', Icons.today),
+                          periodChip(LedgerExportPeriod.dateRange, 'From / To', Icons.date_range),
+                          periodChip(LedgerExportPeriod.monthly, 'Monthly', Icons.calendar_view_month),
+                          periodChip(LedgerExportPeriod.quarterly, 'Quarterly', Icons.view_quilt),
+                          periodChip(LedgerExportPeriod.yearly, 'Yearly', Icons.calendar_today),
+                        ],
+                      ),
+                      const SizedBox(height: 14),
+
+                      // Dynamic Period Inputs
+                      if (selectedPeriod == LedgerExportPeriod.specificDay) ...[
+                        _buildDatePicker('Day', specificDay, (d) {
+                          if (d != null) setDialogState(() => specificDay = d);
+                        }),
+                      ] else if (selectedPeriod == LedgerExportPeriod.dateRange) ...[
+                        _buildDatePicker('From Date', rangeFrom, (d) {
+                          if (d != null) setDialogState(() => rangeFrom = d);
+                        }),
+                        const SizedBox(height: 10),
+                        _buildDatePicker('To Date', rangeTo, (d) {
+                          if (d != null) setDialogState(() => rangeTo = d);
+                        }),
+                      ] else if (selectedPeriod == LedgerExportPeriod.monthly) ...[
+                        Row(
+                          children: [
+                            Expanded(
+                              flex: 3,
+                              child: DropdownButtonFormField<int>(
+                                initialValue: selectedMonth,
+                                isExpanded: true,
+                                decoration: const InputDecoration(
+                                  labelText: 'Month',
+                                  border: OutlineInputBorder(),
+                                  isDense: true,
+                                ),
+                                items: List.generate(12, (i) {
+                                  return DropdownMenuItem<int>(
+                                    value: i + 1,
+                                    child: Text(DailyLedgerExportService.monthNames[i]),
+                                  );
+                                }),
+                                onChanged: isExporting
+                                    ? null
+                                    : (v) {
+                                        if (v != null) setDialogState(() => selectedMonth = v);
+                                      },
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              flex: 2,
+                              child: DropdownButtonFormField<int>(
+                                initialValue: selectedYear,
+                                isExpanded: true,
+                                decoration: const InputDecoration(
+                                  labelText: 'Year',
+                                  border: OutlineInputBorder(),
+                                  isDense: true,
+                                ),
+                                items: years.map((y) {
+                                  return DropdownMenuItem<int>(value: y, child: Text('$y'));
+                                }).toList(),
+                                onChanged: isExporting
+                                    ? null
+                                    : (v) {
+                                        if (v != null) setDialogState(() => selectedYear = v);
+                                      },
+                              ),
+                            ),
+                          ],
+                        ),
+                      ] else if (selectedPeriod == LedgerExportPeriod.quarterly) ...[
+                        Row(
+                          children: [
+                            Expanded(
+                              flex: 3,
+                              child: DropdownButtonFormField<int>(
+                                initialValue: selectedQuarter,
+                                isExpanded: true,
+                                decoration: const InputDecoration(
+                                  labelText: 'Quarter',
+                                  border: OutlineInputBorder(),
+                                  isDense: true,
+                                ),
+                                items: List.generate(4, (i) {
+                                  return DropdownMenuItem<int>(
+                                    value: i + 1,
+                                    child: Text(DailyLedgerExportService.quarterLabels[i]),
+                                  );
+                                }),
+                                onChanged: isExporting
+                                    ? null
+                                    : (v) {
+                                        if (v != null) setDialogState(() => selectedQuarter = v);
+                                      },
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              flex: 2,
+                              child: DropdownButtonFormField<int>(
+                                initialValue: selectedYear,
+                                isExpanded: true,
+                                decoration: const InputDecoration(
+                                  labelText: 'Year',
+                                  border: OutlineInputBorder(),
+                                  isDense: true,
+                                ),
+                                items: years.map((y) {
+                                  return DropdownMenuItem<int>(value: y, child: Text('$y'));
+                                }).toList(),
+                                onChanged: isExporting
+                                    ? null
+                                    : (v) {
+                                        if (v != null) setDialogState(() => selectedYear = v);
+                                      },
+                              ),
+                            ),
+                          ],
+                        ),
+                      ] else if (selectedPeriod == LedgerExportPeriod.yearly) ...[
+                        DropdownButtonFormField<int>(
+                          initialValue: selectedYear,
+                          isExpanded: true,
+                          decoration: const InputDecoration(
+                            labelText: 'Year',
+                            border: OutlineInputBorder(),
+                            isDense: true,
+                          ),
+                          items: years.map((y) {
+                            return DropdownMenuItem<int>(value: y, child: Text('$y'));
+                          }).toList(),
+                          onChanged: isExporting
+                              ? null
+                              : (v) {
+                                  if (v != null) setDialogState(() => selectedYear = v);
+                                },
+                        ),
+                      ],
+
+                      const SizedBox(height: 10),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: Colors.teal.shade50,
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(color: Colors.teal.shade200),
+                        ),
+                        child: Text(
+                          'Range: ${resolvedRange.displayLabel}',
+                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.teal.shade900),
+                        ),
+                      ),
+
+                      const SizedBox(height: 14),
+                      const Text(
+                        'Optional Filters',
+                        style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.black87),
+                      ),
+                      const SizedBox(height: 8),
+                      _buildDropdown(
+                        'Payment Account',
+                        exportAccount,
+                        availableAccountNames,
+                        (v) => setDialogState(() => exportAccount = v),
+                      ),
+                      const SizedBox(height: 10),
+                      _buildDropdown(
+                        'Type',
+                        exportTxnType,
+                        const ['Debit', 'Credit'],
+                        (v) => setDialogState(() => exportTxnType = v),
+                      ),
+                      const SizedBox(height: 10),
+                      _buildDropdown(
+                        'Module',
+                        exportModule,
+                        registeredModules,
+                        (v) => setDialogState(() => exportModule = v),
+                      ),
+
+                      const SizedBox(height: 14),
+                      const Text(
+                        'Download Format',
+                        style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.black87),
+                      ),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        children: [
+                          ChoiceChip(
+                            avatar: Icon(
+                              Icons.picture_as_pdf,
+                              size: 16,
+                              color: selectedFormat == LedgerExportFormat.pdf ? Colors.white : Colors.red.shade700,
+                            ),
+                            label: Text(
+                              'PDF Report',
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                                color: selectedFormat == LedgerExportFormat.pdf ? Colors.white : Colors.black87,
+                              ),
+                            ),
+                            selected: selectedFormat == LedgerExportFormat.pdf,
+                            selectedColor: Colors.teal.shade700,
+                            backgroundColor: Colors.grey.shade100,
+                            onSelected: isExporting
+                                ? null
+                                : (_) => setDialogState(() => selectedFormat = LedgerExportFormat.pdf),
+                          ),
+                          ChoiceChip(
+                            avatar: Icon(
+                              Icons.table_chart_outlined,
+                              size: 16,
+                              color: selectedFormat == LedgerExportFormat.csv ? Colors.white : Colors.green.shade700,
+                            ),
+                            label: Text(
+                              'CSV (Excel)',
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                                color: selectedFormat == LedgerExportFormat.csv ? Colors.white : Colors.black87,
+                              ),
+                            ),
+                            selected: selectedFormat == LedgerExportFormat.csv,
+                            selectedColor: Colors.teal.shade700,
+                            backgroundColor: Colors.grey.shade100,
+                            onSelected: isExporting
+                                ? null
+                                : (_) => setDialogState(() => selectedFormat = LedgerExportFormat.csv),
+                          ),
+                        ],
+                      ),
+
+                      if (dialogError != null) ...[
+                        const SizedBox(height: 8),
+                        Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            color: Colors.red.shade50,
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(color: Colors.red.shade200),
+                          ),
+                          child: Text(dialogError!, style: const TextStyle(color: Colors.red, fontSize: 12)),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: isExporting ? null : () => Navigator.pop(dialogCtx),
+                  child: const Text('Cancel'),
+                ),
+                ElevatedButton.icon(
+                  icon: isExporting
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                        )
+                      : const Icon(Icons.download_rounded, size: 18),
+                  label: Text(isExporting ? 'Generating...' : 'Download Report'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Colors.teal.shade700,
+                    foregroundColor: Colors.white,
+                  ),
+                  onPressed: isExporting
+                      ? null
+                      : () async {
+                          final api = Provider.of<ApiService>(context, listen: false);
+                          setDialogState(() {
+                            isExporting = true;
+                            dialogError = null;
+                          });
+                          try {
+                            final txns = await _txnService.getTransactions(
+                              fromDate: resolvedRange.fromDate,
+                              toDate: resolvedRange.toDate,
+                              paymentAccount: exportAccount,
+                              txnType: exportTxnType,
+                              module: exportModule,
+                            );
+
+                            Map<String, dynamic> company = {};
+                            try {
+                              company = await api.getCompanyProfile() ?? {};
+                            } catch (_) {}
+
+                            final result = await DailyLedgerExportService().exportDailyLedger(
+                              transactions: txns,
+                              range: resolvedRange,
+                              format: selectedFormat,
+                              company: company,
+                              filterAccount: exportAccount,
+                              filterTxnType: exportTxnType,
+                              filterModule: exportModule,
+                            );
+
+                            if (dialogCtx.mounted) Navigator.pop(dialogCtx);
+                            if (mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    kIsWeb
+                                        ? 'Downloaded ${result.filename} (${result.recordCount} records)'
+                                        : 'Saved ${result.filename} (${result.recordCount} records)',
+                                  ),
+                                  backgroundColor: Colors.teal.shade700,
+                                  action: (!kIsWeb && result.path.isNotEmpty)
+                                      ? SnackBarAction(
+                                          label: 'Open',
+                                          textColor: Colors.white,
+                                          onPressed: () {
+                                            PdfInvoiceService.openFile(result.path);
+                                          },
+                                        )
+                                      : null,
+                                ),
+                              );
+                            }
+                          } catch (e) {
+                            if (dialogCtx.mounted) {
+                              setDialogState(() {
+                                isExporting = false;
+                                dialogError = 'Export failed: $e';
+                              });
+                            }
+                          }
+                        },
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
   Widget _buildTransactionRow(Map<String, dynamic> txn, int index) {
     final date = txn['txn_date'] ?? '';
     String purpose = txn['description'] ?? '${txn['module']} - ${txn['category']}';
@@ -1030,12 +1464,15 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                             children: [
                               Icon(sourceDef.icon, size: 14, color: sourceDef.color.shade800),
                               const SizedBox(width: 4),
-                              Text(
-                                sourceDef.displayName,
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.bold,
-                                  color: sourceDef.color.shade900,
+                              Flexible(
+                                child: Text(
+                                  sourceDef.displayName,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.bold,
+                                    color: sourceDef.color.shade900,
+                                  ),
                                 ),
                               ),
                             ],
@@ -1756,18 +2193,27 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
 
 
   Widget _buildDropdown(String label, String? value, List<String> items, Function(String?) onChanged) {
+    final validValue = (value != null && items.contains(value)) ? value : null;
     return Container(
-      margin: const EdgeInsets.only(right: 8),
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
       decoration: BoxDecoration(
         border: Border.all(color: Colors.grey.shade300),
         borderRadius: BorderRadius.circular(4),
       ),
       child: DropdownButtonHideUnderline(
         child: DropdownButton<String>(
-          hint: Text(label),
-          value: value,
-          items: items.map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(),
+          isExpanded: true,
+          hint: Text(label, overflow: TextOverflow.ellipsis),
+          value: validValue,
+          items: items
+              .map(
+                (e) => DropdownMenuItem(
+                  value: e,
+                  child: Text(e, overflow: TextOverflow.ellipsis),
+                ),
+              )
+              .toList(),
           onChanged: onChanged,
         ),
       ),
@@ -1800,6 +2246,27 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              const Expanded(
+                child: Text(
+                  'Financial Summary & Module Breakdown',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                ),
+              ),
+              ElevatedButton.icon(
+                icon: const Icon(Icons.download_rounded, size: 18),
+                label: const Text('Download Report'),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.teal.shade700,
+                  foregroundColor: Colors.white,
+                ),
+                onPressed: _showDownloadReportDialog,
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
           // KPI Summary
           Row(
             children: [

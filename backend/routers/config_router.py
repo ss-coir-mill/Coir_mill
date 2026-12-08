@@ -23,10 +23,40 @@ DEFAULT_PAYMENT_MODES = [
     {"name": "Other", "sort_order": 10, "description": "Other payment instrument"},
 ]
 
-def _ensure_payment_modes_seeded(db: Session, company_id: Optional[int] = None):
-    """Idempotently seed default payment modes if none exist."""
+DEFAULT_GENERAL_EXPENSE_CATEGORIES = [
+    {"name": "Office Supplies & Stationery", "sort_order": 1, "description": "Stationery, office consumables and supplies"},
+    {"name": "Rent & Utilities", "sort_order": 2, "description": "Rent and utility bills"},
+    {"name": "Electricity & Water", "sort_order": 3, "description": "Power, electricity and water charges"},
+    {"name": "Worker Food / Tea / Snacks", "sort_order": 4, "description": "Staff refreshments, tea and meals"},
+    {"name": "Travel & Conveyance", "sort_order": 5, "description": "Local travel, fuel and conveyance"},
+    {"name": "Repairs & Upkeep", "sort_order": 6, "description": "General building and facility upkeep"},
+    {"name": "Printing & Courier", "sort_order": 7, "description": "Printing, postage and courier charges"},
+    {"name": "Bank Charges & Fees", "sort_order": 8, "description": "Bank service fees and charges"},
+    {"name": "Legal & Professional Fees", "sort_order": 9, "description": "Consultancy, legal and professional fees"},
+    {"name": "Taxes & Licenses", "sort_order": 10, "description": "Statutory fees, taxes and licenses"},
+    {"name": "Audit & Compliance", "sort_order": 11, "description": "Audit and regulatory compliance expenses"},
+    {"name": "Miscellaneous Expense", "sort_order": 12, "description": "Other general expenses"},
+]
+
+DEFAULT_GENERAL_INCOME_CATEGORIES = [
+    {"name": "Scrap & Waste Sale", "sort_order": 1, "description": "Sale of scrap, husk waste or surplus items"},
+    {"name": "Bank Interest Received", "sort_order": 2, "description": "Interest earned on bank deposits"},
+    {"name": "Rental Income", "sort_order": 3, "description": "Property, machinery or space rental income"},
+    {"name": "Commission & Rebates", "sort_order": 4, "description": "Commissions, discounts and rebates received"},
+    {"name": "Consulting / Service Income", "sort_order": 5, "description": "Other consulting or service receipts"},
+    {"name": "Asset Disposal Gain", "sort_order": 6, "description": "Proceeds from asset sale or disposal"},
+    {"name": "Miscellaneous Income", "sort_order": 7, "description": "Other general income"},
+]
+
+def _ensure_category_defaults_seeded(
+    db: Session,
+    category: str,
+    defaults: list[dict],
+    company_id: Optional[int] = None,
+):
+    """Idempotently seed default lookup items for a category only when none exist yet."""
     query = db.query(models.AppConfiguration).filter(
-        models.AppConfiguration.category == "Payment Mode"
+        models.AppConfiguration.category == category
     )
     if company_id:
         query = query.filter(
@@ -34,12 +64,16 @@ def _ensure_payment_modes_seeded(db: Session, company_id: Optional[int] = None):
             (models.AppConfiguration.scope == "global") |
             (models.AppConfiguration.company_id.is_(None))
         )
-    existing = {item.name.strip().lower() for item in query.all()}
+    existing_items = query.all()
+    if category in ("General Expense Category", "General Income Category") and existing_items:
+        # Preserve user deletions/customisations once initialized for the tenant
+        return
+    existing = {item.name.strip().lower() for item in existing_items}
     added = False
-    for mode in DEFAULT_PAYMENT_MODES:
+    for mode in defaults:
         if mode["name"].lower() not in existing:
             new_item = models.AppConfiguration(
-                category="Payment Mode",
+                category=category,
                 name=mode["name"],
                 scope="company" if company_id else "global",
                 company_id=company_id,
@@ -57,6 +91,10 @@ def _ensure_payment_modes_seeded(db: Session, company_id: Optional[int] = None):
             db.commit()
         except Exception as e:
             db.rollback()
+
+def _ensure_payment_modes_seeded(db: Session, company_id: Optional[int] = None):
+    """Idempotently seed default payment modes if none exist."""
+    _ensure_category_defaults_seeded(db, "Payment Mode", DEFAULT_PAYMENT_MODES, company_id)
 
 def _clean_category_code(category: str) -> str:
     return category.strip().lower().replace(" ", "_").replace("-", "_")
@@ -131,6 +169,32 @@ def _check_lookup_permission(db: Session, user: models.User, company_id: int, ca
         if action in read_actions:
             acc_perms.update({"ledger.accounts.view", "ledger.accounts.read", "ledger.view", "ledger.read"})
         if acc_perms.intersection(effective):
+            return True
+
+    # Allow Finance / Daily Ledger users to manage General Transaction & Payment Mode lookups
+    if clean_cat in (
+        "payment_mode",
+        "general_expense_category",
+        "general_income_category",
+        "transaction_category",
+    ):
+        ledger_perms = {
+            f"ledger.daily.{action}",
+            f"ledger.daily.{clean_act}",
+            "ledger.daily.manage",
+            "ledger.daily:manage",
+            "ledger.vouchers.create",
+            "ledger.vouchers:create",
+            "ledger.vouchers.manage",
+            "ledger.vouchers:manage",
+            f"ledger.{action}",
+            f"ledger.{clean_act}",
+            "ledger.manage",
+            "ledger:manage",
+        }
+        if action in read_actions:
+            ledger_perms.update({"ledger.daily.view", "ledger.daily.read", "ledger.view", "ledger.read"})
+        if ledger_perms.intersection(effective):
             return True
 
     # Fallback to config / settings management permissions
@@ -293,6 +357,10 @@ def get_config_items(
     """
     if category == "Payment Mode":
         _ensure_payment_modes_seeded(db, company_id)
+    elif category == "General Expense Category":
+        _ensure_category_defaults_seeded(db, "General Expense Category", DEFAULT_GENERAL_EXPENSE_CATEGORIES, company_id)
+    elif category == "General Income Category":
+        _ensure_category_defaults_seeded(db, "General Income Category", DEFAULT_GENERAL_INCOME_CATEGORIES, company_id)
 
     query = db.query(models.AppConfiguration)
     if category:

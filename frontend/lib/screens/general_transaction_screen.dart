@@ -4,8 +4,10 @@ import 'package:provider/provider.dart';
 import '../providers/company_provider.dart';
 import '../services/api_service.dart';
 import '../services/transaction_service.dart';
+import '../widgets/contextual_lookup_dropdown.dart';
 import '../widgets/custom_scaffold.dart';
 import 'access_denied_screen.dart';
+import 'payment_account_screen.dart';
 
 class GeneralTransactionScreen extends StatefulWidget {
   final TransactionService? txnService;
@@ -37,7 +39,7 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
   bool _isSaving = false;
   List<Map<String, dynamic>> _accounts = [];
   List<String> _paymentModes = [];
-  final List<String> _expenseCategories = [
+  static const List<String> _defaultExpenseCategories = [
     'Office Supplies & Stationery',
     'Rent & Utilities',
     'Electricity & Water',
@@ -51,7 +53,7 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
     'Audit & Compliance',
     'Miscellaneous Expense',
   ];
-  final List<String> _incomeCategories = [
+  static const List<String> _defaultIncomeCategories = [
     'Scrap & Waste Sale',
     'Bank Interest Received',
     'Rental Income',
@@ -60,6 +62,9 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
     'Asset Disposal Gain',
     'Miscellaneous Income',
   ];
+
+  final List<String> _expenseCategories = List<String>.from(_defaultExpenseCategories);
+  final List<String> _incomeCategories = List<String>.from(_defaultIncomeCategories);
 
   @override
   void initState() {
@@ -85,24 +90,107 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
       // 2. Fetch Payment Modes from centralized lookup
       final modes = await _apiService.getActivePaymentModes();
 
-      // 3. Fetch dynamic transaction categories if configured
-      try {
-        final configs = await _apiService.getAppConfigurations(
-          category: 'Transaction Category',
-          status: 'Active',
-        );
-        for (final c in configs) {
-          final name = (c['name'] ?? '').toString().trim();
+      // 3. Fetch dynamic Expense / Income transaction categories from Settings & Config
+      final List<String> expFromConfig = [];
+      final List<String> incFromConfig = [];
+      final List<String> legacyExp = [];
+      final List<String> legacyInc = [];
+
+      void addUnique(List<String> target, String name) {
+        final trimmed = name.trim();
+        if (trimmed.isEmpty) return;
+        if (!target.any((e) => e.toLowerCase() == trimmed.toLowerCase())) {
+          target.add(trimmed);
+        }
+      }
+
+      Future<List<Map<String, dynamic>>> safeGetConfig(String category) async {
+        try {
+          return await _apiService.getAppConfigurations(
+            category: category,
+            status: 'Active',
+          );
+        } catch (_) {
+          return const [];
+        }
+      }
+
+      final expConfigs = await safeGetConfig('General Expense Category');
+      for (final c in expConfigs) {
+        final rowCat = (c['category'] ?? '').toString().trim().toLowerCase();
+        final name = (c['name'] ?? '').toString().trim();
+        if (name.isEmpty) continue;
+        if (rowCat == 'general expense category' || rowCat.isEmpty) {
+          addUnique(expFromConfig, name);
+        } else if (rowCat == 'transaction category') {
           final subcat = (c['subcategory'] ?? '').toString().toLowerCase();
-          if (name.isNotEmpty) {
-            if (subcat.contains('income') && !_incomeCategories.contains(name)) {
-              _incomeCategories.add(name);
-            } else if (!_expenseCategories.contains(name)) {
-              _expenseCategories.add(name);
-            }
+          if (subcat.contains('income')) {
+            addUnique(legacyInc, name);
+          } else {
+            addUnique(legacyExp, name);
           }
         }
-      } catch (_) {}
+      }
+
+      final incConfigs = await safeGetConfig('General Income Category');
+      for (final c in incConfigs) {
+        final rowCat = (c['category'] ?? '').toString().trim().toLowerCase();
+        final name = (c['name'] ?? '').toString().trim();
+        if (name.isEmpty) continue;
+        if (rowCat == 'general income category' || rowCat.isEmpty) {
+          addUnique(incFromConfig, name);
+        } else if (rowCat == 'transaction category') {
+          final subcat = (c['subcategory'] ?? '').toString().toLowerCase();
+          if (subcat.contains('income')) {
+            addUnique(legacyInc, name);
+          } else {
+            addUnique(legacyExp, name);
+          }
+        }
+      }
+
+      final legacyConfigs = await safeGetConfig('Transaction Category');
+      for (final c in legacyConfigs) {
+        final rowCat = (c['category'] ?? '').toString().trim().toLowerCase();
+        final name = (c['name'] ?? '').toString().trim();
+        if (name.isEmpty) continue;
+        if (rowCat == 'transaction category') {
+          final subcat = (c['subcategory'] ?? '').toString().toLowerCase();
+          if (subcat.contains('income')) {
+            addUnique(legacyInc, name);
+          } else {
+            addUnique(legacyExp, name);
+          }
+        }
+      }
+
+      final mergedExp = <String>[];
+      if (expFromConfig.isNotEmpty) {
+        for (final name in expFromConfig) {
+          addUnique(mergedExp, name);
+        }
+      } else {
+        for (final name in _defaultExpenseCategories) {
+          addUnique(mergedExp, name);
+        }
+      }
+      for (final name in legacyExp) {
+        addUnique(mergedExp, name);
+      }
+
+      final mergedInc = <String>[];
+      if (incFromConfig.isNotEmpty) {
+        for (final name in incFromConfig) {
+          addUnique(mergedInc, name);
+        }
+      } else {
+        for (final name in _defaultIncomeCategories) {
+          addUnique(mergedInc, name);
+        }
+      }
+      for (final name in legacyInc) {
+        addUnique(mergedInc, name);
+      }
 
       if (mounted) {
         final seenAccIds = <int>{};
@@ -134,24 +222,38 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
         setState(() {
           _accounts = cleanAccounts;
           _paymentModes = cleanModes;
+          _expenseCategories
+            ..clear()
+            ..addAll(mergedExp);
+          _incomeCategories
+            ..clear()
+            ..addAll(mergedInc);
 
           if (_accounts.isNotEmpty) {
-            // Default to Petty Cash or first account
-            final petty = _accounts.firstWhere(
-              (a) => (a['name']?.toString().toLowerCase().contains('petty') ?? false),
-              orElse: () => _accounts.first,
-            );
-            _selectedAccountId = petty['id'] as int?;
-            _selectedAccountName = petty['name']?.toString();
+            final existingAcc = _accounts.where((a) => a['id'] == _selectedAccountId).toList();
+            if (existingAcc.isNotEmpty) {
+              _selectedAccountName = existingAcc.first['name']?.toString();
+            } else {
+              // Default to Petty Cash or first account
+              final petty = _accounts.firstWhere(
+                (a) => (a['name']?.toString().toLowerCase().contains('petty') ?? false),
+                orElse: () => _accounts.first,
+              );
+              _selectedAccountId = petty['id'] as int?;
+              _selectedAccountName = petty['name']?.toString();
+            }
           }
 
           if (_paymentModes.isNotEmpty) {
-            _selectedPaymentMode = _paymentModes.contains('Cash') ? 'Cash' : _paymentModes.first;
+            if (_selectedPaymentMode == null || !_paymentModes.contains(_selectedPaymentMode)) {
+              _selectedPaymentMode = _paymentModes.contains('Cash') ? 'Cash' : _paymentModes.first;
+            }
           }
 
-          _selectedCategory = _txnType == 'Expense'
-              ? _expenseCategories.first
-              : _incomeCategories.first;
+          final activeCats = _txnType == 'Expense' ? _expenseCategories : _incomeCategories;
+          if (_selectedCategory == null || !activeCats.contains(_selectedCategory)) {
+            _selectedCategory = activeCats.isNotEmpty ? activeCats.first : null;
+          }
 
           _isLoading = false;
         });
@@ -567,23 +669,23 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
 
   Widget _buildCategoryDropdown(List<String> categories) {
     final uniqueCats = categories.toSet().toList();
-    return DropdownButtonFormField<String>(
-      initialValue: uniqueCats.contains(_selectedCategory) ? _selectedCategory : null,
+    final lookupCat = _txnType == 'Expense'
+        ? 'General Expense Category'
+        : 'General Income Category';
+    return ContextualLookupDropdown(
+      value: uniqueCats.contains(_selectedCategory) ? _selectedCategory : null,
+      items: uniqueCats,
+      lookupCategory: lookupCat,
       decoration: const InputDecoration(
         labelText: 'Category *',
         border: OutlineInputBorder(),
         prefixIcon: Icon(Icons.category_outlined),
       ),
-      isExpanded: true,
-      items: uniqueCats.map((cat) {
-        return DropdownMenuItem<String>(
-          value: cat,
-          child: Text(cat, overflow: TextOverflow.ellipsis),
-        );
-      }).toList(),
+      isDense: false,
       onChanged: (val) {
         setState(() => _selectedCategory = val);
       },
+      onRefreshRequested: _loadInitialData,
       validator: (val) {
         if (val == null || val.isEmpty) {
           return 'Please select a category';
@@ -618,23 +720,20 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
 
   Widget _buildPaymentModeDropdown() {
     final uniqueModes = _paymentModes.toSet().toList();
-    return DropdownButtonFormField<String>(
-      initialValue: uniqueModes.contains(_selectedPaymentMode) ? _selectedPaymentMode : null,
+    return ContextualLookupDropdown(
+      value: uniqueModes.contains(_selectedPaymentMode) ? _selectedPaymentMode : null,
+      items: uniqueModes,
+      lookupCategory: 'Payment Mode',
       decoration: const InputDecoration(
         labelText: 'Payment Mode *',
         border: OutlineInputBorder(),
         prefixIcon: Icon(Icons.payment_outlined),
       ),
-      isExpanded: true,
-      items: uniqueModes.map((mode) {
-        return DropdownMenuItem<String>(
-          value: mode,
-          child: Text(mode, overflow: TextOverflow.ellipsis),
-        );
-      }).toList(),
+      isDense: false,
       onChanged: (val) {
         setState(() => _selectedPaymentMode = val);
       },
+      onRefreshRequested: _loadInitialData,
       validator: (val) {
         if (val == null || val.isEmpty) {
           return 'Please select a payment mode';
@@ -645,8 +744,13 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
   }
 
   Widget _buildPaymentAccountDropdown() {
+    final company = Provider.of<CompanyProvider>(context);
+    final canAddAccount = !company.isReadOnly &&
+        (company.isSuperAdmin ||
+            company.hasPermission('ledger.accounts', 'manage') ||
+            company.hasLookupPermission('Payment Account', 'create'));
     final validIds = _accounts.map((a) => a['id']).whereType<int>().toSet();
-    return DropdownButtonFormField<int>(
+    final dropdown = DropdownButtonFormField<int>(
       initialValue: validIds.contains(_selectedAccountId) ? _selectedAccountId : null,
       decoration: const InputDecoration(
         labelText: 'Payment Account (Cash / Bank) *',
@@ -700,6 +804,51 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
         }
         return null;
       },
+    );
+
+    if (!canAddAccount) return dropdown;
+
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(child: dropdown),
+        const SizedBox(width: 8),
+        Tooltip(
+          message: 'Add / Manage Payment Account in Settings & Config',
+          child: Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: OutlinedButton(
+              style: OutlinedButton.styleFrom(
+                minimumSize: const Size(48, 48),
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                side: BorderSide(color: Colors.teal.shade300),
+                foregroundColor: Colors.teal.shade700,
+              ),
+              onPressed: () async {
+                final created = await Navigator.push<String>(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => const PaymentAccountScreen(autoOpenAdd: true),
+                  ),
+                );
+                await _loadInitialData();
+                if (created != null && created.trim().isNotEmpty && mounted) {
+                  final match = _accounts.where(
+                    (a) => (a['name'] ?? '').toString().trim().toLowerCase() == created.trim().toLowerCase(),
+                  );
+                  if (match.isNotEmpty) {
+                    setState(() {
+                      _selectedAccountId = match.first['id'] as int?;
+                      _selectedAccountName = match.first['name']?.toString();
+                    });
+                  }
+                }
+              },
+              child: const Icon(Icons.add_circle_outline),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }

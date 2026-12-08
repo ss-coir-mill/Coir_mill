@@ -243,6 +243,31 @@ class DatabaseHelper {
           'Credit Card',
           'Other',
         ];
+      case 'General Expense Category':
+        return [
+          'Office Supplies & Stationery',
+          'Rent & Utilities',
+          'Electricity & Water',
+          'Worker Food / Tea / Snacks',
+          'Travel & Conveyance',
+          'Repairs & Upkeep',
+          'Printing & Courier',
+          'Bank Charges & Fees',
+          'Legal & Professional Fees',
+          'Taxes & Licenses',
+          'Audit & Compliance',
+          'Miscellaneous Expense',
+        ];
+      case 'General Income Category':
+        return [
+          'Scrap & Waste Sale',
+          'Bank Interest Received',
+          'Rental Income',
+          'Commission & Rebates',
+          'Consulting / Service Income',
+          'Asset Disposal Gain',
+          'Miscellaneous Income',
+        ];
       case 'Maintenance Type':
         return [
           'Preventive Maintenance',

@@ -202,9 +202,15 @@ class CompanyProvider extends ChangeNotifier {
     } else if (clean == 'payment_account_type' || clean == 'payment_account') {
       if (hasPermission('ledger.accounts', 'manage')) return true;
       if ((aLower == 'view' || aLower == 'read') && hasPermission('ledger.accounts', 'view')) return true;
-    } else if (clean == 'payment_mode') {
-      if (hasPermission('ledger.daily', 'manage')) return true;
-      if ((aLower == 'view' || aLower == 'read') && hasPermission('ledger.daily', 'view')) return true;
+    } else if (clean == 'payment_mode' ||
+        clean == 'general_expense_category' ||
+        clean == 'general_income_category' ||
+        clean == 'transaction_category') {
+      if (hasPermission('ledger.daily', 'manage') ||
+          hasPermission('ledger.vouchers', 'manage') ||
+          hasPermission('ledger', 'manage')) return true;
+      if ((aLower == 'view' || aLower == 'read') &&
+          (hasPermission('ledger.daily', 'view') || hasPermission('ledger', 'read'))) return true;
     }
 
     // Fallback to general settings lookups permissions
@@ -270,7 +276,10 @@ class CompanyProvider extends ChangeNotifier {
     if (hasPermission('sales.customers', 'view') ||
         hasPermission('purchases.vendors', 'view') ||
         hasPermission('ledger.accounts', 'view') ||
-        hasPermission('ledger.daily', 'view')) return true;
+        hasPermission('ledger.daily', 'view') ||
+        hasPermission('ledger', 'manage') ||
+        hasLookupPermission('General Expense Category', 'view') ||
+        hasLookupPermission('General Income Category', 'view')) return true;
     if (hasPermission('system.database', 'backup') ||
         hasPermission('system.database', 'restore')) return true;
     return false;
