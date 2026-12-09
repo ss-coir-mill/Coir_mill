@@ -443,6 +443,8 @@ class IntercompanyTransferRequest(BaseModel):
     target_company_id: int
     source_account_id: Optional[int] = None
     source_account_name: Optional[str] = None
+    target_account_id: Optional[int] = None
+    target_account_name: Optional[str] = None
     amount: float
     txn_date: Optional[str] = None
     payment_mode: Optional[str] = None
@@ -455,10 +457,23 @@ def _get_company_org_id(company: models.Company) -> Optional[int]:
     return getattr(company, "organization_id", None) or getattr(company, "organisation_id", None)
 
 
-def _resolve_target_receiving_account(db: Session, company_id: int) -> models.Account:
+def _is_bank_payment_account(acc: models.Account) -> bool:
+    """Identifies non-cash bank/digital payment accounts for inter-company receiver selection."""
+    ed = _parse_extra_json(getattr(acc, "extra_data", None))
+    ed_type = str(ed.get("account_type") or "").strip().lower()
+    if ed_type:
+        return ed_type not in ("cash", "petty cash")
+    acc_type = (getattr(acc, "type", None) or "").strip().lower()
+    if not acc_type:
+        return False
+    return acc_type not in ("cash", "petty cash")
+
+
+def _get_target_company_bank_accounts(db: Session, company_id: int) -> list[dict]:
     """
-    Server-side resolution of a receiving company's default active account without
-    exposing any target account details, numbers, or balances to the sender.
+    Returns ONLY sanitized selector metadata (id, name, type, is_default) for the
+    receiving company's active bank payment accounts. Falls back to active accounts only
+    when no bank account exists. Strictly omits balances, account numbers, IFSC, and extra_data.
     """
     accounts = (
         db.query(models.Account)
@@ -469,6 +484,70 @@ def _resolve_target_receiving_account(db: Session, company_id: int) -> models.Ac
         .order_by(models.Account.id.asc())
         .all()
     )
+    bank_accounts = [acc for acc in accounts if _is_bank_payment_account(acc)]
+    selectable = bank_accounts if bank_accounts else accounts
+
+    rows = []
+    for acc in selectable:
+        ed = _parse_extra_json(getattr(acc, "extra_data", None))
+        is_def = _is_truthy_default(ed.get("is_default"))
+        rows.append(
+            {
+                "id": acc.id,
+                "name": acc.name,
+                "type": acc.type or ("Bank" if _is_bank_payment_account(acc) else "Cash"),
+                "is_default": is_def,
+            }
+        )
+    rows.sort(key=lambda item: (not item["is_default"], item["id"]))
+    return rows
+
+
+def _resolve_target_receiving_account(
+    db: Session,
+    company_id: int,
+    target_account_id: Optional[int] = None,
+    target_account_name: Optional[str] = None,
+) -> models.Account:
+    """
+    Server-side resolution of a receiving company's active target account (explicitly
+    selected by ID/name or defaulted) without exposing target balances or bank details.
+    """
+    base_q = db.query(models.Account).filter(
+        models.Account.company_id == company_id,
+        or_(models.Account.active >= 1, models.Account.active.is_(None)),
+    )
+
+    if target_account_id is not None:
+        selected = base_q.filter(models.Account.id == target_account_id).first()
+        if not selected:
+            raise HTTPException(
+                status_code=404,
+                detail="Selected receiver payment account not found or inactive in destination company.",
+            )
+        return selected
+
+    clean_target_name = (target_account_name or "").strip()
+    if clean_target_name:
+        selected = base_q.filter(models.Account.name == clean_target_name).first()
+        if not selected:
+            all_active = base_q.order_by(models.Account.id.asc()).all()
+            selected = next(
+                (a for a in all_active if (a.name or "").strip().lower() == clean_target_name.lower()),
+                None,
+            )
+        if not selected:
+            raise HTTPException(
+                status_code=404,
+                detail="Selected receiver payment account not found or inactive in destination company.",
+            )
+        return selected
+
+    accounts = base_q.order_by(models.Account.id.asc()).all()
+    for acc in accounts:
+        ed = _parse_extra_json(getattr(acc, "extra_data", None))
+        if _is_truthy_default(ed.get("is_default")):
+            return acc
     for acc in accounts:
         if (acc.name or "").strip().lower() == "petty cash":
             return acc
@@ -498,12 +577,13 @@ def _resolve_target_receiving_account(db: Session, company_id: int) -> models.Ac
 def get_intercompany_targets(
     company: models.Company = Depends(get_current_company),
     current_user: models.User = Depends(require_permission("ledger.intercompany", "transfer")),
+    source_db: Session = Depends(get_tenant_db),
     reg_db: Session = Depends(get_registry_db),
 ):
     """
     Returns active sibling companies within the SAME organization for inter-company
-    fund transfers. Strictly withholds payment account lists, balances, and bank details
-    of destination companies.
+    fund transfers along with sanitized receiver bank account names/IDs only.
+    Strictly withholds balances, account numbers, IFSCs, and sensitive details.
     """
     org_id = _get_company_org_id(company)
     if not org_id:
@@ -524,18 +604,39 @@ def get_intercompany_targets(
         .order_by(models.Company.name.asc())
         .all()
     )
-    return {
-        "organization_id": org_id,
-        "source_company_id": company.id,
-        "source_company_name": company.name,
-        "companies": [
+
+    import main as app_main
+    same_test_session = (
+        database.get_db in app_main.app.dependency_overrides
+        or get_tenant_db in app_main.app.dependency_overrides
+    )
+
+    companies_payload = []
+    for c in siblings:
+        t_db = None
+        try:
+            t_db = source_db if same_test_session else TenantDatabaseManager.get_company_session(c)
+            bank_accounts = _get_target_company_bank_accounts(t_db, c.id)
+        except Exception:
+            bank_accounts = []
+        finally:
+            if t_db is not None and not same_test_session:
+                t_db.close()
+
+        companies_payload.append(
             {
                 "id": c.id,
                 "name": c.name,
                 "code": getattr(c, "code", None),
+                "payment_accounts": bank_accounts,
             }
-            for c in siblings
-        ],
+        )
+
+    return {
+        "organization_id": org_id,
+        "source_company_id": company.id,
+        "source_company_name": company.name,
+        "companies": companies_payload,
     }
 
 
@@ -626,7 +727,12 @@ def create_intercompany_transfer(
     src_txn = None
     tgt_txn = None
     try:
-        target_acc = _resolve_target_receiving_account(target_db, target_company.id)
+        target_acc = _resolve_target_receiving_account(
+            target_db,
+            target_company.id,
+            target_account_id=payload.target_account_id,
+            target_account_name=payload.target_account_name,
+        )
         if not same_test_session:
             LockManager.acquire_level4_accounts_sorted(target_db, models.Account, [target_acc.id])
 
@@ -695,6 +801,7 @@ def create_intercompany_transfer(
                 "source_account": source_acc.name,
                 "target_company_id": target_company.id,
                 "target_company_name": target_company.name,
+                "target_account": target_acc.name,
                 "amount": amount,
                 "txn_date": txn_date,
             },
@@ -712,6 +819,7 @@ def create_intercompany_transfer(
                 "source_company_id": company.id,
                 "source_company_name": company.name,
                 "target_company_id": target_company.id,
+                "target_account": target_acc.name,
                 "amount": amount,
                 "txn_date": txn_date,
             },
@@ -738,6 +846,8 @@ def create_intercompany_transfer(
             "source_transaction_id": src_txn.id,
             "target_company_id": target_company.id,
             "target_company_name": target_company.name,
+            "target_account_id": target_acc.id,
+            "target_account_name": target_acc.name,
         }
         if x_idempotency_key:
             IdempotencyGuard.record_completed(

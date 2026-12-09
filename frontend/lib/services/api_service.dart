@@ -17827,8 +17827,9 @@ class ApiService {
 
   }
 
-  /// Fetch active sibling companies in the same Organization allowed for inter-company transfers.
-  /// Strictly excludes destination company account lists, balances, and bank details.
+  /// Fetch active sibling companies in the same Organization allowed for inter-company
+  /// fund transfers along with sanitized receiver bank account names/IDs only.
+  /// Strictly excludes destination company balances and sensitive bank details.
   Future<Map<String, dynamic>> getIntercompanyTransferTargets() async {
     await initBaseUrl();
     var headers = await _getAuthHeadersWithCompany();
@@ -17846,11 +17847,14 @@ class ApiService {
   }
 
   /// Post an atomic inter-company fund transfer between a Payment Account in the
-  /// current company and a sibling active company within the same Organization.
+  /// current company and a selected receiver Payment Account in a sibling active
+  /// company within the same Organization.
   Future<Map<String, dynamic>> createIntercompanyTransfer({
     required int targetCompanyId,
     int? sourceAccountId,
     String? sourceAccountName,
+    int? targetAccountId,
+    String? targetAccountName,
     required double amount,
     String? txnDate,
     String? paymentMode,
@@ -17864,6 +17868,8 @@ class ApiService {
       'target_company_id': targetCompanyId,
       'source_account_id': ?sourceAccountId,
       'source_account_name': ?sourceAccountName,
+      'target_account_id': ?targetAccountId,
+      'target_account_name': ?targetAccountName,
       'amount': amount,
       'txn_date': ?txnDate,
       if (paymentMode != null && paymentMode.trim().isNotEmpty) 'payment_mode': paymentMode.trim(),

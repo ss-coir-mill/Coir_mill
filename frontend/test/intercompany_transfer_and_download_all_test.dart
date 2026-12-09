@@ -46,7 +46,23 @@ class _FakeIntercompanyApiService extends ApiService {
       'source_company_id': 1,
       'source_company_name': 'Alpha Coir',
       'companies': [
-        {'id': 2, 'name': 'Beta Mills', 'code': 'BM2'},
+        {
+          'id': 2,
+          'name': 'Beta Mills',
+          'code': 'BM2',
+          'payment_accounts': [
+            {'id': 201, 'name': 'SBI Main', 'type': 'Bank', 'is_default': true},
+            {'id': 202, 'name': 'ICICI Current', 'type': 'Bank', 'is_default': false},
+          ],
+        },
+        {
+          'id': 3,
+          'name': 'Gamma Trading',
+          'code': 'GT3',
+          'payment_accounts': [
+            {'id': 301, 'name': 'Axis Corporate', 'type': 'Bank', 'is_default': false},
+          ],
+        },
       ],
     };
   }
@@ -59,6 +75,8 @@ class _FakeIntercompanyApiService extends ApiService {
     required int targetCompanyId,
     int? sourceAccountId,
     String? sourceAccountName,
+    int? targetAccountId,
+    String? targetAccountName,
     required double amount,
     String? txnDate,
     String? paymentMode,
@@ -69,6 +87,8 @@ class _FakeIntercompanyApiService extends ApiService {
       'target_company_id': targetCompanyId,
       'source_account_id': sourceAccountId,
       'source_account_name': sourceAccountName,
+      'target_account_id': targetAccountId,
+      'target_account_name': targetAccountName,
       'amount': amount,
       'txn_date': txnDate,
       'payment_mode': paymentMode,
@@ -84,7 +104,9 @@ class _FakeIntercompanyApiService extends ApiService {
       'source_account_name': sourceAccountName ?? 'HDFC Bank',
       'source_new_balance': 7500.0,
       'target_company_id': targetCompanyId,
-      'target_company_name': 'Beta Mills',
+      'target_company_name': targetCompanyId == 3 ? 'Gamma Trading' : 'Beta Mills',
+      'target_account_id': targetAccountId,
+      'target_account_name': targetAccountName,
     };
   }
 
@@ -206,7 +228,12 @@ void main() {
   });
 
   group('IntercompanyTransferScreen UI and submission', () {
-    testWidgets('shows source accounts & target company without target account balances and posts transfer', (tester) async {
+    testWidgets('allows selecting receiver company bank account without showing target balances and posts transfer', (tester) async {
+      tester.view.physicalSize = const Size(1280, 1200);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
       final company = _TestCompanyProvider(
         perms: ['ledger.daily.view', 'ledger.intercompany.transfer'],
       );
@@ -237,17 +264,50 @@ void main() {
       expect(find.text('Transaction Between Companies'), findsOneWidget);
       expect(find.textContaining('From: Alpha Coir'), findsOneWidget);
       expect(find.text('Beta Mills (BM2)'), findsOneWidget);
+      expect(find.text('Receiver Bank Payment Account *'), findsOneWidget);
+      expect(find.text('SBI Main (Default)'), findsOneWidget);
       expect(find.textContaining('Petty Cash (₹2500.00)'), findsOneWidget);
+
+      // Select non-default receiver bank account 'ICICI Current'
+      await tester.ensureVisible(find.text('SBI Main (Default)'));
+      await tester.tap(find.text('SBI Main (Default)'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('ICICI Current').last);
+      await tester.pumpAndSettle();
+      expect(find.text('ICICI Current'), findsOneWidget);
+
+      // Switch receiver company to Gamma Trading -> resets receiver bank account cleanly
+      await tester.ensureVisible(find.text('Beta Mills (BM2)'));
+      await tester.tap(find.text('Beta Mills (BM2)'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Gamma Trading (GT3)').last);
+      await tester.pumpAndSettle();
+      expect(find.text('Axis Corporate'), findsOneWidget);
+
+      // Switch back to Beta Mills and select ICICI Current
+      await tester.ensureVisible(find.text('Gamma Trading (GT3)'));
+      await tester.tap(find.text('Gamma Trading (GT3)'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Beta Mills (BM2)').last);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('SBI Main (Default)'));
+      await tester.tap(find.text('SBI Main (Default)'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('ICICI Current').last);
+      await tester.pumpAndSettle();
 
       await tester.enterText(find.widgetWithText(TextFormField, 'Amount (₹) *'), '2500');
       await tester.pump();
 
       await tester.ensureVisible(find.text('Send Amount & Update Both Ledgers'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Send Amount & Update Both Ledgers'));
       await tester.pumpAndSettle();
 
       expect(fakeApi.lastTransferPayload, isNotNull);
       expect(fakeApi.lastTransferPayload!['target_company_id'], 2);
+      expect(fakeApi.lastTransferPayload!['target_account_id'], 202);
+      expect(fakeApi.lastTransferPayload!['target_account_name'], 'ICICI Current');
       expect(fakeApi.lastTransferPayload!['amount'], 2500.0);
     });
   });

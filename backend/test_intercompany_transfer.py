@@ -257,6 +257,7 @@ def ic_env():
             "comp_other_org": comp_other_org,
             "acc_c1_hdfc": acc_c1_hdfc,
             "acc_c2_cash": acc_c2_cash,
+            "acc_c2_bank": acc_c2_bank,
             "u_ic_headers": {
                 "Authorization": f"Bearer {auth.create_access_token({'sub': 'ic_sender'})}",
                 "X-Company-Id": "9201",
@@ -340,18 +341,28 @@ def test_intercompany_rbac_and_target_privacy(ic_env):
     )
     assert res_ro.status_code == 403
 
-    # 3. Authorized user receives ONLY active sibling company in same org, ZERO account/balance details
+    # 3. Authorized user receives active sibling company in same org with ONLY sanitized
+    # receiver bank account selector (id, name, type, is_default) and ZERO balances/secrets.
     res_targets = client.get("/ledger/intercompany/targets", headers=ic_env["u_ic_headers"])
     assert res_targets.status_code == 200, res_targets.text
     body = res_targets.json()
     company_ids = [c["id"] for c in body["companies"]]
     assert company_ids == [9202]
+    target_accounts = body["companies"][0]["payment_accounts"]
+    assert len(target_accounts) == 1
+    assert target_accounts[0]["id"] == ic_env["acc_c2_bank"].id
+    assert target_accounts[0]["name"] == "SBI Secret Account"
+    assert target_accounts[0]["type"] == "Bank"
+    assert set(target_accounts[0].keys()) == {"id", "name", "type", "is_default"}
     target_text = res_targets.text
     assert "250000" not in target_text
     assert "4000" not in target_text
     assert "SBI-TOP-SECRET" not in target_text
+    assert "SBIN000999" not in target_text
     assert "VAULT-99" not in target_text
     assert "Petty Cash" not in target_text
+    assert "current_balance" not in target_text
+    assert "opening_balance" not in target_text
 
 
 def test_intercompany_cross_org_and_self_transfer_rejected(ic_env):
@@ -381,11 +392,26 @@ def test_intercompany_cross_org_and_self_transfer_rejected(ic_env):
 
 
 def test_intercompany_transfer_updates_both_company_ledgers_and_hides_target_balance(ic_env):
+    # Foreign target account ID (belongs to Company 1, not Company 2) must be rejected
+    res_bad_tgt = client.post(
+        "/ledger/intercompany/transfer",
+        json={
+            "target_company_id": 9202,
+            "source_account_id": ic_env["acc_c1_hdfc"].id,
+            "target_account_id": ic_env["acc_c1_hdfc"].id,
+            "amount": 500.0,
+        },
+        headers=ic_env["u_ic_headers"],
+    )
+    assert res_bad_tgt.status_code == 404
+
     res = client.post(
         "/ledger/intercompany/transfer",
         json={
             "target_company_id": 9202,
             "source_account_id": ic_env["acc_c1_hdfc"].id,
+            "target_account_id": ic_env["acc_c2_bank"].id,
+            "target_account_name": "SBI Secret Account",
             "amount": 2500.0,
             "txn_date": "2026-12-08",
             "payment_mode": "NEFT",
@@ -401,17 +427,23 @@ def test_intercompany_transfer_updates_both_company_ledgers_and_hides_target_bal
     assert data["target_company_id"] == 9202
     assert data["source_account_name"] == "HDFC Bank"
     assert data["source_new_balance"] == 7500.0
+    assert data["target_account_id"] == ic_env["acc_c2_bank"].id
+    assert data["target_account_name"] == "SBI Secret Account"
 
-    # Target account details & balance MUST NOT appear in response
+    # Target account balances & confidential bank details MUST NOT appear in response
     for forbidden_key in (
         "target_new_balance",
-        "target_account_id",
-        "target_account_name",
+        "target_opening_balance",
         "target_accounts",
+        "extra_data",
+        "account_number",
+        "ifsc",
     ):
         assert forbidden_key not in data
-    assert "6500" not in res.text
-    assert "SBI" not in res.text
+    assert "252500" not in res.text
+    assert "250000" not in res.text
+    assert "SBI-TOP-SECRET" not in res.text
+    assert "SBIN000999" not in res.text
 
     db = database.SessionLocal()
     try:
@@ -434,12 +466,19 @@ def test_intercompany_transfer_updates_both_company_ledgers_and_hides_target_bal
         assert src_txn.payment_account == "HDFC Bank"
         assert src_txn.amount == 2500.0
 
-        # Verify Company 2 account increased & Credit ledger row created
+        # Verify selected Company 2 Bank account increased & Credit ledger row created,
+        # while Petty Cash remained untouched.
         tgt_acc = db.query(models.Account).filter(
+            models.Account.company_id == 9202,
+            models.Account.name == "SBI Secret Account",
+        ).first()
+        assert tgt_acc.current_balance == 252500.0
+
+        tgt_cash = db.query(models.Account).filter(
             models.Account.company_id == 9202,
             models.Account.name == "Petty Cash",
         ).first()
-        assert tgt_acc.current_balance == 6500.0
+        assert tgt_cash.current_balance == 4000.0
 
         tgt_txn = db.query(models.Transaction).filter(
             models.Transaction.company_id == 9202,
@@ -450,7 +489,7 @@ def test_intercompany_transfer_updates_both_company_ledgers_and_hides_target_bal
         assert tgt_txn.module == "Inter-Company Transfer"
         assert tgt_txn.category == "Transfer In"
         assert tgt_txn.subcategory == "Alpha Coir"
-        assert tgt_txn.payment_account == "Petty Cash"
+        assert tgt_txn.payment_account == "SBI Secret Account"
         assert tgt_txn.amount == 2500.0
     finally:
         db.close()

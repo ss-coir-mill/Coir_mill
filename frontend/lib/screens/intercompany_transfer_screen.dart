@@ -47,6 +47,9 @@ class _IntercompanyTransferScreenState
 
   List<Map<String, dynamic>> _targetCompanies = [];
   int? _selectedTargetCompanyId;
+  List<Map<String, dynamic>> _targetCompanyAccounts = [];
+  int? _selectedTargetAccountId;
+  String? _selectedTargetAccountName;
 
   List<String> _paymentModes = [];
   String? _selectedPaymentMode;
@@ -107,6 +110,7 @@ class _IntercompanyTransferScreenState
         _selectedTargetCompanyId = targetCompanies.isNotEmpty
             ? (targetCompanies.first['id'] as num?)?.toInt()
             : null;
+        _syncTargetCompanyAccounts(_selectedTargetCompanyId);
 
         _paymentModes = modes.isNotEmpty
             ? modes
@@ -128,6 +132,36 @@ class _IntercompanyTransferScreenState
         _isLoading = false;
         _loadError = e.toString().replaceFirst('Exception: ', '');
       });
+    }
+  }
+
+  void _syncTargetCompanyAccounts(int? targetCompanyId) {
+    if (targetCompanyId == null) {
+      _targetCompanyAccounts = [];
+      _selectedTargetAccountId = null;
+      _selectedTargetAccountName = null;
+      return;
+    }
+    final company = _targetCompanies.firstWhere(
+      (c) => (c['id'] as num?)?.toInt() == targetCompanyId,
+      orElse: () => <String, dynamic>{},
+    );
+    final rawAccs =
+        (company['payment_accounts'] as List?)?.cast<dynamic>() ?? const [];
+    final parsedAccs = rawAccs
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .where((a) => (a['name'] ?? '').toString().trim().isNotEmpty)
+        .toList();
+    _targetCompanyAccounts = parsedAccs;
+    if (parsedAccs.isEmpty) {
+      _selectedTargetAccountId = null;
+      _selectedTargetAccountName = null;
+    } else {
+      final preferred =
+          TransactionService.pickDefaultAccount(parsedAccs) ?? parsedAccs.first;
+      _selectedTargetAccountId = (preferred['id'] as num?)?.toInt();
+      _selectedTargetAccountName = preferred['name']?.toString();
     }
   }
 
@@ -163,6 +197,16 @@ class _IntercompanyTransferScreenState
       return;
     }
 
+    if (_selectedTargetAccountId == null ||
+        (_selectedTargetAccountName ?? '').trim().isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Please select a receiver company bank payment account'),
+        ),
+      );
+      return;
+    }
+
     final amount = double.tryParse(_amountCtrl.text.trim()) ?? 0.0;
     if (amount <= 0) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -178,6 +222,8 @@ class _IntercompanyTransferScreenState
         targetCompanyId: _selectedTargetCompanyId!,
         sourceAccountId: _selectedSourceAccountId,
         sourceAccountName: _selectedSourceAccountName,
+        targetAccountId: _selectedTargetAccountId,
+        targetAccountName: _selectedTargetAccountName,
         amount: amount,
         txnDate: dateStr,
         paymentMode: _selectedPaymentMode,
@@ -188,6 +234,9 @@ class _IntercompanyTransferScreenState
       if (!mounted) return;
       final targetName =
           (res['target_company_name'] ?? 'Destination Company').toString();
+      final targetAccName =
+          (res['target_account_name'] ?? _selectedTargetAccountName ?? '')
+              .toString();
       final ref = (res['transfer_ref'] ?? '').toString();
       final newBal = (res['source_new_balance'] as num?)?.toDouble();
 
@@ -195,6 +244,7 @@ class _IntercompanyTransferScreenState
         SnackBar(
           content: Text(
             'Transferred ₹${amount.toStringAsFixed(2)} to $targetName'
+            '${targetAccName.isNotEmpty ? ' ($targetAccName)' : ''}'
             '${ref.isNotEmpty ? ' (Ref: $ref)' : ''}'
             '${newBal != null ? ' • New Balance: ₹${newBal.toStringAsFixed(2)}' : ''}',
           ),
@@ -283,7 +333,7 @@ class _IntercompanyTransferScreenState
                               const SizedBox(width: 10),
                               Expanded(
                                 child: Text(
-                                  'Send funds from a Payment Account in $activeCompanyLabel to another active company within the same Organization. Both Daily Ledgers are updated automatically, while destination company account details and balances remain hidden.',
+                                  'Send funds from a Payment Account in $activeCompanyLabel to a selected bank Payment Account of another active company within the same Organization. Both Daily Ledgers are updated automatically, while destination company balances and bank details remain hidden.',
                                   style: TextStyle(
                                     fontSize: 12.5,
                                     color: Colors.indigo.shade900,
@@ -472,12 +522,75 @@ class _IntercompanyTransferScreenState
                                         ),
                                       );
                                     }).toList(),
-                                    onChanged: (val) => setState(
-                                        () => _selectedTargetCompanyId = val),
+                                    onChanged: (val) => setState(() {
+                                      _selectedTargetCompanyId = val;
+                                      _syncTargetCompanyAccounts(val);
+                                    }),
                                     validator: (v) => v == null
                                         ? 'Select a destination company'
                                         : null,
                                   ),
+                                if (_selectedTargetCompanyId != null) ...[
+                                  const SizedBox(height: 14),
+                                  if (_targetCompanyAccounts.isEmpty)
+                                    Container(
+                                      padding: const EdgeInsets.all(12),
+                                      decoration: BoxDecoration(
+                                        color: Colors.orange.shade50,
+                                        borderRadius: BorderRadius.circular(8),
+                                        border: Border.all(
+                                            color: Colors.orange.shade200),
+                                      ),
+                                      child: const Text(
+                                        'No active bank payment accounts found for the selected receiver company.',
+                                        style: TextStyle(fontSize: 13),
+                                      ),
+                                    )
+                                  else
+                                    DropdownButtonFormField<int>(
+                                      key: ValueKey(
+                                          'target_acc_${_selectedTargetCompanyId ?? 'none'}'),
+                                      initialValue: _selectedTargetAccountId,
+                                      isExpanded: true,
+                                      decoration: const InputDecoration(
+                                        labelText:
+                                            'Receiver Bank Payment Account *',
+                                        border: OutlineInputBorder(),
+                                        prefixIcon: Icon(
+                                            Icons.account_balance_outlined),
+                                      ),
+                                      items: _targetCompanyAccounts.map((acc) {
+                                        final id = (acc['id'] as num?)?.toInt();
+                                        final name = (acc['name'] ?? 'Bank Account')
+                                            .toString();
+                                        final isDef = acc['is_default'] == true;
+                                        return DropdownMenuItem<int>(
+                                          value: id,
+                                          child: Text(
+                                            isDef ? '$name (Default)' : name,
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                        );
+                                      }).toList(),
+                                      onChanged: (val) {
+                                        if (val == null) return;
+                                        final found =
+                                            _targetCompanyAccounts.firstWhere(
+                                          (a) =>
+                                              (a['id'] as num?)?.toInt() == val,
+                                          orElse: () => <String, dynamic>{},
+                                        );
+                                        setState(() {
+                                          _selectedTargetAccountId = val;
+                                          _selectedTargetAccountName =
+                                              found['name']?.toString();
+                                        });
+                                      },
+                                      validator: (v) => v == null
+                                          ? 'Select a receiver bank payment account'
+                                          : null,
+                                    ),
+                                ],
                               ],
                             ),
                           ),
@@ -558,7 +671,8 @@ class _IntercompanyTransferScreenState
                           child: ElevatedButton.icon(
                             onPressed: (_isSaving ||
                                     _sourceAccounts.isEmpty ||
-                                    _targetCompanies.isEmpty)
+                                    _targetCompanies.isEmpty ||
+                                    _targetCompanyAccounts.isEmpty)
                                 ? null
                                 : _submitTransfer,
                             icon: _isSaving

@@ -130,7 +130,14 @@ class _FakeDefaultAccountApiService extends ApiService {
         'source_company_id': 1,
         'source_company_name': 'Alpha Coir',
         'companies': [
-          {'id': 2, 'name': 'Beta Mills', 'code': 'BM2'},
+          {
+            'id': 2,
+            'name': 'Beta Mills',
+            'code': 'BM2',
+            'payment_accounts': [
+              {'id': 201, 'name': 'Beta HDFC Bank', 'type': 'Bank', 'is_default': true},
+            ],
+          },
         ],
       };
 }
