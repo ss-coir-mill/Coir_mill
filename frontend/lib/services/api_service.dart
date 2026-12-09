@@ -1918,7 +1918,7 @@ class ApiService {
 
       await initBaseUrl();
 
-      final headers = await _getHeaders();
+      final headers = await _getAuthHeadersWithCompany();
 
       final uri = Uri.parse('$_baseUrl/permissions');
 
@@ -2016,7 +2016,7 @@ class ApiService {
 
       await initBaseUrl();
 
-      final headers = await _getHeaders();
+      final headers = await _getAuthHeadersWithCompany();
 
       final uri = Uri.parse('$_baseUrl/permissions');
 
@@ -7179,47 +7179,60 @@ class ApiService {
   // --- Inventory & Processing ---
 
   Future<List<dynamic>> getRawMaterials() async {
-
     final db = await _db.database;
-
     final compId = await _getCompanyId();
-
-    final list = await db.rawQuery('''
-
-      SELECT rmp.*, 
-
-             p.name as p_name, p.primary_unit as p_punit, p.secondary_unit as p_sunit, p.conversion_factor as p_cf
-
-      FROM raw_material_purchases rmp
-
-      LEFT JOIN products p ON (rmp.product_id = p.id AND p.company_id = ?)
-
-      WHERE rmp.company_id = ?
-
-      ORDER BY rmp.id DESC
-
-    ''', [compId, compId]);
+    final List<Map<String, dynamic>> list;
+    if (compId != null) {
+      list = await db.rawQuery('''
+        SELECT rmp.*,
+               p.name as p_name, p.primary_unit as p_punit, p.secondary_unit as p_sunit, p.conversion_factor as p_cf,
+               p.hsn_code as p_hsn_code, p.gst_rate as p_gst_rate,
+               v.name as v_name, v.gstin as v_gstin, v.state as v_state, v.address as v_address,
+               v.contact_person as v_contact, v.phone as v_phone
+        FROM raw_material_purchases rmp
+        LEFT JOIN products p ON rmp.product_id = p.id
+        LEFT JOIN vendors v ON rmp.vendor_id = v.id
+        WHERE rmp.company_id = ? OR rmp.company_id IS NULL
+        ORDER BY rmp.id DESC
+      ''', [compId]);
+    } else {
+      list = await db.rawQuery('''
+        SELECT rmp.*,
+               p.name as p_name, p.primary_unit as p_punit, p.secondary_unit as p_sunit, p.conversion_factor as p_cf,
+               p.hsn_code as p_hsn_code, p.gst_rate as p_gst_rate,
+               v.name as v_name, v.gstin as v_gstin, v.state as v_state, v.address as v_address,
+               v.contact_person as v_contact, v.phone as v_phone
+        FROM raw_material_purchases rmp
+        LEFT JOIN products p ON rmp.product_id = p.id
+        LEFT JOIN vendors v ON rmp.vendor_id = v.id
+        ORDER BY rmp.id DESC
+      ''');
+    }
 
     return list.map((m) {
-
       final item = Map<String, dynamic>.from(m);
-
       item['product'] = {
-
+        'id': item['product_id'],
         'name': item['p_name'],
-
         'primary_unit': item['p_punit'],
-
         'secondary_unit': item['p_sunit'],
-
         'conversion_factor': item['p_cf'],
-
+        'hsn_code': item['p_hsn_code'],
+        'gst_rate': item['p_gst_rate'],
       };
-
+      if (item['v_name'] != null && item['v_name'].toString().trim().isNotEmpty) {
+        item['vendor'] = {
+          'id': item['vendor_id'],
+          'name': item['v_name'],
+          'gstin': item['v_gstin'],
+          'state': item['v_state'],
+          'address': item['v_address'],
+          'contact_person': item['v_contact'],
+          'phone': item['v_phone'],
+        };
+      }
       return item;
-
     }).toList();
-
   }
 
 
@@ -8908,49 +8921,43 @@ class ApiService {
 
 
   Future<List<dynamic>> getInvoices() async {
-
     final db = await _db.database;
-
-    final invoices = await db.query('invoices', orderBy: 'id DESC');
+    final compId = await _getCompanyId();
+    final invoices = compId != null
+        ? await db.query(
+            'invoices',
+            where: 'company_id = ? OR company_id IS NULL',
+            whereArgs: [compId],
+            orderBy: 'id DESC',
+          )
+        : await db.query('invoices', orderBy: 'id DESC');
 
     final List<Map<String, dynamic>> result = [];
-
     for (var inv in invoices) {
-
       final items = await db.query('invoice_items', where: 'invoice_id = ?', whereArgs: [inv['id']]);
-
       final itemsWithProduct = <Map<String, dynamic>>[];
-
       for (var it in items) {
-
         final itMap = Map<String, dynamic>.from(it);
-
         if (it['product_id'] != null) {
-
           final prods = await db.query('products', where: 'id = ?', whereArgs: [it['product_id']]);
-
           if (prods.isNotEmpty) {
-
             itMap['product'] = prods.first;
-
           }
-
         }
-
         itemsWithProduct.add(itMap);
-
       }
 
       final m = Map<String, dynamic>.from(inv);
-
       m['items'] = itemsWithProduct;
-
+      if (m['client_id'] != null) {
+        final clients = await db.query('clients', where: 'id = ?', whereArgs: [m['client_id']]);
+        if (clients.isNotEmpty) {
+          m['client'] = Map<String, dynamic>.from(clients.first);
+        }
+      }
       result.add(m);
-
     }
-
     return result;
-
   }
 
 
@@ -9534,7 +9541,32 @@ class ApiService {
 
   // --- Vendors ---
 
-  Future<List<dynamic>> getVendors() async => await _db.queryAll('vendors');
+  Future<List<dynamic>> getVendors() async {
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/vendors/');
+      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 15));
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is List) {
+          return decoded.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+        }
+      }
+    } catch (e) {
+      debugPrint('[ApiService] REST getVendors fallback to db: $e');
+    }
+    final compId = await _getCompanyId();
+    if (compId != null) {
+      return await _db.query(
+        'vendors',
+        where: 'company_id = ? OR company_id IS NULL',
+        whereArgs: [compId],
+        orderBy: 'id DESC',
+      );
+    }
+    return await _db.queryAll('vendors');
+  }
 
 
 
@@ -10413,6 +10445,8 @@ class ApiService {
 
           'current_balance': (a['current_balance'] as num?)?.toDouble() ?? 0.0,
 
+          'is_default': TransactionService.isAccountDefault(a),
+
           'extra_data': a['extra_data'],
 
         }).toList();
@@ -10446,6 +10480,8 @@ class ApiService {
             'opening_balance': (a['opening_balance'] as num?)?.toDouble() ?? 0.0,
 
             'current_balance': (a['current_balance'] as num?)?.toDouble() ?? 0.0,
+
+            'is_default': TransactionService.isAccountDefault(a),
 
             'extra_data': a['extra_data'],
 
@@ -10509,14 +10545,20 @@ class ApiService {
     if (data['category'] == 'Payment Account') {
       double openBal = 0.0;
       String accType = 'Cash';
+      bool isDefault = false;
       if (data['extra_data'] != null) {
         try {
-          final ed = jsonDecode(data['extra_data']);
+          final ed = TransactionService.parseExtraData(data['extra_data']);
           openBal = (ed['opening_balance'] as num?)?.toDouble() ?? 0.0;
           if (ed['account_type'] != null && ed['account_type'].toString().isNotEmpty) {
             accType = ed['account_type'].toString();
           }
+          isDefault = ed['is_default'] == true;
         } catch (_) {}
+      }
+
+      if (isDefault) {
+        await _clearOtherDefaultPaymentAccounts(db, compId, excludeName: data['name']?.toString());
       }
       
       final isBank = accType != 'Petty Cash' && accType != 'Cash';
@@ -10601,11 +10643,13 @@ class ApiService {
 
       String accType = 'Cash';
 
+      bool isDefault = false;
+
       if (data['extra_data'] != null) {
 
         try {
 
-          final ed = jsonDecode(data['extra_data']);
+          final ed = TransactionService.parseExtraData(data['extra_data']);
 
           openBal = (ed['opening_balance'] as num?)?.toDouble() ?? 0.0;
 
@@ -10615,8 +10659,20 @@ class ApiService {
 
           }
 
+          isDefault = ed['is_default'] == true;
+
         } catch (_) {}
 
+      }
+
+      final compId = await _getCompanyId();
+      if (isDefault) {
+        await _clearOtherDefaultPaymentAccounts(
+          db,
+          compId,
+          excludeId: id,
+          excludeName: data['name']?.toString(),
+        );
       }
 
 
@@ -17771,7 +17827,154 @@ class ApiService {
 
   }
 
+  /// Fetch active sibling companies in the same Organization allowed for inter-company transfers.
+  /// Strictly excludes destination company account lists, balances, and bank details.
+  Future<Map<String, dynamic>> getIntercompanyTransferTargets() async {
+    await initBaseUrl();
+    var headers = await _getAuthHeadersWithCompany();
+    final uri = Uri.parse('$_baseUrl/ledger/intercompany/targets');
+    var res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 25));
+    if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+      headers = await _getAuthHeadersWithCompany();
+      res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 25));
+    }
+    if (res.statusCode >= 400) {
+      throw Exception(_extractApiError(res, 'Failed to load inter-company transfer targets', uri: uri));
+    }
+    final decoded = jsonDecode(res.body);
+    return Map<String, dynamic>.from(decoded as Map);
+  }
 
+  /// Post an atomic inter-company fund transfer between a Payment Account in the
+  /// current company and a sibling active company within the same Organization.
+  Future<Map<String, dynamic>> createIntercompanyTransfer({
+    required int targetCompanyId,
+    int? sourceAccountId,
+    String? sourceAccountName,
+    required double amount,
+    String? txnDate,
+    String? paymentMode,
+    String? reference,
+    String? notes,
+  }) async {
+    await initBaseUrl();
+    var headers = await _getAuthHeadersWithCompany();
+    final uri = Uri.parse('$_baseUrl/ledger/intercompany/transfer');
+    final payload = jsonEncode({
+      'target_company_id': targetCompanyId,
+      'source_account_id': ?sourceAccountId,
+      'source_account_name': ?sourceAccountName,
+      'amount': amount,
+      'txn_date': ?txnDate,
+      if (paymentMode != null && paymentMode.trim().isNotEmpty) 'payment_mode': paymentMode.trim(),
+      if (reference != null && reference.trim().isNotEmpty) 'reference': reference.trim(),
+      if (notes != null && notes.trim().isNotEmpty) 'notes': notes.trim(),
+    });
+    var res = await http.post(uri, headers: headers, body: payload).timeout(const Duration(seconds: 25));
+    if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+      headers = await _getAuthHeadersWithCompany();
+      res = await http.post(uri, headers: headers, body: payload).timeout(const Duration(seconds: 25));
+    }
+    if (res.statusCode >= 400) {
+      throw Exception(_extractApiError(res, 'Inter-company transfer failed', uri: uri));
+    }
+    SyncService.notifyDataChanged();
+    final decoded = jsonDecode(res.body);
+    return Map<String, dynamic>.from(decoded as Map);
+  }
+
+  Future<void> _clearOtherDefaultPaymentAccounts(
+    CloudDatabaseExecutor db,
+    int? compId, {
+    int? excludeId,
+    String? excludeName,
+  }) async {
+    try {
+      final rows = await db.query(
+        'accounts',
+        where: compId != null
+            ? '(company_id = ? OR company_id IS NULL) AND (active >= 0 OR active IS NULL)'
+            : '(active >= 0 OR active IS NULL)',
+        whereArgs: compId != null ? [compId] : null,
+      );
+      final normalizedExcludeName = (excludeName ?? '').trim().toLowerCase();
+      for (final row in rows) {
+        final rowId = int.tryParse(row['id']?.toString() ?? '');
+        final rowName = (row['name'] ?? '').toString().trim().toLowerCase();
+        if (excludeId != null && rowId == excludeId) continue;
+        if (excludeId == null && normalizedExcludeName.isNotEmpty && rowName == normalizedExcludeName) {
+          continue;
+        }
+        final ed = Map<String, dynamic>.from(TransactionService.parseExtraData(row['extra_data']));
+        if (ed['is_default'] == true || ed['is_default'] == 1 || ed['is_default']?.toString() == 'true') {
+          ed['is_default'] = false;
+          if (rowId != null) {
+            await db.update(
+              'accounts',
+              {
+                'extra_data': jsonEncode(ed),
+                'is_dirty': 1,
+                'updated_at': DateTime.now().toIso8601String(),
+              },
+              where: 'id = ?',
+              whereArgs: [rowId],
+            );
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint('Note clearing previous default accounts: $e');
+    }
+  }
+
+  /// Sets [account] as the company's single Default Payment Account, clearing any prior default.
+  Future<bool> setDefaultPaymentAccount(Map<String, dynamic> account) async {
+    final db = await _db.database;
+    final compId = await _getCompanyId();
+    final accId = int.tryParse((account['account_id'] ?? account['id'])?.toString() ?? '');
+    final accName = (account['name'] ?? '').toString().trim();
+
+    await _clearOtherDefaultPaymentAccounts(
+      db,
+      compId,
+      excludeId: accId,
+      excludeName: accName,
+    );
+
+    final ed = Map<String, dynamic>.from(TransactionService.parseExtraData(account['extra_data']));
+    ed['is_default'] = true;
+    final accType = (ed['account_type'] ?? account['type'] ?? 'Cash').toString();
+    ed['account_type'] = accType;
+    final rawOpen = account['opening_balance'] ?? ed['opening_balance'];
+    final openBal = (rawOpen is num ? rawOpen.toDouble() : double.tryParse(rawOpen?.toString() ?? '')) ?? 0.0;
+    ed['opening_balance'] = openBal;
+
+    if (accId != null) {
+      await db.update(
+        'accounts',
+        {
+          'active': 1,
+          'extra_data': jsonEncode(ed),
+          'is_dirty': 1,
+          'updated_at': DateTime.now().toIso8601String(),
+        },
+        where: 'id = ?',
+        whereArgs: [accId],
+      );
+    }
+
+    try {
+      await initBaseUrl();
+      if (accId != null) {
+        final headers = await _getAuthHeadersWithCompany();
+        final uri = Uri.parse('$_baseUrl/ledger/accounts/$accId/set-default');
+        await http.post(uri, headers: headers).timeout(const Duration(seconds: 15));
+      }
+    } catch (_) {}
+
+    SyncService.notifyDataChanged();
+    return true;
+  }
 
 }
 

@@ -20,6 +20,32 @@ import '../screens/admin/role_management_screen.dart';
 import '../screens/admin/super_admin_landing_screen.dart';
 import '../screens/assets/universal_asset_home_screen.dart';
 
+Future<void> _navigateToSuperAdminCommandCenter(BuildContext navContext) async {
+  final company = Provider.of<CompanyProvider>(navContext, listen: false);
+  final apiService = Provider.of<ApiService>(navContext, listen: false);
+  await company.clearActiveContext(apiService);
+  if (navContext.mounted) {
+    Navigator.pushAndRemoveUntil(
+      navContext,
+      MaterialPageRoute(builder: (_) => const SuperAdminLandingScreen()),
+      (route) => false,
+    );
+  }
+}
+
+Future<void> _navigateToGlobalHome(BuildContext navContext) async {
+  final company = Provider.of<CompanyProvider>(navContext, listen: false);
+  final apiService = Provider.of<ApiService>(navContext, listen: false);
+  await company.clearActiveContext(apiService);
+  if (navContext.mounted) {
+    Navigator.pushAndRemoveUntil(
+      navContext,
+      MaterialPageRoute(builder: (_) => const DashboardScreen()),
+      (route) => false,
+    );
+  }
+}
+
 class CustomScaffold extends StatefulWidget {
   final Widget body;
   final String title;
@@ -352,12 +378,7 @@ class _CustomScaffoldState extends State<CustomScaffold> {
               iconColor: Colors.teal.shade800,
               backgroundColor: Colors.teal.shade50,
               borderColor: Colors.teal.shade300,
-              onPressed: () {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => const SuperAdminLandingScreen()),
-                );
-              },
+              onPressed: () => _navigateToSuperAdminCommandCenter(context),
             ),
             _TopBarActionButton(
               icon: Icons.home,
@@ -365,17 +386,7 @@ class _CustomScaffoldState extends State<CustomScaffold> {
               iconColor: Colors.indigo.shade800,
               backgroundColor: Colors.indigo.shade50,
               borderColor: Colors.indigo.shade300,
-              onPressed: () async {
-                final apiService = Provider.of<ApiService>(context, listen: false);
-                await company.clearActiveContext(apiService);
-                if (context.mounted) {
-                  Navigator.pushAndRemoveUntil(
-                    context,
-                    MaterialPageRoute(builder: (_) => const SuperAdminLandingScreen()),
-                    (route) => false,
-                  );
-                }
-              },
+              onPressed: () => _navigateToGlobalHome(context),
             ),
           ],
           // ── Switch Company button in app bar (multi-company or system-level SuperAdmin) ─
@@ -455,12 +466,7 @@ class _CustomScaffoldState extends State<CustomScaffold> {
                 color: Colors.amber.shade800,
                 onTap: () {
                   Navigator.pop(context);
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (context) => const SuperAdminLandingScreen(),
-                    ),
-                  );
+                  _navigateToSuperAdminCommandCenter(context);
                 },
               ),
               _buildDrawerItem(
@@ -490,17 +496,9 @@ class _CustomScaffoldState extends State<CustomScaffold> {
                 icon: Icons.home,
                 label: "Global Home",
                 color: Colors.purple.shade700,
-                onTap: () async {
+                onTap: () {
                   Navigator.pop(context);
-                  final apiService = Provider.of<ApiService>(context, listen: false);
-                  await company.clearActiveContext(apiService);
-                  if (context.mounted) {
-                    Navigator.pushAndRemoveUntil(
-                      context,
-                      MaterialPageRoute(builder: (_) => const SuperAdminLandingScreen()),
-                      (route) => false,
-                    );
-                  }
+                  _navigateToGlobalHome(context);
                 },
               ),
             ],
@@ -1181,17 +1179,9 @@ class _UserInfoButtonState extends State<_UserInfoButton> {
                           backgroundColor: Colors.purple.shade700,
                           foregroundColor: Colors.white,
                         ),
-                        onPressed: () async {
+                        onPressed: () {
                           Navigator.pop(ctx);
-                          final apiService = Provider.of<ApiService>(context, listen: false);
-                          await company.clearActiveContext(apiService);
-                          if (context.mounted) {
-                            Navigator.pushAndRemoveUntil(
-                              context,
-                              MaterialPageRoute(builder: (_) => const SuperAdminLandingScreen()),
-                              (route) => false,
-                            );
-                          }
+                          _navigateToGlobalHome(context);
                         },
                         icon: const Icon(Icons.home),
                         label: const Text('Return to Global Home'),

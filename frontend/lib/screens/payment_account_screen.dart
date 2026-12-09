@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../providers/company_provider.dart';
 import '../services/api_service.dart';
 import '../services/transaction_service.dart';
 import '../services/sync_service.dart';
@@ -58,11 +59,13 @@ class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
     final balanceMap = <String, double>{};
     final openingMap = <String, double>{};
     final accountIdMap = <String, dynamic>{};
+    final defaultMap = <String, bool>{};
     for (var acc in dbAccounts) {
       final name = (acc['name'] ?? '').toString().trim().toLowerCase();
       if (name.isNotEmpty) {
         balanceMap[name] = (acc['current_balance'] as num?)?.toDouble() ?? 0.0;
         openingMap[name] = (acc['opening_balance'] as num?)?.toDouble() ?? 0.0;
+        defaultMap[name] = TransactionService.isAccountDefault(acc);
         if (acc['id'] != null) {
           accountIdMap[name] = acc['id'];
         }
@@ -82,6 +85,11 @@ class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
       if (openingMap.containsKey(nameKey) && item['opening_balance'] == null) {
         item['opening_balance'] = openingMap[nameKey];
       }
+      if (defaultMap.containsKey(nameKey)) {
+        item['is_default'] = defaultMap[nameKey] == true || TransactionService.isAccountDefault(item);
+      } else {
+        item['is_default'] = TransactionService.isAccountDefault(item);
+      }
       merged.add(item);
     }
 
@@ -98,10 +106,13 @@ class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
           'status': (da['active'] == 1 || da['active'] == null) ? 'Active' : 'Inactive',
           'opening_balance': da['opening_balance'],
           'current_balance': da['current_balance'],
-          'extra_data': jsonEncode({
-            'account_type': da['type'] ?? 'Cash',
-            'opening_balance': (da['opening_balance'] as num?)?.toDouble() ?? 0.0,
-          }),
+          'is_default': TransactionService.isAccountDefault(da),
+          'extra_data': da['extra_data'] ??
+              jsonEncode({
+                'account_type': da['type'] ?? 'Cash',
+                'opening_balance': (da['opening_balance'] as num?)?.toDouble() ?? 0.0,
+                'is_default': TransactionService.isAccountDefault(da),
+              }),
         });
       }
     }
@@ -133,6 +144,42 @@ class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
       return res;
     }
     return null;
+  }
+
+  Future<void> _setDefaultAccount(Map<String, dynamic> item) async {
+    final isActive = (item['status'] ?? 'Active') == 'Active';
+    if (!isActive) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Only an Active Payment Account can be set as Default.')),
+        );
+      }
+      return;
+    }
+    setState(() => _isLoading = true);
+    try {
+      final api = Provider.of<ApiService>(context, listen: false);
+      await api.setDefaultPaymentAccount(item);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('"${item['name']}" is now the Default Payment Account.'),
+            backgroundColor: Colors.teal.shade700,
+          ),
+        );
+      }
+      await _loadData();
+    } catch (e) {
+      if (mounted) {
+        setState(() => _isLoading = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(e.toString().replaceFirst('Exception: ', '')),
+            backgroundColor: Colors.red.shade700,
+          ),
+        );
+      }
+    }
   }
 
   Future<void> _deleteAccount(Map<String, dynamic> item) async {
@@ -278,6 +325,7 @@ class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
 
                         final accType = extraData['account_type'] ?? (item['name'].toString().toLowerCase().contains('cash') ? 'Petty Cash' : 'Bank');
                         final isBank = accType != 'Petty Cash' && accType != 'Cash';
+                        final isDefault = TransactionService.isAccountDefault(item);
                         final bankStr = extraData['bank_name']?.toString().trim() ?? '';
                         final accNumStr = extraData['account_number']?.toString().trim() ?? '';
                         final holderStr = extraData['holder_name']?.toString().trim() ?? '';
@@ -342,11 +390,39 @@ class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
                                                   style: TextStyle(fontSize: 11, color: isActive ? Colors.green.shade800 : Colors.red.shade800, fontWeight: FontWeight.bold),
                                                 ),
                                               ),
+                                              if (isDefault) ...[
+                                                const SizedBox(width: 6),
+                                                Container(
+                                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                                  decoration: BoxDecoration(
+                                                    color: Colors.amber.shade100,
+                                                    borderRadius: BorderRadius.circular(4),
+                                                    border: Border.all(color: Colors.amber.shade400),
+                                                  ),
+                                                  child: Text(
+                                                    'Default',
+                                                    style: TextStyle(
+                                                      fontSize: 11,
+                                                      color: Colors.amber.shade900,
+                                                      fontWeight: FontWeight.bold,
+                                                    ),
+                                                  ),
+                                                ),
+                                              ],
                                             ],
                                           ),
                                         ],
                                       ),
                                     ),
+                                    if (canSetDefaultAccount(context))
+                                      IconButton(
+                                        icon: Icon(
+                                          isDefault ? Icons.star : Icons.star_border,
+                                          color: isDefault ? Colors.amber.shade700 : Colors.grey.shade600,
+                                        ),
+                                        tooltip: isDefault ? 'Default Payment Account' : 'Set as Default Account',
+                                        onPressed: isDefault ? null : () => _setDefaultAccount(item),
+                                      ),
                                     IconButton(
                                       icon: const Icon(Icons.edit, color: Colors.blue),
                                       tooltip: 'Edit Account',
@@ -453,6 +529,19 @@ class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
   }
 }
 
+bool canSetDefaultAccount(BuildContext context) {
+  try {
+    final cp = Provider.of<CompanyProvider?>(context, listen: false);
+    if (cp == null) return true;
+    if (cp.isReadOnly) return false;
+    return cp.isSuperAdmin ||
+        cp.hasPermission('ledger.accounts', 'set_default') ||
+        cp.hasPermission('ledger.accounts', 'manage');
+  } catch (_) {
+    return true;
+  }
+}
+
 class _PaymentAccountAddEditDialog extends StatefulWidget {
   final Map<String, dynamic>? item;
   final List<String> activeAccountTypes;
@@ -475,6 +564,7 @@ class _PaymentAccountAddEditDialogState extends State<_PaymentAccountAddEditDial
   late TextEditingController _branchCtrl;
   late TextEditingController _openingBalanceCtrl;
   late bool _isActive;
+  late bool _isDefault;
   late String _accType;
   late List<String> _availableTypes;
   bool _isSaving = false;
@@ -486,6 +576,7 @@ class _PaymentAccountAddEditDialogState extends State<_PaymentAccountAddEditDial
     final item = widget.item;
     _nameCtrl = TextEditingController(text: item?['name']?.toString() ?? '');
     _isActive = (item?['status'] ?? 'Active') == 'Active';
+    _isDefault = item != null && TransactionService.isAccountDefault(item);
 
     Map<String, dynamic> extraData = {};
     if (item != null && item['extra_data'] != null) {
@@ -558,6 +649,7 @@ class _PaymentAccountAddEditDialogState extends State<_PaymentAccountAddEditDial
       'branch': _branchCtrl.text.trim(),
       'account_type': _accType,
       'opening_balance': exactOpenBal,
+      'is_default': _isActive ? _isDefault : false,
     };
 
     final data = {
@@ -607,7 +699,7 @@ class _PaymentAccountAddEditDialogState extends State<_PaymentAccountAddEditDial
             ),
             const SizedBox(height: 12),
             DropdownButtonFormField<String>(
-              value: _accType,
+              initialValue: _accType,
               items: _availableTypes.map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(),
               onChanged: (val) => setState(() => _accType = val ?? _accType),
               decoration: const InputDecoration(labelText: 'Account Type', border: OutlineInputBorder()),
@@ -644,8 +736,24 @@ class _PaymentAccountAddEditDialogState extends State<_PaymentAccountAddEditDial
             SwitchListTile(
               title: const Text('Status (Active / Inactive)'),
               value: _isActive,
-              onChanged: (val) => setState(() => _isActive = val),
+              onChanged: (val) => setState(() {
+                _isActive = val;
+                if (!val) _isDefault = false;
+              }),
             ),
+            if (canSetDefaultAccount(context))
+              SwitchListTile(
+                title: const Text('Default Payment Account'),
+                subtitle: const Text(
+                  'Automatically pre-selects this account across transactions & Daily Ledger balance view',
+                  style: TextStyle(fontSize: 11.5),
+                ),
+                value: _isDefault,
+                onChanged: (val) => setState(() {
+                  _isDefault = val;
+                  if (val) _isActive = true;
+                }),
+              ),
             if (_dialogError != null) ...[
               const SizedBox(height: 8),
               Container(

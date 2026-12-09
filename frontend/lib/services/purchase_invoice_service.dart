@@ -130,6 +130,42 @@ class PurchaseInvoiceService {
     };
   }
 
+  /// Resolves the authoritative total cost for a Purchase row, falling back to
+  /// `quantity * price_per_unit` when legacy rows saved `cost == 0`.
+  static double resolveEffectivePurchaseCost(dynamic purchase) {
+    if (purchase == null) return 0.0;
+    final rawCost = (purchase['cost'] as num?)?.toDouble() ??
+        double.tryParse(purchase['cost']?.toString() ?? '') ??
+        0.0;
+    if (rawCost > 0) return rawCost;
+
+    final rawPpu = (purchase['price_per_unit'] as num?)?.toDouble() ??
+        double.tryParse(purchase['price_per_unit']?.toString() ?? '') ??
+        0.0;
+    if (rawPpu <= 0) return 0.0;
+
+    final prod = purchase['product'] is Map ? purchase['product'] as Map : null;
+    final secUnit = (prod?['secondary_unit'] ?? '').toString().trim().toLowerCase();
+    final unitType = (purchase['unit_type'] ?? '').toString().trim().toLowerCase();
+    final secQty = (purchase['quantity_secondary'] as num?)?.toDouble() ??
+        double.tryParse(purchase['quantity_secondary']?.toString() ?? '') ??
+        0.0;
+    final priQty = (purchase['quantity_primary'] as num?)?.toDouble() ??
+        double.tryParse(purchase['quantity_primary']?.toString() ?? '') ??
+        0.0;
+
+    if (secUnit.isNotEmpty && secUnit == unitType && secQty > 0) {
+      return CalculationService.roundStockQuantity(secQty * rawPpu, decimals: 2);
+    }
+    if (priQty > 0) {
+      return CalculationService.roundStockQuantity(priQty * rawPpu, decimals: 2);
+    }
+    if (secQty > 0) {
+      return CalculationService.roundStockQuantity(secQty * rawPpu, decimals: 2);
+    }
+    return 0.0;
+  }
+
   /// Aggregates split payment status across all active `purchase_invoices` linked to `purchase`.
   static Map<String, dynamic> summarizePurchasePayments({
     required dynamic purchase,
@@ -170,7 +206,7 @@ class PurchaseInvoiceService {
       if (g > maxGrandTotal) maxGrandTotal = g;
     }
 
-    final fallbackCost = (purchase?['cost'] as num?)?.toDouble() ?? 0.0;
+    final fallbackCost = resolveEffectivePurchaseCost(purchase);
     final originalGrandTotal = maxGrandTotal > 0
         ? maxGrandTotal
         : (overrideTotal != null && overrideTotal > 0 ? overrideTotal : fallbackCost);

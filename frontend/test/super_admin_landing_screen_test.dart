@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:frontend/providers/company_provider.dart';
 import 'package:frontend/services/api_service.dart';
+import 'package:frontend/screens/dashboard_screen.dart';
 import 'package:frontend/screens/admin/super_admin_landing_screen.dart';
 import 'package:frontend/widgets/custom_scaffold.dart';
 
@@ -183,7 +184,7 @@ void main() {
       expect(compProvider.isOrgAdmin, isTrue);
     });
 
-    testWidgets('CustomScaffold profile panel displays SuperAdmin role and Return to Global Home navigates to landing screen', (WidgetTester tester) async {
+    testWidgets('CustomScaffold profile panel displays SuperAdmin role and Return to Global Home navigates to DashboardScreen', (WidgetTester tester) async {
       final compProvider = CompanyProvider();
       compProvider.isGlobalAdmin = true;
       compProvider.userGlobalRole = 'SuperAdmin';
@@ -223,8 +224,42 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pump(const Duration(milliseconds: 300));
 
-      // Verify it navigates to SuperAdminLandingScreen
+      // Verify it clears context and navigates to Global Home (DashboardScreen), NOT SuperAdminLandingScreen
+      expect(compProvider.currentCompanyId, isNull);
+      expect(find.byType(DashboardScreen), findsOneWidget);
+      expect(find.byType(SuperAdminLandingScreen), findsNothing);
+    });
+
+    testWidgets('Super Admin Command Center button clears company context and navigates to SuperAdminLandingScreen', (WidgetTester tester) async {
+      final compProvider = CompanyProvider();
+      compProvider.isGlobalAdmin = true;
+      compProvider.userGlobalRole = 'SuperAdmin';
+      compProvider.currentCompanyId = 101;
+      compProvider.companyName = 'SS Coir Mill Unit 1';
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            Provider<ApiService>(create: (_) => ApiService()),
+            ChangeNotifierProvider<CompanyProvider>.value(value: compProvider),
+          ],
+          child: const MaterialApp(
+            home: CustomScaffold(
+              title: 'Daily Ledger',
+              body: Center(child: Text('Ledger Body')),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('Super Admin Command Center'));
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(compProvider.currentCompanyId, isNull);
       expect(find.byType(SuperAdminLandingScreen), findsOneWidget);
+      expect(find.byType(DashboardScreen), findsNothing);
     });
   });
 }

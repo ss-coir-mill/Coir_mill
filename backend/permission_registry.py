@@ -861,6 +861,16 @@ MASTER_PERMISSIONS: List[PermissionDef] = [
         scope="company",
     ),
     PermissionDef(
+        code="ledger.vouchers.view",
+        name="View Transaction Details",
+        module="ledger",
+        screen="Daily Ledger",
+        tab_name="Financial Vouchers",
+        action="view",
+        description="Inspect detailed breakdowns, references, and audit details of individual Daily Ledger entries.",
+        scope="company",
+    ),
+    PermissionDef(
         code="ledger.vouchers.create",
         name="Post Financial Voucher",
         module="ledger",
@@ -901,6 +911,16 @@ MASTER_PERMISSIONS: List[PermissionDef] = [
         scope="company",
     ),
     PermissionDef(
+        code="ledger.accounts.create",
+        name="Add Payment Account",
+        module="ledger",
+        screen="Payment Accounts",
+        tab_name="Cash & Bank Accounts",
+        action="create",
+        description="Create new company bank accounts, cash registers, or digital wallets.",
+        scope="company",
+    ),
+    PermissionDef(
         code="ledger.accounts.manage",
         name="Manage Bank Accounts & Opening Balances",
         module="ledger",
@@ -911,6 +931,26 @@ MASTER_PERMISSIONS: List[PermissionDef] = [
         scope="company",
     ),
     PermissionDef(
+        code="ledger.accounts.set_default",
+        name="Set Default Payment Account",
+        module="ledger",
+        screen="Payment Accounts",
+        tab_name="Cash & Bank Accounts",
+        action="manage",
+        description="Designate or change the company Default Payment Account used across transactions and Daily Ledger balance view.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="ledger.accounts.delete",
+        name="Delete Payment Account",
+        module="ledger",
+        screen="Payment Accounts",
+        tab_name="Cash & Bank Accounts",
+        action="delete",
+        description="Remove or deactivate a Payment Account while preserving historical ledger records.",
+        scope="company",
+    ),
+    PermissionDef(
         code="ledger.transfers.create",
         name="Transfer Liquidity Between Accounts",
         module="ledger",
@@ -918,6 +958,16 @@ MASTER_PERMISSIONS: List[PermissionDef] = [
         tab_name="Account Transfers",
         action="disburse",
         description="Record contra fund transfers between company accounts (e.g., bank withdrawal to Petty Cash vault).",
+        scope="company",
+    ),
+    PermissionDef(
+        code="ledger.intercompany.transfer",
+        name="Transaction Between Companies",
+        module="ledger",
+        screen="Daily Ledger",
+        tab_name="Inter-Company Transfer",
+        action="transfer",
+        description="Transfer funds from this company's payment account to another company within the same organization without exposing receiving account balances or confidential details.",
         scope="company",
     ),
     PermissionDef(
@@ -1092,6 +1142,106 @@ MASTER_PERMISSIONS: List[PermissionDef] = [
         description="Add, edit, or delete master dropdown options, measurement units, and inventory unit conversion ratios.",
         scope="company",
     ),
+    PermissionDef(
+        code="lookup.general_expense_category.view",
+        name="View General Expense Categories",
+        module="settings",
+        screen="Daily Ledger - General Transactions",
+        tab_name="Expense Categories",
+        action="view",
+        description="View lookup categories used for General Expense transactions in Daily Ledger.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="lookup.general_expense_category.create",
+        name="Add General Expense Category",
+        module="settings",
+        screen="Daily Ledger - General Transactions",
+        tab_name="Expense Categories",
+        action="create",
+        description="Create new General Expense category lookup values.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="lookup.general_expense_category.edit",
+        name="Edit General Expense Category",
+        module="settings",
+        screen="Daily Ledger - General Transactions",
+        tab_name="Expense Categories",
+        action="edit",
+        description="Rename or update General Expense category lookup values.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="lookup.general_expense_category.status",
+        name="Activate / Deactivate General Expense Category",
+        module="settings",
+        screen="Daily Ledger - General Transactions",
+        tab_name="Expense Categories",
+        action="manage",
+        description="Toggle Active or Inactive status on General Expense categories.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="lookup.general_expense_category.delete",
+        name="Delete General Expense Category",
+        module="settings",
+        screen="Daily Ledger - General Transactions",
+        tab_name="Expense Categories",
+        action="delete",
+        description="Delete unused General Expense category lookup values.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="lookup.general_income_category.view",
+        name="View General Income Categories",
+        module="settings",
+        screen="Daily Ledger - General Transactions",
+        tab_name="Income Categories",
+        action="view",
+        description="View lookup categories used for General Income transactions in Daily Ledger.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="lookup.general_income_category.create",
+        name="Add General Income Category",
+        module="settings",
+        screen="Daily Ledger - General Transactions",
+        tab_name="Income Categories",
+        action="create",
+        description="Create new General Income category lookup values.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="lookup.general_income_category.edit",
+        name="Edit General Income Category",
+        module="settings",
+        screen="Daily Ledger - General Transactions",
+        tab_name="Income Categories",
+        action="edit",
+        description="Rename or update General Income category lookup values.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="lookup.general_income_category.status",
+        name="Activate / Deactivate General Income Category",
+        module="settings",
+        screen="Daily Ledger - General Transactions",
+        tab_name="Income Categories",
+        action="manage",
+        description="Toggle Active or Inactive status on General Income categories.",
+        scope="company",
+    ),
+    PermissionDef(
+        code="lookup.general_income_category.delete",
+        name="Delete General Income Category",
+        module="settings",
+        screen="Daily Ledger - General Transactions",
+        tab_name="Income Categories",
+        action="delete",
+        description="Delete unused General Income category lookup values.",
+        scope="company",
+    ),
 
     # ── Group 9: Analytics & System Administration (7 Permissions) ───────────
     PermissionDef(
@@ -1174,25 +1324,25 @@ ROLE_PRESETS: Dict[str, Dict[str, any]] = {
         "name": "SuperAdmin",
         "scope": "system",
         "description": "Global platform owner with unrestricted access across all tenants and databases.",
-        "permissions": ['hr.employees.view', 'hr.employees.create', 'hr.employees.edit', 'hr.employees.delete', 'hr.employees.configure_compensation', 'hr.employees.override_conversion_rate', 'hr.attendance.view', 'hr.attendance.mark', 'hr.attendance.permission_entry', 'hr.attendance.adjust_salary', 'hr.holidays.view', 'hr.holidays.create', 'hr.holidays.edit', 'hr.holidays.delete', 'hr.job_work.view', 'hr.job_work.create', 'hr.job_work.edit', 'hr.job_work.delete', 'hr.advances.view', 'hr.advances.create', 'hr.advances.disburse', 'hr.payroll.view', 'hr.payroll.calculate', 'hr.payroll.disburse', 'hr.payroll.delete', 'hr.payroll.clear', 'purchases.vendors.view', 'purchases.vendors.create', 'purchases.vendors.edit', 'purchases.orders.view', 'purchases.orders.create', 'purchases.orders.edit', 'purchases.orders.cancel', 'purchases.payments.disburse', 'sales.customers.view', 'sales.customers.create', 'sales.customers.edit', 'sales.invoices.view', 'sales.invoices.create', 'sales.invoices.edit', 'sales.invoices.cancel', 'sales.receipts.collect', 'inventory.stock.view', 'inventory.items.manage', 'inventory.movements.view', 'inventory.adjustments.view', 'inventory.adjustments.create', 'inventory.transfers.manage', 'inventory.valuation.view', 'production.logs.view', 'production.logs.create', 'production.logs.edit', 'production.logs.delete', 'production.reports.view', 'assets.registry.view', 'assets.registry.create', 'assets.registry.edit', 'assets.registry.delete', 'assets.registry.view_details', 'assets.config.view', 'assets.config.create', 'assets.config.manage', 'assets.config.status', 'assets.config.delete', 'assets.lookup.view', 'assets.lookup.create', 'assets.lookup.edit', 'assets.lookup.status', 'assets.maintenance.view', 'assets.maintenance.create', 'assets.maintenance.edit', 'assets.maintenance.delete', 'assets.maintenance.pay', 'assets.documents.view', 'assets.documents.upload', 'assets.documents.delete', 'assets.overview.view', 'assets.reminders.view', 'assets.expiry_notifications.view', 'assets.reports.export', 'ledger.daily.view', 'ledger.vouchers.create', 'ledger.vouchers.edit', 'ledger.vouchers.reverse', 'ledger.accounts.view', 'ledger.accounts.manage', 'ledger.transfers.create', 'ledger.reconciliation.perform', 'ledger.balance.recalculate', 'ledger.reports.export', 'settings.organisation.view', 'settings.organisation.manage', 'settings.companies.view', 'settings.companies.create', 'settings.companies.manage', 'settings.users.view', 'settings.users.create', 'settings.users.edit', 'settings.users.assign_role', 'settings.users.delete', 'settings.roles.view', 'settings.roles.manage', 'settings.lookups.view', 'settings.lookups.manage', 'system.dashboard.view', 'system.reports.view', 'system.reports.export', 'system.audit.view', 'system.audit.export', 'system.database.backup', 'system.database.restore'],
+        "permissions": ['hr.employees.view', 'hr.employees.create', 'hr.employees.edit', 'hr.employees.delete', 'hr.employees.configure_compensation', 'hr.employees.override_conversion_rate', 'hr.attendance.view', 'hr.attendance.mark', 'hr.attendance.permission_entry', 'hr.attendance.adjust_salary', 'hr.holidays.view', 'hr.holidays.create', 'hr.holidays.edit', 'hr.holidays.delete', 'hr.job_work.view', 'hr.job_work.create', 'hr.job_work.edit', 'hr.job_work.delete', 'hr.advances.view', 'hr.advances.create', 'hr.advances.disburse', 'hr.payroll.view', 'hr.payroll.calculate', 'hr.payroll.disburse', 'hr.payroll.delete', 'hr.payroll.clear', 'purchases.vendors.view', 'purchases.vendors.create', 'purchases.vendors.edit', 'purchases.orders.view', 'purchases.orders.create', 'purchases.orders.edit', 'purchases.orders.cancel', 'purchases.payments.disburse', 'sales.customers.view', 'sales.customers.create', 'sales.customers.edit', 'sales.invoices.view', 'sales.invoices.create', 'sales.invoices.edit', 'sales.invoices.cancel', 'sales.receipts.collect', 'inventory.stock.view', 'inventory.items.manage', 'inventory.movements.view', 'inventory.adjustments.view', 'inventory.adjustments.create', 'inventory.transfers.manage', 'inventory.valuation.view', 'production.logs.view', 'production.logs.create', 'production.logs.edit', 'production.logs.delete', 'production.reports.view', 'assets.registry.view', 'assets.registry.create', 'assets.registry.edit', 'assets.registry.delete', 'assets.registry.view_details', 'assets.config.view', 'assets.config.create', 'assets.config.manage', 'assets.config.status', 'assets.config.delete', 'assets.lookup.view', 'assets.lookup.create', 'assets.lookup.edit', 'assets.lookup.status', 'assets.maintenance.view', 'assets.maintenance.create', 'assets.maintenance.edit', 'assets.maintenance.delete', 'assets.maintenance.pay', 'assets.documents.view', 'assets.documents.upload', 'assets.documents.delete', 'assets.overview.view', 'assets.reminders.view', 'assets.expiry_notifications.view', 'assets.reports.export', 'ledger.daily.view', 'ledger.vouchers.view', 'ledger.vouchers.create', 'ledger.vouchers.edit', 'ledger.vouchers.reverse', 'ledger.accounts.view', 'ledger.accounts.create', 'ledger.accounts.manage', 'ledger.accounts.set_default', 'ledger.accounts.delete', 'ledger.transfers.create', 'ledger.intercompany.transfer', 'ledger.reconciliation.perform', 'ledger.balance.recalculate', 'ledger.reports.export', 'settings.organisation.view', 'settings.organisation.manage', 'settings.companies.view', 'settings.companies.create', 'settings.companies.manage', 'settings.users.view', 'settings.users.create', 'settings.users.edit', 'settings.users.assign_role', 'settings.users.delete', 'settings.roles.view', 'settings.roles.manage', 'settings.lookups.view', 'settings.lookups.manage', 'lookup.general_expense_category.view', 'lookup.general_expense_category.create', 'lookup.general_expense_category.edit', 'lookup.general_expense_category.status', 'lookup.general_expense_category.delete', 'lookup.general_income_category.view', 'lookup.general_income_category.create', 'lookup.general_income_category.edit', 'lookup.general_income_category.status', 'lookup.general_income_category.delete', 'system.dashboard.view', 'system.reports.view', 'system.reports.export', 'system.audit.view', 'system.audit.export', 'system.database.backup', 'system.database.restore'],
     },
     "ceo": {
         "name": "CEO",
         "scope": "organisation",
         "description": "Enterprise owner with executive visibility across all operating companies and financial approvals.",
-        "permissions": ['hr.employees.view', 'hr.attendance.view', 'hr.advances.view', 'hr.payroll.view', 'hr.payroll.disburse', 'purchases.vendors.view', 'purchases.orders.view', 'purchases.payments.disburse', 'sales.customers.view', 'sales.invoices.view', 'sales.receipts.collect', 'inventory.stock.view', 'inventory.movements.view', 'inventory.adjustments.view', 'inventory.valuation.view', 'production.logs.view', 'production.reports.view', 'assets.registry.view', 'assets.registry.view_details', 'assets.config.view', 'assets.lookup.view', 'assets.maintenance.view', 'assets.maintenance.pay', 'assets.documents.view', 'assets.overview.view', 'assets.reminders.view', 'assets.expiry_notifications.view', 'assets.reports.export', 'ledger.daily.view', 'ledger.accounts.view', 'ledger.transfers.create', 'ledger.reconciliation.perform', 'ledger.balance.recalculate', 'ledger.reports.export', 'settings.organisation.view', 'settings.organisation.manage', 'settings.companies.view', 'settings.companies.create', 'settings.companies.manage', 'settings.users.view', 'settings.roles.view', 'settings.lookups.view', 'system.dashboard.view', 'system.reports.view', 'system.reports.export', 'system.audit.view', 'system.audit.export', 'system.database.backup'],
+        "permissions": ['hr.employees.view', 'hr.attendance.view', 'hr.advances.view', 'hr.payroll.view', 'hr.payroll.disburse', 'purchases.vendors.view', 'purchases.orders.view', 'purchases.payments.disburse', 'sales.customers.view', 'sales.invoices.view', 'sales.receipts.collect', 'inventory.stock.view', 'inventory.movements.view', 'inventory.adjustments.view', 'inventory.valuation.view', 'production.logs.view', 'production.reports.view', 'assets.registry.view', 'assets.registry.view_details', 'assets.config.view', 'assets.lookup.view', 'assets.maintenance.view', 'assets.maintenance.pay', 'assets.documents.view', 'assets.overview.view', 'assets.reminders.view', 'assets.expiry_notifications.view', 'assets.reports.export', 'ledger.daily.view', 'ledger.vouchers.view', 'ledger.vouchers.create', 'ledger.accounts.view', 'ledger.accounts.create', 'ledger.accounts.manage', 'ledger.accounts.set_default', 'ledger.accounts.delete', 'ledger.transfers.create', 'ledger.intercompany.transfer', 'ledger.reconciliation.perform', 'ledger.balance.recalculate', 'ledger.reports.export', 'settings.organisation.view', 'settings.organisation.manage', 'settings.companies.view', 'settings.companies.create', 'settings.companies.manage', 'settings.users.view', 'settings.roles.view', 'settings.roles.manage', 'settings.lookups.view', 'settings.lookups.manage', 'lookup.general_expense_category.view', 'lookup.general_expense_category.create', 'lookup.general_expense_category.edit', 'lookup.general_expense_category.status', 'lookup.general_expense_category.delete', 'lookup.general_income_category.view', 'lookup.general_income_category.create', 'lookup.general_income_category.edit', 'lookup.general_income_category.status', 'lookup.general_income_category.delete', 'system.dashboard.view', 'system.reports.view', 'system.reports.export', 'system.audit.view', 'system.audit.export', 'system.database.backup'],
     },
     "admin": {
         "name": "Admin",
         "scope": "company",
         "description": "General manager with complete operational control over a single operating company or facility.",
-        "permissions": ['hr.employees.view', 'hr.employees.create', 'hr.employees.edit', 'hr.employees.configure_compensation', 'hr.employees.override_conversion_rate', 'hr.attendance.view', 'hr.attendance.mark', 'hr.attendance.permission_entry', 'hr.attendance.adjust_salary', 'hr.job_work.view', 'hr.job_work.create', 'hr.job_work.edit', 'hr.job_work.delete', 'hr.advances.view', 'hr.advances.create', 'hr.advances.disburse', 'hr.payroll.view', 'hr.payroll.calculate', 'hr.payroll.disburse', 'hr.payroll.delete', 'hr.payroll.clear', 'purchases.vendors.view', 'purchases.vendors.create', 'purchases.vendors.edit', 'purchases.orders.view', 'purchases.orders.create', 'purchases.orders.edit', 'purchases.payments.disburse', 'sales.customers.view', 'sales.customers.create', 'sales.customers.edit', 'sales.invoices.view', 'sales.invoices.create', 'sales.invoices.edit', 'sales.receipts.collect', 'inventory.stock.view', 'inventory.items.manage', 'inventory.movements.view', 'inventory.adjustments.view', 'inventory.adjustments.create', 'inventory.transfers.manage', 'production.logs.view', 'production.logs.create', 'production.logs.edit', 'production.logs.delete', 'production.reports.view', 'assets.registry.view', 'assets.registry.create', 'assets.registry.edit', 'assets.registry.view_details', 'assets.config.view', 'assets.config.create', 'assets.config.manage', 'assets.config.status', 'assets.config.delete', 'assets.lookup.view', 'assets.lookup.create', 'assets.lookup.edit', 'assets.lookup.status', 'assets.maintenance.view', 'assets.maintenance.create', 'assets.maintenance.edit', 'assets.maintenance.delete', 'assets.maintenance.pay', 'assets.documents.view', 'assets.documents.upload', 'assets.overview.view', 'assets.reminders.view', 'assets.expiry_notifications.view', 'assets.reports.export', 'ledger.daily.view', 'ledger.vouchers.create', 'ledger.vouchers.edit', 'ledger.vouchers.reverse', 'ledger.accounts.view', 'ledger.accounts.manage', 'ledger.transfers.create', 'ledger.reconciliation.perform', 'ledger.reports.export', 'settings.companies.view', 'settings.companies.manage', 'settings.users.view', 'settings.users.create', 'settings.users.edit', 'settings.users.assign_role', 'settings.roles.view', 'settings.lookups.view', 'settings.lookups.manage', 'system.dashboard.view', 'system.reports.view', 'system.reports.export', 'system.audit.view'],
+        "permissions": ['hr.employees.view', 'hr.employees.create', 'hr.employees.edit', 'hr.employees.configure_compensation', 'hr.employees.override_conversion_rate', 'hr.attendance.view', 'hr.attendance.mark', 'hr.attendance.permission_entry', 'hr.attendance.adjust_salary', 'hr.job_work.view', 'hr.job_work.create', 'hr.job_work.edit', 'hr.job_work.delete', 'hr.advances.view', 'hr.advances.create', 'hr.advances.disburse', 'hr.payroll.view', 'hr.payroll.calculate', 'hr.payroll.disburse', 'hr.payroll.delete', 'hr.payroll.clear', 'purchases.vendors.view', 'purchases.vendors.create', 'purchases.vendors.edit', 'purchases.orders.view', 'purchases.orders.create', 'purchases.orders.edit', 'purchases.payments.disburse', 'sales.customers.view', 'sales.customers.create', 'sales.customers.edit', 'sales.invoices.view', 'sales.invoices.create', 'sales.invoices.edit', 'sales.receipts.collect', 'inventory.stock.view', 'inventory.items.manage', 'inventory.movements.view', 'inventory.adjustments.view', 'inventory.adjustments.create', 'inventory.transfers.manage', 'production.logs.view', 'production.logs.create', 'production.logs.edit', 'production.logs.delete', 'production.reports.view', 'assets.registry.view', 'assets.registry.create', 'assets.registry.edit', 'assets.registry.view_details', 'assets.config.view', 'assets.config.create', 'assets.config.manage', 'assets.config.status', 'assets.config.delete', 'assets.lookup.view', 'assets.lookup.create', 'assets.lookup.edit', 'assets.lookup.status', 'assets.maintenance.view', 'assets.maintenance.create', 'assets.maintenance.edit', 'assets.maintenance.delete', 'assets.maintenance.pay', 'assets.documents.view', 'assets.documents.upload', 'assets.overview.view', 'assets.reminders.view', 'assets.expiry_notifications.view', 'assets.reports.export', 'ledger.daily.view', 'ledger.vouchers.view', 'ledger.vouchers.create', 'ledger.vouchers.edit', 'ledger.vouchers.reverse', 'ledger.accounts.view', 'ledger.accounts.create', 'ledger.accounts.manage', 'ledger.accounts.set_default', 'ledger.accounts.delete', 'ledger.transfers.create', 'ledger.intercompany.transfer', 'ledger.reconciliation.perform', 'ledger.reports.export', 'settings.companies.view', 'settings.companies.manage', 'settings.users.view', 'settings.users.create', 'settings.users.edit', 'settings.users.assign_role', 'settings.roles.view', 'settings.roles.manage', 'settings.lookups.view', 'settings.lookups.manage', 'lookup.general_expense_category.view', 'lookup.general_expense_category.create', 'lookup.general_expense_category.edit', 'lookup.general_expense_category.status', 'lookup.general_expense_category.delete', 'lookup.general_income_category.view', 'lookup.general_income_category.create', 'lookup.general_income_category.edit', 'lookup.general_income_category.status', 'lookup.general_income_category.delete', 'system.dashboard.view', 'system.reports.view', 'system.reports.export', 'system.audit.view'],
     },
     "accountant": {
         "name": "Accountant",
         "scope": "company",
         "description": "Chief cashier managing liquidity, vouchers, Daily Ledger, supplier payments, and payroll disbursement.",
-        "permissions": ['hr.employees.view', 'hr.advances.view', 'hr.advances.disburse', 'hr.payroll.view', 'hr.payroll.calculate', 'hr.payroll.disburse', 'purchases.vendors.view', 'purchases.orders.view', 'purchases.payments.disburse', 'sales.customers.view', 'sales.invoices.view', 'sales.receipts.collect', 'inventory.stock.view', 'inventory.valuation.view', 'assets.registry.view', 'assets.registry.view_details', 'assets.maintenance.view', 'assets.maintenance.pay', 'assets.overview.view', 'assets.reminders.view', 'assets.expiry_notifications.view', 'ledger.daily.view', 'ledger.vouchers.create', 'ledger.vouchers.edit', 'ledger.vouchers.reverse', 'ledger.accounts.view', 'ledger.transfers.create', 'ledger.reconciliation.perform', 'ledger.balance.recalculate', 'ledger.reports.export', 'settings.lookups.view', 'system.dashboard.view', 'system.reports.view', 'system.reports.export', 'system.audit.view'],
+        "permissions": ['hr.employees.view', 'hr.advances.view', 'hr.advances.disburse', 'hr.payroll.view', 'hr.payroll.calculate', 'hr.payroll.disburse', 'purchases.vendors.view', 'purchases.orders.view', 'purchases.payments.disburse', 'sales.customers.view', 'sales.invoices.view', 'sales.receipts.collect', 'inventory.stock.view', 'inventory.valuation.view', 'assets.registry.view', 'assets.registry.view_details', 'assets.maintenance.view', 'assets.maintenance.pay', 'assets.overview.view', 'assets.reminders.view', 'assets.expiry_notifications.view', 'ledger.daily.view', 'ledger.vouchers.view', 'ledger.vouchers.create', 'ledger.vouchers.edit', 'ledger.vouchers.reverse', 'ledger.accounts.view', 'ledger.accounts.create', 'ledger.accounts.set_default', 'ledger.transfers.create', 'ledger.intercompany.transfer', 'ledger.reconciliation.perform', 'ledger.balance.recalculate', 'ledger.reports.export', 'settings.lookups.view', 'system.dashboard.view', 'system.reports.view', 'system.reports.export', 'system.audit.view'],
     },
     "manager": {
         "name": "Manager",
@@ -1210,7 +1360,7 @@ ROLE_PRESETS: Dict[str, Dict[str, any]] = {
         "name": "ReadOnly",
         "scope": "company",
         "description": "Compliance auditor with view and export authority across all operational and financial books (Zero write access).",
-        "permissions": ['hr.employees.view', 'hr.attendance.view', 'hr.payroll.view', 'purchases.vendors.view', 'purchases.orders.view', 'sales.customers.view', 'sales.invoices.view', 'inventory.stock.view', 'inventory.movements.view', 'inventory.adjustments.view', 'inventory.valuation.view', 'production.logs.view', 'production.reports.view', 'assets.registry.view', 'assets.registry.view_details', 'assets.config.view', 'assets.lookup.view', 'assets.maintenance.view', 'assets.documents.view', 'assets.overview.view', 'assets.reminders.view', 'assets.expiry_notifications.view', 'assets.reports.export', 'ledger.daily.view', 'ledger.accounts.view', 'ledger.reports.export', 'settings.companies.view', 'system.dashboard.view', 'system.reports.view', 'system.reports.export', 'system.audit.view', 'system.audit.export'],
+        "permissions": ['hr.employees.view', 'hr.attendance.view', 'hr.payroll.view', 'purchases.vendors.view', 'purchases.orders.view', 'sales.customers.view', 'sales.invoices.view', 'inventory.stock.view', 'inventory.movements.view', 'inventory.adjustments.view', 'inventory.valuation.view', 'production.logs.view', 'production.reports.view', 'assets.registry.view', 'assets.registry.view_details', 'assets.config.view', 'assets.lookup.view', 'assets.maintenance.view', 'assets.documents.view', 'assets.overview.view', 'assets.reminders.view', 'assets.expiry_notifications.view', 'assets.reports.export', 'ledger.daily.view', 'ledger.vouchers.view', 'ledger.accounts.view', 'ledger.reports.export', 'settings.companies.view', 'lookup.general_expense_category.view', 'lookup.general_income_category.view', 'system.dashboard.view', 'system.reports.view', 'system.reports.export', 'system.audit.view', 'system.audit.export'],
     },
     "worker": {
         "name": "Worker",
@@ -1292,20 +1442,32 @@ def sync_permissions(db: Session) -> Dict[str, int]:
 
     db.commit()
 
-    # Backfill newly added preset permissions onto pre-existing built-in Admin / OrgAdmin / SuperAdmin roles
+    # Backfill newly added preset permissions onto pre-existing built-in SuperAdmin, OrgAdmin, CompanyAdmin & Accountant roles
     all_perms = db.query(models.Permission).filter(models.Permission.is_active == True).all()
     perm_id_by_code = {p.permission_code: p.id for p in all_perms if p.permission_code}
     roles = db.query(models.Role).all()
     added_rp = False
     for role in roles:
-        r_name = (role.name or "").lower().strip().replace(" ", "_")
+        r_name = (role.name or "").lower().strip().replace(" ", "_").replace("-", "_")
+        r_code = (getattr(role, "code", None) or "").lower().strip().replace(" ", "_").replace("-", "_")
+        r_scope = (getattr(role, "scope", None) or "").lower().strip()
         preset_key = None
-        if r_name in ("super_admin", "superadmin"):
+        if r_name in ("super_admin", "superadmin") or r_code in ("super_admin", "superadmin") or r_scope == "system":
             preset_key = "super_admin"
-        elif r_name in ("ceo", "org_admin", "orgadmin"):
+        elif (
+            r_name in ("ceo", "org_admin", "orgadmin", "organization_admin", "organisation_admin", "owner", "director", "managing_director", "enterprise_admin")
+            or r_code in ("ceo", "org_admin", "orgadmin", "organization_admin", "organisation_admin", "owner", "enterprise_admin")
+            or (r_scope in ("organisation", "organization") and any(t in r_name or t in r_code for t in ("admin", "owner", "ceo", "director", "executive")))
+        ):
             preset_key = "ceo"
-        elif r_name in ("admin", "company_admin", "companyadmin"):
+        elif (
+            r_name in ("admin", "company_admin", "companyadmin")
+            or r_code in ("admin", "company_admin", "companyadmin")
+            or (r_scope == "company" and "admin" in r_name)
+        ):
             preset_key = "admin"
+        elif r_name in ("accountant", "chief_accountant") or r_code in ("accountant", "chief_accountant"):
+            preset_key = "accountant"
         if not preset_key:
             continue
         existing_pids = {
@@ -1320,6 +1482,11 @@ def sync_permissions(db: Session) -> Dict[str, int]:
                 added_rp = True
     if added_rp:
         db.commit()
+        try:
+            from rbac import invalidate_permissions_cache
+            invalidate_permissions_cache()
+        except Exception:
+            pass
 
     # Do not purge permissions outside MASTER_PERMISSIONS to preserve existing permissions across modules.
     return stats

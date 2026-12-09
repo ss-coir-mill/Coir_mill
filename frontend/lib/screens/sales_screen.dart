@@ -10,6 +10,7 @@ import '../services/invoice_service.dart';
 import '../widgets/invoice_success_dialog.dart';
 import '../services/pdf_invoice_service.dart';
 import '../services/calculation_service.dart';
+import '../services/transaction_service.dart';
 
 class SalesTab extends StatelessWidget {
   const SalesTab({super.key});
@@ -216,13 +217,16 @@ class _SalesListTabState extends State<SalesListTab> {
     if (inv == null) return null;
     final int? saleId = inv['id'];
     if (saleId != null) {
-      final matches = _gstInvoices.where((gi) => gi['sale_id'] == saleId);
+      final matches = _gstInvoices.where(
+        (gi) => gi['sale_id'] == saleId && !InvoiceService.isExcludedGstInvoice(gi),
+      );
       if (matches.isNotEmpty) return matches.first;
     }
     // Fallback for legacy GST invoices created before sale_id was stored:
     final clientId = inv['client_id'];
     final invTotal = (inv['total_amount'] as num?)?.toDouble() ?? 0.0;
     for (var gi in _gstInvoices) {
+      if (InvoiceService.isExcludedGstInvoice(gi)) continue;
       if (gi['sale_id'] != null) continue;
       final custId = gi['customer_id'];
       bool custMatches =
@@ -493,7 +497,12 @@ class _SalesListTabState extends State<SalesListTab> {
     }
     String selectedPaymentAccount = inv['payment_account']?.toString() ?? '';
     if (selectedPaymentAccount.isEmpty || !pAccountNames.contains(selectedPaymentAccount)) {
-      selectedPaymentAccount = pAccountNames.contains('Petty Cash') ? 'Petty Cash' : pAccountNames.first;
+      final defName = TransactionService.pickDefaultAccount(_paymentAccounts)?['name']?.toString().trim() ?? '';
+      if (defName.isNotEmpty && pAccountNames.contains(defName)) {
+        selectedPaymentAccount = defName;
+      } else {
+        selectedPaymentAccount = pAccountNames.contains('Petty Cash') ? 'Petty Cash' : pAccountNames.first;
+      }
     }
 
     showDialog(
@@ -680,42 +689,66 @@ class _SalesListTabState extends State<SalesListTab> {
   }
 
   void _openCreateGstInvoiceFromSale(Map<String, dynamic> inv) {
+    final fallbackClient = inv['client'] is Map
+        ? Map<String, dynamic>.from(inv['client'])
+        : <String, dynamic>{'company_name': 'Unknown'};
     final client = _clients.firstWhere(
       (c) => c['id'] == inv['client_id'],
-      orElse: () => <String, dynamic>{'company_name': 'Unknown'},
+      orElse: () => fallbackClient,
     );
     final rawItems = (inv['items'] as List?) ?? [];
     List<Map<String, dynamic>> itemsList = [];
     if (rawItems.isNotEmpty) {
       itemsList = rawItems.map((i) {
-        String prodName = i['product']?['name'] ?? '';
-        if (prodName.isEmpty && i['product_id'] != null) {
-          final found = _products.firstWhere(
-            (p) => p['id'] == i['product_id'],
-            orElse: () => <String, dynamic>{},
-          );
-          prodName = found['name'] ?? '';
+        final found = i['product_id'] != null
+            ? _products.firstWhere(
+                (p) => p != null && p['id'] == i['product_id'],
+                orElse: () => <String, dynamic>{},
+              )
+            : <String, dynamic>{};
+        String prodName = i['product']?['name']?.toString() ?? '';
+        if (prodName.isEmpty) {
+          prodName = found['name']?.toString() ?? '';
         }
         if (prodName.isEmpty) prodName = 'Item';
-        final hsnVal = i['product']?['hsn'] ?? i['hsn'] ?? '';
+        final hsnVal = (i['product']?['hsn_code'] ??
+                i['product']?['hsn'] ??
+                found['hsn_code'] ??
+                found['hsn'] ??
+                i['hsn'] ??
+                '')
+            .toString();
         double gstRate = 0.0;
         if (i['product'] != null && i['product']['gst_rate'] != null) {
           gstRate = double.tryParse(i['product']['gst_rate'].toString()) ?? 0.0;
-        } else if (i['product_id'] != null) {
-          final found = _products.firstWhere(
-            (p) => p != null && p['id'] == i['product_id'],
-            orElse: () => <String, dynamic>{},
-          );
-          if (found.isNotEmpty && found['gst_rate'] != null) {
-            gstRate = double.tryParse(found['gst_rate'].toString()) ?? 0.0;
-          }
+        } else if (found.isNotEmpty && found['gst_rate'] != null) {
+          gstRate = double.tryParse(found['gst_rate'].toString()) ?? 0.0;
+        } else if (i['gst_rate'] != null) {
+          gstRate = double.tryParse(i['gst_rate'].toString()) ?? 0.0;
         }
+        final double qty = (i['quantity'] as num?)?.toDouble() ??
+            double.tryParse(i['quantity']?.toString() ?? '1') ??
+            1.0;
+        final double rawPpu = (i['price_per_unit'] as num?)?.toDouble() ??
+            double.tryParse(i['price_per_unit']?.toString() ?? '0') ??
+            0.0;
+        final double storedAmt = (i['amount'] as num?)?.toDouble() ??
+            double.tryParse(i['amount']?.toString() ?? '0') ??
+            0.0;
+        final double effectivePpu =
+            (qty > 0 && storedAmt > 0 && ((qty * rawPpu - storedAmt).abs() > 0.5))
+                ? (storedAmt / qty)
+                : rawPpu;
         return {
           'name': prodName,
           'hsn': hsnVal,
-          'quantity': i['quantity'] ?? 1,
-          'price_per_unit': i['price_per_unit'] ?? 0,
+          'quantity': qty,
+          'price_per_unit': effectivePpu,
           'gst_rate': gstRate,
+          'unit': (i['unit_type'] ?? found['primary_unit'] ?? '').toString(),
+          'unit_type': (i['unit_type'] ?? found['primary_unit'] ?? '').toString(),
+          'secondary_quantity': i['secondary_quantity']?.toString() ?? '',
+          'secondary_unit': (i['secondary_unit'] ?? found['secondary_unit'] ?? '').toString(),
         };
       }).toList();
     } else {
@@ -730,7 +763,7 @@ class _SalesListTabState extends State<SalesListTab> {
       ];
     }
 
-    GstInvoiceFormTab.pendingSaleData = {
+    final salePayload = <String, dynamic>{
       'saleId': inv['id'],
       'clientId': client['id'] ?? inv['client_id'],
       'clientName': client['company_name'],
@@ -740,15 +773,22 @@ class _SalesListTabState extends State<SalesListTab> {
       'clientPhone': client['phone'],
       'clientContact': client['contact_person'],
       'items': itemsList,
+      'total_amount': inv['total_amount'],
       'paid_amount': inv['paid_amount'],
+      'discount': inv['discount'],
+      'payment_status': inv['payment_status'],
       'payment_account': inv['payment_account'],
       'remarks': inv['remarks'],
+      'vehicle_no': inv['vehicle_no'],
+      'lr_no': inv['lr_no'],
+      'transporter': inv['transporter'],
+      'freight_charges': inv['freight_charges'],
     };
     int? existingGstId;
     final saleId = inv['id'];
     if (saleId != null) {
       final match = _gstInvoices.firstWhere(
-        (gi) => gi['sale_id'] == saleId,
+        (gi) => gi['sale_id'] == saleId && !InvoiceService.isExcludedGstInvoice(gi),
         orElse: () => <String, dynamic>{},
       );
       if (match.isNotEmpty) {
@@ -767,9 +807,13 @@ class _SalesListTabState extends State<SalesListTab> {
             borderRadius: BorderRadius.circular(12),
             child: GstInvoiceFormTab(
               editInvoiceId: existingGstId,
+              initialSaleData: existingGstId == null ? salePayload : null,
               onSaved: () {
                 Navigator.pop(ctx);
                 _loadData();
+              },
+              onCancel: () {
+                Navigator.pop(ctx);
               },
             ),
           ),
@@ -953,108 +997,8 @@ class _SalesListTabState extends State<SalesListTab> {
                             if (val == 'payment') _showPaymentDialog(inv);
                             if (val == 'delete') _deleteInvoice(inv['id']);
                             if (val == 'create_gst') {
-                              final client = _clients.firstWhere(
-                                (c) => c['id'] == inv['client_id'],
-                                orElse: () => <String, dynamic>{'company_name': 'Unknown'},
-                              );
-                              final rawItems = (inv['items'] as List?) ?? [];
-                              List<Map<String, dynamic>> itemsList = [];
-                              if (rawItems.isNotEmpty) {
-                                itemsList = rawItems.map((i) {
-                                  String prodName = i['product']?['name'] ?? '';
-                                  if (prodName.isEmpty &&
-                                      i['product_id'] != null) {
-                                    final found = _products.firstWhere(
-                                      (p) => p['id'] == i['product_id'],
-                                      orElse: () => <String, dynamic>{},
-                                    );
-                                    prodName = found['name'] ?? '';
-                                  }
-                                  if (prodName.isEmpty) prodName = 'Item';
-                                  final hsnVal =
-                                      i['product']?['hsn'] ?? i['hsn'] ?? '';
-                                  double gstRate = 0.0;
-                                  if (i['product'] != null && i['product']['gst_rate'] != null) {
-                                    gstRate = double.tryParse(i['product']['gst_rate'].toString()) ?? 0.0;
-                                  } else if (i['product_id'] != null) {
-                                    final found = _products.firstWhere(
-                                      (p) => p != null && p['id'] == i['product_id'],
-                                      orElse: () => <String, dynamic>{},
-                                    );
-                                    if (found.isNotEmpty && found['gst_rate'] != null) {
-                                      gstRate = double.tryParse(found['gst_rate'].toString()) ?? 0.0;
-                                    }
-                                  }
-
-                                  return {
-                                    'name': prodName,
-                                    'hsn': hsnVal,
-                                    'quantity': i['quantity'] ?? 1,
-                                    'price_per_unit': i['price_per_unit'] ?? 0,
-                                    'gst_rate': gstRate,
-                                  };
-                                }).toList();
-                              } else {
-                                final total =
-                                    (inv['total_amount'] as num?)?.toDouble() ??
-                                    0.0;
-                                itemsList = [
-                                  {
-                                    'name': 'Sale Goods / Services',
-                                    'hsn': '',
-                                    'quantity': 1,
-                                    'price_per_unit': total,
-                                  },
-                                ];
-                              }
-
-                              GstInvoiceFormTab.pendingSaleData = {
-                                'saleId': inv['id'],
-                                'clientId': client['id'] ?? inv['client_id'],
-                                'clientName': client['company_name'],
-                                'clientGstin': client['gstin'],
-                                'clientState': client['state'],
-                                'clientAddress': client['address'],
-                                'clientPhone': client['phone'],
-                                'clientContact': client['contact_person'],
-                                'items': itemsList,
-                                'total_amount': inv['total_amount'],
-                                'paid_amount': inv['paid_amount'],
-                                'discount': inv['discount'],
-                                'payment_status': inv['payment_status'],
-                                'payment_account': inv['payment_account'],
-                                'remarks': inv['remarks'],
-                              };
-                              const int? existingGstId = null;
-
-                              showDialog(
-                                context: context,
-                                barrierDismissible: false,
-                                builder: (ctx) => Dialog(
-                                  insetPadding: const EdgeInsets.symmetric(
-                                    horizontal: 16,
-                                    vertical: 20,
-                                  ),
-                                  child: ConstrainedBox(
-                                    constraints: const BoxConstraints(
-                                      maxWidth: 950,
-                                      maxHeight: 750,
-                                    ),
-                                    child: ClipRRect(
-                                      borderRadius: BorderRadius.circular(12),
-                                      child: GstInvoiceFormTab(
-                                        editInvoiceId: existingGstId,
-                                        onSaved: () {
-                                          Navigator.pop(ctx);
-                                          _loadData();
-                                        },
-                                        onCancel: () {
-                                          Navigator.pop(ctx);
-                                        },
-                                      ),
-                                    ),
-                                  ),
-                                ),
+                              _openCreateGstInvoiceFromSale(
+                                Map<String, dynamic>.from(inv as Map),
                               );
                             }
                           },
@@ -1513,7 +1457,8 @@ class _SalesInvoicesTabState extends State<SalesInvoicesTab> {
                       it['description']?.toString() ??
                       it['name']?.toString() ??
                       'Item ${idx + 1}';
-                  final hsn = it['product']?['hsn']?.toString() ??
+                  final hsn = it['product']?['hsn_code']?.toString() ??
+                      it['product']?['hsn']?.toString() ??
                       it['hsn']?.toString() ??
                       '';
                   final qty = (it['quantity'] as num?)?.toDouble() ?? 0.0;
@@ -1523,7 +1468,10 @@ class _SalesInvoicesTabState extends State<SalesInvoicesTab> {
                       (it['discount'] as num?)?.toDouble() ?? 0.0;
                   final gstRate =
                       (it['gst_rate'] as num?)?.toDouble() ?? 0.0;
-                  final amount = (qty * rate) - discount;
+                  final storedAmt = (it['amount'] as num?)?.toDouble();
+                  final amount = (storedAmt != null && storedAmt > 0)
+                      ? (storedAmt - discount)
+                      : ((qty * rate) - discount);
                   final unit = it['unit_type']?.toString() ??
                       it['unit']?.toString() ??
                       '';

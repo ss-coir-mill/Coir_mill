@@ -1747,6 +1747,24 @@ def update_purchase_invoice(
         for k, v in payload.items():
             if k in ("items", "id", "company_id"):
                 continue
+            if k == "invoice_no":
+                clean_no = str(v or "").strip()
+                if not clean_no:
+                    clean_no = _generate_unique_purchase_invoice_no(db, company_id, None)
+                else:
+                    dup_no = (
+                        db.query(models.PurchaseInvoice.id)
+                        .filter(
+                            models.PurchaseInvoice.id != invoice_id,
+                            (models.PurchaseInvoice.company_id == company_id) | (models.PurchaseInvoice.company_id.is_(None)),
+                            models.PurchaseInvoice.invoice_no == clean_no,
+                        )
+                        .first()
+                    )
+                    if dup_no:
+                        raise HTTPException(status_code=400, detail=f"Purchase Invoice number '{clean_no}' already exists.")
+                db_inv.invoice_no = clean_no
+                continue
             if hasattr(models.PurchaseInvoice, k):
                 setattr(db_inv, k, v)
         if "payment_account" in payload and "payment_account_id" not in payload:

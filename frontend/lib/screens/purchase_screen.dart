@@ -343,16 +343,25 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
   }
 
   void _showDetails(dynamic item) {
-    final dt = DateTime.parse(item['date']).toLocal();
+    final dt = DateTime.tryParse(item['date']?.toString() ?? '')?.toLocal() ?? DateTime.now();
     final emp = _employees.firstWhere(
       (e) => e['id'] == item['handled_by_employee_id'],
       orElse: () => <String, dynamic>{'name': 'Unknown'},
     );
     final vendor = _vendors.firstWhere(
       (v) => v['id'] == item['vendor_id'],
-      orElse: () => <String, dynamic>{'name': 'None'},
+      orElse: () => item['vendor'] is Map
+          ? Map<String, dynamic>.from(item['vendor'])
+          : <String, dynamic>{'name': item['supplier'] ?? 'None'},
     );
-    final p = item['product'] ?? {};
+    final rawProd = item['product'] is Map ? Map<String, dynamic>.from(item['product']) : <String, dynamic>{};
+    final p = (rawProd['name'] != null && rawProd['name'].toString().trim().isNotEmpty)
+        ? rawProd
+        : _products.firstWhere(
+            (pr) => pr['id'] == item['product_id'],
+            orElse: () => rawProd,
+          );
+    final double effectiveCost = PurchaseInvoiceService.resolveEffectivePurchaseCost(item);
 
     showDialog(
       context: context,
@@ -368,15 +377,15 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
                 "Quantity",
                 "${item['unit_type'] == p['secondary_unit'] ? (item['quantity_secondary'] ?? 0) : item['quantity_primary']} ${item['unit_type'] ?? ''}",
               ),
-              if (p['secondary_unit'] != null)
+              if (p['secondary_unit'] != null && p['secondary_unit'].toString().trim().isNotEmpty && p['secondary_unit'].toString().toLowerCase() != 'none')
                 _detailRow(
                   "Equivalent",
                   "${item['unit_type'] == p['secondary_unit'] ? item['quantity_primary'] : (item['quantity_secondary'] ?? 0)} ${item['unit_type'] == p['secondary_unit'] ? p['primary_unit'] : p['secondary_unit']}",
                 ),
               _detailRow("Price per Unit", "₹${item['price_per_unit'] ?? 0}"),
               _detailRow("Date", "${dt.day}/${dt.month}/${dt.year}"),
-              _detailRow("Vendor", vendor['name']),
-              _detailRow("Handled By", emp['name']),
+              _detailRow("Vendor", (vendor['name'] ?? 'None').toString()),
+              _detailRow("Handled By", (emp['name'] ?? 'Unknown').toString()),
               const Divider(),
               const Text(
                 "Payment Summary",
@@ -385,12 +394,12 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
                   color: Colors.blue,
                 ),
               ),
-              _detailRow("Total Cost", "₹${item['cost']}"),
+              _detailRow("Total Cost", "₹${effectiveCost.toStringAsFixed(2)}"),
               _detailRow("Paid Amount", "₹${item['paid_amount'] ?? 0.0}"),
               _detailRow("Discount", "₹${item['discount'] ?? 0.0}"),
               _detailRow(
                 "Balance",
-                "₹${CalculationService.calculatePendingBalance(totalAmount: (item['cost'] ?? 0).toDouble(), paidAmount: (item['paid_amount'] ?? 0).toDouble(), discount: (item['discount'] ?? 0).toDouble())}",
+                "₹${CalculationService.calculatePendingBalance(totalAmount: effectiveCost, paidAmount: (item['paid_amount'] as num? ?? 0).toDouble(), discount: (item['discount'] as num? ?? 0).toDouble())}",
               ),
               _detailRow("Status", item['payment_status'] ?? 'Unpaid'),
               if (item['payment_account'] != null && item['payment_account'].toString().isNotEmpty)
@@ -563,12 +572,29 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
             itemCount: filtered.length,
             itemBuilder: (context, index) {
               final item = filtered[index];
-              final p = item['product'] ?? {};
-              final dt = DateTime.parse(item['date']).toLocal();
+              final rawProd = item['product'] is Map ? Map<String, dynamic>.from(item['product']) : <String, dynamic>{};
+              final p = (rawProd['name'] != null && rawProd['name'].toString().trim().isNotEmpty)
+                  ? rawProd
+                  : _products.firstWhere(
+                      (pr) => pr['id'] == item['product_id'],
+                      orElse: () => rawProd,
+                    );
+              final itemWithResolvedProd = {
+                ...Map<String, dynamic>.from(item as Map),
+                'product': p,
+              };
+              final dt = DateTime.tryParse(item['date']?.toString() ?? '')?.toLocal() ?? DateTime.now();
               final emp = _employees.firstWhere(
                 (e) => e['id'] == item['handled_by_employee_id'],
                 orElse: () => <String, dynamic>{'name': 'Unknown'},
               );
+              final vendor = _vendors.firstWhere(
+                (v) => v['id'] == item['vendor_id'],
+                orElse: () => item['vendor'] is Map
+                    ? Map<String, dynamic>.from(item['vendor'])
+                    : <String, dynamic>{},
+              );
+              final vendorName = (vendor['name'] ?? item['supplier'] ?? '').toString().trim();
 
               return Card(
                 margin: const EdgeInsets.symmetric(
@@ -655,9 +681,15 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
                                 fontSize: 12,
                               ),
                             ),
+                            if (vendorName.isNotEmpty)
+                              Text(
+                                "Vendor: $vendorName",
+                                style: const TextStyle(fontSize: 10, color: Colors.black87),
+                                overflow: TextOverflow.ellipsis,
+                              ),
                             Text(
                               "By: ${emp['name']}",
-                              style: const TextStyle(fontSize: 10),
+                              style: const TextStyle(fontSize: 10, color: Colors.blueGrey),
                             ),
                           ],
                         ),
@@ -665,7 +697,7 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
                       Expanded(
                         flex: 2,
                         child: Text(
-                          _formatPurchaseQuantity(item, includeEquivalent: true),
+                          _formatPurchaseQuantity(itemWithResolvedProd, includeEquivalent: true),
                           style: const TextStyle(
                             fontSize: 11,
                             fontWeight: FontWeight.w600,
@@ -678,7 +710,7 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
                         child: Builder(
                           builder: (_) {
                             final summary = PurchaseInvoiceService.summarizePurchasePayments(
-                              purchase: item,
+                              purchase: itemWithResolvedProd,
                               purchaseInvoices: _purchaseInvoices,
                             );
                             final double displayTotal = (summary['originalGrandTotal'] as num).toDouble();
@@ -774,7 +806,7 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
                 style: const TextStyle(fontWeight: FontWeight.bold),
               ),
               Text(
-                "Total Cost: ₹${filtered.fold<double>(0, (sum, item) => sum + (item['cost'] ?? 0)).toStringAsFixed(2)}",
+                "Total Cost: ₹${filtered.fold<double>(0, (sum, item) => sum + PurchaseInvoiceService.resolveEffectivePurchaseCost(item)).toStringAsFixed(2)}",
                 style: const TextStyle(
                   fontWeight: FontWeight.bold,
                   color: Colors.redAccent,
@@ -2111,11 +2143,26 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
         ? _toInt(_candidateMaterials.first['id'])
         : null;
     final prod = _findProduct(firstPid);
+    final pUnit = _resolvePrimaryUnit(prod, null);
+    final sUnit = _resolveSecondaryUnit(prod, null);
+    final conv = _resolveConversionFactor(prod);
+    final hasSec = CalculationService.hasSecondaryUnit(sUnit) &&
+        pUnit.trim().toLowerCase() != sUnit.trim().toLowerCase();
+    final defPrice = double.tryParse(prod?['default_purchase_price']?.toString() ?? '');
+    final String initPriPrice =
+        (defPrice != null && defPrice > 0) ? CalculationService.formatStockQuantity(defPrice) : '';
+    final String initSecPrice = (hasSec && defPrice != null && defPrice > 0)
+        ? CalculationService.formatStockQuantity(
+            CalculationService.convertPrimaryPriceToSecondary(defPrice, conv),
+          )
+        : '';
     return _PurchaseItemDraft(
       productId: firstPid,
-      primaryUnit: _resolvePrimaryUnit(prod, null),
-      secondaryUnit: _resolveSecondaryUnit(prod, null),
-      conversionFactor: _resolveConversionFactor(prod),
+      primaryUnit: pUnit,
+      secondaryUnit: sUnit,
+      conversionFactor: conv,
+      initialPriPrice: initPriPrice,
+      initialSecPrice: initSecPrice,
     );
   }
 
@@ -2173,6 +2220,12 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
       item.primaryUnit = _resolvePrimaryUnit(prod, item.primaryUnit);
       item.secondaryUnit = _resolveSecondaryUnit(prod, null);
       item.conversionFactor = _resolveConversionFactor(prod);
+
+      final defPrice = double.tryParse(prod['default_purchase_price']?.toString() ?? '');
+      if (defPrice != null && defPrice > 0) {
+        item.priceSource = 'primary';
+        item.priPriceCtrl.text = CalculationService.formatStockQuantity(defPrice);
+      }
 
       if (!item.hasSecondaryUnit) {
         item.qtySource = 'primary';

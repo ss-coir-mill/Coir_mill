@@ -260,11 +260,13 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
   }
 
   String _defaultPaymentAccount() {
+    final defaultAcc = TransactionService.pickDefaultAccount(_paymentAccounts);
+    final defName = defaultAcc?['name']?.toString().trim() ?? '';
+    if (defName.isNotEmpty) return defName;
     final names = _paymentAccounts
         .map((a) => a['name']?.toString().trim() ?? '')
         .where((n) => n.isNotEmpty)
         .toList();
-    if (names.contains('Petty Cash')) return 'Petty Cash';
     return names.isNotEmpty ? names.first : 'Petty Cash';
   }
 
@@ -431,7 +433,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
 
     final String enteredUnit = (pur['unit_type'] ?? '').toString().trim();
     final double rawPpu = (pur['price_per_unit'] as num?)?.toDouble() ?? 0.0;
-    final double totalCost = (pur['cost'] as num?)?.toDouble() ?? 0.0;
+    final double totalCost = PurchaseInvoiceService.resolveEffectivePurchaseCost(pur);
 
     double priPrice = 0.0;
     double? secPrice;
@@ -1211,10 +1213,24 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                         child: TextFormField(
                           key: const Key('pinv_no_field'),
                           controller: _invNoCtrl,
-                          decoration: const InputDecoration(
-                            labelText: 'Purchase Invoice Number',
-                            border: OutlineInputBorder(),
+                          enabled: !_saving,
+                          decoration: InputDecoration(
+                            labelText: 'Purchase Invoice Number *',
+                            helperText: 'Auto-generated • Editable',
+                            border: const OutlineInputBorder(),
                             isDense: true,
+                            suffixIcon: IconButton(
+                              icon: const Icon(Icons.autorenew, size: 18),
+                              tooltip: 'Generate Next Invoice No',
+                              onPressed: _saving
+                                  ? null
+                                  : () async {
+                                      final nextNo = await _svc.generatePurchaseInvoiceNo();
+                                      if (mounted) {
+                                        setState(() => _invNoCtrl.text = nextNo);
+                                      }
+                                    },
+                            ),
                           ),
                           validator: (v) => (v == null || v.trim().isEmpty) ? 'Required' : null,
                         ),
@@ -1290,10 +1306,13 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                               const DropdownMenuItem<int?>(value: null, child: Text('Standalone / Legacy Invoice')),
                             ...widget.purchases.map((p) {
                               final pName = p['product']?['name'] ?? 'Material';
+                              final effCost = PurchaseInvoiceService.resolveEffectivePurchaseCost(p);
+                              final vName = (p['vendor']?['name'] ?? '').toString().trim();
+                              final vSuffix = vName.isNotEmpty ? ' • $vName' : '';
                               return DropdownMenuItem<int?>(
                                 value: _toInt(p['id']),
                                 child: Text(
-                                  'PUR-${p['id']} • $pName (₹${p['cost'] ?? 0})',
+                                  'PUR-${p['id']} • $pName$vSuffix (₹${effCost.toStringAsFixed(2).replaceAll(RegExp(r'\.00$'), '')})',
                                   overflow: TextOverflow.ellipsis,
                                 ),
                               );

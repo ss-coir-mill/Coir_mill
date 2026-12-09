@@ -18,11 +18,17 @@ class InvoiceService {
     final yymm =
         '${now.year.toString().substring(2)}${now.month.toString().padLeft(2, '0')}';
     final prefix = 'INV/$yymm/';
+    final compId = db.companyId;
 
-    final result = await db.rawQuery(
-      "SELECT invoice_no FROM gst_invoices WHERE (company_id = ?) AND invoice_no LIKE ?",
-      [db.companyId, '$prefix%'],
-    );
+    final result = compId != null
+        ? await db.rawQuery(
+            'SELECT invoice_no FROM gst_invoices WHERE (company_id = ? OR company_id IS NULL) AND invoice_no LIKE ?',
+            [compId, '$prefix%'],
+          )
+        : await db.rawQuery(
+            'SELECT invoice_no FROM gst_invoices WHERE invoice_no LIKE ?',
+            ['$prefix%'],
+          );
 
     int maxSeq = 0;
     for (var r in result) {
@@ -36,12 +42,19 @@ class InvoiceService {
     int nextSeq = maxSeq + 1;
     String candidate = '$prefix${nextSeq.toString().padLeft(4, '0')}';
     while (true) {
-      final exists = await db.query(
-        'gst_invoices',
-        columns: ['id'],
-        where: 'invoice_no = ?',
-        whereArgs: [candidate],
-      );
+      final exists = compId != null
+          ? await db.query(
+              'gst_invoices',
+              columns: ['id'],
+              where: '(company_id = ? OR company_id IS NULL) AND invoice_no = ?',
+              whereArgs: [compId, candidate],
+            )
+          : await db.query(
+              'gst_invoices',
+              columns: ['id'],
+              where: 'invoice_no = ?',
+              whereArgs: [candidate],
+            );
       if (exists.isEmpty) break;
       nextSeq++;
       candidate = '$prefix${nextSeq.toString().padLeft(4, '0')}';
@@ -172,19 +185,29 @@ class InvoiceService {
   // ── Customers CRUD ──────────────────────────────────────────────────────────
   Future<List<Map<String, dynamic>>> getGstCustomers() async {
     final db = await _db.database;
-    // Sync clients table into gst_customers table if not already present
+    final compId = db.companyId;
+    // Sync company-scoped clients table into gst_customers table if not already present
     try {
-      final clients = await db.query('clients');
+      final clients = compId != null
+          ? await db.query('clients', where: 'company_id = ? OR company_id IS NULL', whereArgs: [compId])
+          : await db.query('clients');
       for (var c in clients) {
         final name = (c['company_name'] as String? ?? '').trim();
         if (name.isEmpty) continue;
-        final existing = await db.query(
-          'gst_customers',
-          where: 'LOWER(name_board) = ?',
-          whereArgs: [name.toLowerCase()],
-        );
+        final existing = compId != null
+            ? await db.query(
+                'gst_customers',
+                where: '(company_id = ? OR company_id IS NULL) AND LOWER(name_board) = ?',
+                whereArgs: [compId, name.toLowerCase()],
+              )
+            : await db.query(
+                'gst_customers',
+                where: 'LOWER(name_board) = ?',
+                whereArgs: [name.toLowerCase()],
+              );
         if (existing.isEmpty) {
           await db.insert('gst_customers', {
+            if (compId != null) 'company_id': compId,
             'name_board': name,
             'gstin': c['gstin'] ?? '',
             'state': c['state'] ?? '',
@@ -195,6 +218,9 @@ class InvoiceService {
         } else {
           final eg = existing.first;
           final updateData = <String, dynamic>{};
+          if (compId != null && eg['company_id'] == null) {
+            updateData['company_id'] = compId;
+          }
           if ((eg['gstin'] == null || eg['gstin'].toString().isEmpty) &&
               c['gstin'] != null &&
               c['gstin'].toString().isNotEmpty) {
@@ -233,7 +259,14 @@ class InvoiceService {
       }
     } catch (_) {}
 
-    final list = await db.query('gst_customers', orderBy: 'name_board ASC');
+    final list = compId != null
+        ? await db.query(
+            'gst_customers',
+            where: 'company_id = ? OR company_id IS NULL',
+            whereArgs: [compId],
+            orderBy: 'name_board ASC',
+          )
+        : await db.query('gst_customers', orderBy: 'name_board ASC');
     return list.map((m) {
       final map = Map<String, dynamic>.from(m);
       map['company_name'] = map['name_board'];
@@ -243,18 +276,30 @@ class InvoiceService {
 
   Future<int> saveGstCustomer(Map<String, dynamic> data) async {
     final db = await _db.database;
-    final id = await db.insert('gst_customers', data);
+    final compId = db.companyId;
+    final insertCust = Map<String, dynamic>.from(data);
+    if (compId != null && insertCust['company_id'] == null) {
+      insertCust['company_id'] = compId;
+    }
+    final id = await db.insert('gst_customers', insertCust);
     // Also save into clients table if not present so it shows in clients list
     try {
       final name = (data['name_board'] as String? ?? '').trim();
       if (name.isNotEmpty) {
-        final existingClient = await db.query(
-          'clients',
-          where: 'LOWER(company_name) = ?',
-          whereArgs: [name.toLowerCase()],
-        );
+        final existingClient = compId != null
+            ? await db.query(
+                'clients',
+                where: '(company_id = ? OR company_id IS NULL) AND LOWER(company_name) = ?',
+                whereArgs: [compId, name.toLowerCase()],
+              )
+            : await db.query(
+                'clients',
+                where: 'LOWER(company_name) = ?',
+                whereArgs: [name.toLowerCase()],
+              );
         if (existingClient.isEmpty) {
           await db.insert('clients', {
+            if (compId != null) 'company_id': compId,
             'company_name': name,
             'gstin': data['gstin'] ?? '',
             'state': data['state'] ?? '',
@@ -293,22 +338,31 @@ class InvoiceService {
     final db = await _db.database;
     await _ensureSaleIdColumn(db);
     final compId = db.companyId;
-    final invoices = await db.rawQuery('''
-      SELECT gi.*, gc.name_board as customer_name
-      FROM gst_invoices gi
-      LEFT JOIN gst_customers gc ON (gi.customer_id = gc.id AND gc.company_id = ?)
-      WHERE gi.company_id = ?
-      ORDER BY gi.id DESC
-    ''', [compId, compId]);
+    final invoices = compId != null
+        ? await db.rawQuery('''
+            SELECT gi.*, gc.name_board as customer_name
+            FROM gst_invoices gi
+            LEFT JOIN gst_customers gc ON gi.customer_id = gc.id
+            WHERE gi.company_id = ? OR gi.company_id IS NULL
+            ORDER BY gi.id DESC
+          ''', [compId])
+        : await db.rawQuery('''
+            SELECT gi.*, gc.name_board as customer_name
+            FROM gst_invoices gi
+            LEFT JOIN gst_customers gc ON gi.customer_id = gc.id
+            ORDER BY gi.id DESC
+          ''');
     final List<Map<String, dynamic>> result = [];
     for (var m in invoices) {
       final inv = Map<String, dynamic>.from(m);
-      if ((inv['customer_name'] == null ||
-              inv['customer_name'].toString().isEmpty) &&
-          inv['customer_snapshot'] != null) {
+      if (inv['customer_snapshot'] != null && inv['customer_snapshot'].toString().trim().isNotEmpty) {
         try {
           final snap = jsonDecode(inv['customer_snapshot'] as String);
-          inv['customer_name'] = snap['name_board'] ?? snap['company_name'];
+          final snapName = (snap['name_board'] ?? snap['company_name'] ?? '').toString().trim();
+          if (snapName.isNotEmpty) {
+            // Prefer the snapshot captured for this invoice when customer_id is mismatched or empty
+            inv['customer_name'] = snapName;
+          }
         } catch (_) {}
       }
       result.add(inv);
@@ -431,10 +485,20 @@ class InvoiceService {
   }) async {
     final db = await _db.database;
     await _ensureSaleIdColumn(db);
+    final compId = db.companyId;
+    final compClause = compId != null ? '(company_id = ? OR company_id IS NULL) AND ' : '';
+    final where = excludeInvoiceId != null
+        ? '${compClause}sale_id = ? AND id != ?'
+        : '${compClause}sale_id = ?';
+    final whereArgs = <Object?>[
+      if (compId != null) compId,
+      saleId,
+      if (excludeInvoiceId != null) excludeInvoiceId,
+    ];
     final rows = await db.query(
       'gst_invoices',
-      where: excludeInvoiceId != null ? 'sale_id = ? AND id != ?' : 'sale_id = ?',
-      whereArgs: excludeInvoiceId != null ? [saleId, excludeInvoiceId] : [saleId],
+      where: where,
+      whereArgs: whereArgs,
       orderBy: 'id ASC',
     );
 
@@ -471,22 +535,29 @@ class InvoiceService {
     final db = await _db.database;
     await _ensureSaleIdColumn(db);
 
+    final compId = db.companyId;
     final String invNo = (invoiceData['invoice_no'] as String? ?? '').trim();
     if (invNo.isEmpty) {
       invoiceData['invoice_no'] = await generateInvoiceNo();
     } else {
-      final dup = await db.query(
-        'gst_invoices',
-        columns: ['id'],
-        where: 'invoice_no = ?',
-        whereArgs: [invNo],
-      );
+      final dup = compId != null
+          ? await db.query(
+              'gst_invoices',
+              columns: ['id'],
+              where: '(company_id = ? OR company_id IS NULL) AND invoice_no = ?',
+              whereArgs: [compId, invNo],
+            )
+          : await db.query(
+              'gst_invoices',
+              columns: ['id'],
+              where: 'invoice_no = ?',
+              whereArgs: [invNo],
+            );
       if (dup.isNotEmpty) {
         invoiceData['invoice_no'] = await generateInvoiceNo();
       }
     }
 
-    final compId = db.companyId;
     invoiceData['company_id'] = compId;
 
     int invoiceId = -1;

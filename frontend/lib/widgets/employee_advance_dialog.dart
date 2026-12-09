@@ -103,14 +103,8 @@ class _EmployeeAdvanceDialogState extends State<EmployeeAdvanceDialog> {
         ];
       }
 
-      // Default account selection: prefer Petty Cash or Cash
-      final defaultAcc = _accounts.firstWhere(
-        (a) {
-          final name = (a['name'] ?? '').toString().toLowerCase();
-          return name.contains('cash');
-        },
-        orElse: () => _accounts.first,
-      );
+      // Default account selection: configured Default Account -> Petty Cash -> first active account
+      final defaultAcc = TransactionService.pickDefaultAccount(_accounts) ?? _accounts.first;
       _selectedAccountId = defaultAcc['id'] as int?;
       _selectedAccountName = defaultAcc['name']?.toString() ?? 'Cash';
 

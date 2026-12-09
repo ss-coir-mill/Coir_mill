@@ -8,8 +8,9 @@ import '../../widgets/custom_scaffold.dart';
 
 class RolePermissionScreen extends StatefulWidget {
   final int? initialRoleId;
+  final ApiService? apiService;
 
-  const RolePermissionScreen({super.key, this.initialRoleId});
+  const RolePermissionScreen({super.key, this.initialRoleId, this.apiService});
 
   static String formatModuleName(String module) => _formatGroupTitle(module);
   static String formatProcessName(String proc) => proc.replaceAll('_', ' ').toUpperCase();
@@ -138,7 +139,7 @@ class PermissionTreeNode {
 
 class _RolePermissionScreenState extends State<RolePermissionScreen>
     with SingleTickerProviderStateMixin {
-  final ApiService _api = ApiService();
+  late final ApiService _api = widget.apiService ?? ApiService();
   late final GovernanceService _governanceService = GovernanceService(_api);
   late TabController _tabController;
 
@@ -373,22 +374,31 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
       if (!mounted) return;
       final cp = Provider.of<CompanyProvider>(context, listen: false);
       final isSuper = cp.isSuperAdmin || cp.isSystemLevelScope || cp.isGlobalAdmin;
+      if (!isSuper) {
+        try {
+          await cp.refreshProfile(_api);
+        } catch (_) {}
+      }
+      if (!mounted) return;
       final userOrgId = cp.currentOrgId;
       final currentCompanyId = cp.currentCompanyId;
-      final isCompanyLevel = !isSuper && (cp.isCompanyLevelUser || currentCompanyId != null);
+      final isCompanyLevel = !isSuper && !cp.isOrgAdmin && (cp.isCompanyLevelUser || currentCompanyId != null);
 
       if (!isSuper) {
         // 1. Filter permissions to authorized scope (caller possesses and not system-scoped)
-        final userPerms = cp.permissions;
+        final userPerms = cp.permissions.map((e) => e.toLowerCase().trim()).toSet();
         _allPermissions = _allPermissions.where((p) {
           final pScope = (p['scope'] ?? '').toString().toLowerCase();
           if (pScope == 'system') return false;
           if (isCompanyLevel && (pScope == 'organisation' || pScope == 'organization')) return false;
-          final code = (p['permission_code'] ?? '').toString().toLowerCase();
-          final mod = (p['module'] ?? '').toString().toLowerCase();
-          final act = (p['action'] ?? '').toString().toLowerCase();
+          if (userPerms.contains('*') || userPerms.contains('*:*')) return true;
+          final code = (p['permission_code'] ?? '').toString().toLowerCase().trim();
+          final mod = (p['module'] ?? '').toString().toLowerCase().trim();
+          final act = (p['action'] ?? '').toString().toLowerCase().trim();
           return userPerms.contains(code) ||
               userPerms.contains(code.replaceAll('.', ':')) ||
+              userPerms.contains('$mod.*') ||
+              userPerms.contains('$mod:*') ||
               userPerms.contains('$mod:$act') ||
               userPerms.contains('$mod.$act');
         }).toList();
@@ -1467,9 +1477,11 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                         if (scope == 'organisation' || scope == 'organization') scopeColor = Colors.blue;
                         if (scope == 'read_only' || scope == 'readonly') scopeColor = Colors.teal;
 
-                        return ListTile(
-                          selected: isSelected,
-                          selectedTileColor: Theme.of(context).primaryColor.withValues(alpha: 0.08),
+                        return Material(
+                          type: MaterialType.transparency,
+                          child: ListTile(
+                            selected: isSelected,
+                            selectedTileColor: Theme.of(context).primaryColor.withValues(alpha: 0.08),
                           leading: CircleAvatar(
                             radius: 16,
                             backgroundColor: isSelected
@@ -1578,7 +1590,8 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                               _selectUser(Map<String, dynamic>.from(u));
                             }
                           },
-                        );
+                        ),
+                      );
                       },
                     ),
             ),
@@ -1647,9 +1660,11 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                           (r['name'] ?? '').toString().toLowerCase() == (userGlobalRole ?? '').toLowerCase()
                         );
 
-                        return ListTile(
-                          selected: isSelected,
-                          selectedTileColor: Theme.of(context).primaryColor.withValues(alpha: 0.08),
+                        return Material(
+                          type: MaterialType.transparency,
+                          child: ListTile(
+                            selected: isSelected,
+                            selectedTileColor: Theme.of(context).primaryColor.withValues(alpha: 0.08),
                           title: Row(
                             children: [
                               Expanded(
@@ -1717,7 +1732,8 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                             });
                             _selectRole(r['id'] as int);
                           },
-                        );
+                        ),
+                      );
                       },
                     ),
             ),
@@ -3300,8 +3316,11 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
               leaf('ledger.daily.view', customTitle: 'View Daily Ledger Entries'),
               leaf('ledger.vouchers.view', customTitle: 'View Transaction Details'),
               leaf('ledger.vouchers.create', customTitle: 'Add Transaction & Available Transaction Modules Based on Respective Section Permission'),
+              leaf('ledger.transfers.create', customTitle: 'Transfer Between Payment Accounts'),
+              leaf('ledger.intercompany.transfer', customTitle: 'Transaction Between Companies (Same Organization)', sensitive: true),
               leaf('ledger.vouchers.edit', customTitle: 'Edit Transaction'),
               leaf('ledger.vouchers.reverse', customTitle: 'Delete / Reverse Transaction', sensitive: true),
+              leaf('ledger.reports.export', customTitle: 'Download / Export Daily Ledger & Reports'),
             ],
           ),
         ],
@@ -3548,6 +3567,7 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                   leaf('ledger.accounts.view', customTitle: 'View Payment Accounts'),
                   leaf('ledger.accounts.create', customTitle: 'Add Payment Account'),
                   leaf('ledger.accounts.manage', customTitle: 'Edit Payment Account'),
+                  leaf('ledger.accounts.set_default', customTitle: 'Set Default Payment Account'),
                   leaf('ledger.accounts.delete', customTitle: 'Delete Payment Account', sensitive: true),
                 ],
               ),
@@ -3571,6 +3591,40 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                   leaf('lookup.payment_mode.edit', customTitle: 'Edit Payment Mode'),
                   leaf('lookup.payment_mode.status', customTitle: 'Active and Deactive Payment Mode'),
                   leaf('lookup.payment_mode.delete', customTitle: 'Delete Payment Mode', sensitive: true),
+                ],
+              ),
+            ],
+          ),
+          branch(
+            'set_daily_ledger_branch',
+            'Daily Ledger',
+            children: [
+              branch(
+                'set_general_transactions_branch',
+                'General Transactions',
+                children: [
+                  branch(
+                    'set_gen_expense_cat_branch',
+                    'Expense Categories',
+                    children: [
+                      leaf('lookup.general_expense_category.view', customTitle: 'View General Expense Categories'),
+                      leaf('lookup.general_expense_category.create', customTitle: 'Add General Expense Category'),
+                      leaf('lookup.general_expense_category.edit', customTitle: 'Edit General Expense Category'),
+                      leaf('lookup.general_expense_category.status', customTitle: 'Active and Deactive General Expense Category'),
+                      leaf('lookup.general_expense_category.delete', customTitle: 'Delete General Expense Category', sensitive: true),
+                    ],
+                  ),
+                  branch(
+                    'set_gen_income_cat_branch',
+                    'Income Categories',
+                    children: [
+                      leaf('lookup.general_income_category.view', customTitle: 'View General Income Categories'),
+                      leaf('lookup.general_income_category.create', customTitle: 'Add General Income Category'),
+                      leaf('lookup.general_income_category.edit', customTitle: 'Edit General Income Category'),
+                      leaf('lookup.general_income_category.status', customTitle: 'Active and Deactive General Income Category'),
+                      leaf('lookup.general_income_category.delete', customTitle: 'Delete General Income Category', sensitive: true),
+                    ],
+                  ),
                 ],
               ),
             ],
@@ -3696,7 +3750,7 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
     // Dynamic Scope & Delegation Pruning
     final cp = Provider.of<CompanyProvider>(context, listen: false);
     final isSuper = cp.isSuperAdmin || cp.isSystemLevelScope || cp.isGlobalAdmin;
-    final isCompanyLevel = !isSuper && cp.currentCompanyId != null;
+    final isCompanyLevel = !isSuper && !cp.isOrgAdmin && cp.currentCompanyId != null;
     final availableIds = _allPermissions.map<int>((p) => p['id'] as int).toSet();
 
     final systemOnlyBranches = {'set_orgs_branch', 'set_cloud_sync_branch', 'set_system_health_branch', 'set_notifications_branch'};

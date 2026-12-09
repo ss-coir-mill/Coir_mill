@@ -234,13 +234,9 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
             if (existingAcc.isNotEmpty) {
               _selectedAccountName = existingAcc.first['name']?.toString();
             } else {
-              // Default to Petty Cash or first account
-              final petty = _accounts.firstWhere(
-                (a) => (a['name']?.toString().toLowerCase().contains('petty') ?? false),
-                orElse: () => _accounts.first,
-              );
-              _selectedAccountId = petty['id'] as int?;
-              _selectedAccountName = petty['name']?.toString();
+              final preferred = TransactionService.pickDefaultAccount(_accounts) ?? _accounts.first;
+              _selectedAccountId = preferred['id'] as int?;
+              _selectedAccountName = preferred['name']?.toString();
             }
           }
 

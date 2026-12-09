@@ -333,24 +333,34 @@ class ConfigScreen extends StatelessWidget {
             'Payment Mode',
           ),
         ),
-      if (isSys || company.hasPermission('ledger.daily', 'view') || company.hasPermission('ledger.daily', 'manage') || company.hasPermission('ledger', 'manage') || company.hasLookupPermission('General Expense Category', 'view') || company.hasLookupPermission('General Expense Category', 'manage'))
+    ];
+
+    final canViewGeneralExpenseLookup = isSys ||
+        company.hasPermission('ledger.daily', 'view') ||
+        company.hasPermission('ledger.daily', 'manage') ||
+        company.hasPermission('ledger', 'manage') ||
+        company.hasLookupPermission('General Expense Category', 'view') ||
+        company.hasLookupPermission('General Expense Category', 'manage');
+    final canViewGeneralIncomeLookup = isSys ||
+        company.hasPermission('ledger.daily', 'view') ||
+        company.hasPermission('ledger.daily', 'manage') ||
+        company.hasPermission('ledger', 'manage') ||
+        company.hasLookupPermission('General Income Category', 'view') ||
+        company.hasLookupPermission('General Income Category', 'manage');
+
+    final dailyLedgerItems = <Widget>[
+      if (canViewGeneralExpenseLookup || canViewGeneralIncomeLookup)
         _buildConfigItem(
-          'General Expense Categories',
-          Icons.receipt_long_outlined,
-          () => _pushAppConfig(
+          'General Transactions',
+          Icons.account_balance_wallet_outlined,
+          () => Navigator.push(
             context,
-            'General Expense Categories',
-            'General Expense Category',
-          ),
-        ),
-      if (isSys || company.hasPermission('ledger.daily', 'view') || company.hasPermission('ledger.daily', 'manage') || company.hasPermission('ledger', 'manage') || company.hasLookupPermission('General Income Category', 'view') || company.hasLookupPermission('General Income Category', 'manage'))
-        _buildConfigItem(
-          'General Income Categories',
-          Icons.trending_up_outlined,
-          () => _pushAppConfig(
-            context,
-            'General Income Categories',
-            'General Income Category',
+            MaterialPageRoute(
+              builder: (_) => GeneralTransactionsLookupScreen(
+                showExpenseCategories: canViewGeneralExpenseLookup,
+                showIncomeCategories: canViewGeneralIncomeLookup,
+              ),
+            ),
           ),
         ),
     ];
@@ -373,6 +383,7 @@ class ConfigScreen extends StatelessWidget {
         productItems.isNotEmpty ||
         contactItems.isNotEmpty ||
         financeItems.isNotEmpty ||
+        dailyLedgerItems.isNotEmpty ||
         hrItems.isNotEmpty;
 
     return CustomScaffold(
@@ -428,6 +439,15 @@ class ConfigScreen extends StatelessWidget {
               financeItems,
             ),
           ],
+          if (dailyLedgerItems.isNotEmpty) ...[
+            _buildCategoryCard(
+              context,
+              'Daily Ledger',
+              'General Transactions & Daily Ledger lookups',
+              Icons.menu_book_outlined,
+              dailyLedgerItems,
+            ),
+          ],
           if (hrItems.isNotEmpty) ...[
             _buildCategoryCard(
               context,
@@ -466,6 +486,53 @@ class ConfigScreen extends StatelessWidget {
             ),
           ],
         ],
+      ),
+    );
+  }
+}
+
+// --- Daily Ledger -> General Transactions Lookups ---
+class GeneralTransactionsLookupScreen extends StatelessWidget {
+  final bool showExpenseCategories;
+  final bool showIncomeCategories;
+
+  const GeneralTransactionsLookupScreen({
+    super.key,
+    this.showExpenseCategories = true,
+    this.showIncomeCategories = true,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final tabs = <Tab>[];
+    final views = <Widget>[];
+
+    if (showExpenseCategories) {
+      tabs.add(const Tab(text: 'Expense Categories'));
+      views.add(const AppConfigList(category: 'General Expense Category'));
+    }
+    if (showIncomeCategories) {
+      tabs.add(const Tab(text: 'Income Categories'));
+      views.add(const AppConfigList(category: 'General Income Category'));
+    }
+
+    if (tabs.length <= 1) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('General Transactions')),
+        body: views.isNotEmpty
+            ? views.first
+            : const Center(child: Text('No lookup categories permitted.')),
+      );
+    }
+
+    return DefaultTabController(
+      length: tabs.length,
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text('General Transactions'),
+          bottom: TabBar(tabs: tabs),
+        ),
+        body: TabBarView(children: views),
       ),
     );
   }

@@ -8,6 +8,7 @@ import '../screens/hr_screen.dart';
 import '../screens/hr_payroll_workflow_selection_screen.dart';
 import '../screens/vehicle_management_screen.dart';
 import '../screens/general_transaction_screen.dart';
+import '../screens/intercompany_transfer_screen.dart';
 
 /// Defines an originating business module capable of posting transactions into the
 /// Central Transaction Engine and Daily Ledger, and supporting reverse navigation.
@@ -257,6 +258,36 @@ class TransactionSourceRegistry {
         onRefresh?.call();
       },
     ),
+
+    // 7. Transaction Between Companies (Same Organization)
+    TransactionSourceDefinition(
+      moduleKey: 'INTERCOMPANY_TRANSFER',
+      displayName: 'Transaction Between Companies',
+      supportedTransactionTypes: ['Debit', 'Credit'],
+      sourceRecordType: 'transactions',
+      sourceRecordIdentifierKey: 'id',
+      icon: Icons.compare_arrows_rounded,
+      color: Colors.indigo,
+      transactionType: 'Inter-Company Fund Transfer',
+      description:
+          'Transfer funds from a Payment Account in this company to another company within the same Organization and update both Daily Ledgers.',
+      isAuthorized: (company) =>
+          !company.isReadOnly && (
+            company.isSuperAdmin ||
+            company.hasSuperAdminAuthority ||
+            company.hasPermission('ledger.intercompany', 'transfer')
+          ),
+      transactionEntryBuilder: (context) => const IntercompanyTransferScreen(),
+      openSourceRecord: (context, txn, {onRefresh}) async {
+        await Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => const IntercompanyTransferScreen(),
+          ),
+        );
+        onRefresh?.call();
+      },
+    ),
   ];
 
   /// Returns all registered transaction sources.
@@ -336,7 +367,16 @@ class TransactionSourceRegistry {
       return getSource('VEHICLE')!;
     }
 
-    // 6. Default to General Transaction
+    // 6. Inter-Company Transfer resolution
+    if (rawSourceModule == 'INTERCOMPANY_TRANSFER' ||
+        rawModule == 'INTER-COMPANY TRANSFER' ||
+        rawModule == 'TRANSACTION BETWEEN COMPANIES' ||
+        rawCategory == 'TRANSFER OUT' ||
+        rawCategory == 'TRANSFER IN') {
+      return getSource('INTERCOMPANY_TRANSFER')!;
+    }
+
+    // 7. Default to General Transaction
     return getSource('GENERAL')!;
   }
 

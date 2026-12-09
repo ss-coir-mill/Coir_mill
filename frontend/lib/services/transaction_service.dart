@@ -23,6 +23,7 @@ class TransactionService {
                a.type,
                COALESCE(a.opening_balance, 0) AS opening_balance,
                COALESCE(a.active, 1) AS active,
+               a.extra_data,
                (
                  COALESCE(a.opening_balance, 0) +
                  COALESCE((
@@ -84,6 +85,7 @@ class TransactionService {
       for (final acc in enriched) {
         final key = (acc['name'] ?? '').toString().trim().toLowerCase();
         final meta = metaByName[key];
+        final accExtra = parseExtraData(acc['extra_data']);
         if (meta != null) {
           final holder = (meta['holder_name'] ?? '').toString().trim();
           if (holder.isNotEmpty) acc['holder_name'] = holder;
@@ -92,11 +94,104 @@ class TransactionService {
             acc['type'] = accType;
           }
         }
+        final resolvedDefault = isAccountDefault(acc) ||
+            (accExtra['is_default'] == null &&
+                meta != null &&
+                (meta['is_default'] == true ||
+                    meta['is_default'] == 1 ||
+                    meta['is_default']?.toString().toLowerCase() == 'true'));
+        acc['is_default'] = resolvedDefault;
       }
+      enriched.sort((a, b) {
+        final aDef = isAccountDefault(a) ? 0 : 1;
+        final bDef = isAccountDefault(b) ? 0 : 1;
+        if (aDef != bDef) return aDef.compareTo(bDef);
+        final aName = (a['name'] ?? '').toString().trim();
+        final bName = (b['name'] ?? '').toString().trim();
+        final aPetty = aName.toLowerCase() == 'petty cash' ? 0 : 1;
+        final bPetty = bName.toLowerCase() == 'petty cash' ? 0 : 1;
+        if (aPetty != bPetty) return aPetty.compareTo(bPetty);
+        return aName.toLowerCase().compareTo(bName.toLowerCase());
+      });
     } catch (e) {
       debugPrint('[TransactionService] _enrichAccountsWithConfig note: $e');
     }
     return enriched;
+  }
+
+  /// Parses an `extra_data` Map or JSON string safely.
+  static Map<String, dynamic> parseExtraData(dynamic rawExtra) {
+    if (rawExtra == null) return const <String, dynamic>{};
+    if (rawExtra is Map) {
+      return Map<String, dynamic>.from(rawExtra);
+    }
+    final text = rawExtra.toString().trim();
+    if (text.isEmpty || text == 'null') return const <String, dynamic>{};
+    try {
+      final decoded = jsonDecode(text);
+      if (decoded is Map) {
+        return Map<String, dynamic>.from(decoded);
+      }
+    } catch (_) {}
+    return const <String, dynamic>{};
+  }
+
+  static bool _isTruthyFlag(dynamic val) {
+    return val == true ||
+        val == 1 ||
+        val?.toString().trim().toLowerCase() == 'true' ||
+        val?.toString().trim() == '1';
+  }
+
+  static bool _isActiveAccount(Map<String, dynamic> acc) {
+    final status = (acc['status'] ?? '').toString().trim().toLowerCase();
+    if (status == 'inactive') return false;
+    final activeVal = acc['active'];
+    if (activeVal == 0 || activeVal == -1 || activeVal == false || activeVal?.toString() == '0') {
+      return false;
+    }
+    return true;
+  }
+
+  /// Returns true if an account is explicitly marked as the company's Default Payment Account.
+  static bool isAccountDefault(Map<String, dynamic> acc) {
+    if (_isTruthyFlag(acc['is_default'])) return true;
+    final extra = parseExtraData(acc['extra_data']);
+    return _isTruthyFlag(extra['is_default']);
+  }
+
+  /// Returns the active account explicitly marked `is_default: true`, or null if none is set.
+  static Map<String, dynamic>? findExplicitDefaultAccount(List<dynamic> accounts) {
+    for (final raw in accounts) {
+      if (raw is Map) {
+        final acc = Map<String, dynamic>.from(raw);
+        if (_isActiveAccount(acc) && isAccountDefault(acc)) {
+          return acc;
+        }
+      }
+    }
+    return null;
+  }
+
+  /// Picks the configured Default Payment Account first, then 'Petty Cash', then the first active account.
+  static Map<String, dynamic>? pickDefaultAccount(List<dynamic> accounts) {
+    final mapped = accounts
+        .whereType<Map>()
+        .map((raw) => Map<String, dynamic>.from(raw))
+        .toList();
+    final active = mapped.where(_isActiveAccount).toList();
+    if (active.isEmpty) {
+      if (mapped.isEmpty) return null;
+      return mapped.first;
+    }
+    final explicit = findExplicitDefaultAccount(active);
+    if (explicit != null) return explicit;
+    for (final acc in active) {
+      if ((acc['name'] ?? '').toString().trim().toLowerCase() == 'petty cash') {
+        return acc;
+      }
+    }
+    return active.first;
   }
 
   /// Formats an account entry consistently as `Account (Holder) • Type (₹Balance)`.
@@ -378,6 +473,8 @@ class TransactionService {
         where += " AND (t.module IN ('Vehicle', 'Vehicle Management', 'VEHICLE') OR t.source_module IN ('Vehicle', 'VEHICLE'))";
       } else if (m == 'general' || m == 'general transaction') {
         where += " AND (t.module IN ('General', 'General Transaction', 'GENERAL') OR t.source_module IN ('General', 'GENERAL'))";
+      } else if (m == 'inter-company transfer' || m == 'intercompany_transfer' || m == 'transaction between companies' || m == 'intercompany') {
+        where += " AND (t.module IN ('Inter-Company Transfer', 'Transaction Between Companies', 'INTERCOMPANY_TRANSFER') OR t.source_module = 'INTERCOMPANY_TRANSFER')";
       } else if (m == 'factory machine' || m == 'machine' || m == 'factory') {
         where += " AND (t.module IN ('Factory Machine', 'Machine', 'Factory'))";
       } else {

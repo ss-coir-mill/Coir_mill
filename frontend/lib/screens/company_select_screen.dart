@@ -451,14 +451,17 @@ class _CompanySelectScreenState extends State<CompanySelectScreen> {
         title: const Text("Select Company"),
         centerTitle: true,
         actions: [
-          if (isVerifiedSystemSuperAdmin)
+          if (companyProvider.hasSuperAdminAuthority)
             IconButton(
               icon: const Icon(Icons.shield, color: Colors.amber),
               tooltip: "Super Admin Command Center",
-              onPressed: () {
-                Navigator.push(
+              onPressed: () async {
+                await companyProvider.clearActiveContext(api);
+                if (!mounted) return;
+                Navigator.pushAndRemoveUntil(
                   context,
                   MaterialPageRoute(builder: (_) => const SuperAdminLandingScreen()),
+                  (route) => false,
                 );
               },
             ),
@@ -624,8 +627,14 @@ class _CompanySelectScreenState extends State<CompanySelectScreen> {
                                       ),
                                       icon: const Icon(Icons.hub, size: 16),
                                       label: const Text("Super Admin Landing Page", style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-                                      onPressed: () {
-                                        Navigator.push(context, MaterialPageRoute(builder: (_) => const SuperAdminLandingScreen()));
+                                      onPressed: () async {
+                                        await companyProvider.clearActiveContext(api);
+                                        if (!mounted) return;
+                                        Navigator.pushAndRemoveUntil(
+                                          context,
+                                          MaterialPageRoute(builder: (_) => const SuperAdminLandingScreen()),
+                                          (route) => false,
+                                        );
                                       },
                                     ),
                                     ElevatedButton.icon(

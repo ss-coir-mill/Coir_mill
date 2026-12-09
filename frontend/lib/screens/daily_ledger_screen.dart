@@ -209,6 +209,7 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
 
   // Top-right balance viewer selection (does NOT filter transaction records)
   String? _balanceViewAccount;
+  bool _userPickedBalanceView = false;
 
   // Transaction list filters (separate from View Balance)
   DateTime? _fromDate;
@@ -284,6 +285,10 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
           _employeeNames = newEmpNames;
           _isVerificationEnabled = verifReq;
           _canCurrentUserVerify = canVerify;
+          if (!_userPickedBalanceView) {
+            final explicitDefault = TransactionService.findExplicitDefaultAccount(_resolvedBalanceAccounts());
+            _balanceViewAccount = explicitDefault?['name']?.toString().trim();
+          }
           _isLoading = false;
         });
       }
@@ -546,6 +551,7 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
         onSelected: (val) {
           setState(() {
+            _userPickedBalanceView = true;
             _balanceViewAccount = val;
           });
         },
@@ -598,6 +604,7 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                   name.toLowerCase().contains('bank');
               final isSelected = hasSelection &&
                   _balanceViewAccount!.trim().toLowerCase() == name.trim().toLowerCase();
+              final isDefault = TransactionService.isAccountDefault(acc);
 
               return PopupMenuItem<String?>(
                 value: name,
@@ -614,13 +621,37 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Text(
-                            name,
-                            style: TextStyle(
-                              fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
-                              color: isSelected ? Colors.teal.shade900 : Colors.black87,
-                              fontSize: 13,
-                            ),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 2,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              Text(
+                                name,
+                                style: TextStyle(
+                                  fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
+                                  color: isSelected ? Colors.teal.shade900 : Colors.black87,
+                                  fontSize: 13,
+                                ),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              if (isDefault)
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                                  decoration: BoxDecoration(
+                                    color: Colors.amber.shade100,
+                                    borderRadius: BorderRadius.circular(4),
+                                  ),
+                                  child: Text(
+                                    'Default',
+                                    style: TextStyle(
+                                      fontSize: 9.5,
+                                      fontWeight: FontWeight.bold,
+                                      color: Colors.amber.shade900,
+                                    ),
+                                  ),
+                                ),
+                            ],
                           ),
                           Text(
                             'Default Opening: ₹${openBal.toStringAsFixed(2)}',
@@ -956,6 +987,10 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
     bool isExporting = false;
     String? dialogError;
 
+    const allAccountsLabel = 'All Payment Accounts';
+    const allTypesLabel = 'All Types';
+    const allModulesLabel = 'All Modules';
+
     final registeredModules = TransactionSourceRegistry.getSources().map((s) => s.displayName).toList();
     final availableAccountNames = (_accountsWithBalances.isNotEmpty
             ? _accountsWithBalances.map((e) => e['name'].toString())
@@ -963,6 +998,9 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
         .where((n) => n.trim().isNotEmpty)
         .toSet()
         .toList();
+    final accountOptions = <String>[allAccountsLabel, ...availableAccountNames];
+    final typeOptions = <String>[allTypesLabel, 'Debit', 'Credit'];
+    final moduleOptions = <String>[allModulesLabel, ...registeredModules];
 
     final years = List<int>.generate(8, (i) => now.year - 6 + i).reversed.toList();
 
@@ -1185,23 +1223,29 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                       const SizedBox(height: 8),
                       _buildDropdown(
                         'Payment Account',
-                        exportAccount,
-                        availableAccountNames,
-                        (v) => setDialogState(() => exportAccount = v),
+                        exportAccount ?? allAccountsLabel,
+                        accountOptions,
+                        (v) => setDialogState(
+                          () => exportAccount = (v == null || v == allAccountsLabel) ? null : v,
+                        ),
                       ),
                       const SizedBox(height: 10),
                       _buildDropdown(
                         'Type',
-                        exportTxnType,
-                        const ['Debit', 'Credit'],
-                        (v) => setDialogState(() => exportTxnType = v),
+                        exportTxnType ?? allTypesLabel,
+                        typeOptions,
+                        (v) => setDialogState(
+                          () => exportTxnType = (v == null || v == allTypesLabel) ? null : v,
+                        ),
                       ),
                       const SizedBox(height: 10),
                       _buildDropdown(
                         'Module',
-                        exportModule,
-                        registeredModules,
-                        (v) => setDialogState(() => exportModule = v),
+                        exportModule ?? allModulesLabel,
+                        moduleOptions,
+                        (v) => setDialogState(
+                          () => exportModule = (v == null || v == allModulesLabel) ? null : v,
+                        ),
                       ),
 
                       const SizedBox(height: 14),
@@ -2795,13 +2839,19 @@ class _TransactionDialogState extends State<TransactionDialog> {
         }
         if (_selectedVendorId != null && _selectedProductId != null) {
           final qty = double.tryParse(_qtyCtrl.text) ?? 1.0;
+          final safeQty = qty > 0 ? qty : 1.0;
+          final purPayStatus = paidAmount >= amount - 0.01 && amount > 0
+              ? 'Paid'
+              : (paidAmount > 0.01 ? 'Partial' : 'Unpaid');
           await _apiService.addRawMaterial({
             'vendor_id': _selectedVendorId,
             'product_id': _selectedProductId,
-            'quantity_primary': qty,
-            'price_per_unit': amount / qty,
-            'amount': amount,
+            'quantity_primary': safeQty,
+            'unit_type': 'Primary',
+            'price_per_unit': amount / safeQty,
+            'cost': amount,
             'paid_amount': paidAmount,
+            'payment_status': purPayStatus,
             'payment_account': _account,
             'date': dateStr,
           });

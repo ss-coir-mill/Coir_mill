@@ -1220,7 +1220,8 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
         setState(() {
           _accountsList = list;
           if (_selectedPaymentAccount == null && list.isNotEmpty) {
-            _selectedPaymentAccount = list.first['name']?.toString();
+            final defAcc = TransactionService.pickDefaultAccount(list) ?? list.first;
+            _selectedPaymentAccount = defAcc['name']?.toString();
           }
         });
       }
@@ -3136,7 +3137,8 @@ class _AddEditAssetMaintenanceDialogState
         setState(() {
           _accountsList = list;
           if (_selectedPaymentAccount == null && list.isNotEmpty) {
-            _selectedPaymentAccount = list.first['name']?.toString();
+            final defAcc = TransactionService.pickDefaultAccount(list) ?? list.first;
+            _selectedPaymentAccount = defAcc['name']?.toString();
           }
         });
       }

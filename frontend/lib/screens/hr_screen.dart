@@ -4502,6 +4502,13 @@ class _PayslipScreenState extends State<PayslipScreen> {
           chosenName = savedName;
         }
       }
+      if (chosenId == null && (savedName == null || savedName.isEmpty)) {
+        final explicitDef = TransactionService.findExplicitDefaultAccount(loadedOptions);
+        if (explicitDef != null) {
+          chosenId = int.tryParse(explicitDef['id'].toString());
+          chosenName = explicitDef['name']?.toString();
+        }
+      }
     } catch (_) {}
 
     if (!mounted) return;

@@ -1,10 +1,13 @@
 from fastapi import APIRouter, Depends, HTTPException, Header
+from pydantic import BaseModel
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 from datetime import datetime
 from typing import Optional
+import json
+import uuid
 import models, schemas, auth, database
-from tenant_db_manager import get_tenant_db
+from tenant_db_manager import TenantDatabaseManager, get_current_company, get_registry_db, get_tenant_db
 from rbac import require_permission
 from services.lock_manager import LockManager
 from services.tenant_guard import TenantGuard
@@ -142,6 +145,35 @@ def sync_transactions(
 
     return synced_txns
 
+def _parse_extra_json(raw_extra: Optional[str]) -> dict:
+    if not raw_extra:
+        return {}
+    try:
+        parsed = json.loads(raw_extra)
+        return parsed if isinstance(parsed, dict) else {}
+    except Exception:
+        return {}
+
+
+def _is_truthy_default(val) -> bool:
+    return val is True or val == 1 or str(val).strip().lower() in ("true", "1")
+
+
+def _clear_other_default_accounts(db: Session, company_id: int, keep_account_id: int) -> None:
+    others = db.query(models.Account).filter(
+        models.Account.company_id == company_id,
+        models.Account.id != keep_account_id,
+        or_(models.Account.active >= 0, models.Account.active.is_(None)),
+    ).all()
+    now_str = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+    for other in others:
+        ed = _parse_extra_json(other.extra_data)
+        if _is_truthy_default(ed.get("is_default")):
+            ed["is_default"] = False
+            other.extra_data = json.dumps(ed)
+            other.updated_at = now_str
+
+
 @router.post("/accounts", response_model=list[schemas.Account])
 def sync_accounts(
     accounts: list[schemas.AccountBase],
@@ -166,6 +198,9 @@ def sync_accounts(
             if acc_data.extra_data is not None:
                 existing.extra_data = acc_data.extra_data
             existing.updated_at = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+            db.flush()
+            if _is_truthy_default(_parse_extra_json(existing.extra_data).get("is_default")):
+                _clear_other_default_accounts(db, company_id, existing.id)
             db.commit()
             db.refresh(existing)
             synced_accounts.append(existing)
@@ -175,10 +210,48 @@ def sync_accounts(
                 **acc_data.dict()
             )
             db.add(new_acc)
+            db.flush()
+            if _is_truthy_default(_parse_extra_json(new_acc.extra_data).get("is_default")):
+                _clear_other_default_accounts(db, company_id, new_acc.id)
             db.commit()
             db.refresh(new_acc)
             synced_accounts.append(new_acc)
     return synced_accounts
+
+
+@router.post("/accounts/{account_id}/set-default")
+def set_default_payment_account(
+    account_id: int,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(require_permission("ledger.accounts", "set_default", fallback="ledger.accounts.manage")),
+    db: Session = Depends(get_tenant_db),
+):
+    acc = db.query(models.Account).filter(
+        models.Account.id == account_id,
+        models.Account.company_id == company_id,
+        or_(models.Account.active >= 0, models.Account.active.is_(None)),
+    ).first()
+    if not acc:
+        raise HTTPException(status_code=404, detail="Payment Account not found.")
+
+    _clear_other_default_accounts(db, company_id, acc.id)
+    ed = _parse_extra_json(acc.extra_data)
+    ed["is_default"] = True
+    if "account_type" not in ed:
+        ed["account_type"] = acc.type or "Cash"
+    if "opening_balance" not in ed:
+        ed["opening_balance"] = float(acc.opening_balance or 0.0)
+    acc.active = 1
+    acc.extra_data = json.dumps(ed)
+    acc.updated_at = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+    db.commit()
+    db.refresh(acc)
+    return {
+        "status": "ok",
+        "account_id": acc.id,
+        "name": acc.name,
+        "is_default": True,
+    }
 
 @router.get("/accounts", response_model=list[schemas.Account])
 def get_accounts(
@@ -364,3 +437,340 @@ def delete_transaction(
     )
     db.commit()
     return {"status": "deleted", "id": txn_id, **cascade_info}
+
+
+class IntercompanyTransferRequest(BaseModel):
+    target_company_id: int
+    source_account_id: Optional[int] = None
+    source_account_name: Optional[str] = None
+    amount: float
+    txn_date: Optional[str] = None
+    payment_mode: Optional[str] = None
+    reference: Optional[str] = None
+    notes: Optional[str] = None
+    offline_id: Optional[str] = None
+
+
+def _get_company_org_id(company: models.Company) -> Optional[int]:
+    return getattr(company, "organization_id", None) or getattr(company, "organisation_id", None)
+
+
+def _resolve_target_receiving_account(db: Session, company_id: int) -> models.Account:
+    """
+    Server-side resolution of a receiving company's default active account without
+    exposing any target account details, numbers, or balances to the sender.
+    """
+    accounts = (
+        db.query(models.Account)
+        .filter(
+            models.Account.company_id == company_id,
+            or_(models.Account.active >= 1, models.Account.active.is_(None)),
+        )
+        .order_by(models.Account.id.asc())
+        .all()
+    )
+    for acc in accounts:
+        if (acc.name or "").strip().lower() == "petty cash":
+            return acc
+    for acc in accounts:
+        if "cash" in (acc.type or "").strip().lower():
+            return acc
+    if accounts:
+        return accounts[0]
+
+    now_str = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+    default_acc = models.Account(
+        company_id=company_id,
+        name="Petty Cash",
+        type="Cash",
+        opening_balance=0.0,
+        current_balance=0.0,
+        active=1,
+        created_at=now_str,
+        updated_at=now_str,
+    )
+    db.add(default_acc)
+    db.flush()
+    return default_acc
+
+
+@router.get("/intercompany/targets")
+def get_intercompany_targets(
+    company: models.Company = Depends(get_current_company),
+    current_user: models.User = Depends(require_permission("ledger.intercompany", "transfer")),
+    reg_db: Session = Depends(get_registry_db),
+):
+    """
+    Returns active sibling companies within the SAME organization for inter-company
+    fund transfers. Strictly withholds payment account lists, balances, and bank details
+    of destination companies.
+    """
+    org_id = _get_company_org_id(company)
+    if not org_id:
+        return {
+            "organization_id": None,
+            "source_company_id": company.id,
+            "source_company_name": company.name,
+            "companies": [],
+        }
+
+    siblings = (
+        reg_db.query(models.Company)
+        .filter(
+            models.Company.organization_id == org_id,
+            models.Company.id != company.id,
+            models.Company.is_active == True,
+        )
+        .order_by(models.Company.name.asc())
+        .all()
+    )
+    return {
+        "organization_id": org_id,
+        "source_company_id": company.id,
+        "source_company_name": company.name,
+        "companies": [
+            {
+                "id": c.id,
+                "name": c.name,
+                "code": getattr(c, "code", None),
+            }
+            for c in siblings
+        ],
+    }
+
+
+@router.post("/intercompany/transfer")
+def create_intercompany_transfer(
+    payload: IntercompanyTransferRequest,
+    company: models.Company = Depends(get_current_company),
+    current_user: models.User = Depends(require_permission("ledger.intercompany", "transfer")),
+    source_db: Session = Depends(get_tenant_db),
+    reg_db: Session = Depends(get_registry_db),
+    x_idempotency_key: Optional[str] = Header(None),
+):
+    """
+    Transfers funds from an active Payment Account in the current company to a sibling
+    active company in the SAME Organization, atomically posting Debit in source Daily Ledger
+    and Credit in target Daily Ledger while keeping target company account details private.
+    """
+    cached = IdempotencyGuard.check_or_reserve(
+        x_idempotency_key, current_user.id, payload.dict(), tenant_id=company.id
+    )
+    if cached:
+        return cached[1]
+
+    source_org_id = _get_company_org_id(company)
+    if not source_org_id:
+        raise HTTPException(
+            status_code=400,
+            detail="Current company is not associated with an Organization.",
+        )
+
+    if payload.target_company_id == company.id:
+        raise HTTPException(
+            status_code=400,
+            detail="Source and destination company cannot be the same.",
+        )
+
+    target_company = reg_db.query(models.Company).filter(
+        models.Company.id == payload.target_company_id
+    ).first()
+    if not target_company or not getattr(target_company, "is_active", True):
+        raise HTTPException(status_code=404, detail="Destination company not found or inactive.")
+
+    target_org_id = _get_company_org_id(target_company)
+    if not target_org_id or target_org_id != source_org_id:
+        raise HTTPException(
+            status_code=403,
+            detail="Cross-organization inter-company transfers are not permitted.",
+        )
+
+    amount = round(float(payload.amount or 0.0), 2)
+    if amount <= 0:
+        raise HTTPException(status_code=400, detail="Transfer amount must be greater than zero.")
+
+    source_q = source_db.query(models.Account).filter(
+        models.Account.company_id == company.id,
+        or_(models.Account.active >= 1, models.Account.active.is_(None)),
+    )
+    source_acc = None
+    if payload.source_account_id is not None:
+        source_acc = source_q.filter(models.Account.id == payload.source_account_id).first()
+    if source_acc is None and (payload.source_account_name or "").strip():
+        source_acc = source_q.filter(models.Account.name == payload.source_account_name.strip()).first()
+    if not source_acc:
+        raise HTTPException(status_code=404, detail="Source payment account not found or inactive.")
+
+    LockManager.acquire_level4_accounts_sorted(source_db, models.Account, [source_acc.id])
+
+    import main as app_main
+    same_test_session = (
+        database.get_db in app_main.app.dependency_overrides
+        or get_tenant_db in app_main.app.dependency_overrides
+    )
+    target_db = source_db if same_test_session else TenantDatabaseManager.get_company_session(target_company)
+
+    now_str = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+    txn_date = (payload.txn_date or "").strip()[:10] or datetime.utcnow().strftime("%Y-%m-%d")
+    transfer_code = (
+        (payload.reference or "").strip()
+        or (payload.offline_id or "").strip()
+        or f"ICT-{datetime.utcnow().strftime('%Y%m%d')}-{uuid.uuid4().hex[:6].upper()}"
+    )
+    notes_str = (payload.notes or "").strip()
+    mode_str = (payload.payment_mode or "").strip()
+    suffix_parts = [p for p in (mode_str, notes_str) if p]
+    suffix = f" ({' - '.join(suffix_parts)})" if suffix_parts else ""
+
+    source_committed = False
+    src_txn = None
+    tgt_txn = None
+    try:
+        target_acc = _resolve_target_receiving_account(target_db, target_company.id)
+        if not same_test_session:
+            LockManager.acquire_level4_accounts_sorted(target_db, models.Account, [target_acc.id])
+
+        src_txn = models.Transaction(
+            company_id=company.id,
+            offline_id=f"{transfer_code}-OUT",
+            txn_date=txn_date,
+            txn_type="Debit",
+            module="Inter-Company Transfer",
+            category="Transfer Out",
+            subcategory=target_company.name,
+            detail=notes_str or f"Transfer to {target_company.name}",
+            amount=amount,
+            payment_account=source_acc.name,
+            reference=transfer_code,
+            description=f"Transfer to {target_company.name}{suffix}",
+            source_module="INTERCOMPANY_TRANSFER",
+            source_section="INTERCOMPANY_OUT",
+            source_transaction_type="TRANSFER_OUT",
+            created_at=now_str,
+            updated_at=now_str,
+        )
+        source_db.add(src_txn)
+        source_db.flush()
+        src_txn.source_record_id = src_txn.id
+
+        tgt_txn = models.Transaction(
+            company_id=target_company.id,
+            offline_id=f"{transfer_code}-IN",
+            txn_date=txn_date,
+            txn_type="Credit",
+            module="Inter-Company Transfer",
+            category="Transfer In",
+            subcategory=company.name,
+            detail=notes_str or f"Transfer from {company.name}",
+            amount=amount,
+            payment_account=target_acc.name,
+            reference=transfer_code,
+            description=f"Transfer from {company.name}{suffix}",
+            source_module="INTERCOMPANY_TRANSFER",
+            source_section="INTERCOMPANY_IN",
+            source_transaction_type="TRANSFER_IN",
+            related_record_id=src_txn.id,
+            created_at=now_str,
+            updated_at=now_str,
+        )
+        target_db.add(tgt_txn)
+        target_db.flush()
+        tgt_txn.source_record_id = tgt_txn.id
+        src_txn.related_record_id = tgt_txn.id
+
+        recalculate_account_balance(source_db, company.id, source_acc.name, source_acc.id)
+        recalculate_account_balance(target_db, target_company.id, target_acc.name, target_acc.id)
+
+        GovernanceAuditHook.record_audit(
+            db=source_db,
+            actor=current_user,
+            action="INTERCOMPANY_TRANSFER_OUT",
+            entity_type="transactions",
+            entity_id=src_txn.id,
+            company_id=company.id,
+            organisation_id=source_org_id,
+            after_state={
+                "transfer_ref": transfer_code,
+                "source_company_id": company.id,
+                "source_account": source_acc.name,
+                "target_company_id": target_company.id,
+                "target_company_name": target_company.name,
+                "amount": amount,
+                "txn_date": txn_date,
+            },
+        )
+        GovernanceAuditHook.record_audit(
+            db=target_db,
+            actor=current_user,
+            action="INTERCOMPANY_TRANSFER_IN",
+            entity_type="transactions",
+            entity_id=tgt_txn.id,
+            company_id=target_company.id,
+            organisation_id=target_org_id,
+            after_state={
+                "transfer_ref": transfer_code,
+                "source_company_id": company.id,
+                "source_company_name": company.name,
+                "target_company_id": target_company.id,
+                "amount": amount,
+                "txn_date": txn_date,
+            },
+        )
+
+        if same_test_session:
+            source_db.commit()
+        else:
+            source_db.commit()
+            source_committed = True
+            target_db.commit()
+
+        source_db.refresh(source_acc)
+        response_payload = {
+            "status": "completed",
+            "transfer_ref": transfer_code,
+            "txn_date": txn_date,
+            "amount": amount,
+            "source_company_id": company.id,
+            "source_company_name": company.name,
+            "source_account_id": source_acc.id,
+            "source_account_name": source_acc.name,
+            "source_new_balance": round(float(source_acc.current_balance or 0.0), 2),
+            "source_transaction_id": src_txn.id,
+            "target_company_id": target_company.id,
+            "target_company_name": target_company.name,
+        }
+        if x_idempotency_key:
+            IdempotencyGuard.record_completed(
+                x_idempotency_key,
+                current_user.id,
+                200,
+                response_payload,
+                tenant_id=company.id,
+            )
+        return response_payload
+    except HTTPException:
+        IdempotencyGuard.record_failed(x_idempotency_key, current_user.id, tenant_id=company.id)
+        source_db.rollback()
+        if not same_test_session:
+            target_db.rollback()
+        raise
+    except Exception as exc:
+        IdempotencyGuard.record_failed(x_idempotency_key, current_user.id, tenant_id=company.id)
+        if not same_test_session:
+            target_db.rollback()
+        if source_committed and src_txn is not None:
+            try:
+                CompensationTx = source_db.query(models.Transaction).filter(models.Transaction.id == src_txn.id).first()
+                if CompensationTx:
+                    source_db.delete(CompensationTx)
+                    source_db.flush()
+                    recalculate_account_balance(source_db, company.id, source_acc.name, source_acc.id)
+                    source_db.commit()
+            except Exception:
+                source_db.rollback()
+        else:
+            source_db.rollback()
+        raise HTTPException(status_code=500, detail=f"Inter-company transfer failed: {str(exc)}")
+    finally:
+        if not same_test_session:
+            target_db.close()

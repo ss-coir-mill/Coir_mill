@@ -4,7 +4,7 @@ import datetime
 
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, status, Body, UploadFile, File
+from fastapi import APIRouter, Depends, HTTPException, Header, status, Body, UploadFile, File
 
 from sqlalchemy import text, inspect, or_
 
@@ -2457,6 +2457,7 @@ def remove_user_from_company(
 @router.get("/permissions", response_model=List[schemas.PermissionOut])
 def list_system_permissions(
     include_inactive: bool = False,
+    x_company_id: Optional[int] = Header(None, alias="X-Company-Id"),
     current_user: models.User = Depends(auth.get_current_user),
     reg_db: Session = Depends(get_registry_db)
 ):
@@ -2473,16 +2474,18 @@ def list_system_permissions(
             models.Permission.name.asc()
         ).all()
 
+    target_comp_id = x_company_id if (x_company_id is not None and x_company_id > 0) else current_user.company_id
+
     # Hierarchical Delegation Rule 1 & 5:
     # A user must have Role Permission permission to view or manage Role Permission for other users.
-    if not RBACService.has_role_permission_access(reg_db, current_user, current_user.company_id):
+    if not RBACService.has_role_permission_access(reg_db, current_user, target_comp_id):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Access Denied: You do not possess permission to view or manage Role Permissions."
         )
 
     # Core Rule: Display ONLY the permissions that the logged-in user currently possesses.
-    grantable_ids = RBACService.get_user_grantable_permission_ids(reg_db, current_user, current_user.company_id)
+    grantable_ids = RBACService.get_user_grantable_permission_ids(reg_db, current_user, target_comp_id)
     query = query.filter(models.Permission.id.in_(grantable_ids))
 
     return query.order_by(

@@ -11,6 +11,7 @@ import '../services/api_service.dart';
 import '../templates/gst_invoice_template.dart';
 import '../services/pdf_invoice_service.dart';
 import '../services/calculation_service.dart';
+import '../services/transaction_service.dart';
 import 'package:path/path.dart' as p;
 
 class InvoicesTab extends StatelessWidget {
@@ -222,12 +223,14 @@ class _GstInvoiceListTabState extends State<GstInvoiceListTab> {
 class GstInvoiceFormTab extends StatefulWidget {
   static Map<String, dynamic>? pendingSaleData;
   final int? editInvoiceId;
+  final Map<String, dynamic>? initialSaleData;
   final VoidCallback? onSaved;
   final VoidCallback? onCancel;
 
   const GstInvoiceFormTab({
     super.key,
     this.editInvoiceId,
+    this.initialSaleData,
     this.onSaved,
     this.onCancel,
   });
@@ -329,11 +332,22 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
   String? _selectedPaymentAccount;
   String? _selectedPaymentAccountType;
 
+  Map<String, dynamic>? _capturedPendingSaleData;
+
   @override
   void initState() {
     super.initState();
+    if (widget.initialSaleData != null) {
+      _capturedPendingSaleData = Map<String, dynamic>.from(widget.initialSaleData!);
+      GstInvoiceFormTab.pendingSaleData = null;
+    } else if (GstInvoiceFormTab.pendingSaleData != null) {
+      _capturedPendingSaleData = Map<String, dynamic>.from(GstInvoiceFormTab.pendingSaleData!);
+      GstInvoiceFormTab.pendingSaleData = null;
+    }
+    if (widget.editInvoiceId == null && _capturedPendingSaleData == null) {
+      _addItem();
+    }
     _init();
-    _addItem();
   }
 
   Future<void> _init() async {
@@ -468,10 +482,21 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
     } else {
       _invoiceNo = await _svc.generateInvoiceNo();
       _invNoCtrl.text = _invoiceNo;
-      if (GstInvoiceFormTab.pendingSaleData != null) {
+      if (_capturedPendingSaleData != null) {
+        final data = _capturedPendingSaleData!;
+        _capturedPendingSaleData = null;
+        await _loadPendingSaleData(data);
+      } else if (GstInvoiceFormTab.pendingSaleData != null) {
         final data = GstInvoiceFormTab.pendingSaleData!;
         GstInvoiceFormTab.pendingSaleData = null;
         await _loadPendingSaleData(data);
+      }
+      if (_selectedPaymentAccount == null || _selectedPaymentAccount!.trim().isEmpty) {
+        final defaultAcc = TransactionService.pickDefaultAccount(_paymentAccounts);
+        if (defaultAcc != null && (defaultAcc['name']?.toString().trim().isNotEmpty ?? false)) {
+          _selectedPaymentAccount = defaultAcc['name'].toString().trim();
+          _updateBankDetailsText();
+        }
       }
     }
 
@@ -549,13 +574,12 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
       _customers = await _svc.getGstCustomers();
     }
 
-    // Try finding customer in _customers: by clientId, then by name, then by gstin
-    int? matchedId = data['clientId'] as int?;
-    if (matchedId != null && !_customers.any((c) => c['id'] == matchedId)) {
-      matchedId = null;
-    }
-    if (matchedId == null && data['clientName'] != null) {
-      final searchName = data['clientName'].toString().trim().toLowerCase();
+    // Match customer by exact company/board name or GSTIN (never assume clients.id == gst_customers.id)
+    int? matchedId;
+    final searchName = (data['clientName'] ?? '').toString().trim().toLowerCase();
+    final searchGstin = (data['clientGstin'] ?? '').toString().trim().toLowerCase();
+
+    if (searchName.isNotEmpty) {
       final match = _customers.firstWhere(
         (c) =>
             ((c['name_board'] ?? c['company_name'] ?? '')
@@ -569,13 +593,9 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
         matchedId = match['id'] as int?;
       }
     }
-    if (matchedId == null &&
-        data['clientGstin'] != null &&
-        data['clientGstin'].toString().trim().isNotEmpty) {
-      final searchGstin = data['clientGstin'].toString().trim().toLowerCase();
+    if (matchedId == null && searchGstin.isNotEmpty) {
       final match = _customers.firstWhere(
-        (c) =>
-            (c['gstin'] ?? '').toString().trim().toLowerCase() == searchGstin,
+        (c) => (c['gstin'] ?? '').toString().trim().toLowerCase() == searchGstin,
         orElse: () => <String, dynamic>{},
       );
       if (match.isNotEmpty) {
@@ -583,9 +603,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
       }
     }
 
-    if (matchedId == null &&
-        data['clientName'] != null &&
-        data['clientName'].toString().trim().isNotEmpty) {
+    if (matchedId == null && searchName.isNotEmpty) {
       final name = data['clientName'].toString().trim();
       final newEntry = {
         'id': -1,
@@ -612,15 +630,15 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
               data['clientName'].toString().trim().isNotEmpty)
           ? data['clientName'].toString().trim()
           : 'Customer';
-      _gstinCtrl.text = data['clientGstin'] ?? '';
+      _gstinCtrl.text = (data['clientGstin'] ?? '').toString();
       _stateCtrl.text =
           (data['clientState'] != null &&
               data['clientState'].toString().trim().isNotEmpty)
           ? data['clientState'].toString().trim()
           : (_companyState.isNotEmpty ? _companyState : 'Tamil Nadu');
-      _addrCtrl.text = data['clientAddress'] ?? '';
-      _phoneCtrl.text = data['clientPhone'] ?? '';
-      _contactCtrl.text = data['clientContact'] ?? '';
+      _addrCtrl.text = (data['clientAddress'] ?? '').toString();
+      _phoneCtrl.text = (data['clientPhone'] ?? '').toString();
+      _contactCtrl.text = (data['clientContact'] ?? '').toString();
     }
 
     _remarksCtrl.text = data['remarks'] ?? '';
@@ -830,11 +848,12 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
         'contact_person': _contactCtrl.text.trim(),
         'phone': _phoneCtrl.text.trim(),
       };
-      if (custId == 0) custId = await _svc.saveGstCustomer(custData);
+      if (custId <= 0) custId = await _svc.saveGstCustomer(custData);
 
-      if (_invoiceNo.trim().isEmpty) {
+      _invoiceNo = _invNoCtrl.text.trim();
+      if (_invoiceNo.isEmpty) {
         _invoiceNo = await _svc.generateInvoiceNo();
-      _invNoCtrl.text = _invoiceNo;
+        _invNoCtrl.text = _invoiceNo;
       }
 
       final loading = double.tryParse(_loadingCtrl.text) ?? 0;
@@ -1054,17 +1073,6 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
       return _buildInvoiceSuccessView(_generatedInvoice!);
     }
 
-    if (GstInvoiceFormTab.pendingSaleData != null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) async {
-        if (!mounted) return;
-        final data = GstInvoiceFormTab.pendingSaleData;
-        if (data == null) return;
-        GstInvoiceFormTab.pendingSaleData = null;
-        await _loadPendingSaleData(data);
-        if (mounted) setState(() {});
-      });
-    }
-
     final gstResult = _gst;
     return SingleChildScrollView(
       padding: const EdgeInsets.all(14),
@@ -1149,14 +1157,33 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
               children: [
                 Expanded(
                   child: TextFormField(
+                    key: const Key('gst_inv_no_field'),
                     controller: _invNoCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Invoice No',
-                      border: OutlineInputBorder(),
+                    enabled: !_saving,
+                    decoration: InputDecoration(
+                      labelText: 'Invoice No *',
+                      helperText: 'Auto-generated • Editable',
+                      border: const OutlineInputBorder(),
                       isDense: true,
-                      contentPadding: EdgeInsets.all(10),
+                      contentPadding: const EdgeInsets.all(10),
+                      suffixIcon: IconButton(
+                        icon: const Icon(Icons.autorenew, size: 18),
+                        tooltip: 'Generate Next Invoice No',
+                        onPressed: _saving
+                            ? null
+                            : () async {
+                                final nextNo = await _svc.generateInvoiceNo();
+                                if (mounted) {
+                                  setState(() {
+                                    _invoiceNo = nextNo;
+                                    _invNoCtrl.text = nextNo;
+                                  });
+                                }
+                              },
+                      ),
                     ),
                     style: const TextStyle(fontWeight: FontWeight.bold),
+                    validator: (v) => (v == null || v.trim().isEmpty) ? 'Required' : null,
                     onChanged: (v) => _invoiceNo = v.trim(),
                   ),
                 ),

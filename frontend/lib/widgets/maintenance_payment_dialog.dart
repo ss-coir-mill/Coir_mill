@@ -88,11 +88,7 @@ class _MaintenancePaymentDialogState extends State<MaintenancePaymentDialog> {
       final accs = await _txnService.getAccountsWithBalances();
       if (accs.isNotEmpty) {
         _accountsList = accs;
-        final defaultAcc = _accountsList.firstWhere(
-          (a) => (a['name']?.toString().toLowerCase().contains('bank') ?? false) ||
-                 (a['name']?.toString().toLowerCase().contains('cash') ?? false),
-          orElse: () => _accountsList.first,
-        );
+        final defaultAcc = TransactionService.pickDefaultAccount(_accountsList) ?? _accountsList.first;
         _selectedPaymentAccount ??= defaultAcc['name']?.toString();
       } else {
         _accountsList = [
