@@ -17982,6 +17982,36 @@ class ApiService {
     return true;
   }
 
+  /// Fetches a comprehensive Employee Report covering Attendance, Salary & Wage items,
+  /// Advances & Deductions, Job Work entries, and Payroll history.
+  Future<Map<String, dynamic>> getEmployeeFullReport(
+    int employeeId, {
+    String? fromDate,
+    String? toDate,
+  }) async {
+    await initBaseUrl();
+    var headers = await _getAuthHeadersWithCompany();
+    final qp = <String, String>{};
+    if (fromDate != null && fromDate.trim().isNotEmpty) {
+      qp['from_date'] = fromDate.trim();
+    }
+    if (toDate != null && toDate.trim().isNotEmpty) {
+      qp['to_date'] = toDate.trim();
+    }
+    final uri = Uri.parse('$_baseUrl/hr/employees/$employeeId/report')
+        .replace(queryParameters: qp.isNotEmpty ? qp : null);
+    var res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 25));
+    if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+      headers = await _getAuthHeadersWithCompany();
+      res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 25));
+    }
+    if (res.statusCode >= 400) {
+      throw Exception(_extractApiError(res, 'Failed to load employee report', uri: uri));
+    }
+    final decoded = jsonDecode(res.body);
+    return Map<String, dynamic>.from(decoded as Map);
+  }
+
 }
 
 

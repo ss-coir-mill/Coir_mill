@@ -8,6 +8,7 @@ import '../services/calculation_service.dart';
 import '../services/sync_service.dart';
 import '../providers/company_provider.dart';
 import '../widgets/contextual_lookup_dropdown.dart';
+import '../widgets/employee_report_tab.dart';
 import '../widgets/governance_badge.dart';
 import '../services/governance_service.dart';
 import '../widgets/request_edit_delete_dialog.dart';
@@ -2663,7 +2664,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
     final isVerifReq = _governanceService.isVerificationRequiredSync('employees', sectionName: 'Employees', processCode: 'hr.employees.edit');
 
     return DefaultTabController(
-      length: 3,
+      length: 4,
       child: Scaffold(
         appBar: AppBar(
           title: Row(
@@ -2732,10 +2733,12 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
             ],
           ],
           bottom: const TabBar(
+            isScrollable: true,
             tabs: [
               Tab(text: 'Account Ledger'),
               Tab(text: 'Payroll History'),
               Tab(text: 'Employee Info'),
+              Tab(text: 'Report'),
             ],
           ),
         ),
@@ -2746,6 +2749,20 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                   _buildAdvanceTab(),
                   _buildPayrollTab(),
                   _buildInfoTab(),
+                  EmployeeReportTab(
+                    employee: _empData,
+                    onOpenPayroll: (payroll) {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => EmployeePayrollDetailScreen(
+                            payroll: payroll,
+                            employeeName: (_empData['name'] ?? 'Employee').toString(),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
                 ],
               ),
       ),

@@ -179,8 +179,11 @@ def sync_accounts(
     accounts: list[schemas.AccountBase],
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(require_permission("ledger", "create")),
-    db: Session = Depends(get_tenant_db)
+    db: Session = Depends(get_tenant_db),
+    reg_db: Session = Depends(get_registry_db),
 ):
+    from services.common_account_service import is_common_org_account, recalculate_account_balance_common_aware
+
     synced_accounts = []
     for acc_data in accounts:
         # Avoid duplicate names in same company
@@ -201,6 +204,8 @@ def sync_accounts(
             db.flush()
             if _is_truthy_default(_parse_extra_json(existing.extra_data).get("is_default")):
                 _clear_other_default_accounts(db, company_id, existing.id)
+            if is_common_org_account(existing):
+                recalculate_account_balance_common_aware(db, company_id, account_id=existing.id, reg_db=reg_db)
             db.commit()
             db.refresh(existing)
             synced_accounts.append(existing)
@@ -213,10 +218,40 @@ def sync_accounts(
             db.flush()
             if _is_truthy_default(_parse_extra_json(new_acc.extra_data).get("is_default")):
                 _clear_other_default_accounts(db, company_id, new_acc.id)
+            if is_common_org_account(new_acc):
+                recalculate_account_balance_common_aware(db, company_id, account_id=new_acc.id, reg_db=reg_db)
             db.commit()
             db.refresh(new_acc)
             synced_accounts.append(new_acc)
     return synced_accounts
+
+
+@router.post("/accounts/{account_id}/recalculate")
+def recalculate_single_payment_account(
+    account_id: int,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(require_permission("ledger", "read")),
+    db: Session = Depends(get_tenant_db),
+    reg_db: Session = Depends(get_registry_db),
+):
+    from services.common_account_service import recalculate_account_balance_common_aware
+
+    acc = recalculate_account_balance_common_aware(
+        db,
+        company_id,
+        account_id=account_id,
+        reg_db=reg_db,
+    )
+    if not acc:
+        raise HTTPException(status_code=404, detail="Payment Account not found.")
+    db.commit()
+    db.refresh(acc)
+    return {
+        "status": "ok",
+        "account_id": acc.id,
+        "name": acc.name,
+        "current_balance": round(float(acc.current_balance or 0.0), 2),
+    }
 
 
 @router.post("/accounts/{account_id}/set-default")
@@ -469,11 +504,17 @@ def _is_bank_payment_account(acc: models.Account) -> bool:
     return acc_type not in ("cash", "petty cash")
 
 
-def _get_target_company_bank_accounts(db: Session, company_id: int) -> list[dict]:
+def _get_target_company_bank_accounts(
+    db: Session,
+    company_id: int,
+    *,
+    include_all_active: bool = False,
+) -> list[dict]:
     """
-    Returns ONLY sanitized selector metadata (id, name, type, is_default) for the
-    receiving company's active bank payment accounts. Falls back to active accounts only
-    when no bank account exists. Strictly omits balances, account numbers, IFSC, and extra_data.
+    Returns ONLY sanitized selector metadata (id, name, type, is_default, is_common_org,
+    common_account_key) for active payment accounts. For sibling companies only bank
+    accounts are listed (falling back to active accounts if none exist); for same-company
+    transfers all active accounts are listed bank-first. Strictly omits balances and secrets.
     """
     accounts = (
         db.query(models.Account)
@@ -485,21 +526,29 @@ def _get_target_company_bank_accounts(db: Session, company_id: int) -> list[dict
         .all()
     )
     bank_accounts = [acc for acc in accounts if _is_bank_payment_account(acc)]
-    selectable = bank_accounts if bank_accounts else accounts
+    selectable = accounts if include_all_active else (bank_accounts if bank_accounts else accounts)
 
     rows = []
     for acc in selectable:
         ed = _parse_extra_json(getattr(acc, "extra_data", None))
         is_def = _is_truthy_default(ed.get("is_default"))
+        is_common = _is_truthy_default(ed.get("is_common_org"))
+        common_key = str(ed.get("common_account_key") or "").strip() or None
+        is_bank = _is_bank_payment_account(acc)
         rows.append(
             {
                 "id": acc.id,
                 "name": acc.name,
-                "type": acc.type or ("Bank" if _is_bank_payment_account(acc) else "Cash"),
+                "type": acc.type or ("Bank" if is_bank else "Cash"),
                 "is_default": is_def,
+                "is_common_org": is_common,
+                "common_account_key": common_key,
+                "_is_bank": is_bank,
             }
         )
-    rows.sort(key=lambda item: (not item["is_default"], item["id"]))
+    rows.sort(key=lambda item: (not item["_is_bank"], not item["is_default"], item["id"]))
+    for item in rows:
+        item.pop("_is_bank", None)
     return rows
 
 
@@ -581,29 +630,24 @@ def get_intercompany_targets(
     reg_db: Session = Depends(get_registry_db),
 ):
     """
-    Returns active sibling companies within the SAME organization for inter-company
-    fund transfers along with sanitized receiver bank account names/IDs only.
-    Strictly withholds balances, account numbers, IFSCs, and sensitive details.
+    Returns the current active company (for intra-company account-to-account transfers)
+    plus active sibling companies within the SAME organization for inter-company fund
+    transfers along with sanitized receiver bank account names/IDs only.
+    Strictly withholds sibling balances, account numbers, IFSCs, and sensitive details.
     """
     org_id = _get_company_org_id(company)
-    if not org_id:
-        return {
-            "organization_id": None,
-            "source_company_id": company.id,
-            "source_company_name": company.name,
-            "companies": [],
-        }
-
-    siblings = (
-        reg_db.query(models.Company)
-        .filter(
-            models.Company.organization_id == org_id,
-            models.Company.id != company.id,
-            models.Company.is_active == True,
+    siblings = []
+    if org_id:
+        siblings = (
+            reg_db.query(models.Company)
+            .filter(
+                models.Company.organization_id == org_id,
+                models.Company.id != company.id,
+                models.Company.is_active == True,
+            )
+            .order_by(models.Company.name.asc())
+            .all()
         )
-        .order_by(models.Company.name.asc())
-        .all()
-    )
 
     import main as app_main
     same_test_session = (
@@ -628,9 +672,22 @@ def get_intercompany_targets(
                 "id": c.id,
                 "name": c.name,
                 "code": getattr(c, "code", None),
+                "is_current_company": False,
                 "payment_accounts": bank_accounts,
             }
         )
+
+    companies_payload.append(
+        {
+            "id": company.id,
+            "name": company.name,
+            "code": getattr(company, "code", None),
+            "is_current_company": True,
+            "payment_accounts": _get_target_company_bank_accounts(
+                source_db, company.id, include_all_active=True
+            ),
+        }
+    )
 
     return {
         "organization_id": org_id,
@@ -650,9 +707,10 @@ def create_intercompany_transfer(
     x_idempotency_key: Optional[str] = Header(None),
 ):
     """
-    Transfers funds from an active Payment Account in the current company to a sibling
-    active company in the SAME Organization, atomically posting Debit in source Daily Ledger
-    and Credit in target Daily Ledger while keeping target company account details private.
+    Transfers funds from an active Payment Account in the current company to either
+    another active Payment Account in the SAME company OR a sibling active company
+    within the SAME Organization, atomically updating Daily Ledger entries and balances
+    while keeping sibling company account details/balances private.
     """
     cached = IdempotencyGuard.check_or_reserve(
         x_idempotency_key, current_user.id, payload.dict(), tenant_id=company.id
@@ -661,30 +719,29 @@ def create_intercompany_transfer(
         return cached[1]
 
     source_org_id = _get_company_org_id(company)
-    if not source_org_id:
-        raise HTTPException(
-            status_code=400,
-            detail="Current company is not associated with an Organization.",
-        )
+    is_same_company = payload.target_company_id == company.id
 
-    if payload.target_company_id == company.id:
-        raise HTTPException(
-            status_code=400,
-            detail="Source and destination company cannot be the same.",
-        )
+    if is_same_company:
+        target_company = company
+        target_org_id = source_org_id
+    else:
+        if not source_org_id:
+            raise HTTPException(
+                status_code=400,
+                detail="Current company is not associated with an Organization.",
+            )
+        target_company = reg_db.query(models.Company).filter(
+            models.Company.id == payload.target_company_id
+        ).first()
+        if not target_company or not getattr(target_company, "is_active", True):
+            raise HTTPException(status_code=404, detail="Destination company not found or inactive.")
 
-    target_company = reg_db.query(models.Company).filter(
-        models.Company.id == payload.target_company_id
-    ).first()
-    if not target_company or not getattr(target_company, "is_active", True):
-        raise HTTPException(status_code=404, detail="Destination company not found or inactive.")
-
-    target_org_id = _get_company_org_id(target_company)
-    if not target_org_id or target_org_id != source_org_id:
-        raise HTTPException(
-            status_code=403,
-            detail="Cross-organization inter-company transfers are not permitted.",
-        )
+        target_org_id = _get_company_org_id(target_company)
+        if not target_org_id or target_org_id != source_org_id:
+            raise HTTPException(
+                status_code=403,
+                detail="Cross-organization inter-company transfers are not permitted.",
+            )
 
     amount = round(float(payload.amount or 0.0), 2)
     if amount <= 0:
@@ -702,14 +759,22 @@ def create_intercompany_transfer(
     if not source_acc:
         raise HTTPException(status_code=404, detail="Source payment account not found or inactive.")
 
-    LockManager.acquire_level4_accounts_sorted(source_db, models.Account, [source_acc.id])
-
     import main as app_main
     same_test_session = (
         database.get_db in app_main.app.dependency_overrides
         or get_tenant_db in app_main.app.dependency_overrides
     )
-    target_db = source_db if same_test_session else TenantDatabaseManager.get_company_session(target_company)
+    same_physical_db = is_same_company or same_test_session
+    if not same_physical_db:
+        try:
+            same_physical_db = (
+                TenantDatabaseManager.get_company_url(target_company)
+                == TenantDatabaseManager.get_company_url(company)
+            )
+        except Exception:
+            same_physical_db = False
+
+    target_db = source_db if same_physical_db else TenantDatabaseManager.get_company_session(target_company)
 
     now_str = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
     txn_date = (payload.txn_date or "").strip()[:10] or datetime.utcnow().strftime("%Y-%m-%d")
@@ -733,8 +798,46 @@ def create_intercompany_transfer(
             target_account_id=payload.target_account_id,
             target_account_name=payload.target_account_name,
         )
-        if not same_test_session:
+
+        from services.common_account_service import get_common_account_key
+
+        src_key = get_common_account_key(source_acc)
+        tgt_key = get_common_account_key(target_acc)
+        if is_same_company and source_acc.id == target_acc.id:
+            raise HTTPException(
+                status_code=400,
+                detail="Source and receiver payment accounts cannot be the same.",
+            )
+        if src_key and tgt_key and src_key == tgt_key:
+            raise HTTPException(
+                status_code=400,
+                detail="Source and receiver refer to the same Common Organization Payment Account.",
+            )
+
+        if same_physical_db:
+            LockManager.acquire_level4_accounts_sorted(source_db, models.Account, [source_acc.id, target_acc.id])
+        else:
+            LockManager.acquire_level4_accounts_sorted(source_db, models.Account, [source_acc.id])
             LockManager.acquire_level4_accounts_sorted(target_db, models.Account, [target_acc.id])
+
+        src_sub = f"{target_company.name} ({target_acc.name})" if is_same_company else target_company.name
+        tgt_sub = f"{company.name} ({source_acc.name})" if is_same_company else company.name
+        src_detail = notes_str or (
+            f"Account transfer to {target_acc.name}" if is_same_company else f"Transfer to {target_company.name}"
+        )
+        tgt_detail = notes_str or (
+            f"Account transfer from {source_acc.name}" if is_same_company else f"Transfer from {company.name}"
+        )
+        src_desc = (
+            f"Transfer to {target_acc.name}{suffix}"
+            if is_same_company
+            else f"Transfer to {target_company.name}{suffix}"
+        )
+        tgt_desc = (
+            f"Transfer from {source_acc.name}{suffix}"
+            if is_same_company
+            else f"Transfer from {company.name}{suffix}"
+        )
 
         src_txn = models.Transaction(
             company_id=company.id,
@@ -743,12 +846,12 @@ def create_intercompany_transfer(
             txn_type="Debit",
             module="Inter-Company Transfer",
             category="Transfer Out",
-            subcategory=target_company.name,
-            detail=notes_str or f"Transfer to {target_company.name}",
+            subcategory=src_sub,
+            detail=src_detail,
             amount=amount,
             payment_account=source_acc.name,
             reference=transfer_code,
-            description=f"Transfer to {target_company.name}{suffix}",
+            description=src_desc,
             source_module="INTERCOMPANY_TRANSFER",
             source_section="INTERCOMPANY_OUT",
             source_transaction_type="TRANSFER_OUT",
@@ -766,12 +869,12 @@ def create_intercompany_transfer(
             txn_type="Credit",
             module="Inter-Company Transfer",
             category="Transfer In",
-            subcategory=company.name,
-            detail=notes_str or f"Transfer from {company.name}",
+            subcategory=tgt_sub,
+            detail=tgt_detail,
             amount=amount,
             payment_account=target_acc.name,
             reference=transfer_code,
-            description=f"Transfer from {company.name}{suffix}",
+            description=tgt_desc,
             source_module="INTERCOMPANY_TRANSFER",
             source_section="INTERCOMPANY_IN",
             source_transaction_type="TRANSFER_IN",
@@ -784,8 +887,8 @@ def create_intercompany_transfer(
         tgt_txn.source_record_id = tgt_txn.id
         src_txn.related_record_id = tgt_txn.id
 
-        recalculate_account_balance(source_db, company.id, source_acc.name, source_acc.id)
-        recalculate_account_balance(target_db, target_company.id, target_acc.name, target_acc.id)
+        recalculate_account_balance(source_db, company.id, source_acc.name, source_acc.id, reg_db=reg_db)
+        recalculate_account_balance(target_db, target_company.id, target_acc.name, target_acc.id, reg_db=reg_db)
 
         GovernanceAuditHook.record_audit(
             db=source_db,
@@ -797,6 +900,7 @@ def create_intercompany_transfer(
             organisation_id=source_org_id,
             after_state={
                 "transfer_ref": transfer_code,
+                "is_same_company": is_same_company,
                 "source_company_id": company.id,
                 "source_account": source_acc.name,
                 "target_company_id": target_company.id,
@@ -816,8 +920,10 @@ def create_intercompany_transfer(
             organisation_id=target_org_id,
             after_state={
                 "transfer_ref": transfer_code,
+                "is_same_company": is_same_company,
                 "source_company_id": company.id,
                 "source_company_name": company.name,
+                "source_account": source_acc.name if is_same_company else None,
                 "target_company_id": target_company.id,
                 "target_account": target_acc.name,
                 "amount": amount,
@@ -825,7 +931,7 @@ def create_intercompany_transfer(
             },
         )
 
-        if same_test_session:
+        if same_physical_db:
             source_db.commit()
         else:
             source_db.commit()
@@ -835,6 +941,7 @@ def create_intercompany_transfer(
         source_db.refresh(source_acc)
         response_payload = {
             "status": "completed",
+            "is_same_company": is_same_company,
             "transfer_ref": transfer_code,
             "txn_date": txn_date,
             "amount": amount,
@@ -849,6 +956,9 @@ def create_intercompany_transfer(
             "target_account_id": target_acc.id,
             "target_account_name": target_acc.name,
         }
+        if is_same_company:
+            source_db.refresh(target_acc)
+            response_payload["target_new_balance"] = round(float(target_acc.current_balance or 0.0), 2)
         if x_idempotency_key:
             IdempotencyGuard.record_completed(
                 x_idempotency_key,
@@ -861,12 +971,12 @@ def create_intercompany_transfer(
     except HTTPException:
         IdempotencyGuard.record_failed(x_idempotency_key, current_user.id, tenant_id=company.id)
         source_db.rollback()
-        if not same_test_session:
+        if not same_physical_db:
             target_db.rollback()
         raise
     except Exception as exc:
         IdempotencyGuard.record_failed(x_idempotency_key, current_user.id, tenant_id=company.id)
-        if not same_test_session:
+        if not same_physical_db:
             target_db.rollback()
         if source_committed and src_txn is not None:
             try:
@@ -874,7 +984,7 @@ def create_intercompany_transfer(
                 if CompensationTx:
                     source_db.delete(CompensationTx)
                     source_db.flush()
-                    recalculate_account_balance(source_db, company.id, source_acc.name, source_acc.id)
+                    recalculate_account_balance(source_db, company.id, source_acc.name, source_acc.id, reg_db=reg_db)
                     source_db.commit()
             except Exception:
                 source_db.rollback()
@@ -882,5 +992,5 @@ def create_intercompany_transfer(
             source_db.rollback()
         raise HTTPException(status_code=500, detail=f"Inter-company transfer failed: {str(exc)}")
     finally:
-        if not same_test_session:
+        if not same_physical_db:
             target_db.close()

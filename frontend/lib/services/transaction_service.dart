@@ -24,6 +24,7 @@ class TransactionService {
                COALESCE(a.opening_balance, 0) AS opening_balance,
                COALESCE(a.active, 1) AS active,
                a.extra_data,
+               COALESCE(a.current_balance, 0) AS stored_current_balance,
                (
                  COALESCE(a.opening_balance, 0) +
                  COALESCE((
@@ -41,7 +42,17 @@ class TransactionService {
 
       final raw = await db.rawQuery(queryStr, compId != null ? [compId, compId] : []);
       if (raw.isNotEmpty) {
-        return await _enrichAccountsWithConfig(db, compId, raw);
+        final adjusted = raw.map((row) {
+          final copy = Map<String, dynamic>.from(row);
+          if (isCommonOrgAccount(copy)) {
+            copy['current_balance'] = (copy['stored_current_balance'] as num?)?.toDouble() ??
+                (copy['current_balance'] as num?)?.toDouble() ??
+                0.0;
+          }
+          copy.remove('stored_current_balance');
+          return copy;
+        }).toList();
+        return await _enrichAccountsWithConfig(db, compId, adjusted);
       }
     } catch (e) {
       debugPrint('[TransactionService] Ground truth query note: $e');
@@ -101,6 +112,11 @@ class TransactionService {
                     meta['is_default'] == 1 ||
                     meta['is_default']?.toString().toLowerCase() == 'true'));
         acc['is_default'] = resolvedDefault;
+        acc['is_common_org'] = isCommonOrgAccount(acc);
+        final cKey = getCommonAccountKey(acc);
+        if (cKey.isNotEmpty) {
+          acc['common_account_key'] = cKey;
+        }
       }
       enriched.sort((a, b) {
         final aDef = isAccountDefault(a) ? 0 : 1;
@@ -158,6 +174,21 @@ class TransactionService {
     if (_isTruthyFlag(acc['is_default'])) return true;
     final extra = parseExtraData(acc['extra_data']);
     return _isTruthyFlag(extra['is_default']);
+  }
+
+  /// Returns true if an account is shared across all active companies in the same Organization.
+  static bool isCommonOrgAccount(Map<String, dynamic> acc) {
+    if (_isTruthyFlag(acc['is_common_org'])) return true;
+    final extra = parseExtraData(acc['extra_data']);
+    return _isTruthyFlag(extra['is_common_org']);
+  }
+
+  /// Returns the organization-wide grouping key for a common organization payment account.
+  static String getCommonAccountKey(Map<String, dynamic> acc) {
+    final direct = (acc['common_account_key'] ?? '').toString().trim();
+    if (direct.isNotEmpty) return direct;
+    final extra = parseExtraData(acc['extra_data']);
+    return (extra['common_account_key'] ?? '').toString().trim();
   }
 
   /// Returns the active account explicitly marked `is_default: true`, or null if none is set.
@@ -721,6 +752,11 @@ class TransactionService {
     if (accounts.isEmpty) return;
 
     final acc = accounts.first;
+    // Common organization accounts aggregate transactions across ALL companies in the org;
+    // the backend maintains their authoritative org-wide current_balance so client must not
+    // overwrite it with a single-company sum.
+    if (isCommonOrgAccount(acc)) return;
+
     final targetName = acc['name']?.toString() ?? accountName;
     final openingBalance = (acc['opening_balance'] as num?)?.toDouble() ?? 0.0;
 

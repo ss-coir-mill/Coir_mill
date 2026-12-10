@@ -289,7 +289,7 @@ def _recalculate_maintenance_financials(maint: AssetMaintenanceRecord, db: Sessi
 def _recalculate_account_balance(db: Session, company_id: int, account_name: Optional[str]):
     """
     Recalculates and updates the current_balance of an Account in MySQL
-    by summing its initial balance and all historical debits and credits.
+    (including organization-wide sync for Common Org Accounts).
     """
     if not account_name or not account_name.strip():
         return
@@ -313,14 +313,8 @@ def _recalculate_account_balance(db: Session, company_id: int, account_name: Opt
         db.add(acc)
         db.flush()
 
-    txns = db.query(models.Transaction).filter(
-        models.Transaction.payment_account == clean_name,
-        (models.Transaction.company_id == company_id) | (models.Transaction.company_id == None)
-    ).all()
-    total_credit = sum(float(t.amount or 0.0) for t in txns if (t.txn_type or '').strip().lower() == 'credit')
-    total_debit = sum(float(t.amount or 0.0) for t in txns if (t.txn_type or '').strip().lower() == 'debit')
-    acc.current_balance = round(float(acc.opening_balance or 0.0) + total_credit - total_debit, 2)
-    acc.updated_at = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+    from services.ledger_cascade_service import recalculate_account_balance
+    recalculate_account_balance(db, company_id, clean_name, acc.id)
     db.flush()
 
 

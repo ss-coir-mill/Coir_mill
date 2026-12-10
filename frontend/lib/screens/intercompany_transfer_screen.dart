@@ -146,12 +146,30 @@ class _IntercompanyTransferScreenState
       (c) => (c['id'] as num?)?.toInt() == targetCompanyId,
       orElse: () => <String, dynamic>{},
     );
+    final isSameCompany = company['is_current_company'] == true;
+    final srcAcc = _sourceAccounts.firstWhere(
+      (a) => (a['id'] as num?)?.toInt() == _selectedSourceAccountId,
+      orElse: () => <String, dynamic>{},
+    );
+    final srcCommonKey = TransactionService.getCommonAccountKey(srcAcc);
+
     final rawAccs =
         (company['payment_accounts'] as List?)?.cast<dynamic>() ?? const [];
     final parsedAccs = rawAccs
         .whereType<Map>()
         .map((e) => Map<String, dynamic>.from(e))
-        .where((a) => (a['name'] ?? '').toString().trim().isNotEmpty)
+        .where((a) {
+          if ((a['name'] ?? '').toString().trim().isEmpty) return false;
+          final tid = (a['id'] as num?)?.toInt();
+          if (isSameCompany && tid != null && tid == _selectedSourceAccountId) {
+            return false;
+          }
+          final tKey = TransactionService.getCommonAccountKey(a);
+          if (srcCommonKey.isNotEmpty && tKey == srcCommonKey) {
+            return false;
+          }
+          return true;
+        })
         .toList();
     _targetCompanyAccounts = parsedAccs;
     if (parsedAccs.isEmpty) {
@@ -243,10 +261,14 @@ class _IntercompanyTransferScreenState
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            'Transferred ₹${amount.toStringAsFixed(2)} to $targetName'
-            '${targetAccName.isNotEmpty ? ' ($targetAccName)' : ''}'
-            '${ref.isNotEmpty ? ' (Ref: $ref)' : ''}'
-            '${newBal != null ? ' • New Balance: ₹${newBal.toStringAsFixed(2)}' : ''}',
+            res['is_same_company'] == true
+                ? 'Transferred ₹${amount.toStringAsFixed(2)} to ${targetAccName.isNotEmpty ? targetAccName : targetName}'
+                    '${ref.isNotEmpty ? ' (Ref: $ref)' : ''}'
+                    '${newBal != null ? ' • Source Balance: ₹${newBal.toStringAsFixed(2)}' : ''}'
+                : 'Transferred ₹${amount.toStringAsFixed(2)} to $targetName'
+                    '${targetAccName.isNotEmpty ? ' ($targetAccName)' : ''}'
+                    '${ref.isNotEmpty ? ' (Ref: $ref)' : ''}'
+                    '${newBal != null ? ' • New Balance: ₹${newBal.toStringAsFixed(2)}' : ''}',
           ),
           backgroundColor: Colors.green.shade700,
         ),
@@ -420,6 +442,8 @@ class _IntercompanyTransferScreenState
                                         _selectedSourceAccountId = val;
                                         _selectedSourceAccountName =
                                             found['name']?.toString();
+                                        _syncTargetCompanyAccounts(
+                                            _selectedTargetCompanyId);
                                       });
                                     },
                                     validator: (v) => v == null
@@ -512,12 +536,17 @@ class _IntercompanyTransferScreenState
                                       final name =
                                           (c['name'] ?? 'Company').toString();
                                       final code = (c['code'] ?? '').toString();
+                                      final isSelf =
+                                          c['is_current_company'] == true;
+                                      final baseName = code.isNotEmpty
+                                          ? '$name ($code)'
+                                          : name;
                                       return DropdownMenuItem<int>(
                                         value: id,
                                         child: Text(
-                                          code.isNotEmpty
-                                              ? '$name ($code)'
-                                              : name,
+                                          isSelf
+                                              ? '$baseName (This Company)'
+                                              : baseName,
                                           overflow: TextOverflow.ellipsis,
                                         ),
                                       );
@@ -549,7 +578,7 @@ class _IntercompanyTransferScreenState
                                   else
                                     DropdownButtonFormField<int>(
                                       key: ValueKey(
-                                          'target_acc_${_selectedTargetCompanyId ?? 'none'}'),
+                                          'target_acc_${_selectedTargetCompanyId ?? 'none'}_${_selectedSourceAccountId ?? 'none'}'),
                                       initialValue: _selectedTargetAccountId,
                                       isExpanded: true,
                                       decoration: const InputDecoration(

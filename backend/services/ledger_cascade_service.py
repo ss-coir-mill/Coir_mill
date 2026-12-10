@@ -56,20 +56,18 @@ def recalculate_account_balance(
     company_id: Optional[int],
     account_name: Optional[str] = None,
     account_id: Optional[int] = None,
+    reg_db: Optional[Session] = None,
 ) -> None:
-    """Recalculates Account.current_balance from opening_balance + credits - debits in `transactions`."""
-    acc = _resolve_account_row(db, company_id, account_name=account_name, account_id=account_id)
-    if not acc:
-        return
+    """Recalculates Account.current_balance (and syncs across organization if Common Org Account)."""
+    from services.common_account_service import recalculate_account_balance_common_aware
 
-    txns = db.query(models.Transaction).filter(
-        or_(models.Transaction.company_id == company_id, models.Transaction.company_id.is_(None))
-        if company_id is not None else True,
-        models.Transaction.payment_account == acc.name,
-    ).all()
-    credits = sum(float(tx.amount or 0.0) for tx in txns if tx.txn_type == "Credit")
-    debits = sum(float(tx.amount or 0.0) for tx in txns if tx.txn_type == "Debit")
-    acc.current_balance = round(float(acc.opening_balance or 0.0) + credits - debits, 2)
+    recalculate_account_balance_common_aware(
+        db,
+        company_id,
+        account_name=account_name,
+        account_id=account_id,
+        reg_db=reg_db,
+    )
 
 
 def delete_linked_ledger_transactions(

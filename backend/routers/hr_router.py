@@ -320,6 +320,333 @@ def get_employee(employee_id: int, company_id: int = Depends(auth.get_current_co
     return emp
 
 
+@router.get("/employees/{employee_id}/report")
+def get_employee_full_report(
+    employee_id: int,
+    from_date: Optional[str] = Query(None),
+    to_date: Optional[str] = Query(None),
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(require_permission("hr.employees", "view", fallback="hr.read")),
+    db: Session = Depends(get_tenant_db),
+):
+    """
+    Returns a consolidated employee report covering Attendance, Salary & Wage items,
+    Advances & Deductions, Job Work entries, and Payroll history (with optional date filter).
+    """
+    emp = db.query(models.Employee).filter(
+        models.Employee.company_id == company_id,
+        models.Employee.id == employee_id,
+    ).first()
+    if not emp:
+        raise HTTPException(status_code=404, detail="Employee not found")
+
+    from_str = (from_date or "").strip()[:10] or None
+    to_str = (to_date or "").strip()[:10] or None
+    d_from = parse_date_only(from_str) if from_str else None
+    d_to = parse_date_only(to_str) if to_str else None
+    if from_str and d_from is None:
+        raise HTTPException(status_code=400, detail="Invalid from_date format. Expected YYYY-MM-DD.")
+    if to_str and d_to is None:
+        raise HTTPException(status_code=400, detail="Invalid to_date format. Expected YYYY-MM-DD.")
+    if d_from and d_to and d_to < d_from:
+        raise HTTPException(status_code=400, detail="to_date cannot be earlier than from_date.")
+
+    def _to_date_str(val) -> str:
+        if val is None:
+            return ""
+        if hasattr(val, "strftime"):
+            return val.strftime("%Y-%m-%d")
+        return str(val).strip().split("T")[0].split(" ")[0][:10]
+
+    def _in_range(date_str: str) -> bool:
+        if not from_str and not to_str:
+            return True
+        if not date_str:
+            return False
+        if from_str and date_str < from_str:
+            return False
+        if to_str and date_str > to_str:
+            return False
+        return True
+
+    # 1. Attendance
+    raw_att = db.query(models.Attendance).filter(
+        or_(models.Attendance.company_id == company_id, models.Attendance.company_id.is_(None)),
+        models.Attendance.employee_id == employee_id,
+    ).all()
+    attendances = []
+    present_count = 0
+    half_day_count = 0
+    absent_count = 0
+    holiday_count = 0
+    total_hours = 0.0
+    total_perm_hours = 0.0
+    total_att_salary = 0.0
+    total_hol_pay = 0.0
+    for a in raw_att:
+        ds = _to_date_str(a.date)
+        if not _in_range(ds):
+            continue
+        st = (a.status or "Present").strip()
+        st_l = st.lower()
+        if st_l == "absent":
+            absent_count += 1
+        elif st_l == "half day":
+            half_day_count += 1
+        elif "holiday" in st_l:
+            holiday_count += 1
+        else:
+            present_count += 1
+
+        hrs = round(float(a.hours_worked or 0.0), 2)
+        ph = round(float(a.permission_hours or 0.0), 2)
+        calc_sal = round(float(getattr(a, "calculated_daily_salary", 0.0) or 0.0), 2)
+        hol_pay = round(float(getattr(a, "holiday_additional_pay", 0.0) or 0.0), 2)
+        total_hours += hrs
+        total_perm_hours += ph
+        total_att_salary += calc_sal
+        total_hol_pay += hol_pay
+        attendances.append({
+            "id": a.id,
+            "date": ds,
+            "status": st,
+            "hours_worked": hrs,
+            "permission_hours": ph,
+            "permission_reason": a.permission_reason,
+            "calculated_daily_salary": calc_sal,
+            "holiday_additional_pay": hol_pay,
+            "notes": a.notes,
+            "payroll_id": a.payroll_id,
+            "is_closed": bool((a.is_closed or 0) == 1 or (a.payroll_id or 0) > 0),
+        })
+    attendances.sort(key=lambda r: (r["date"], r["id"]), reverse=True)
+
+    # 2. Wage Records (Advances + Salary / Wage Items)
+    raw_wages = db.query(models.WageRecord).filter(
+        or_(models.WageRecord.company_id == company_id, models.WageRecord.company_id.is_(None)),
+        models.WageRecord.employee_id == employee_id,
+    ).all()
+
+    adv_wage_ids = [
+        int(w.id) for w in raw_wages
+        if (w.description or "").strip() == "Advance"
+    ]
+    tx_acc_by_wage_id: dict[int, str] = {}
+    if adv_wage_ids:
+        linked_txs = db.query(models.Transaction).filter(
+            or_(models.Transaction.company_id == company_id, models.Transaction.company_id.is_(None)),
+            models.Transaction.source_module == "HR_PAYROLL",
+            models.Transaction.source_record_id.in_(adv_wage_ids),
+        ).all()
+        for t in linked_txs:
+            if t.source_record_id and (t.payment_account or "").strip():
+                tx_acc_by_wage_id[int(t.source_record_id)] = t.payment_account.strip()
+
+    all_time_adv_taken = 0.0
+    all_time_adv_ded = 0.0
+    period_adv_taken = 0.0
+    period_adv_ded = 0.0
+    advances = []
+    salary_wages = []
+    total_salary_wages = 0.0
+
+    for w in raw_wages:
+        desc = (w.description or "").strip()
+        amt = round(float(w.amount or 0.0), 2)
+        ds = _to_date_str(w.date)
+        pid = int(w.payroll_id or 0) if w.payroll_id else 0
+
+        if desc == "Advance":
+            all_time_adv_taken += amt
+            if _in_range(ds):
+                period_adv_taken += amt
+                advances.append({
+                    "id": w.id,
+                    "date": ds,
+                    "type": "Advance Given",
+                    "description": desc,
+                    "amount": amt,
+                    "payroll_id": pid if pid > 0 else None,
+                    "payment_account": tx_acc_by_wage_id.get(int(w.id), "Cash"),
+                    "is_paid": bool(w.is_paid),
+                })
+        elif desc == "Advance Deduction":
+            all_time_adv_ded += amt
+            if _in_range(ds):
+                period_adv_ded += amt
+                advances.append({
+                    "id": w.id,
+                    "date": ds,
+                    "type": "Advance Deducted",
+                    "description": desc,
+                    "amount": amt,
+                    "payroll_id": pid if pid > 0 else None,
+                    "payment_account": "Payroll Settlement",
+                    "is_paid": bool(w.is_paid),
+                })
+        elif desc == "Payment":
+            # Payroll disbursement mirror inside account ledger; covered under payrolls
+            continue
+        else:
+            if _in_range(ds):
+                total_salary_wages += amt
+                salary_wages.append({
+                    "id": w.id,
+                    "date": ds,
+                    "description": desc,
+                    "amount": amt,
+                    "is_paid": bool(w.is_paid),
+                    "payroll_id": pid if pid > 0 else None,
+                })
+
+    advances.sort(key=lambda r: (r["date"], r["id"]), reverse=True)
+    salary_wages.sort(key=lambda r: (r["date"], r["id"]), reverse=True)
+
+    # 3. Job Work Entries involving this employee
+    raw_jw = db.query(models.JobWorkEntrie).filter(
+        or_(models.JobWorkEntrie.company_id == company_id, models.JobWorkEntrie.company_id.is_(None)),
+    ).all()
+    emp_id_str = str(employee_id)
+    job_works = []
+    total_jw_share = 0.0
+    for jw in raw_jw:
+        toks = [tok.strip() for tok in str(jw.employee_ids or "").split(",") if tok.strip()]
+        if emp_id_str not in toks:
+            continue
+        ds = _to_date_str(jw.date)
+        if not _in_range(ds):
+            continue
+        worker_cnt = max(1, len(toks))
+        total_amt = round(float(jw.total_amount or 0.0), 2)
+        share_amt = round(float(jw.share_per_employee or (total_amt / worker_cnt)), 2)
+        total_jw_share += share_amt
+        job_works.append({
+            "id": jw.id,
+            "date": ds,
+            "job_type": jw.job_type or "",
+            "quantity": round(float(jw.quantity or 0.0), 2),
+            "price_per_unit": round(float(jw.price_per_unit or 0.0), 2),
+            "total_amount": total_amt,
+            "worker_count": worker_cnt,
+            "share_per_employee": share_amt,
+            "employee_names": jw.employee_names or "",
+        })
+    job_works.sort(key=lambda r: (r["date"], r["id"]), reverse=True)
+
+    # 4. Payroll History
+    _ensure_payroll_payment_columns(db)
+    raw_payrolls = db.query(models.Payroll).filter(
+        models.Payroll.company_id == company_id,
+        models.Payroll.employee_id == employee_id,
+    ).order_by(models.Payroll.create_date.desc(), models.Payroll.id.desc()).all()
+
+    payrolls = []
+    tot_p_att = 0.0
+    tot_p_jw = 0.0
+    tot_p_gross = 0.0
+    tot_p_adv_ded = 0.0
+    tot_p_perm_ded = 0.0
+    tot_p_net = 0.0
+    tot_p_paid = 0.0
+    tot_p_bal = 0.0
+    for p in raw_payrolls:
+        p_from = _to_date_str(p.from_date)
+        p_to = _to_date_str(p.to_date)
+        if from_str and p_to and p_to < from_str:
+            continue
+        if to_str and p_from and p_from > to_str:
+            continue
+        att_s = round(float(p.attendance_salary or 0.0), 2)
+        jw_s = round(float(p.jobwork_salary or 0.0), 2)
+        gr = round(float(p.gross_salary or 0.0), 2)
+        ad = round(float(p.advance_deduction or 0.0), 2)
+        pd_amt = round(float(getattr(p, "permission_deduction", 0.0) or 0.0), 2)
+        net = round(float(p.net_salary or 0.0), 2)
+        paid = round(float(p.paid_amount or 0.0), 2)
+        bal = round(float(p.balance or 0.0), 2)
+
+        tot_p_att += att_s
+        tot_p_jw += jw_s
+        tot_p_gross += gr
+        tot_p_adv_ded += ad
+        tot_p_perm_ded += pd_amt
+        tot_p_net += net
+        tot_p_paid += paid
+        tot_p_bal += bal
+
+        payrolls.append({
+            "id": p.id,
+            "from_date": p.from_date,
+            "to_date": p.to_date,
+            "create_date": p.create_date,
+            "wage_type": p.wage_type,
+            "wage_rate": round(float(p.wage_rate or 0.0), 2),
+            "payable_days": round(float(p.payable_days or 0.0), 2),
+            "payable_hours": round(float(p.payable_hours or 0.0), 2),
+            "attendance_salary": att_s,
+            "jobwork_salary": jw_s,
+            "gross_salary": gr,
+            "advance_deduction": ad,
+            "permission_hours": round(float(getattr(p, "permission_hours", 0.0) or 0.0), 2),
+            "permission_deduction": pd_amt,
+            "net_salary": net,
+            "paid_amount": paid,
+            "balance": bal,
+            "status": p.status or "Unpaid",
+            "payment_account": getattr(p, "payment_account", None),
+        })
+
+    return {
+        "employee": {
+            "id": emp.id,
+            "name": emp.name,
+            "designation": emp.designation,
+            "phone": emp.phone,
+            "wage_type": emp.wage_type,
+            "wage_rate": round(float(emp.wage_rate or 0.0), 2),
+            "daily_working_hours": round(float(emp.daily_working_hours if emp.daily_working_hours is not None else 8.0), 2),
+            "permission_rate": round(float(emp.permission_rate or 0.0), 2),
+            "joining_date": emp.joining_date,
+        },
+        "filters": {
+            "from_date": from_str,
+            "to_date": to_str,
+        },
+        "summary": {
+            "attendance_records": len(attendances),
+            "present_days": present_count,
+            "half_days": half_day_count,
+            "absent_days": absent_count,
+            "holiday_days": holiday_count,
+            "total_hours_worked": round(total_hours, 2),
+            "total_permission_hours": round(total_perm_hours, 2),
+            "total_attendance_salary": round(total_att_salary, 2),
+            "total_holiday_pay": round(total_hol_pay, 2),
+            "salary_wages_count": len(salary_wages),
+            "salary_wages_total": round(total_salary_wages, 2),
+            "job_work_count": len(job_works),
+            "job_work_total": round(total_jw_share, 2),
+            "period_advance_taken": round(period_adv_taken, 2),
+            "period_advance_deducted": round(period_adv_ded, 2),
+            "current_advance_balance": round(all_time_adv_taken - all_time_adv_ded, 2),
+            "payroll_count": len(payrolls),
+            "payroll_attendance_salary": round(tot_p_att, 2),
+            "payroll_jobwork_salary": round(tot_p_jw, 2),
+            "payroll_gross_salary": round(tot_p_gross, 2),
+            "payroll_advance_deduction": round(tot_p_adv_ded, 2),
+            "payroll_permission_deduction": round(tot_p_perm_ded, 2),
+            "payroll_net_salary": round(tot_p_net, 2),
+            "payroll_paid_amount": round(tot_p_paid, 2),
+            "payroll_balance_due": round(tot_p_bal, 2),
+        },
+        "attendances": attendances,
+        "salary_wages": salary_wages,
+        "advances": advances,
+        "job_works": job_works,
+        "payrolls": payrolls,
+    }
+
+
 @router.put("/employees/{employee_id}", response_model=schemas.Employee)
 def update_employee(
     employee_id: int,

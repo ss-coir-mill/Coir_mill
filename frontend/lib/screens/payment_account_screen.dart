@@ -326,6 +326,7 @@ class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
                         final accType = extraData['account_type'] ?? (item['name'].toString().toLowerCase().contains('cash') ? 'Petty Cash' : 'Bank');
                         final isBank = accType != 'Petty Cash' && accType != 'Cash';
                         final isDefault = TransactionService.isAccountDefault(item);
+                        final isCommonOrg = TransactionService.isCommonOrgAccount(item);
                         final bankStr = extraData['bank_name']?.toString().trim() ?? '';
                         final accNumStr = extraData['account_number']?.toString().trim() ?? '';
                         final holderStr = extraData['holder_name']?.toString().trim() ?? '';
@@ -404,6 +405,25 @@ class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
                                                     style: TextStyle(
                                                       fontSize: 11,
                                                       color: Colors.amber.shade900,
+                                                      fontWeight: FontWeight.bold,
+                                                    ),
+                                                  ),
+                                                ),
+                                              ],
+                                              if (isCommonOrg) ...[
+                                                const SizedBox(width: 6),
+                                                Container(
+                                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                                  decoration: BoxDecoration(
+                                                    color: Colors.deepPurple.shade50,
+                                                    borderRadius: BorderRadius.circular(4),
+                                                    border: Border.all(color: Colors.deepPurple.shade300),
+                                                  ),
+                                                  child: Text(
+                                                    'Common (Org)',
+                                                    style: TextStyle(
+                                                      fontSize: 11,
+                                                      color: Colors.deepPurple.shade800,
                                                       fontWeight: FontWeight.bold,
                                                     ),
                                                   ),
@@ -565,6 +585,8 @@ class _PaymentAccountAddEditDialogState extends State<_PaymentAccountAddEditDial
   late TextEditingController _openingBalanceCtrl;
   late bool _isActive;
   late bool _isDefault;
+  late bool _isCommonOrg;
+  late String _commonAccountKey;
   late String _accType;
   late List<String> _availableTypes;
   bool _isSaving = false;
@@ -577,6 +599,8 @@ class _PaymentAccountAddEditDialogState extends State<_PaymentAccountAddEditDial
     _nameCtrl = TextEditingController(text: item?['name']?.toString() ?? '');
     _isActive = (item?['status'] ?? 'Active') == 'Active';
     _isDefault = item != null && TransactionService.isAccountDefault(item);
+    _isCommonOrg = item != null && TransactionService.isCommonOrgAccount(item);
+    _commonAccountKey = item != null ? TransactionService.getCommonAccountKey(item) : '';
 
     Map<String, dynamic> extraData = {};
     if (item != null && item['extra_data'] != null) {
@@ -641,6 +665,10 @@ class _PaymentAccountAddEditDialogState extends State<_PaymentAccountAddEditDial
     });
 
     final api = Provider.of<ApiService>(context, listen: false);
+    int? currentOrgId;
+    try {
+      currentOrgId = Provider.of<CompanyProvider?>(context, listen: false)?.currentOrgId;
+    } catch (_) {}
     final newExtraData = {
       'holder_name': _holderNameCtrl.text.trim(),
       'bank_name': _bankNameCtrl.text.trim(),
@@ -650,6 +678,9 @@ class _PaymentAccountAddEditDialogState extends State<_PaymentAccountAddEditDial
       'account_type': _accType,
       'opening_balance': exactOpenBal,
       'is_default': _isActive ? _isDefault : false,
+      'is_common_org': _isCommonOrg,
+      if (_isCommonOrg && _commonAccountKey.isNotEmpty) 'common_account_key': _commonAccountKey,
+      if (_isCommonOrg && currentOrgId != null) 'organization_id': currentOrgId,
     };
 
     final data = {
@@ -754,6 +785,15 @@ class _PaymentAccountAddEditDialogState extends State<_PaymentAccountAddEditDial
                   if (val) _isActive = true;
                 }),
               ),
+            SwitchListTile(
+              title: const Text('Common for All Companies in Organization'),
+              subtitle: const Text(
+                'Visible across all companies in this Organization; adding or deducting updates balance in all companies',
+                style: TextStyle(fontSize: 11.5),
+              ),
+              value: _isCommonOrg,
+              onChanged: (val) => setState(() => _isCommonOrg = val),
+            ),
             if (_dialogError != null) ...[
               const SizedBox(height: 8),
               Container(

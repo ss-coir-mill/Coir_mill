@@ -341,26 +341,35 @@ def test_intercompany_rbac_and_target_privacy(ic_env):
     )
     assert res_ro.status_code == 403
 
-    # 3. Authorized user receives active sibling company in same org with ONLY sanitized
-    # receiver bank account selector (id, name, type, is_default) and ZERO balances/secrets.
+    # 3. Authorized user receives sibling company (bank-only) AND current company (for same-company
+    # account-to-account transfer), still with ZERO balances/secrets for sibling company.
     res_targets = client.get("/ledger/intercompany/targets", headers=ic_env["u_ic_headers"])
     assert res_targets.status_code == 200, res_targets.text
     body = res_targets.json()
     company_ids = [c["id"] for c in body["companies"]]
-    assert company_ids == [9202]
+    assert company_ids == [9202, 9201]
+    assert body["companies"][0]["is_current_company"] is False
+    assert body["companies"][1]["is_current_company"] is True
     target_accounts = body["companies"][0]["payment_accounts"]
     assert len(target_accounts) == 1
     assert target_accounts[0]["id"] == ic_env["acc_c2_bank"].id
     assert target_accounts[0]["name"] == "SBI Secret Account"
     assert target_accounts[0]["type"] == "Bank"
-    assert set(target_accounts[0].keys()) == {"id", "name", "type", "is_default"}
+    assert set(target_accounts[0].keys()) == {
+        "id",
+        "name",
+        "type",
+        "is_default",
+        "is_common_org",
+        "common_account_key",
+    }
     target_text = res_targets.text
     assert "250000" not in target_text
     assert "4000" not in target_text
     assert "SBI-TOP-SECRET" not in target_text
     assert "SBIN000999" not in target_text
     assert "VAULT-99" not in target_text
-    assert "Petty Cash" not in target_text
+    assert "Petty Cash" not in [a["name"] for a in target_accounts]
     assert "current_balance" not in target_text
     assert "opening_balance" not in target_text
 
@@ -378,17 +387,18 @@ def test_intercompany_cross_org_and_self_transfer_rejected(ic_env):
     )
     assert res_cross.status_code == 403
 
-    # Same-company transfer rejected
-    res_self = client.post(
+    # Same-company transfer to the EXACT same account rejected
+    res_self_same_acc = client.post(
         "/ledger/intercompany/transfer",
         json={
             "target_company_id": 9201,
             "source_account_id": ic_env["acc_c1_hdfc"].id,
+            "target_account_id": ic_env["acc_c1_hdfc"].id,
             "amount": 1000.0,
         },
         headers=ic_env["u_ic_headers"],
     )
-    assert res_self.status_code == 400
+    assert res_self_same_acc.status_code == 400
 
 
 def test_intercompany_transfer_updates_both_company_ledgers_and_hides_target_balance(ic_env):

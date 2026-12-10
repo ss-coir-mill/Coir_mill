@@ -1081,11 +1081,17 @@ def db_raw_query(
             raise HTTPException(status_code=500, detail=f"Raw query failed: {str(e)}")
 
 
-def _recalculate_account_balance_sync(db: Session, company_id: int, account_name: str, account_id: Optional[int] = None):
+def _recalculate_account_balance_sync(
+    db: Session,
+    company_id: int,
+    account_name: str,
+    account_id: Optional[int] = None,
+    reg_db: Optional[Session] = None,
+):
     """
     Central Transaction Engine helper to reliably synchronize the current_balance of an Account
-    in MySQL whenever transactions are created, updated, or removed via sync proxy.
-    Formula: Closing Balance = Opening Balance + Posted Income (Credits) - Posted Expenses (Debits)
+    in MySQL whenever transactions or accounts are created, updated, or removed via sync proxy.
+    Supports Common Organization Payment Accounts across all sibling companies in the same Org.
     """
     if not account_name and not account_id:
         return
@@ -1118,16 +1124,17 @@ def _recalculate_account_balance_sync(db: Session, company_id: int, account_name
             db.flush()
 
         if acc:
-            txns = db.query(models.Transaction).filter(
-                models.Transaction.payment_account == acc.name,
-                (models.Transaction.company_id == company_id) | (models.Transaction.company_id == None)
-            ).all()
-            total_credit = sum(float(t.amount or 0.0) for t in txns if (t.txn_type or '').strip().lower() == 'credit')
-            total_debit = sum(float(t.amount or 0.0) for t in txns if (t.txn_type or '').strip().lower() == 'debit')
-            acc.current_balance = round(float(acc.opening_balance or 0.0) + total_credit - total_debit, 2)
-            acc.updated_at = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+            from services.common_account_service import recalculate_account_balance_common_aware
+
+            recalculate_account_balance_common_aware(
+                db,
+                company_id,
+                account_name=acc.name,
+                account_id=acc.id,
+                reg_db=reg_db,
+            )
             db.commit()
-    except Exception as e:
+    except Exception:
         db.rollback()
 
 
@@ -1206,9 +1213,9 @@ def db_insert(
             db.commit()
 
             if old_acc and old_acc != existing_tx.payment_account:
-                _recalculate_account_balance_sync(db, target_cid, old_acc)
+                _recalculate_account_balance_sync(db, target_cid, old_acc, reg_db=reg_db)
             if existing_tx.payment_account:
-                _recalculate_account_balance_sync(db, target_cid, existing_tx.payment_account)
+                _recalculate_account_balance_sync(db, target_cid, existing_tx.payment_account, reg_db=reg_db)
 
             return {"id": existing_tx.id, "status": "updated", "is_idempotent": True}
 
@@ -1270,7 +1277,25 @@ def db_insert(
 
         # Automatic Payment Account Balance Recalculation for Transactions
         if table.lower() == "transactions" and data.get("payment_account"):
-            _recalculate_account_balance_sync(db, target_cid, data.get("payment_account"))
+            _recalculate_account_balance_sync(db, target_cid, data.get("payment_account"), reg_db=reg_db)
+        elif table.lower() == "accounts" and last_id:
+            try:
+                from services.common_account_service import (
+                    is_common_org_account,
+                    recalculate_account_balance_common_aware,
+                )
+
+                acc_obj = db.query(models.Account).filter(models.Account.id == int(last_id)).first()
+                if acc_obj and is_common_org_account(acc_obj):
+                    recalculate_account_balance_common_aware(
+                        db,
+                        target_cid,
+                        account_id=int(last_id),
+                        reg_db=reg_db,
+                    )
+                    db.commit()
+            except Exception:
+                db.rollback()
 
         return {"id": last_id, "status": "success"}
     except Exception as e:
@@ -1349,13 +1374,31 @@ def db_update(
         except Exception:
             pass
 
-    # Track affected payment accounts for balance synchronization if updating transactions
+    # Track affected payment accounts for balance synchronization if updating transactions or accounts
     old_accounts = []
+    prev_accounts_meta = {}
     if table.lower() == "transactions" and where:
         try:
             converted_w, w_p = _convert_positional_to_named(where, where_args)
             existing_txns = db.execute(text(f"SELECT payment_account, company_id FROM transactions WHERE {converted_w}"), w_p).fetchall()
             old_accounts = [(row[0], row[1]) for row in existing_txns if row[0]]
+        except Exception:
+            pass
+    elif table.lower() == "accounts" and where:
+        try:
+            from services.common_account_service import get_common_account_key, is_common_org_account
+
+            converted_w, w_p = _convert_positional_to_named(where, where_args)
+            acc_id_rows = db.execute(text(f"SELECT id FROM accounts WHERE {converted_w}"), w_p).fetchall()
+            for r in acc_id_rows:
+                if r and r[0]:
+                    acc_row = db.query(models.Account).filter(models.Account.id == int(r[0])).first()
+                    if acc_row:
+                        prev_accounts_meta[int(acc_row.id)] = (
+                            acc_row.name,
+                            is_common_org_account(acc_row),
+                            get_common_account_key(acc_row),
+                        )
         except Exception:
             pass
 
@@ -1410,14 +1453,37 @@ def db_update(
         # Recalculate balances for old accounts and new account
         if table.lower() == "transactions":
             for acc_name, c_id in old_accounts:
-                _recalculate_account_balance_sync(db, c_id or company_id, acc_name)
+                _recalculate_account_balance_sync(db, c_id or company_id, acc_name, reg_db=reg_db)
             if data.get("payment_account"):
-                _recalculate_account_balance_sync(db, company_id, data.get("payment_account"))
+                _recalculate_account_balance_sync(db, company_id, data.get("payment_account"), reg_db=reg_db)
         elif table.lower() == "accounts" and where:
             try:
+                from services.common_account_service import (
+                    is_common_org_account,
+                    recalculate_account_balance_common_aware,
+                    unshare_common_org_account,
+                )
+
                 for r in id_rows:
-                    if r and r[0]:
-                        _recalculate_account_balance_sync(db, company_id, "", account_id=int(r[0]))
+                    if not r or not r[0]:
+                        continue
+                    aid = int(r[0])
+                    prev_name, prev_was_common, prev_key = prev_accounts_meta.get(aid, ("", False, ""))
+                    acc_obj = db.query(models.Account).filter(models.Account.id == aid).first()
+                    if acc_obj and is_common_org_account(acc_obj):
+                        recalculate_account_balance_common_aware(
+                            db,
+                            company_id,
+                            account_id=aid,
+                            old_names=[prev_name] if prev_name else (),
+                            reg_db=reg_db,
+                        )
+                        db.commit()
+                    elif acc_obj and prev_was_common and not is_common_org_account(acc_obj):
+                        unshare_common_org_account(db, company_id, acc_obj, prev_key, reg_db=reg_db)
+                        db.commit()
+                    else:
+                        _recalculate_account_balance_sync(db, company_id, "", account_id=aid, reg_db=reg_db)
             except Exception:
                 pass
 
@@ -1495,12 +1561,16 @@ def db_delete(
                     cleanup_employee_fk_references(db, int(r[0]))
         elif table.lower() == "accounts" and where and id_rows:
             from routers.config_router import _account_has_fk_references
+            from services.common_account_service import delete_or_archive_common_org_mirrors
             hard_delete_ids = []
             archived_count = 0
             for r in id_rows:
                 if not r or not r[0]:
                     continue
                 aid = int(r[0])
+                acc_obj = db.query(models.Account).filter(models.Account.id == aid).first()
+                if acc_obj is not None:
+                    delete_or_archive_common_org_mirrors(db, company_id, acc_obj, reg_db=reg_db)
                 if _account_has_fk_references(db, aid):
                     db.execute(text("UPDATE `accounts` SET active = -1 WHERE id = :aid"), {"aid": aid})
                     archived_count += 1
@@ -1557,7 +1627,7 @@ def db_delete(
         # Recalculate balances after transaction deletion
         if table.lower() == "transactions":
             for acc_name, c_id in old_accounts:
-                _recalculate_account_balance_sync(db, c_id or company_id, acc_name)
+                _recalculate_account_balance_sync(db, c_id or company_id, acc_name, reg_db=reg_db)
 
         return {"rows_affected": res.rowcount, "status": "success"}
     except Exception as e:

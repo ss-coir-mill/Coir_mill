@@ -563,8 +563,11 @@ def _safe_delete_payment_account(
     for c in cfg_rows:
         db.delete(c)
 
+    from services.common_account_service import delete_or_archive_common_org_mirrors
+
     archived_any = False
     for a in acc_rows:
+        delete_or_archive_common_org_mirrors(db, company_id, a)
         if _account_has_fk_references(db, int(a.id)):
             a.active = -1
             archived_any = True
