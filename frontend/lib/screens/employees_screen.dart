@@ -2244,25 +2244,26 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                     StatefulBuilder(
                       builder: (context, setState) {
                         final api = Provider.of<ApiService>(context, listen: false);
-                        final paymentAccountTypes = api.getConfigList('Payment Account Type', [
+                        final paymentModes = api.getConfigList('Payment Mode', [
                           'Cash', 'Bank Transfer', 'UPI', 'Cheque',
                         ]);
-                        if (!paymentAccountTypes.contains(_selectedPaymentAccountType)) {
-                          _selectedPaymentAccountType = paymentAccountTypes.isNotEmpty ? paymentAccountTypes.first : 'Cash';
+                        if (!paymentModes.contains(_selectedPaymentAccountType)) {
+                          _selectedPaymentAccountType = paymentModes.isNotEmpty ? paymentModes.first : 'Cash';
                         }
                         return Row(
                           children: [
                             Expanded(
                               child: ContextualLookupDropdown(
                                 value: _selectedPaymentAccountType,
-                                labelText: 'Payment Method Type',
-                                items: paymentAccountTypes,
-                                lookupCategory: 'Payment Account Type',
+                                labelText: 'Payment Mode',
+                                items: paymentModes,
+                                lookupCategory: 'Payment Mode',
                                 onRefreshRequested: () async {
-                                  final fresh = Provider.of<ApiService>(context, listen: false).getConfigList('Payment Account Type', paymentAccountTypes);
+                                  final refreshed = await Provider.of<ApiService>(context, listen: false)
+                                      .getActivePaymentModes();
                                   this.setState(() {
-                                    if (!fresh.contains(_selectedPaymentAccountType) && fresh.isNotEmpty) {
-                                      _selectedPaymentAccountType = fresh.first;
+                                    if (refreshed.isNotEmpty && !refreshed.contains(_selectedPaymentAccountType)) {
+                                      _selectedPaymentAccountType = refreshed.first;
                                     }
                                   });
                                 },

@@ -956,17 +956,9 @@ def _sync_purchase_payment_summary_backend(db: Session, purchase_id: Optional[in
 
 
 def _ensure_purchase_invoice_tables(db: Session):
-    """Non-destructively ensures purchase_invoices & purchase_invoice_items tables exist on active DB."""
-    try:
-        bind = db.get_bind()
-        insp = inspect(bind)
-        existing = set(insp.get_table_names())
-        if "purchase_invoices" not in existing:
-            models.PurchaseInvoice.__table__.create(bind=bind, checkfirst=True)
-        if "purchase_invoice_items" not in existing:
-            models.PurchaseInvoiceItem.__table__.create(bind=bind, checkfirst=True)
-    except Exception:
-        pass
+    """Non-destructively ensures purchase_invoices, purchase_invoice_items & payment management schema exist."""
+    from services.invoice_payment_service import ensure_payment_management_schema
+    ensure_payment_management_schema(db)
 
 
 def _generate_unique_purchase_invoice_no(
@@ -1165,13 +1157,33 @@ def _sync_purchase_invoice_ledger_backend(
                 | (
                     (models.Transaction.source_module == "PURCHASE_INVOICE")
                     & (models.Transaction.source_record_id == inv.id)
+                    & (
+                        models.Transaction.offline_id.is_(None)
+                        | (~models.Transaction.offline_id.like("INVPAY_%"))
+                    )
                 )
             ),
         )
         .first()
     )
 
-    paid_amt = float(inv.paid_amount or 0.0)
+    # Preserve independent InvoicePayment-backed Daily Ledger transactions during invoice metadata edits
+    inv_pay_total = 0.0
+    try:
+        if inspect(db.get_bind()).has_table("invoice_payments"):
+            inv_pay_rows = (
+                db.query(models.InvoicePayment.amount)
+                .filter(
+                    models.InvoicePayment.invoice_type == "purchase_invoice",
+                    models.InvoicePayment.invoice_id == inv.id,
+                )
+                .all()
+            )
+            inv_pay_total = sum(float(r[0] or 0.0) for r in inv_pay_rows)
+    except Exception:
+        inv_pay_total = 0.0
+
+    paid_amt = max(0.0, float(inv.paid_amount or 0.0) - inv_pay_total)
     disc_amt = float(inv.discount or 0.0)
     bal_amt = float(inv.balance_amount or 0.0)
     raw_pay_acc = (inv.payment_account or "").strip()
@@ -1403,6 +1415,10 @@ def _serialize_purchase_invoice(
         "vendor_ifsc": inv.vendor_ifsc,
         "vendor_account_type": inv.vendor_account_type,
         "vendor_bank_address": inv.vendor_bank_address,
+        "vendor_upi_id": getattr(inv, "vendor_upi_id", None),
+        "cheque_no": getattr(inv, "cheque_no", None),
+        "cheque_date": getattr(inv, "cheque_date", None),
+        "reference_no": getattr(inv, "reference_no", None),
         "created_at": inv.created_at,
         "items": [
             {
@@ -1553,6 +1569,15 @@ def create_purchase_invoice(
         k: v for k, v in payload.items()
         if k not in ("items", "id", "company_id") and hasattr(models.PurchaseInvoice, k)
     }
+    raw_freight_by = str(inv_fields.get("freight_paid_by") or "Buyer").strip()
+    if raw_freight_by.lower() == "none":
+        inv_fields["freight_paid_by"] = "None"
+        inv_fields["loading_charges"] = 0.0
+        inv_fields["freight_charges"] = 0.0
+    elif raw_freight_by.lower() == "seller":
+        inv_fields["freight_paid_by"] = "Seller"
+    elif raw_freight_by.lower() == "buyer":
+        inv_fields["freight_paid_by"] = "Buyer"
 
     try:
         paid_amt = float(inv_fields.get("paid_amount") or 0.0)
@@ -1758,6 +1783,15 @@ def update_purchase_invoice(
                 continue
             if hasattr(models.PurchaseInvoice, k):
                 setattr(db_inv, k, v)
+        raw_freight_by = str(db_inv.freight_paid_by or "Buyer").strip()
+        if raw_freight_by.lower() == "none":
+            db_inv.freight_paid_by = "None"
+            db_inv.loading_charges = 0.0
+            db_inv.freight_charges = 0.0
+        elif raw_freight_by.lower() == "seller":
+            db_inv.freight_paid_by = "Seller"
+        elif raw_freight_by.lower() == "buyer":
+            db_inv.freight_paid_by = "Buyer"
         if "payment_account" in payload and "payment_account_id" not in payload:
             db_inv.payment_account_id = None
 
@@ -1895,6 +1929,11 @@ def delete_purchase_invoice(
             source_modules=("PURCHASE_INVOICE",),
             record_ids=[invoice_id],
         )
+        if inspect(db.get_bind()).has_table("invoice_payments"):
+            db.query(models.InvoicePayment).filter(
+                models.InvoicePayment.invoice_type == "purchase_invoice",
+                models.InvoicePayment.invoice_id == invoice_id,
+            ).delete()
         db.query(models.PurchaseInvoiceItem).filter(
             models.PurchaseInvoiceItem.purchase_invoice_id == invoice_id
         ).delete()
@@ -1921,3 +1960,100 @@ def delete_purchase_invoice(
         db.rollback()
         raise HTTPException(status_code=400, detail=f"Failed to delete purchase invoice: {str(exc)}")
     return {"status": "deleted"}
+
+
+def _require_purchase_payment_perm(reg_db: Session, user: models.User, company_id: int, action: str = "disburse"):
+    if RBACService.is_read_only_user(reg_db, user, company_id) and action not in ("read", "view"):
+        raise HTTPException(status_code=403, detail="Read-only access: payment modifications are not permitted.")
+    if action in ("read", "view"):
+        checks = [
+            ("purchases.payments", "view"),
+            ("purchases.invoices", "view"),
+            ("purchases.orders", "view"),
+            ("purchases", "view"),
+            ("purchases", "read"),
+        ]
+    else:
+        checks = [
+            ("purchases.payments", "disburse"),
+            ("purchases.payments", "manage"),
+            ("purchases.orders", "edit"),
+            ("purchases.orders", "create"),
+            ("purchases", "update"),
+            ("purchases", "edit"),
+            ("purchases", "manage"),
+        ]
+    if not any(RBACService.has_permission(reg_db, user, company_id, mod, act) for mod, act in checks):
+        raise HTTPException(status_code=403, detail="Access Denied: Requires purchase payment permission.")
+
+
+@router.get("/vendors/{vendor_id}/eligible-purchase-invoices")
+def get_vendor_eligible_purchase_invoices(
+    vendor_id: int,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db),
+    db: Session = Depends(get_tenant_db),
+):
+    _require_purchase_payment_perm(reg_db, current_user, company_id, "read")
+    from services.invoice_payment_service import resolve_eligible_purchase_invoices
+    return resolve_eligible_purchase_invoices(db, company_id, vendor_id)
+
+
+@router.get("/purchase-invoices/{invoice_id}/payments")
+def get_purchase_invoice_payments(
+    invoice_id: int,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db),
+    db: Session = Depends(get_tenant_db),
+):
+    _require_purchase_payment_perm(reg_db, current_user, company_id, "read")
+    from services.invoice_payment_service import list_invoice_payments
+    return list_invoice_payments(db, is_purchase=True, invoice_id=invoice_id, company_id=company_id)
+
+
+@router.post("/purchase-invoices/bulk-payment")
+def create_purchase_bulk_payment(
+    payload: dict = Body(...),
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db),
+    db: Session = Depends(get_tenant_db),
+    x_idempotency_key: Optional[str] = Header(None),
+):
+    _require_purchase_payment_perm(reg_db, current_user, company_id, "disburse")
+    from services.invoice_payment_service import process_bulk_payment
+    return process_bulk_payment(
+        db,
+        is_purchase=True,
+        payload=payload,
+        company_id=company_id,
+        current_user=current_user,
+        reg_db=reg_db,
+        idempotency_key=x_idempotency_key,
+    )
+
+
+@router.post("/purchase-invoices/{invoice_id}/payments")
+def create_purchase_invoice_payment(
+    invoice_id: int,
+    payload: dict = Body(...),
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db),
+    db: Session = Depends(get_tenant_db),
+    x_idempotency_key: Optional[str] = Header(None),
+):
+    _require_purchase_payment_perm(reg_db, current_user, company_id, "disburse")
+    from services.invoice_payment_service import process_individual_payment
+    return process_individual_payment(
+        db,
+        is_purchase=True,
+        invoice_id=invoice_id,
+        payload=payload,
+        company_id=company_id,
+        current_user=current_user,
+        reg_db=reg_db,
+        idempotency_key=x_idempotency_key,
+    )

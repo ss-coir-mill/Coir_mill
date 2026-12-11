@@ -23,6 +23,15 @@ DEFAULT_PAYMENT_MODES = [
     {"name": "Other", "sort_order": 10, "description": "Other payment instrument"},
 ]
 
+DEFAULT_PAYMENT_ACCOUNT_TYPES = [
+    {"name": "Cash", "sort_order": 1, "description": "Physical cash drawer or counter cash"},
+    {"name": "Petty Cash", "sort_order": 2, "description": "Small day-to-day cash expenses"},
+    {"name": "Bank Account", "sort_order": 3, "description": "General bank account"},
+    {"name": "Current Account", "sort_order": 4, "description": "Business current bank account"},
+    {"name": "Savings Account", "sort_order": 5, "description": "Savings bank account"},
+    {"name": "UPI", "sort_order": 6, "description": "UPI / digital wallet payment account"},
+]
+
 DEFAULT_GENERAL_EXPENSE_CATEGORIES = [
     {"name": "Office Supplies & Stationery", "sort_order": 1, "description": "Stationery, office consumables and supplies"},
     {"name": "Rent & Utilities", "sort_order": 2, "description": "Rent and utility bills"},
@@ -357,6 +366,8 @@ def get_config_items(
     """
     if category == "Payment Mode":
         _ensure_payment_modes_seeded(db, company_id)
+    elif category == "Payment Account Type":
+        _ensure_category_defaults_seeded(db, "Payment Account Type", DEFAULT_PAYMENT_ACCOUNT_TYPES, company_id)
     elif category == "General Expense Category":
         _ensure_category_defaults_seeded(db, "General Expense Category", DEFAULT_GENERAL_EXPENSE_CATEGORIES, company_id)
     elif category == "General Income Category":
@@ -392,6 +403,10 @@ def create_config_item(
     # 2. Check for duplicate lookup value (case-insensitive)
     clean_name = item_in.name.strip()
     clean_cat = item_in.category.strip()
+    if not clean_name:
+        raise HTTPException(status_code=400, detail="Lookup name cannot be empty.")
+    if item_in.extra_data and len(item_in.extra_data) > 255:
+        raise HTTPException(status_code=400, detail="Lookup configuration metadata exceeds maximum length.")
     existing = db.query(models.AppConfiguration).filter(
         models.AppConfiguration.category == clean_cat,
         func.lower(models.AppConfiguration.name) == clean_name.lower(),
@@ -438,6 +453,11 @@ def update_config_item(
     _check_lookup_permission(db, current_user, company_id, target_category, "update")
 
     # 2. Check for duplicate if name is updated (case-insensitive)
+    if item_update.name is not None:
+        if not item_update.name.strip():
+            raise HTTPException(status_code=400, detail="Lookup name cannot be empty.")
+    if item_update.extra_data and len(item_update.extra_data) > 255:
+        raise HTTPException(status_code=400, detail="Lookup configuration metadata exceeds maximum length.")
     if item_update.name and item_update.name.strip() != item.name:
         clean_name = item_update.name.strip()
         existing = db.query(models.AppConfiguration).filter(

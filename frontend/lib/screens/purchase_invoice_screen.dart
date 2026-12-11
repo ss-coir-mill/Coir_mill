@@ -3,12 +3,14 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 import 'package:provider/provider.dart';
+import '../providers/company_provider.dart';
 import '../services/api_service.dart';
 import '../services/calculation_service.dart';
 import '../services/pdf_invoice_service.dart';
 import '../services/purchase_invoice_service.dart';
 import '../services/transaction_service.dart';
 import '../widgets/contextual_lookup_dropdown.dart';
+import '../widgets/invoice_payment_dialog.dart';
 
 class _PurchaseInvoiceItemDraft {
   int? productId;
@@ -100,8 +102,13 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
   int? _selectedVendorId;
   DateTime _invoiceDate = DateTime.now();
   DateTime _purchaseDate = DateTime.now();
+  int? _activeCompanyId;
   String _companyState = '';
   String _companyName = '';
+  String _companyAddress = '';
+  String _companyGstin = '';
+  String _companyContact = '';
+  String _companyPhone = '';
   bool _loading = true;
   bool _saving = false;
   bool _isPrintingPdf = false;
@@ -124,11 +131,12 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
   // C. Items
   final List<_PurchaseInvoiceItemDraft> _items = [];
 
-  // D. Delivery Details
-  bool _sameAsVendor = true;
+  // D. Delivery Details (Buyer Company)
+  bool _sameAsBuyer = true;
   final _deliveryNameCtrl = TextEditingController();
   final _deliveryAddrCtrl = TextEditingController();
   final _deliveryStateCtrl = TextEditingController();
+  final _deliveryGstinCtrl = TextEditingController();
   final _deliveryContactCtrl = TextEditingController();
   final _deliveryPhoneCtrl = TextEditingController();
 
@@ -162,7 +170,14 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
   final _bankIfscCtrl = TextEditingController();
   String _bankAcType = 'Savings';
   final _bankAddrCtrl = TextEditingController();
+  final _upiIdCtrl = TextEditingController();
+  final _chequeNoCtrl = TextEditingController();
+  final _chequeDateCtrl = TextEditingController();
+  final _refNoCtrl = TextEditingController();
   List<Map<String, String>> _vendorSavedBanks = [];
+  List<Map<String, String>> _vendorSavedUpis = [];
+
+  bool get _isPurchaseLinked => _linkedPurchaseId != null;
 
   @override
   void initState() {
@@ -190,6 +205,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
     _deliveryNameCtrl.dispose();
     _deliveryAddrCtrl.dispose();
     _deliveryStateCtrl.dispose();
+    _deliveryGstinCtrl.dispose();
     _deliveryContactCtrl.dispose();
     _deliveryPhoneCtrl.dispose();
     _weightCtrl.dispose();
@@ -207,18 +223,91 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
     _bankAcNoCtrl.dispose();
     _bankIfscCtrl.dispose();
     _bankAddrCtrl.dispose();
+    _upiIdCtrl.dispose();
+    _chequeNoCtrl.dispose();
+    _chequeDateCtrl.dispose();
+    _refNoCtrl.dispose();
     for (final it in _items) {
       it.dispose();
     }
     super.dispose();
   }
 
+  Future<Map<String, dynamic>> _loadActiveBuyerCompanyProfile() async {
+    final api = Provider.of<ApiService>(context, listen: false);
+    Map<String, dynamic> comp = {};
+    try {
+      comp = Map<String, dynamic>.from((await api.getCompanyProfile()) ?? {});
+    } catch (_) {}
+    try {
+      final cp = Provider.of<CompanyProvider>(context, listen: false);
+      _activeCompanyId = cp.currentCompanyId;
+      Map<String, dynamic>? matched;
+      if (cp.currentCompanyId != null) {
+        for (final c in cp.availableCompanies) {
+          if (_toInt(c['id']) == cp.currentCompanyId) {
+            matched = Map<String, dynamic>.from(c);
+            break;
+          }
+        }
+      }
+      if (matched != null) {
+        for (final entry in matched.entries) {
+          if ((comp[entry.key] == null || comp[entry.key].toString().trim().isEmpty) &&
+              entry.value != null &&
+              entry.value.toString().trim().isNotEmpty) {
+            comp[entry.key] = entry.value;
+          }
+        }
+      }
+      if ((comp['company_name'] ?? comp['name'] ?? '').toString().trim().isEmpty &&
+          cp.companyName.trim().isNotEmpty &&
+          cp.companyName != 'Account Manager') {
+        comp['company_name'] = cp.companyName.trim();
+      }
+    } catch (_) {}
+
+    _companyName = (comp['company_name'] ?? comp['name'] ?? '').toString().trim();
+    _companyAddress = (comp['address'] ?? '').toString().trim();
+    _companyState = (comp['state'] ?? '').toString().trim();
+    _companyGstin = (comp['gstin'] ?? comp['gst'] ?? '').toString().trim();
+    _companyContact = (comp['managing_director_name'] ?? comp['owner'] ?? '').toString().trim();
+    _companyPhone = (comp['phone'] ?? '').toString().trim();
+    if (_companyState.isEmpty && _companyAddress.isNotEmpty) {
+      // Fallback: leave empty unless state is explicitly present
+    }
+    return comp;
+  }
+
+  void _applyCompanyToDelivery() {
+    _deliveryNameCtrl.text = _companyName;
+    _deliveryAddrCtrl.text = _companyAddress;
+    _deliveryStateCtrl.text = _companyState;
+    _deliveryGstinCtrl.text = _companyGstin;
+    _deliveryContactCtrl.text = _companyContact;
+    _deliveryPhoneCtrl.text = _companyPhone;
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    try {
+      final cp = Provider.of<CompanyProvider>(context);
+      if (!_loading && cp.currentCompanyId != null && cp.currentCompanyId != _activeCompanyId) {
+        _activeCompanyId = cp.currentCompanyId;
+        _loadActiveBuyerCompanyProfile().then((_) {
+          if (mounted && _sameAsBuyer) {
+            setState(() => _applyCompanyToDelivery());
+          }
+        });
+      }
+    } catch (_) {}
+  }
+
   Future<void> _initData() async {
     try {
       final api = Provider.of<ApiService>(context, listen: false);
-      final comp = await api.getCompanyProfile() ?? {};
-      _companyState = (comp['state'] ?? '').toString().trim();
-      _companyName = (comp['company_name'] ?? '').toString().trim();
+      await _loadActiveBuyerCompanyProfile();
       _paymentAccounts = await api.getAppConfigurations(category: 'Payment Account', status: 'Active');
       try {
         final ledgerAccs = await TransactionService().getAccountsWithBalances();
@@ -246,10 +335,13 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
       _invNoCtrl.text = await _svc.generatePurchaseInvoiceNo();
       _selectedPaymentAccount = _defaultPaymentAccount();
       _selectedPaymentMode = _defaultPaymentMode();
+      _sameAsBuyer = true;
+      _applyCompanyToDelivery();
       if (widget.initialPurchase != null) {
         await _applyLinkedPurchase(widget.initialPurchase!);
       } else {
         _items.clear();
+        _addStandaloneItem();
       }
     }
 
@@ -308,13 +400,46 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
     _vendorContactCtrl.clear();
     _vendorPhoneCtrl.clear();
     _vendorSavedBanks = [];
+    _vendorSavedUpis = [];
     _bankNameCtrl.clear();
     _bankAcNoCtrl.clear();
     _bankIfscCtrl.clear();
     _bankAcType = 'Savings';
     _bankAddrCtrl.clear();
-    if (_sameAsVendor) {
-      _copyVendorToDelivery();
+    _upiIdCtrl.clear();
+  }
+
+  void _addStandaloneItem() {
+    setState(() {
+      _items.add(_PurchaseInvoiceItemDraft());
+    });
+  }
+
+  void _syncItemDualUnit(_PurchaseInvoiceItemDraft it, String changedField) {
+    if (it.isUpdating) return;
+    it.isUpdating = true;
+    try {
+      if (it.hasSecondaryUnit && it.conversionFactor > 0) {
+        if (changedField == 'pri_qty') {
+          it.qtySource = 'primary';
+          final pq = double.tryParse(it.priQtyCtrl.text.trim()) ?? 0.0;
+          it.secQtyCtrl.text = CalculationService.formatStockQuantity(pq / it.conversionFactor);
+        } else if (changedField == 'sec_qty') {
+          it.qtySource = 'secondary';
+          final sq = double.tryParse(it.secQtyCtrl.text.trim()) ?? 0.0;
+          it.priQtyCtrl.text = CalculationService.formatStockQuantity(sq * it.conversionFactor);
+        } else if (changedField == 'pri_price') {
+          it.priceSource = 'primary';
+          final pp = double.tryParse(it.priPriceCtrl.text.trim()) ?? 0.0;
+          it.secPriceCtrl.text = CalculationService.formatStockQuantity(pp * it.conversionFactor);
+        } else if (changedField == 'sec_price') {
+          it.priceSource = 'secondary';
+          final sp = double.tryParse(it.secPriceCtrl.text.trim()) ?? 0.0;
+          it.priPriceCtrl.text = CalculationService.formatStockQuantity(sp / it.conversionFactor);
+        }
+      }
+    } finally {
+      it.isUpdating = false;
     }
   }
 
@@ -326,12 +451,10 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
       _vendorAddrCtrl.text = (v['address'] ?? '').toString();
       _vendorContactCtrl.text = (v['contact_person'] ?? '').toString();
       _vendorPhoneCtrl.text = (v['phone'] ?? '').toString();
-      if (_sameAsVendor) {
-        _copyVendorToDelivery();
-      }
     }
 
     _vendorSavedBanks = [];
+    _vendorSavedUpis = [];
     try {
       final rawBanks = v['bank_accounts'];
       if (rawBanks != null && rawBanks.toString().trim().isNotEmpty) {
@@ -340,6 +463,19 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
           _vendorSavedBanks = decoded
               .whereType<Map>()
               .map((b) => b.map((k, val) => MapEntry(k.toString(), (val ?? '').toString())))
+              .toList();
+        }
+      }
+    } catch (_) {}
+    try {
+      final rawUpis = v['upi_ids'];
+      if (rawUpis != null && rawUpis.toString().trim().isNotEmpty) {
+        final decoded = rawUpis is String ? jsonDecode(rawUpis) : rawUpis;
+        if (decoded is List) {
+          _vendorSavedUpis = decoded
+              .whereType<Map>()
+              .map((u) => u.map((k, val) => MapEntry(k.toString(), (val ?? '').toString())))
+              .where((u) => (u['upi_id'] ?? '').trim().isNotEmpty)
               .toList();
         }
       }
@@ -353,6 +489,11 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
       _bankIfscCtrl.clear();
       _bankAcType = 'Savings';
       _bankAddrCtrl.clear();
+    }
+    if (overwriteFields && _vendorSavedUpis.isNotEmpty) {
+      _upiIdCtrl.text = _vendorSavedUpis.first['upi_id'] ?? '';
+    } else if (overwriteFields) {
+      _upiIdCtrl.clear();
     }
   }
 
@@ -372,14 +513,6 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
     _bankIfscCtrl.text = bank['ifsc'] ?? '';
     _bankAcType = ['Savings', 'Current'].contains(bank['ac_type']) ? bank['ac_type']! : 'Savings';
     _bankAddrCtrl.text = bank['bank_address'] ?? '';
-  }
-
-  void _copyVendorToDelivery() {
-    _deliveryNameCtrl.text = _vendorNameCtrl.text;
-    _deliveryAddrCtrl.text = _vendorAddrCtrl.text;
-    _deliveryStateCtrl.text = _vendorStateCtrl.text;
-    _deliveryContactCtrl.text = _vendorContactCtrl.text;
-    _deliveryPhoneCtrl.text = _vendorPhoneCtrl.text;
   }
 
   Future<void> _applyLinkedPurchase(
@@ -485,9 +618,17 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
       _vehicleCtrl.text = (lastPrev['vehicle_no'] ?? '').toString();
       _lrCtrl.text = (lastPrev['lr_no'] ?? '').toString();
       _transporterCtrl.text = (lastPrev['transporter'] ?? '').toString();
-      _loadingCtrl.text = ((lastPrev['loading_charges'] as num?)?.toDouble() ?? 0.0).toString();
-      _freightCtrl.text = ((lastPrev['freight_charges'] as num?)?.toDouble() ?? 0.0).toString();
-      _freightPaidBy = (lastPrev['freight_paid_by'] ?? 'Buyer').toString();
+      _freightPaidBy = CalculationService.normalizeFreightPaidBy(
+        lastPrev['freight_paid_by']?.toString(),
+        isSales: false,
+      );
+      if (_freightPaidBy == 'None') {
+        _loadingCtrl.text = '0';
+        _freightCtrl.text = '0';
+      } else {
+        _loadingCtrl.text = ((lastPrev['loading_charges'] as num?)?.toDouble() ?? 0.0).toString();
+        _freightCtrl.text = ((lastPrev['freight_charges'] as num?)?.toDouble() ?? 0.0).toString();
+      }
       if (_previousDiscount > 0) {
         _discountCtrl.text = _previousDiscount.toStringAsFixed(2);
       }
@@ -501,18 +642,19 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
     _purchaseDate = _parseDisplayDate(inv['purchase_date']?.toString()) ?? DateTime.now();
     _paymentDate = DateTime.tryParse(inv['payment_date']?.toString() ?? '') ?? DateTime.now();
 
-    _sameAsVendor = (inv['same_as_vendor'] ?? 1) == 1 || inv['same_as_vendor'] == true;
-    _deliveryNameCtrl.text = (inv['delivery_name'] ?? '').toString();
-    _deliveryAddrCtrl.text = (inv['delivery_address'] ?? '').toString();
-    _deliveryStateCtrl.text = (inv['delivery_state'] ?? '').toString();
-    _deliveryContactCtrl.text = (inv['delivery_contact'] ?? '').toString();
-    _deliveryPhoneCtrl.text = (inv['delivery_phone'] ?? '').toString();
-
     _weightCtrl.text = (inv['weight'] ?? 0).toString();
     _weightAdjCtrl.text = (inv['weight_adj'] ?? 0).toString();
-    _loadingCtrl.text = (inv['loading_charges'] ?? 0).toString();
-    _freightCtrl.text = (inv['freight_charges'] ?? 0).toString();
-    _freightPaidBy = (inv['freight_paid_by'] ?? 'Buyer').toString();
+    _freightPaidBy = CalculationService.normalizeFreightPaidBy(
+      inv['freight_paid_by']?.toString(),
+      isSales: false,
+    );
+    if (_freightPaidBy == 'None') {
+      _loadingCtrl.text = '0';
+      _freightCtrl.text = '0';
+    } else {
+      _loadingCtrl.text = (inv['loading_charges'] ?? 0).toString();
+      _freightCtrl.text = (inv['freight_charges'] ?? 0).toString();
+    }
     _vehicleCtrl.text = (inv['vehicle_no'] ?? '').toString();
     _lrCtrl.text = (inv['lr_no'] ?? '').toString();
     _transporterCtrl.text = (inv['transporter'] ?? '').toString();
@@ -530,14 +672,38 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
         ? inv['vendor_account_type'].toString()
         : 'Savings';
     _bankAddrCtrl.text = (inv['vendor_bank_address'] ?? '').toString();
+    _upiIdCtrl.text = (inv['vendor_upi_id'] ?? '').toString();
+    _chequeNoCtrl.text = (inv['cheque_no'] ?? '').toString();
+    _chequeDateCtrl.text = (inv['cheque_date'] ?? '').toString();
+    _refNoCtrl.text = (inv['reference_no'] ?? '').toString();
 
-    final savedDeliverySnapshot = {
-      'name': _deliveryNameCtrl.text,
-      'addr': _deliveryAddrCtrl.text,
-      'state': _deliveryStateCtrl.text,
-      'contact': _deliveryContactCtrl.text,
-      'phone': _deliveryPhoneCtrl.text,
-    };
+    final bool wasLegacySameAsVendor = (inv['same_as_vendor'] ?? 0) == 1 || inv['same_as_vendor'] == true;
+    final rawDelName = (inv['delivery_name'] ?? '').toString().trim();
+    final rawDelAddr = (inv['delivery_address'] ?? '').toString().trim();
+    final rawDelState = (inv['delivery_state'] ?? '').toString().trim();
+    final rawDelContact = (inv['delivery_contact'] ?? '').toString().trim();
+    final rawDelPhone = (inv['delivery_phone'] ?? '').toString().trim();
+    final vendorAddrNorm = _vendorAddrCtrl.text.trim().toLowerCase();
+    final vendorNameNorm = _vendorNameCtrl.text.trim().toLowerCase();
+    final bool looksCopiedFromVendor = wasLegacySameAsVendor ||
+        (rawDelAddr.isNotEmpty &&
+            vendorAddrNorm.isNotEmpty &&
+            rawDelAddr.toLowerCase() == vendorAddrNorm &&
+            rawDelName.toLowerCase() == vendorNameNorm);
+
+    if (looksCopiedFromVendor || (rawDelName.isEmpty && rawDelAddr.isEmpty)) {
+      _sameAsBuyer = true;
+      _applyCompanyToDelivery();
+    } else {
+      _sameAsBuyer = rawDelName.toLowerCase() == _companyName.toLowerCase() &&
+          rawDelAddr.toLowerCase() == _companyAddress.toLowerCase();
+      _deliveryNameCtrl.text = rawDelName.isNotEmpty ? rawDelName : _companyName;
+      _deliveryAddrCtrl.text = rawDelAddr;
+      _deliveryStateCtrl.text = rawDelState;
+      _deliveryGstinCtrl.text = _companyGstin;
+      _deliveryContactCtrl.text = rawDelContact;
+      _deliveryPhoneCtrl.text = rawDelPhone;
+    }
     final savedBankSnapshot = {
       'name': _bankNameCtrl.text,
       'ac_no': _bankAcNoCtrl.text,
@@ -574,12 +740,15 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
           _items.first.gstRateCtrl.text = CalculationService.formatStockQuantity(savedGst);
         }
       }
-      if (!_sameAsVendor) {
-        _deliveryNameCtrl.text = savedDeliverySnapshot['name'] ?? '';
-        _deliveryAddrCtrl.text = savedDeliverySnapshot['addr'] ?? '';
-        _deliveryStateCtrl.text = savedDeliverySnapshot['state'] ?? '';
-        _deliveryContactCtrl.text = savedDeliverySnapshot['contact'] ?? '';
-        _deliveryPhoneCtrl.text = savedDeliverySnapshot['phone'] ?? '';
+      if (!_sameAsBuyer) {
+        _deliveryNameCtrl.text = rawDelName;
+        _deliveryAddrCtrl.text = rawDelAddr;
+        _deliveryStateCtrl.text = rawDelState;
+        _deliveryGstinCtrl.text = _companyGstin;
+        _deliveryContactCtrl.text = rawDelContact;
+        _deliveryPhoneCtrl.text = rawDelPhone;
+      } else {
+        _applyCompanyToDelivery();
       }
       if ((savedBankSnapshot['name'] ?? '').isNotEmpty || (savedBankSnapshot['ac_no'] ?? '').isNotEmpty) {
         _bankNameCtrl.text = savedBankSnapshot['name'] ?? '';
@@ -671,8 +840,9 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
   }
 
   Map<String, double> get _summary {
-    final loading = double.tryParse(_loadingCtrl.text.trim()) ?? 0.0;
-    final freight = double.tryParse(_freightCtrl.text.trim()) ?? 0.0;
+    final bool chargesEnabled = CalculationService.isFreightChargesEnabled(_freightPaidBy);
+    final loading = chargesEnabled ? (double.tryParse(_loadingCtrl.text.trim()) ?? 0.0) : 0.0;
+    final freight = chargesEnabled ? (double.tryParse(_freightCtrl.text.trim()) ?? 0.0) : 0.0;
     double itemCgst = 0.0;
     double itemSgst = 0.0;
     double itemIgst = 0.0;
@@ -733,20 +903,16 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
 
   Future<void> _handleSave() async {
     if (_saving) return;
-    if (widget.editInvoiceId == null && _linkedPurchaseId == null) {
-      setState(() => _errorMessage = 'Please select a Linked Purchase Entry to populate Vendor and Item Details.');
-      return;
-    }
     if (!(_formKey.currentState?.validate() ?? false)) {
       setState(() => _errorMessage = 'Please complete all required invoice fields.');
       return;
     }
     if (_vendorNameCtrl.text.trim().isEmpty) {
-      setState(() => _errorMessage = 'Linked purchase has no vendor assigned. Edit the purchase to assign a vendor first.');
+      setState(() => _errorMessage = 'Please select a Vendor or enter Vendor Name.');
       return;
     }
     if (_items.isEmpty) {
-      setState(() => _errorMessage = 'Linked purchase has no item details. Edit the source purchase first.');
+      setState(() => _errorMessage = 'Please add at least one item to the Purchase Invoice.');
       return;
     }
 
@@ -765,10 +931,12 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
 
       final summary = _summary;
       final isInter = _isInterState;
+      final bool chargesEnabled = CalculationService.isFreightChargesEnabled(_freightPaidBy);
+      final normalizedFreightBy = CalculationService.normalizeFreightPaidBy(_freightPaidBy, isSales: false);
       final weight = double.tryParse(_weightCtrl.text.trim()) ?? 0.0;
       final weightAdj = double.tryParse(_weightAdjCtrl.text.trim()) ?? 0.0;
-      final loading = double.tryParse(_loadingCtrl.text.trim()) ?? 0.0;
-      final freight = double.tryParse(_freightCtrl.text.trim()) ?? 0.0;
+      final loading = chargesEnabled ? (double.tryParse(_loadingCtrl.text.trim()) ?? 0.0) : 0.0;
+      final freight = chargesEnabled ? (double.tryParse(_freightCtrl.text.trim()) ?? 0.0) : 0.0;
       final paidAmt = double.tryParse(_paidAmountCtrl.text.trim()) ?? 0.0;
       final discAmt = double.tryParse(_discountCtrl.text.trim()) ?? 0.0;
       if (paidAmt < 0 || discAmt < 0) {
@@ -822,8 +990,24 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
         }
       }
 
-      final formattedBankSummary =
-          'Bank: ${_bankNameCtrl.text.trim()} ($_bankAcType) | A/C: ${_bankAcNoCtrl.text.trim()} | IFSC: ${_bankIfscCtrl.text.trim()}';
+      final modeClass = CalculationService.classifyPaymentMode(_selectedPaymentMode);
+      String formattedBankSummary = '';
+      if (modeClass == 'upi') {
+        formattedBankSummary = [
+          if (_upiIdCtrl.text.trim().isNotEmpty) 'UPI ID: ${_upiIdCtrl.text.trim()}',
+          if (_refNoCtrl.text.trim().isNotEmpty) 'Ref: ${_refNoCtrl.text.trim()}',
+        ].join(' | ');
+      } else if (modeClass == 'cheque') {
+        formattedBankSummary = [
+          if (_bankNameCtrl.text.trim().isNotEmpty) 'Bank: ${_bankNameCtrl.text.trim()}',
+          if (_bankAcNoCtrl.text.trim().isNotEmpty) 'A/C: ${_bankAcNoCtrl.text.trim()}',
+          if (_chequeNoCtrl.text.trim().isNotEmpty) 'Cheque No: ${_chequeNoCtrl.text.trim()}',
+          if (_chequeDateCtrl.text.trim().isNotEmpty) 'Date: ${_chequeDateCtrl.text.trim()}',
+        ].join(' | ');
+      } else if (modeClass != 'cash' && (_bankNameCtrl.text.trim().isNotEmpty || _bankAcNoCtrl.text.trim().isNotEmpty)) {
+        formattedBankSummary =
+            'Bank: ${_bankNameCtrl.text.trim()} ($_bankAcType) | A/C: ${_bankAcNoCtrl.text.trim()} | IFSC: ${_bankIfscCtrl.text.trim()}${_refNoCtrl.text.trim().isNotEmpty ? ' | Ref: ${_refNoCtrl.text.trim()}' : ''}';
+      }
 
       final invData = <String, dynamic>{
         'purchase_id': _linkedPurchaseId,
@@ -832,18 +1016,18 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
         'purchase_date': _fmtDate(_purchaseDate),
         'vendor_id': _selectedVendorId,
         'vendor_snapshot': jsonEncode(vendorSnapshot),
-        'same_as_vendor': _sameAsVendor ? 1 : 0,
-        'delivery_name': _sameAsVendor ? _vendorNameCtrl.text.trim() : _deliveryNameCtrl.text.trim(),
-        'delivery_address': _sameAsVendor ? _vendorAddrCtrl.text.trim() : _deliveryAddrCtrl.text.trim(),
-        'delivery_state': _sameAsVendor ? _vendorStateCtrl.text.trim() : _deliveryStateCtrl.text.trim(),
-        'delivery_contact': _sameAsVendor ? _vendorContactCtrl.text.trim() : _deliveryContactCtrl.text.trim(),
-        'delivery_phone': _sameAsVendor ? _vendorPhoneCtrl.text.trim() : _deliveryPhoneCtrl.text.trim(),
+        'same_as_vendor': 0,
+        'delivery_name': _sameAsBuyer ? _companyName : _deliveryNameCtrl.text.trim(),
+        'delivery_address': _sameAsBuyer ? _companyAddress : _deliveryAddrCtrl.text.trim(),
+        'delivery_state': _sameAsBuyer ? _companyState : _deliveryStateCtrl.text.trim(),
+        'delivery_contact': _sameAsBuyer ? _companyContact : _deliveryContactCtrl.text.trim(),
+        'delivery_phone': _sameAsBuyer ? _companyPhone : _deliveryPhoneCtrl.text.trim(),
         'weight': weight,
         'weight_adj': weightAdj,
         'total_weight': weight + weightAdj,
         'loading_charges': loading,
         'freight_charges': freight,
-        'freight_paid_by': _freightPaidBy,
+        'freight_paid_by': normalizedFreightBy,
         'vehicle_no': _vehicleCtrl.text.trim(),
         'lr_no': _lrCtrl.text.trim(),
         'transporter': _transporterCtrl.text.trim(),
@@ -873,12 +1057,16 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
         'payment_method': _selectedPaymentMode,
         'payment_date': _paymentDate.toIso8601String(),
         'remarks': _remarksCtrl.text.trim(),
-        'bank_details': _bankNameCtrl.text.trim().isNotEmpty ? formattedBankSummary : '',
-        'vendor_bank_name': _bankNameCtrl.text.trim(),
-        'vendor_account_no': _bankAcNoCtrl.text.trim(),
-        'vendor_ifsc': _bankIfscCtrl.text.trim(),
-        'vendor_account_type': _bankAcType,
-        'vendor_bank_address': _bankAddrCtrl.text.trim(),
+        'bank_details': formattedBankSummary,
+        'vendor_bank_name': (modeClass == 'cash' || modeClass == 'upi') ? '' : _bankNameCtrl.text.trim(),
+        'vendor_account_no': (modeClass == 'cash' || modeClass == 'upi') ? '' : _bankAcNoCtrl.text.trim(),
+        'vendor_ifsc': (modeClass == 'cash' || modeClass == 'upi') ? '' : _bankIfscCtrl.text.trim(),
+        'vendor_account_type': (modeClass == 'cash' || modeClass == 'upi') ? '' : _bankAcType,
+        'vendor_bank_address': (modeClass == 'cash' || modeClass == 'upi') ? '' : _bankAddrCtrl.text.trim(),
+        'vendor_upi_id': modeClass == 'upi' ? _upiIdCtrl.text.trim() : '',
+        'cheque_no': modeClass == 'cheque' ? _chequeNoCtrl.text.trim() : '',
+        'cheque_date': modeClass == 'cheque' ? _chequeDateCtrl.text.trim() : '',
+        'reference_no': modeClass == 'cash' ? '' : _refNoCtrl.text.trim(),
         'created_at': DateTime.now().toIso8601String(),
       };
 
@@ -977,7 +1165,13 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
           children: [
             Container(width: 4, height: 18, color: Colors.teal.shade700),
             const SizedBox(width: 8),
-            Text(title, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+            Flexible(
+              child: Text(
+                title,
+                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
           ],
         ),
       );
@@ -1092,6 +1286,30 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                 icon: const Icon(Icons.picture_as_pdf),
                 label: const Text('Save PDF'),
               ),
+              if (bal > 0.01 && (inv['status'] ?? '').toString().toLowerCase() != 'paid')
+                ElevatedButton.icon(
+                  key: const Key('pinv_success_payment_btn'),
+                  onPressed: () async {
+                    final paidOk = await showDialog<bool>(
+                      context: context,
+                      barrierDismissible: false,
+                      builder: (_) => InvoicePaymentDialog(
+                        isPurchase: true,
+                        invoice: inv,
+                      ),
+                    );
+                    if (paidOk == true && mounted) {
+                      final updated = await _svc.getPurchaseInvoiceById((inv['id'] as num).toInt());
+                      if (updated != null && mounted) {
+                        setState(() => _generatedInvoice = updated);
+                      }
+                      widget.onSaved?.call();
+                    }
+                  },
+                  icon: const Icon(Icons.payments_outlined),
+                  label: const Text('Payment'),
+                  style: ElevatedButton.styleFrom(backgroundColor: Colors.orange.shade700, foregroundColor: Colors.white),
+                ),
               OutlinedButton(
                 onPressed: () => Navigator.pop(context, true),
                 child: const Text('Done'),
@@ -1261,92 +1479,33 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                     ],
                   ),
                   const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: InkWell(
-                          onTap: () async {
-                            final picked = await showDatePicker(
-                              context: context,
-                              initialDate: _purchaseDate,
-                              firstDate: DateTime(2000),
-                              lastDate: DateTime(2100),
-                            );
-                            if (picked != null && mounted) setState(() => _purchaseDate = picked);
-                          },
-                          child: InputDecorator(
-                            decoration: const InputDecoration(
-                              labelText: 'Purchase Date',
-                              border: OutlineInputBorder(),
-                              isDense: true,
-                              suffixIcon: Icon(Icons.calendar_today, size: 16),
-                            ),
-                            child: Text(_fmtDate(_purchaseDate)),
-                          ),
-                        ),
+                  InkWell(
+                    onTap: () async {
+                      final picked = await showDatePicker(
+                        context: context,
+                        initialDate: _purchaseDate,
+                        firstDate: DateTime(2000),
+                        lastDate: DateTime(2100),
+                      );
+                      if (picked != null && mounted) setState(() => _purchaseDate = picked);
+                    },
+                    child: InputDecorator(
+                      decoration: const InputDecoration(
+                        labelText: 'Purchase Date',
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                        suffixIcon: Icon(Icons.calendar_today, size: 16),
                       ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: DropdownButtonFormField<int?>(
-                          key: const Key('pinv_linked_purchase_dropdown'),
-                          value: widget.purchases.any((p) => _toInt(p['id']) == _linkedPurchaseId)
-                              ? _linkedPurchaseId
-                              : null,
-                          isExpanded: true,
-                          hint: const Text('Select Purchase Entry *'),
-                          decoration: InputDecoration(
-                            labelText: 'Linked Purchase Entry *',
-                            border: const OutlineInputBorder(),
-                            isDense: true,
-                            filled: widget.editInvoiceId != null,
-                            fillColor: widget.editInvoiceId != null ? Colors.grey.shade100 : null,
-                          ),
-                          items: [
-                            if (widget.editInvoiceId != null && _linkedPurchaseId == null)
-                              const DropdownMenuItem<int?>(value: null, child: Text('Standalone / Legacy Invoice')),
-                            ...widget.purchases.map((p) {
-                              final pName = p['product']?['name'] ?? 'Material';
-                              final effCost = PurchaseInvoiceService.resolveEffectivePurchaseCost(p);
-                              final vName = (p['vendor']?['name'] ?? '').toString().trim();
-                              final vSuffix = vName.isNotEmpty ? ' • $vName' : '';
-                              return DropdownMenuItem<int?>(
-                                value: _toInt(p['id']),
-                                child: Text(
-                                  'PUR-${p['id']} • $pName$vSuffix (₹${effCost.toStringAsFixed(2).replaceAll(RegExp(r'\.00$'), '')})',
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              );
-                            }),
-                          ],
-                          validator: (v) =>
-                              (widget.editInvoiceId == null && v == null) ? 'Required' : null,
-                          onChanged: (_saving || widget.editInvoiceId != null)
-                              ? null
-                              : (val) async {
-                                  if (val == null) return;
-                                  final match = widget.purchases.cast<Map<String, dynamic>?>().firstWhere(
-                                    (p) => _toInt(p?['id']) == val,
-                                    orElse: () => null,
-                                  );
-                                  if (match != null) {
-                                    _idempotencyKey = null;
-                                    await _applyLinkedPurchase(match);
-                                    if (mounted) {
-                                      _errorMessage = null;
-                                      _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal);
-                                      setState(() {});
-                                    }
-                                  }
-                                },
-                        ),
-                      ),
-                    ],
+                      child: Text(_fmtDate(_purchaseDate)),
+                    ),
                   ),
 
-                  // B. Vendor Details (Read-Only from Linked Purchase/Vendor)
-                  _sectionTitle('B. Vendor Details (Read-Only)'),
+                  // B. Vendor Details
+                  _sectionTitle(_isPurchaseLinked ? 'B. Vendor Details (Read-Only)' : 'B. Vendor Details'),
                   Text(
-                    'Populated automatically from the linked Purchase / Vendor. Edit the source Purchase or Vendor master to change.',
+                    _isPurchaseLinked
+                        ? 'Populated automatically from the linked Purchase / Vendor. Edit the source Purchase or Vendor master to change.'
+                        : 'Select a Vendor from your Vendor records or enter vendor details.',
                     style: TextStyle(fontSize: 11, color: Colors.grey.shade700),
                   ),
                   const SizedBox(height: 6),
@@ -1357,11 +1516,11 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                         : null,
                     isExpanded: true,
                     decoration: InputDecoration(
-                      labelText: 'Linked Vendor (Read-Only)',
+                      labelText: _isPurchaseLinked ? 'Linked Vendor (Read-Only)' : 'Select Vendor *',
                       border: const OutlineInputBorder(),
                       isDense: true,
-                      filled: true,
-                      fillColor: Colors.grey.shade100,
+                      filled: _isPurchaseLinked,
+                      fillColor: _isPurchaseLinked ? Colors.grey.shade100 : null,
                     ),
                     items: widget.vendors
                         .map(
@@ -1371,7 +1530,9 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                           ),
                         )
                         .toList(),
-                    onChanged: null,
+                    onChanged: _isPurchaseLinked
+                        ? null
+                        : (val) => setState(() => _applyVendor(val)),
                   ),
                   const SizedBox(height: 8),
                   Row(
@@ -1380,13 +1541,13 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                         child: TextFormField(
                           key: const Key('pinv_vendor_name_field'),
                           controller: _vendorNameCtrl,
-                          readOnly: true,
+                          readOnly: _isPurchaseLinked,
                           decoration: InputDecoration(
                             labelText: 'Vendor Name *',
                             border: const OutlineInputBorder(),
                             isDense: true,
-                            filled: true,
-                            fillColor: Colors.grey.shade100,
+                            filled: _isPurchaseLinked,
+                            fillColor: _isPurchaseLinked ? Colors.grey.shade100 : null,
                           ),
                           validator: (v) => (v == null || v.trim().isEmpty) ? 'Required' : null,
                         ),
@@ -1396,13 +1557,13 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                         child: TextFormField(
                           key: const Key('pinv_vendor_gstin_field'),
                           controller: _vendorGstinCtrl,
-                          readOnly: true,
+                          readOnly: _isPurchaseLinked,
                           decoration: InputDecoration(
                             labelText: 'GSTIN',
                             border: const OutlineInputBorder(),
                             isDense: true,
-                            filled: true,
-                            fillColor: Colors.grey.shade100,
+                            filled: _isPurchaseLinked,
+                            fillColor: _isPurchaseLinked ? Colors.grey.shade100 : null,
                           ),
                         ),
                       ),
@@ -1415,14 +1576,15 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                         child: TextFormField(
                           key: const Key('pinv_vendor_state_field'),
                           controller: _vendorStateCtrl,
-                          readOnly: true,
+                          readOnly: _isPurchaseLinked,
                           decoration: InputDecoration(
                             labelText: 'State',
                             border: const OutlineInputBorder(),
                             isDense: true,
-                            filled: true,
-                            fillColor: Colors.grey.shade100,
+                            filled: _isPurchaseLinked,
+                            fillColor: _isPurchaseLinked ? Colors.grey.shade100 : null,
                           ),
+                          onChanged: (_) => setState(() => _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal)),
                         ),
                       ),
                       const SizedBox(width: 8),
@@ -1430,13 +1592,13 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                         child: TextFormField(
                           key: const Key('pinv_vendor_contact_field'),
                           controller: _vendorContactCtrl,
-                          readOnly: true,
+                          readOnly: _isPurchaseLinked,
                           decoration: InputDecoration(
                             labelText: 'Contact Person',
                             border: const OutlineInputBorder(),
                             isDense: true,
-                            filled: true,
-                            fillColor: Colors.grey.shade100,
+                            filled: _isPurchaseLinked,
+                            fillColor: _isPurchaseLinked ? Colors.grey.shade100 : null,
                           ),
                         ),
                       ),
@@ -1445,13 +1607,13 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                         child: TextFormField(
                           key: const Key('pinv_vendor_phone_field'),
                           controller: _vendorPhoneCtrl,
-                          readOnly: true,
+                          readOnly: _isPurchaseLinked,
                           decoration: InputDecoration(
                             labelText: 'Phone',
                             border: const OutlineInputBorder(),
                             isDense: true,
-                            filled: true,
-                            fillColor: Colors.grey.shade100,
+                            filled: _isPurchaseLinked,
+                            fillColor: _isPurchaseLinked ? Colors.grey.shade100 : null,
                           ),
                         ),
                       ),
@@ -1461,20 +1623,36 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                   TextFormField(
                     key: const Key('pinv_vendor_addr_field'),
                     controller: _vendorAddrCtrl,
-                    readOnly: true,
+                    readOnly: _isPurchaseLinked,
                     decoration: InputDecoration(
                       labelText: 'Address',
                       border: const OutlineInputBorder(),
                       isDense: true,
-                      filled: true,
-                      fillColor: Colors.grey.shade100,
+                      filled: _isPurchaseLinked,
+                      fillColor: _isPurchaseLinked ? Colors.grey.shade100 : null,
                     ),
                   ),
 
-                  // C. Item Details (Read-Only from Linked Purchase)
-                  _sectionTitle('C. Item Details (Read-Only)'),
+                  // C. Item Details
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Expanded(
+                        child: _sectionTitle(_isPurchaseLinked ? 'C. Item Details (Read-Only)' : 'C. Item Details'),
+                      ),
+                      if (!_isPurchaseLinked)
+                        TextButton.icon(
+                          key: const Key('pinv_add_item_btn'),
+                          onPressed: _addStandaloneItem,
+                          icon: const Icon(Icons.add_circle_outline, size: 18),
+                          label: const Text('Add Item'),
+                        ),
+                    ],
+                  ),
                   Text(
-                    'Populated automatically from the linked Purchase record. Edit the source Purchase to modify item details.',
+                    _isPurchaseLinked
+                        ? 'Populated automatically from the linked Purchase record. Edit the source Purchase to modify item details.'
+                        : 'Select materials and enter quantities, prices, and GST rates.',
                     style: TextStyle(fontSize: 11, color: Colors.grey.shade700),
                   ),
                   const SizedBox(height: 6),
@@ -1488,9 +1666,11 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                         borderRadius: BorderRadius.circular(8),
                         border: Border.all(color: Colors.amber.shade300),
                       ),
-                      child: const Text(
-                        'Select a Linked Purchase Entry above to populate Vendor and Item Details.',
-                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500),
+                      child: Text(
+                        _isPurchaseLinked
+                            ? 'Linked purchase has no items.'
+                            : 'Click "Add Item" above to add materials to this Purchase Invoice.',
+                        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w500),
                       ),
                     ),
                   ..._items.asMap().entries.map((entry) {
@@ -1524,7 +1704,20 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text('Item ${i + 1} (Read-Only)', style: const TextStyle(fontWeight: FontWeight.bold)),
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Text(_isPurchaseLinked ? 'Item ${i + 1} (Read-Only)' : 'Item ${i + 1}', style: const TextStyle(fontWeight: FontWeight.bold)),
+                                if (!_isPurchaseLinked && _items.length > 1)
+                                  IconButton(
+                                    icon: const Icon(Icons.delete_outline, color: Colors.red, size: 18),
+                                    onPressed: () => setState(() {
+                                      _items.removeAt(i).dispose();
+                                      _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal);
+                                    }),
+                                  ),
+                              ],
+                            ),
                             const SizedBox(height: 8),
                             Row(
                               children: [
@@ -1538,11 +1731,35 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                                       labelText: 'Material / Product',
                                       border: const OutlineInputBorder(),
                                       isDense: true,
-                                      filled: true,
-                                      fillColor: Colors.grey.shade100,
+                                      filled: _isPurchaseLinked,
+                                      fillColor: _isPurchaseLinked ? Colors.grey.shade100 : null,
                                     ),
                                     items: productItems,
-                                    onChanged: null,
+                                    onChanged: _isPurchaseLinked
+                                        ? null
+                                        : (pid) {
+                                            final p = _findProduct(pid);
+                                            setState(() {
+                                              it.productId = pid;
+                                              if (p != null) {
+                                                it.descCtrl.text = (p['name'] ?? '').toString();
+                                                it.hsnCtrl.text = (p['hsn_code'] ?? p['hsn'] ?? '').toString();
+                                                it.primaryUnit = (p['primary_unit'] ?? 'KG').toString();
+                                                it.secondaryUnit = (p['secondary_unit'] ?? '').toString();
+                                                final c = (p['conversion_factor'] as num?)?.toDouble() ?? 1.0;
+                                                it.conversionFactor = c > 0 ? c : 1.0;
+                                                final defPrice = (p['default_purchase_price'] as num?)?.toDouble() ?? 0.0;
+                                                if (defPrice > 0) {
+                                                  it.priPriceCtrl.text = CalculationService.formatStockQuantity(defPrice);
+                                                  _syncItemDualUnit(it, 'pri_price');
+                                                }
+                                                final gRate = (p['gst_rate'] as num?)?.toDouble() ?? 0.0;
+                                                it.gstRateCtrl.text = CalculationService.formatStockQuantity(gRate);
+                                                _syncItemDualUnit(it, 'pri_qty');
+                                              }
+                                              _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal);
+                                            });
+                                          },
                                   ),
                                 ),
                                 const SizedBox(width: 8),
@@ -1550,13 +1767,13 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                                   flex: 2,
                                   child: TextFormField(
                                     controller: it.hsnCtrl,
-                                    readOnly: true,
+                                    readOnly: _isPurchaseLinked,
                                     decoration: InputDecoration(
                                       labelText: 'HSN/SAC',
                                       border: const OutlineInputBorder(),
                                       isDense: true,
-                                      filled: true,
-                                      fillColor: Colors.grey.shade100,
+                                      filled: _isPurchaseLinked,
+                                      fillColor: _isPurchaseLinked ? Colors.grey.shade100 : null,
                                     ),
                                   ),
                                 ),
@@ -1576,14 +1793,21 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                                   child: TextFormField(
                                     key: Key('pinv_item_${i}_pri_qty'),
                                     controller: it.priQtyCtrl,
-                                    readOnly: true,
+                                    readOnly: _isPurchaseLinked,
+                                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
                                     decoration: InputDecoration(
                                       labelText: 'Primary Qty (${it.primaryUnit})',
                                       border: const OutlineInputBorder(),
                                       isDense: true,
-                                      filled: true,
-                                      fillColor: Colors.grey.shade100,
+                                      filled: _isPurchaseLinked,
+                                      fillColor: _isPurchaseLinked ? Colors.grey.shade100 : null,
                                     ),
+                                    onChanged: _isPurchaseLinked
+                                        ? null
+                                        : (_) => setState(() {
+                                              _syncItemDualUnit(it, 'pri_qty');
+                                              _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal);
+                                            }),
                                   ),
                                 ),
                                 const SizedBox(width: 8),
@@ -1591,15 +1815,22 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                                   child: TextFormField(
                                     key: Key('pinv_item_${i}_sec_qty'),
                                     controller: it.secQtyCtrl,
-                                    readOnly: true,
+                                    readOnly: _isPurchaseLinked || !hasSec,
+                                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
                                     decoration: InputDecoration(
                                       labelText: hasSec ? 'Secondary Qty (${it.secondaryUnit})' : 'Secondary Qty',
                                       hintText: hasSec ? '0' : 'N/A',
-                                      filled: true,
-                                      fillColor: Colors.grey.shade100,
+                                      filled: _isPurchaseLinked || !hasSec,
+                                      fillColor: (_isPurchaseLinked || !hasSec) ? Colors.grey.shade100 : null,
                                       border: const OutlineInputBorder(),
                                       isDense: true,
                                     ),
+                                    onChanged: (_isPurchaseLinked || !hasSec)
+                                        ? null
+                                        : (_) => setState(() {
+                                              _syncItemDualUnit(it, 'sec_qty');
+                                              _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal);
+                                            }),
                                   ),
                                 ),
                               ],
@@ -1611,14 +1842,21 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                                   child: TextFormField(
                                     key: Key('pinv_item_${i}_pri_price'),
                                     controller: it.priPriceCtrl,
-                                    readOnly: true,
+                                    readOnly: _isPurchaseLinked,
+                                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
                                     decoration: InputDecoration(
                                       labelText: 'Price / ${it.primaryUnit} (₹)',
                                       border: const OutlineInputBorder(),
                                       isDense: true,
-                                      filled: true,
-                                      fillColor: Colors.grey.shade100,
+                                      filled: _isPurchaseLinked,
+                                      fillColor: _isPurchaseLinked ? Colors.grey.shade100 : null,
                                     ),
+                                    onChanged: _isPurchaseLinked
+                                        ? null
+                                        : (_) => setState(() {
+                                              _syncItemDualUnit(it, 'pri_price');
+                                              _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal);
+                                            }),
                                   ),
                                 ),
                                 const SizedBox(width: 8),
@@ -1626,15 +1864,22 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                                   child: TextFormField(
                                     key: Key('pinv_item_${i}_sec_price'),
                                     controller: it.secPriceCtrl,
-                                    readOnly: true,
+                                    readOnly: _isPurchaseLinked || !hasSec,
+                                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
                                     decoration: InputDecoration(
                                       labelText: hasSec ? 'Price / ${it.secondaryUnit} (₹)' : 'Price / Sec',
                                       hintText: hasSec ? '0' : 'N/A',
-                                      filled: true,
-                                      fillColor: Colors.grey.shade100,
+                                      filled: _isPurchaseLinked || !hasSec,
+                                      fillColor: (_isPurchaseLinked || !hasSec) ? Colors.grey.shade100 : null,
                                       border: const OutlineInputBorder(),
                                       isDense: true,
                                     ),
+                                    onChanged: (_isPurchaseLinked || !hasSec)
+                                        ? null
+                                        : (_) => setState(() {
+                                              _syncItemDualUnit(it, 'sec_price');
+                                              _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal);
+                                            }),
                                   ),
                                 ),
                                 const SizedBox(width: 8),
@@ -1643,14 +1888,18 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                                   child: TextFormField(
                                     key: Key('pinv_item_${i}_gst'),
                                     controller: it.gstRateCtrl,
-                                    readOnly: true,
+                                    readOnly: _isPurchaseLinked,
+                                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
                                     decoration: InputDecoration(
                                       labelText: 'GST %',
                                       border: const OutlineInputBorder(),
                                       isDense: true,
-                                      filled: true,
-                                      fillColor: Colors.grey.shade100,
+                                      filled: _isPurchaseLinked,
+                                      fillColor: _isPurchaseLinked ? Colors.grey.shade100 : null,
                                     ),
+                                    onChanged: _isPurchaseLinked
+                                        ? null
+                                        : (_) => setState(() => _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal)),
                                   ),
                                 ),
                               ],
@@ -1676,64 +1925,180 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                     );
                   }),
 
-                  // D. Delivery Details
+                  // D. Delivery Details (Buyer Company)
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      _sectionTitle('D. Delivery Details'),
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Checkbox(
-                            value: _sameAsVendor,
-                            onChanged: (v) => setState(() {
-                              _sameAsVendor = v ?? true;
-                              if (_sameAsVendor) {
-                                _copyVendorToDelivery();
-                              } else if (_companyName.isNotEmpty && _deliveryNameCtrl.text == _vendorNameCtrl.text) {
-                                _deliveryNameCtrl.text = _companyName;
-                              }
-                            }),
-                          ),
-                          const Text('Same as Vendor Address', style: TextStyle(fontSize: 12)),
-                        ],
+                      Expanded(child: _sectionTitle('D. Delivery Details (Buyer)')),
+                      Flexible(
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Checkbox(
+                              key: const Key('pinv_same_as_buyer_checkbox'),
+                              value: _sameAsBuyer,
+                              onChanged: (v) => setState(() {
+                                _sameAsBuyer = v ?? true;
+                                if (_sameAsBuyer) {
+                                  _applyCompanyToDelivery();
+                                }
+                              }),
+                            ),
+                            const Flexible(
+                              child: Text(
+                                'Same as Buyer Profile',
+                                style: TextStyle(fontSize: 12),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ],
                   ),
-                  if (!_sameAsVendor) ...[
-                    TextFormField(
-                      controller: _deliveryAddrCtrl,
-                      decoration: const InputDecoration(labelText: 'Delivery Address', border: OutlineInputBorder(), isDense: true),
-                    ),
-                    const SizedBox(height: 8),
+                  TextFormField(
+                    key: const Key('pinv_delivery_name_field'),
+                    controller: _deliveryNameCtrl,
+                    readOnly: _sameAsBuyer,
+                    decoration: const InputDecoration(labelText: 'Buyer / Delivery Name', border: OutlineInputBorder(), isDense: true),
+                  ),
+                  const SizedBox(height: 8),
+                  TextFormField(
+                    key: const Key('pinv_delivery_addr_field'),
+                    controller: _deliveryAddrCtrl,
+                    readOnly: _sameAsBuyer,
+                    decoration: const InputDecoration(labelText: 'Delivery Address (Buyer)', border: OutlineInputBorder(), isDense: true),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextFormField(
+                          key: const Key('pinv_delivery_state_field'),
+                          controller: _deliveryStateCtrl,
+                          readOnly: _sameAsBuyer,
+                          decoration: const InputDecoration(labelText: 'Buyer State', border: OutlineInputBorder(), isDense: true),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextFormField(
+                          key: const Key('pinv_delivery_gstin_field'),
+                          controller: _deliveryGstinCtrl,
+                          readOnly: true,
+                          decoration: const InputDecoration(labelText: 'Buyer GSTIN', border: OutlineInputBorder(), isDense: true),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextFormField(
+                          key: const Key('pinv_delivery_contact_field'),
+                          controller: _deliveryContactCtrl,
+                          readOnly: _sameAsBuyer,
+                          decoration: const InputDecoration(labelText: 'Delivery Contact Person', border: OutlineInputBorder(), isDense: true),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextFormField(
+                          key: const Key('pinv_delivery_phone_field'),
+                          controller: _deliveryPhoneCtrl,
+                          readOnly: _sameAsBuyer,
+                          decoration: const InputDecoration(labelText: 'Delivery Phone', border: OutlineInputBorder(), isDense: true),
+                        ),
+                      ),
+                    ],
+                  ),
+
+                  // E. Freight Paid By & Transport Details
+                  _sectionTitle('E. Freight Paid By & Transport'),
+                  const Text('Freight Paid By:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: RadioListTile<String>(
+                          key: const Key('pinv_freight_buyer'),
+                          contentPadding: EdgeInsets.zero,
+                          dense: true,
+                          visualDensity: VisualDensity.compact,
+                          title: const Text('Buyer', style: TextStyle(fontSize: 12)),
+                          value: 'Buyer',
+                          groupValue: _freightPaidBy,
+                          onChanged: (v) => setState(() {
+                            _freightPaidBy = v!;
+                            _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal);
+                          }),
+                        ),
+                      ),
+                      Expanded(
+                        child: RadioListTile<String>(
+                          key: const Key('pinv_freight_seller'),
+                          contentPadding: EdgeInsets.zero,
+                          dense: true,
+                          visualDensity: VisualDensity.compact,
+                          title: const Text('Seller', style: TextStyle(fontSize: 12)),
+                          value: 'Seller',
+                          groupValue: _freightPaidBy,
+                          onChanged: (v) => setState(() {
+                            _freightPaidBy = v!;
+                            _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal);
+                          }),
+                        ),
+                      ),
+                      Expanded(
+                        child: RadioListTile<String>(
+                          key: const Key('pinv_freight_none'),
+                          contentPadding: EdgeInsets.zero,
+                          dense: true,
+                          visualDensity: VisualDensity.compact,
+                          title: const Text('None', style: TextStyle(fontSize: 12)),
+                          value: 'None',
+                          groupValue: _freightPaidBy,
+                          onChanged: (v) => setState(() {
+                            _freightPaidBy = v!;
+                            if (_freightPaidBy == 'None') {
+                              _loadingCtrl.text = '0';
+                              _freightCtrl.text = '0';
+                            }
+                            _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal);
+                          }),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (_freightPaidBy != 'None') ...[
+                    const SizedBox(height: 6),
+                    const Text('Transport & Additional Charges', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12)),
+                    const SizedBox(height: 6),
                     Row(
                       children: [
                         Expanded(
                           child: TextFormField(
-                            controller: _deliveryStateCtrl,
-                            decoration: const InputDecoration(labelText: 'Delivery State', border: OutlineInputBorder(), isDense: true),
+                            key: const Key('pinv_loading_field'),
+                            controller: _loadingCtrl,
+                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                            decoration: const InputDecoration(labelText: 'Loading Charges (₹)', border: OutlineInputBorder(), isDense: true),
+                            onChanged: (_) => setState(() => _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal)),
                           ),
                         ),
                         const SizedBox(width: 8),
                         Expanded(
                           child: TextFormField(
-                            controller: _deliveryContactCtrl,
-                            decoration: const InputDecoration(labelText: 'Delivery Contact Person', border: OutlineInputBorder(), isDense: true),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: TextFormField(
-                            controller: _deliveryPhoneCtrl,
-                            decoration: const InputDecoration(labelText: 'Delivery Phone', border: OutlineInputBorder(), isDense: true),
+                            key: const Key('pinv_freight_field'),
+                            controller: _freightCtrl,
+                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                            decoration: const InputDecoration(labelText: 'Freight Charges (₹)', border: OutlineInputBorder(), isDense: true),
+                            onChanged: (_) => setState(() => _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal)),
                           ),
                         ),
                       ],
                     ),
                   ],
-
-                  // E. Transport & Additional Charges
-                  _sectionTitle('E. Transport & Additional Charges'),
+                  const SizedBox(height: 8),
                   Row(
                     children: [
                       Expanded(
@@ -1770,80 +2135,6 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                     children: [
                       Expanded(
                         child: TextFormField(
-                          key: const Key('pinv_loading_field'),
-                          controller: _loadingCtrl,
-                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                          decoration: const InputDecoration(labelText: 'Loading Charges (₹)', border: OutlineInputBorder(), isDense: true),
-                          onChanged: (_) => setState(() => _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal)),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: TextFormField(
-                          key: const Key('pinv_freight_field'),
-                          controller: _freightCtrl,
-                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                          decoration: const InputDecoration(labelText: 'Freight Charges (₹)', border: OutlineInputBorder(), isDense: true),
-                          onChanged: (_) => setState(() => _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal)),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 4),
-                  const Text('Freight Paid By:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: RadioListTile<String>(
-                          key: const Key('pinv_freight_buyer'),
-                          contentPadding: EdgeInsets.zero,
-                          dense: true,
-                          visualDensity: VisualDensity.compact,
-                          title: const Text('Buyer', style: TextStyle(fontSize: 12)),
-                          value: 'Buyer',
-                          groupValue: _freightPaidBy,
-                          onChanged: (v) => setState(() {
-                            _freightPaidBy = v!;
-                            _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal);
-                          }),
-                        ),
-                      ),
-                      Expanded(
-                        child: RadioListTile<String>(
-                          key: const Key('pinv_freight_company'),
-                          contentPadding: EdgeInsets.zero,
-                          dense: true,
-                          visualDensity: VisualDensity.compact,
-                          title: const Text('Company', style: TextStyle(fontSize: 12)),
-                          value: 'Company',
-                          groupValue: _freightPaidBy,
-                          onChanged: (v) => setState(() {
-                            _freightPaidBy = v!;
-                            _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal);
-                          }),
-                        ),
-                      ),
-                      Expanded(
-                        child: RadioListTile<String>(
-                          key: const Key('pinv_freight_none'),
-                          contentPadding: EdgeInsets.zero,
-                          dense: true,
-                          visualDensity: VisualDensity.compact,
-                          title: const Text('None', style: TextStyle(fontSize: 12)),
-                          value: 'None',
-                          groupValue: _freightPaidBy,
-                          onChanged: (v) => setState(() {
-                            _freightPaidBy = v!;
-                            _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal);
-                          }),
-                        ),
-                      ),
-                    ],
-                  ),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextFormField(
                           controller: _vehicleCtrl,
                           decoration: const InputDecoration(labelText: 'Vehicle Number', border: OutlineInputBorder(), isDense: true),
                         ),
@@ -1874,24 +2165,20 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                       child: Column(
                         children: [
                           _sumRow('Item Subtotal', _subtotal),
-                          _sumRow(
-                            _freightPaidBy == 'Buyer'
-                                ? 'Loading Charges'
-                                : (_freightPaidBy == 'Company' ? 'Less: Loading (Company)' : 'Loading (None / Excluded)'),
-                            _freightPaidBy == 'Company'
-                                ? -(double.tryParse(_loadingCtrl.text) ?? 0)
-                                : (double.tryParse(_loadingCtrl.text) ?? 0),
-                            grey: _freightPaidBy == 'None',
-                          ),
-                          _sumRow(
-                            _freightPaidBy == 'Buyer'
-                                ? 'Freight Charges'
-                                : (_freightPaidBy == 'Company' ? 'Less: Freight (Company)' : 'Freight (None / Excluded)'),
-                            _freightPaidBy == 'Company'
-                                ? -(double.tryParse(_freightCtrl.text) ?? 0)
-                                : (double.tryParse(_freightCtrl.text) ?? 0),
-                            grey: _freightPaidBy == 'None',
-                          ),
+                          if (_freightPaidBy != 'None') ...[
+                            _sumRow(
+                              _freightPaidBy == 'Seller' ? 'Less: Loading (Seller)' : 'Loading Charges (Buyer)',
+                              _freightPaidBy == 'Seller'
+                                  ? -(double.tryParse(_loadingCtrl.text) ?? 0)
+                                  : (double.tryParse(_loadingCtrl.text) ?? 0),
+                            ),
+                            _sumRow(
+                              _freightPaidBy == 'Seller' ? 'Less: Freight (Seller)' : 'Freight Charges (Buyer)',
+                              _freightPaidBy == 'Seller'
+                                  ? -(double.tryParse(_freightCtrl.text) ?? 0)
+                                  : (double.tryParse(_freightCtrl.text) ?? 0),
+                            ),
+                          ],
                           _sumRow('Taxable Amount', summary['taxable_amount'] ?? 0, bold: true),
                           if ((summary['igst'] ?? 0) > 0)
                             _sumRow('IGST', summary['igst'] ?? 0)
@@ -1999,6 +2286,11 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                           lookupCategory: 'Payment Account',
                           labelText: 'Payment Account',
                           isDense: true,
+                          onRefreshRequested: () async {
+                            final refreshed = await Provider.of<ApiService>(context, listen: false)
+                                .getAppConfigurations(category: 'Payment Account', status: 'Active');
+                            if (mounted) setState(() => _paymentAccounts = refreshed);
+                          },
                           onChanged: (v) => setState(() => _selectedPaymentAccount = v),
                         ),
                       ),
@@ -2010,6 +2302,11 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                           lookupCategory: 'Payment Mode',
                           labelText: 'Payment Mode',
                           isDense: true,
+                          onRefreshRequested: () async {
+                            final refreshed = await Provider.of<ApiService>(context, listen: false)
+                                .getAppConfigurations(category: 'Payment Mode', status: 'Active');
+                            if (mounted) setState(() => _paymentModes = refreshed);
+                          },
                           onChanged: (v) => setState(() => _selectedPaymentMode = v),
                         ),
                       ),
@@ -2039,75 +2336,178 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                     ],
                   ),
 
-                  // H. Remarks & Bank Details
-                  _sectionTitle('H. Remarks & Vendor Bank Details'),
+                  // H. Remarks & Payment Mode Bank / UPI / Cheque Details
+                  _sectionTitle('H. Remarks & Vendor Payment Details'),
                   TextFormField(
+                    key: const Key('pinv_remarks_field'),
                     controller: _remarksCtrl,
                     decoration: const InputDecoration(labelText: 'Remarks / Terms and Conditions', border: OutlineInputBorder(), isDense: true),
                   ),
                   const SizedBox(height: 8),
-                  if (_vendorSavedBanks.isNotEmpty) ...[
-                    DropdownButtonFormField<int>(
-                      decoration: const InputDecoration(labelText: 'Select Vendor Bank Account', border: OutlineInputBorder(), isDense: true),
-                      items: _vendorSavedBanks.asMap().entries.map((e) {
-                        final b = e.value;
-                        return DropdownMenuItem<int>(
-                          value: e.key,
-                          child: Text('${b['bank_name'] ?? ''} • ${b['ac_no'] ?? ''}'),
+                  Builder(
+                    builder: (_) {
+                      final modeClass = CalculationService.classifyPaymentMode(_selectedPaymentMode);
+                      if (modeClass == 'cash') {
+                        return Container(
+                          key: const Key('pinv_cash_bank_hidden_note'),
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: Colors.grey.shade100,
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(color: Colors.grey.shade300),
+                          ),
+                          child: const Text(
+                            'Cash Payment Mode selected — vendor bank/UPI/cheque details are not required.',
+                            style: TextStyle(fontSize: 12, color: Colors.black54),
+                          ),
                         );
-                      }).toList(),
-                      onChanged: (idx) {
-                        if (idx != null) setState(() => _applyBankEntry(_vendorSavedBanks[idx]));
-                      },
-                    ),
-                    const SizedBox(height: 8),
-                  ],
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextFormField(
-                          controller: _bankNameCtrl,
-                          decoration: const InputDecoration(labelText: 'Bank Name', border: OutlineInputBorder(), isDense: true),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: TextFormField(
-                          controller: _bankAcNoCtrl,
-                          decoration: const InputDecoration(labelText: 'Account Number', border: OutlineInputBorder(), isDense: true),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextFormField(
-                          controller: _bankIfscCtrl,
-                          decoration: const InputDecoration(labelText: 'IFSC', border: OutlineInputBorder(), isDense: true),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: DropdownButtonFormField<String>(
-                          value: _bankAcType,
-                          decoration: const InputDecoration(labelText: 'Account Type', border: OutlineInputBorder(), isDense: true),
-                          items: const [
-                            DropdownMenuItem(value: 'Savings', child: Text('Savings')),
-                            DropdownMenuItem(value: 'Current', child: Text('Current')),
+                      }
+                      if (modeClass == 'upi') {
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            if (_vendorSavedUpis.isNotEmpty) ...[
+                              DropdownButtonFormField<int>(
+                                key: const Key('pinv_vendor_upi_select'),
+                                decoration: const InputDecoration(labelText: 'Select Vendor UPI ID', border: OutlineInputBorder(), isDense: true),
+                                items: _vendorSavedUpis.asMap().entries.map((e) {
+                                  final u = e.value;
+                                  return DropdownMenuItem<int>(
+                                    value: e.key,
+                                    child: Text('${u['label'] ?? 'UPI'} • ${u['upi_id'] ?? ''}'),
+                                  );
+                                }).toList(),
+                                onChanged: (idx) {
+                                  if (idx != null) setState(() => _upiIdCtrl.text = _vendorSavedUpis[idx]['upi_id'] ?? '');
+                                },
+                              ),
+                              const SizedBox(height: 8),
+                            ],
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: TextFormField(
+                                    key: const Key('pinv_upi_id_field'),
+                                    controller: _upiIdCtrl,
+                                    decoration: const InputDecoration(labelText: 'Vendor UPI ID', border: OutlineInputBorder(), isDense: true),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: TextFormField(
+                                    key: const Key('pinv_ref_no_field'),
+                                    controller: _refNoCtrl,
+                                    decoration: const InputDecoration(labelText: 'UPI / Transaction Reference', border: OutlineInputBorder(), isDense: true),
+                                  ),
+                                ),
+                              ],
+                            ),
                           ],
-                          onChanged: (v) => setState(() => _bankAcType = v ?? 'Savings'),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: TextFormField(
-                          controller: _bankAddrCtrl,
-                          decoration: const InputDecoration(labelText: 'Bank Address', border: OutlineInputBorder(), isDense: true),
-                        ),
-                      ),
-                    ],
+                        );
+                      }
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if (_vendorSavedBanks.isNotEmpty) ...[
+                            DropdownButtonFormField<int>(
+                              decoration: const InputDecoration(labelText: 'Select Vendor Bank Account', border: OutlineInputBorder(), isDense: true),
+                              items: _vendorSavedBanks.asMap().entries.map((e) {
+                                final b = e.value;
+                                return DropdownMenuItem<int>(
+                                  value: e.key,
+                                  child: Text('${b['bank_name'] ?? ''} • ${b['ac_no'] ?? ''}'),
+                                );
+                              }).toList(),
+                              onChanged: (idx) {
+                                if (idx != null) setState(() => _applyBankEntry(_vendorSavedBanks[idx]));
+                              },
+                            ),
+                            const SizedBox(height: 8),
+                          ],
+                          Row(
+                            children: [
+                              Expanded(
+                                child: TextFormField(
+                                  key: const Key('pinv_bank_name_field'),
+                                  controller: _bankNameCtrl,
+                                  decoration: const InputDecoration(labelText: 'Bank Name', border: OutlineInputBorder(), isDense: true),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: TextFormField(
+                                  key: const Key('pinv_bank_ac_no_field'),
+                                  controller: _bankAcNoCtrl,
+                                  decoration: const InputDecoration(labelText: 'Account Number', border: OutlineInputBorder(), isDense: true),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: TextFormField(
+                                  key: const Key('pinv_bank_ifsc_field'),
+                                  controller: _bankIfscCtrl,
+                                  decoration: const InputDecoration(labelText: 'IFSC', border: OutlineInputBorder(), isDense: true),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: DropdownButtonFormField<String>(
+                                  value: _bankAcType,
+                                  decoration: const InputDecoration(labelText: 'Account Type', border: OutlineInputBorder(), isDense: true),
+                                  items: const [
+                                    DropdownMenuItem(value: 'Savings', child: Text('Savings')),
+                                    DropdownMenuItem(value: 'Current', child: Text('Current')),
+                                  ],
+                                  onChanged: (v) => setState(() => _bankAcType = v ?? 'Savings'),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: TextFormField(
+                                  key: const Key('pinv_bank_addr_field'),
+                                  controller: _bankAddrCtrl,
+                                  decoration: const InputDecoration(labelText: 'Bank Address', border: OutlineInputBorder(), isDense: true),
+                                ),
+                              ),
+                            ],
+                          ),
+                          if (modeClass == 'cheque') ...[
+                            const SizedBox(height: 8),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: TextFormField(
+                                    key: const Key('pinv_cheque_no_field'),
+                                    controller: _chequeNoCtrl,
+                                    decoration: const InputDecoration(labelText: 'Cheque Number', border: OutlineInputBorder(), isDense: true),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: TextFormField(
+                                    key: const Key('pinv_cheque_date_field'),
+                                    controller: _chequeDateCtrl,
+                                    decoration: const InputDecoration(labelText: 'Cheque Date (DD/MM/YYYY)', border: OutlineInputBorder(), isDense: true),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ] else ...[
+                            const SizedBox(height: 8),
+                            TextFormField(
+                              key: const Key('pinv_ref_no_field'),
+                              controller: _refNoCtrl,
+                              decoration: const InputDecoration(labelText: 'Transaction / UTR Reference No', border: OutlineInputBorder(), isDense: true),
+                            ),
+                          ],
+                        ],
+                      );
+                    },
                   ),
                 ],
               ),

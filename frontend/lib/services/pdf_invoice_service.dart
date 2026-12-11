@@ -745,20 +745,60 @@ class PdfInvoiceService {
         .toString()
         .trim();
     final companyState = (company['state'] ?? '').toString().trim();
-    final bankDetails =
+    final gstPaymentMode =
+        (invoice['payment_account_type'] ?? invoice['payment_method'] ?? '')
+            .toString()
+            .trim();
+    final gstModeClass = CalculationService.classifyPaymentMode(gstPaymentMode);
+    final rawGstBank =
         (invoice['bank_details'] ?? company['bank_details'] ?? '')
             .toString()
             .trim();
+    final String bankDetails = () {
+      if (gstModeClass == 'cash') {
+        return '';
+      }
+      if (gstModeClass == 'upi') {
+        final upi = (invoice['upi_id'] ?? '').toString().trim();
+        final ref = (invoice['reference_no'] ?? '').toString().trim();
+        if (upi.isNotEmpty || ref.isNotEmpty) {
+          return [
+            if (upi.isNotEmpty) 'UPI ID: $upi',
+            if (ref.isNotEmpty) 'Ref: $ref',
+          ].join('\n');
+        }
+        return rawGstBank;
+      }
+      if (gstModeClass == 'cheque') {
+        final chq = (invoice['cheque_no'] ?? '').toString().trim();
+        final chqDt = (invoice['cheque_date'] ?? '').toString().trim();
+        return [
+          if (rawGstBank.isNotEmpty) rawGstBank,
+          if (chq.isNotEmpty) 'Cheque No: $chq',
+          if (chqDt.isNotEmpty) 'Cheque Date: $chqDt',
+        ].join('\n');
+      }
+      final ref = (invoice['reference_no'] ?? '').toString().trim();
+      return [
+        if (rawGstBank.isNotEmpty) rawGstBank,
+        if (ref.isNotEmpty && !rawGstBank.contains(ref)) 'Ref: $ref',
+      ].join('\n');
+    }();
+    final String saleOrderDateStr =
+        (invoice['sale_order_date'] ?? '').toString().trim();
 
     final items = (invoice['items'] as List?) ?? [];
     final double subtotal = (invoice['subtotal'] as num?)?.toDouble() ?? 0.0;
-    final double loadingCharges =
-        (invoice['loading_charges'] as num?)?.toDouble() ?? 0.0;
-    final double freightCharges =
-        (invoice['freight_charges'] as num?)?.toDouble() ?? 0.0;
-    final String freightPaidBy = (invoice['freight_paid_by'] ?? 'Buyer')
-        .toString();
-    final bool freightByBuyer = freightPaidBy == 'Buyer';
+    final String freightPaidBy = CalculationService.normalizeFreightPaidBy(
+      invoice['freight_paid_by']?.toString(),
+      isSales: true,
+    );
+    final double rawLoading = (invoice['loading_charges'] as num?)?.toDouble() ?? 0.0;
+    final double rawFreight = (invoice['freight_charges'] as num?)?.toDouble() ?? 0.0;
+    final double loadingCharges = freightPaidBy == 'None' ? 0.0 : rawLoading;
+    final double freightCharges = freightPaidBy == 'None' ? 0.0 : rawFreight;
+    final bool freightAdded = CalculationService.shouldAddFreightCharges(freightPaidBy, isSales: true);
+    final bool freightDeducted = CalculationService.shouldDeductFreightCharges(freightPaidBy, isSales: true);
     final double taxableAmount =
         (invoice['taxable_amount'] as num?)?.toDouble() ?? subtotal;
     final double gstRate = (invoice['gst_rate'] as num?)?.toDouble() ?? 18.0;
@@ -893,6 +933,14 @@ class PdfInvoiceService {
                           'Date: $dateStr',
                           style: const pw.TextStyle(fontSize: 10),
                         ),
+                        if (saleOrderDateStr.isNotEmpty)
+                          pw.Text(
+                            'Sales Order Date: $saleOrderDateStr',
+                            style: const pw.TextStyle(
+                              fontSize: 9.5,
+                              color: PdfColors.grey800,
+                            ),
+                          ),
                         if (vehicleNo.isNotEmpty)
                           pw.Text(
                             'Vehicle No: $vehicleNo',
@@ -1130,10 +1178,21 @@ class PdfInvoiceService {
                             ),
                           ),
                         ],
-                        if (bankDetails.isNotEmpty) ...[
+                        if (gstModeClass == 'cash') ...[
                           pw.SizedBox(height: 6),
                           pw.Text(
-                            'Bank Details:',
+                            'Payment Mode: Cash',
+                            style: pw.TextStyle(
+                              fontSize: 8,
+                              fontWeight: pw.FontWeight.bold,
+                            ),
+                          ),
+                        ] else if (bankDetails.isNotEmpty) ...[
+                          pw.SizedBox(height: 6),
+                          pw.Text(
+                            gstModeClass == 'upi'
+                                ? 'UPI Payment Details:'
+                                : (gstModeClass == 'cheque' ? 'Cheque Details:' : 'Bank Details:'),
                             style: pw.TextStyle(
                               fontSize: 8,
                               fontWeight: pw.FontWeight.bold,
@@ -1154,29 +1213,27 @@ class PdfInvoiceService {
                     child: pw.Column(
                       children: [
                         _summaryRow('Subtotal', 'Rs. ${_fmt(subtotal)}'),
-                        if (loadingCharges > 0)
+                        if (freightPaidBy != 'None' && loadingCharges > 0)
                           _summaryRow(
-                            freightByBuyer
-                                ? 'Loading Charges'
-                                : (freightPaidBy == 'Company'
-                                    ? 'Less: Loading (Company)'
-                                    : 'Loading (None)'),
-                            freightPaidBy == 'Company'
+                            freightAdded
+                                ? 'Loading Charges (Seller)'
+                                : (freightDeducted
+                                    ? 'Less: Loading (Buyer)'
+                                    : 'Loading Charges'),
+                            freightDeducted
                                 ? '- Rs. ${_fmt(loadingCharges)}'
                                 : 'Rs. ${_fmt(loadingCharges)}',
-                            color: freightPaidBy == 'None' ? PdfColors.grey600 : null,
                           ),
-                        if (freightCharges > 0)
+                        if (freightPaidBy != 'None' && freightCharges > 0)
                           _summaryRow(
-                            freightByBuyer
-                                ? 'Freight Charges (Buyer)'
-                                : (freightPaidBy == 'Company'
-                                    ? 'Less: Freight (Company)'
-                                    : 'Freight Charges (None)'),
-                            freightPaidBy == 'Company'
+                            freightAdded
+                                ? 'Freight Charges (Seller)'
+                                : (freightDeducted
+                                    ? 'Less: Freight (Buyer)'
+                                    : 'Freight Charges'),
+                            freightDeducted
                                 ? '- Rs. ${_fmt(freightCharges)}'
                                 : 'Rs. ${_fmt(freightCharges)}',
-                            color: freightPaidBy == 'None' ? PdfColors.grey600 : null,
                           ),
                         _summaryRow(
                           'Taxable Amount',
@@ -1954,26 +2011,44 @@ class PdfInvoiceService {
     final vendorState = (vendor['state'] ?? '').toString().trim();
     final vendorContact = (vendor['contact_person'] ?? '').toString().trim();
 
-    // Delivery Details
-    final deliveryName = (invoice['delivery_name'] ?? company['company_name'] ?? '').toString().trim();
-    final deliveryAddress = (invoice['delivery_address'] ?? '').toString().trim();
-    final deliveryState = (invoice['delivery_state'] ?? '').toString().trim();
-    final deliveryContact = (invoice['delivery_contact'] ?? '').toString().trim();
-    final deliveryPhone = (invoice['delivery_phone'] ?? '').toString().trim();
-
     // Company (Buyer)
-    final companyName = (company['company_name'] ?? 'SS Coir Mill').toString().trim();
+    final companyName = (company['company_name'] ?? company['name'] ?? 'SS Coir Mill').toString().trim();
     final companyAddress = (company['address'] ?? '').toString().trim();
     final companyPhone = (company['phone'] ?? '').toString().trim();
     final companyGstin = (company['gstin'] ?? company['gst'] ?? '').toString().trim();
     final companyState = (company['state'] ?? '').toString().trim();
+    final companyContact = (company['managing_director_name'] ?? company['owner'] ?? '').toString().trim();
+
+    // Buyer Delivery Details (MUST represent Buyer Company, never fallback to Vendor)
+    final bool sameAsVendorLegacy = (invoice['same_as_vendor'] == 1 || invoice['same_as_vendor'] == true);
+    final rawDelName = (invoice['delivery_name'] ?? '').toString().trim();
+    final rawDelAddr = (invoice['delivery_address'] ?? '').toString().trim();
+    final rawDelState = (invoice['delivery_state'] ?? '').toString().trim();
+    final rawDelContact = (invoice['delivery_contact'] ?? '').toString().trim();
+    final rawDelPhone = (invoice['delivery_phone'] ?? '').toString().trim();
+    final rawDelGstin = (invoice['delivery_gstin'] ?? '').toString().trim();
+
+    final bool deliveryLooksLikeVendor = sameAsVendorLegacy ||
+        (rawDelAddr.isNotEmpty && vendorAddress.isNotEmpty && rawDelAddr.toLowerCase() == vendorAddress.toLowerCase() && rawDelName.toLowerCase() == vendorName.toLowerCase());
+    final deliveryName = (!deliveryLooksLikeVendor && rawDelName.isNotEmpty) ? rawDelName : companyName;
+    final deliveryAddress = (!deliveryLooksLikeVendor && rawDelAddr.isNotEmpty) ? rawDelAddr : companyAddress;
+    final deliveryState = (!deliveryLooksLikeVendor && rawDelState.isNotEmpty) ? rawDelState : companyState;
+    final deliveryContact = (!deliveryLooksLikeVendor && rawDelContact.isNotEmpty) ? rawDelContact : companyContact;
+    final deliveryPhone = (!deliveryLooksLikeVendor && rawDelPhone.isNotEmpty) ? rawDelPhone : companyPhone;
+    final deliveryGstin = (!deliveryLooksLikeVendor && rawDelGstin.isNotEmpty) ? rawDelGstin : companyGstin;
 
     final items = (invoice['items'] as List?) ?? [];
     final double subtotal = (invoice['subtotal'] as num?)?.toDouble() ?? 0.0;
-    final double loadingCharges = (invoice['loading_charges'] as num?)?.toDouble() ?? 0.0;
-    final double freightCharges = (invoice['freight_charges'] as num?)?.toDouble() ?? 0.0;
-    final String freightPaidBy = (invoice['freight_paid_by'] ?? 'Buyer').toString();
-    final bool freightBilled = freightPaidBy == 'Buyer';
+    final String freightPaidBy = CalculationService.normalizeFreightPaidBy(
+      invoice['freight_paid_by']?.toString(),
+      isSales: false,
+    );
+    final double rawLoading = (invoice['loading_charges'] as num?)?.toDouble() ?? 0.0;
+    final double rawFreight = (invoice['freight_charges'] as num?)?.toDouble() ?? 0.0;
+    final double loadingCharges = freightPaidBy == 'None' ? 0.0 : rawLoading;
+    final double freightCharges = freightPaidBy == 'None' ? 0.0 : rawFreight;
+    final bool freightBilled = CalculationService.shouldAddFreightCharges(freightPaidBy, isSales: false);
+    final bool freightDeducted = CalculationService.shouldDeductFreightCharges(freightPaidBy, isSales: false);
     final double taxableAmount = (invoice['taxable_amount'] as num?)?.toDouble() ?? subtotal;
     final bool isInterState = (invoice['is_inter_state'] ?? 0) == 1 || (invoice['is_inter_state'] == true);
     final double cgst = (invoice['cgst_amount'] as num?)?.toDouble() ?? 0.0;
@@ -1992,10 +2067,15 @@ class PdfInvoiceService {
     final vendorIfsc = (invoice['vendor_ifsc'] ?? '').toString().trim();
     final vendorAcType = (invoice['vendor_account_type'] ?? '').toString().trim();
     final vendorBankAddr = (invoice['vendor_bank_address'] ?? '').toString().trim();
+    final vendorUpiId = (invoice['vendor_upi_id'] ?? '').toString().trim();
+    final chequeNo = (invoice['cheque_no'] ?? '').toString().trim();
+    final chequeDate = (invoice['cheque_date'] ?? '').toString().trim();
+    final refNo = (invoice['reference_no'] ?? '').toString().trim();
     final bankDetails = (invoice['bank_details'] ?? '').toString().trim();
     final remarks = (invoice['remarks'] ?? '').toString().trim();
     final paymentAccount = (invoice['payment_account'] ?? '').toString().trim();
     final paymentMode = (invoice['payment_account_type'] ?? invoice['payment_method'] ?? '').toString().trim();
+    final purModeClass = CalculationService.classifyPaymentMode(paymentMode);
     final amountInWordsText = _invSvc.amountInWords(grandTotal);
 
     pdf.addPage(
@@ -2104,7 +2184,7 @@ class PdfInvoiceService {
                         crossAxisAlignment: pw.CrossAxisAlignment.start,
                         children: [
                           pw.Text(
-                            'DELIVERY DETAILS:',
+                            'DELIVERY DETAILS (BUYER):',
                             style: pw.TextStyle(fontSize: 8.5, fontWeight: pw.FontWeight.bold, color: PdfColors.teal900),
                           ),
                           pw.SizedBox(height: 2),
@@ -2113,6 +2193,8 @@ class PdfInvoiceService {
                           if (deliveryAddress.isNotEmpty) pw.Text(deliveryAddress, style: const pw.TextStyle(fontSize: 8.5)),
                           if (deliveryContact.isNotEmpty) pw.Text('Contact: $deliveryContact', style: const pw.TextStyle(fontSize: 8.5)),
                           if (deliveryPhone.isNotEmpty) pw.Text('Phone: $deliveryPhone', style: const pw.TextStyle(fontSize: 8.5)),
+                          if (deliveryGstin.isNotEmpty)
+                            pw.Text('GSTIN: $deliveryGstin', style: pw.TextStyle(fontSize: 8.5, fontWeight: pw.FontWeight.bold)),
                           if (deliveryState.isNotEmpty) pw.Text('State: $deliveryState', style: const pw.TextStyle(fontSize: 8.5)),
                         ],
                       ),
@@ -2221,12 +2303,36 @@ class PdfInvoiceService {
                             style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey800),
                           ),
                         ],
-                        if (vendorBankName.isNotEmpty || vendorAcNo.isNotEmpty || bankDetails.isNotEmpty) ...[
+                        if (purModeClass == 'upi' && (vendorUpiId.isNotEmpty || refNo.isNotEmpty || bankDetails.isNotEmpty)) ...[
+                          pw.SizedBox(height: 5),
+                          pw.Text('Vendor UPI Details:', style: pw.TextStyle(fontSize: 8, fontWeight: pw.FontWeight.bold)),
+                          pw.Text(
+                            [
+                              if (vendorUpiId.isNotEmpty) 'UPI ID: $vendorUpiId',
+                              if (refNo.isNotEmpty) 'Ref: $refNo',
+                              if (vendorUpiId.isEmpty && refNo.isEmpty && bankDetails.isNotEmpty) bankDetails,
+                            ].join(' | '),
+                            style: const pw.TextStyle(fontSize: 8),
+                          ),
+                        ] else if (purModeClass == 'cheque' && (vendorBankName.isNotEmpty || vendorAcNo.isNotEmpty || chequeNo.isNotEmpty || bankDetails.isNotEmpty)) ...[
+                          pw.SizedBox(height: 5),
+                          pw.Text('Vendor Cheque / Bank Details:', style: pw.TextStyle(fontSize: 8, fontWeight: pw.FontWeight.bold)),
+                          if (vendorBankName.isNotEmpty || vendorAcNo.isNotEmpty)
+                            pw.Text(
+                              'Bank: $vendorBankName | A/C: $vendorAcNo | IFSC: $vendorIfsc',
+                              style: const pw.TextStyle(fontSize: 8),
+                            ),
+                          if (chequeNo.isNotEmpty)
+                            pw.Text(
+                              'Cheque No: $chequeNo${chequeDate.isNotEmpty ? ' | Date: $chequeDate' : ''}',
+                              style: const pw.TextStyle(fontSize: 8),
+                            ),
+                        ] else if (purModeClass != 'cash' && (vendorBankName.isNotEmpty || vendorAcNo.isNotEmpty || bankDetails.isNotEmpty)) ...[
                           pw.SizedBox(height: 5),
                           pw.Text('Vendor Bank Details:', style: pw.TextStyle(fontSize: 8, fontWeight: pw.FontWeight.bold)),
                           if (vendorBankName.isNotEmpty || vendorAcNo.isNotEmpty)
                             pw.Text(
-                              'Bank: $vendorBankName${vendorAcType.isNotEmpty ? ' ($vendorAcType)' : ''} | A/C: $vendorAcNo | IFSC: $vendorIfsc${vendorBankAddr.isNotEmpty ? '\nAddress: $vendorBankAddr' : ''}',
+                              'Bank: $vendorBankName${vendorAcType.isNotEmpty ? ' ($vendorAcType)' : ''} | A/C: $vendorAcNo | IFSC: $vendorIfsc${vendorBankAddr.isNotEmpty ? '\nAddress: $vendorBankAddr' : ''}${refNo.isNotEmpty ? '\nRef: $refNo' : ''}',
                               style: const pw.TextStyle(fontSize: 8),
                             )
                           else
@@ -2245,25 +2351,23 @@ class PdfInvoiceService {
                     child: pw.Column(
                       children: [
                         _summaryRow('Item Subtotal', 'Rs. ${_fmt(subtotal)}'),
-                        if (loadingCharges > 0)
+                        if (freightPaidBy != 'None' && loadingCharges > 0)
                           _summaryRow(
                             freightBilled
-                                ? 'Loading Charges'
-                                : (freightPaidBy == 'Company' ? 'Less: Loading (Company)' : 'Loading (None)'),
-                            freightPaidBy == 'Company'
+                                ? 'Loading Charges (Buyer)'
+                                : (freightDeducted ? 'Less: Loading (Seller)' : 'Loading Charges'),
+                            freightDeducted
                                 ? '- Rs. ${_fmt(loadingCharges)}'
                                 : 'Rs. ${_fmt(loadingCharges)}',
-                            color: freightPaidBy == 'None' ? PdfColors.grey600 : null,
                           ),
-                        if (freightCharges > 0)
+                        if (freightPaidBy != 'None' && freightCharges > 0)
                           _summaryRow(
                             freightBilled
-                                ? 'Freight Charges (Billed)'
-                                : (freightPaidBy == 'Company' ? 'Less: Freight (Company)' : 'Freight (None)'),
-                            freightPaidBy == 'Company'
+                                ? 'Freight Charges (Buyer)'
+                                : (freightDeducted ? 'Less: Freight (Seller)' : 'Freight Charges'),
+                            freightDeducted
                                 ? '- Rs. ${_fmt(freightCharges)}'
                                 : 'Rs. ${_fmt(freightCharges)}',
-                            color: freightPaidBy == 'None' ? PdfColors.grey600 : null,
                           ),
                         _summaryRow('Taxable Amount', 'Rs. ${_fmt(taxableAmount)}', isBold: true),
                         pw.Divider(color: PdfColors.grey300, thickness: 0.5),

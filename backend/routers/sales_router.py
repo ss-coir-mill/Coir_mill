@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, Header
+from fastapi import APIRouter, Body, Depends, HTTPException, Header
 from sqlalchemy.orm import Session
 from typing import Optional
 import models, schemas, crud, auth
@@ -262,3 +262,159 @@ def delete_invoice(
     )
     db.commit()
     return result
+
+
+def _require_sales_payment_perm(reg_db: Session, user: models.User, company_id: int, action: str = "collect"):
+    if RBACService.is_read_only_user(reg_db, user, company_id) and action not in ("read", "view"):
+        raise HTTPException(status_code=403, detail="Read-only access: sales receipt modifications are not permitted.")
+    if action in ("read", "view"):
+        checks = [
+            ("sales.invoices", "view"),
+            ("sales.invoices", "view_details"),
+            ("sales.receipts", "view"),
+            ("sales", "view"),
+            ("sales", "read"),
+        ]
+    else:
+        checks = [
+            ("sales.receipts", "collect"),
+            ("sales.receipts", "manage"),
+            ("sales.invoices", "edit"),
+            ("sales.invoices", "create"),
+            ("sales", "update"),
+            ("sales", "edit"),
+            ("sales", "manage"),
+        ]
+    if not any(RBACService.has_permission(reg_db, user, company_id, mod, act) for mod, act in checks):
+        raise HTTPException(status_code=403, detail="Access Denied: Requires sales receipt/payment permission.")
+
+
+@router.get("/clients/{client_id}/eligible-gst-invoices")
+def get_client_eligible_gst_invoices(
+    client_id: int,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db),
+    db: Session = Depends(get_tenant_db),
+):
+    _require_sales_payment_perm(reg_db, current_user, company_id, "read")
+    from services.invoice_payment_service import resolve_eligible_sales_invoices
+    return resolve_eligible_sales_invoices(db, company_id, client_id)
+
+
+@router.get("/gst-invoices/{invoice_id}/payments")
+def get_gst_invoice_payments(
+    invoice_id: int,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db),
+    db: Session = Depends(get_tenant_db),
+):
+    _require_sales_payment_perm(reg_db, current_user, company_id, "read")
+    from services.invoice_payment_service import list_invoice_payments
+    return list_invoice_payments(db, is_purchase=False, invoice_id=invoice_id, company_id=company_id)
+
+
+@router.post("/gst-invoices/bulk-payment")
+def create_sales_bulk_payment(
+    payload: dict = Body(...),
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db),
+    db: Session = Depends(get_tenant_db),
+    x_idempotency_key: Optional[str] = Header(None),
+):
+    _require_sales_payment_perm(reg_db, current_user, company_id, "collect")
+    from services.invoice_payment_service import process_bulk_payment
+    return process_bulk_payment(
+        db,
+        is_purchase=False,
+        payload=payload,
+        company_id=company_id,
+        current_user=current_user,
+        reg_db=reg_db,
+        idempotency_key=x_idempotency_key,
+    )
+
+
+@router.post("/gst-invoices/{invoice_id}/payments")
+def create_gst_invoice_payment(
+    invoice_id: int,
+    payload: dict = Body(...),
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db),
+    db: Session = Depends(get_tenant_db),
+    x_idempotency_key: Optional[str] = Header(None),
+):
+    _require_sales_payment_perm(reg_db, current_user, company_id, "collect")
+    from services.invoice_payment_service import process_individual_payment
+    return process_individual_payment(
+        db,
+        is_purchase=False,
+        invoice_id=invoice_id,
+        payload=payload,
+        company_id=company_id,
+        current_user=current_user,
+        reg_db=reg_db,
+        idempotency_key=x_idempotency_key,
+    )
+
+
+@router.post("/orders/{sale_id}/payment")
+def create_sales_order_payment(
+    sale_id: int,
+    payload: dict = Body(...),
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db),
+    db: Session = Depends(get_tenant_db),
+    x_idempotency_key: Optional[str] = Header(None),
+):
+    """Associates a Sales Order payment with its active linked GST Invoice to avoid duplicate postings."""
+    _require_sales_payment_perm(reg_db, current_user, company_id, "collect")
+    from services.invoice_payment_service import EXCLUDED_STATUSES, process_individual_payment, ensure_payment_management_schema
+    ensure_payment_management_schema(db)
+
+    sale = (
+        db.query(models.Invoice)
+        .filter(
+            models.Invoice.id == sale_id,
+            (models.Invoice.company_id == company_id) | (models.Invoice.company_id.is_(None)),
+        )
+        .first()
+    )
+    if not sale:
+        raise HTTPException(status_code=404, detail="Sales Order not found.")
+
+    linked = (
+        db.query(models.GstInvoice)
+        .filter(
+            models.GstInvoice.sale_id == sale_id,
+            (models.GstInvoice.company_id == company_id) | (models.GstInvoice.company_id.is_(None)),
+        )
+        .order_by(models.GstInvoice.id.desc())
+        .all()
+    )
+    target_gi = None
+    for gi in linked:
+        if str(gi.status or "").strip().lower() not in (EXCLUDED_STATUSES | {"paid"}):
+            target_gi = gi
+            break
+
+    if not target_gi:
+        raise HTTPException(
+            status_code=400,
+            detail="No unpaid/partial GST Invoice is linked to this Sales Order yet. Create the GST Invoice first.",
+        )
+
+    return process_individual_payment(
+        db,
+        is_purchase=False,
+        invoice_id=target_gi.id,
+        payload=payload,
+        company_id=company_id,
+        current_user=current_user,
+        reg_db=reg_db,
+        idempotency_key=x_idempotency_key,
+    )

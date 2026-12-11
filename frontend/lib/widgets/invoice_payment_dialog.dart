@@ -1,0 +1,929 @@
+import 'dart:convert';
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import '../services/api_service.dart';
+import '../services/calculation_service.dart';
+import '../services/transaction_service.dart';
+import 'contextual_lookup_dropdown.dart';
+
+/// Shared Individual Invoice Payment dialog for:
+/// - Purchase Invoices (Purchases -> Add Payment, Purchase Invoice -> Payment)
+/// - Sales / GST Invoices (Sales Order -> Add Payment, Sales Invoice -> Add Payment)
+///
+/// Always keeps invoice creation and payment settlement strictly separate, validates
+/// amounts against remaining outstanding balance, supports partial/full/discount-only
+/// settlement, and dynamically displays only the bank/UPI/cheque fields matching
+/// the selected Payment Mode without mutating master Vendor/Company records.
+class InvoicePaymentDialog extends StatefulWidget {
+  final bool isPurchase;
+  final Map<String, dynamic> invoice;
+  final Map<String, dynamic>? vendorOrCompany;
+  final VoidCallback? onSaved;
+
+  const InvoicePaymentDialog({
+    super.key,
+    required this.isPurchase,
+    required this.invoice,
+    this.vendorOrCompany,
+    this.onSaved,
+  });
+
+  @override
+  State<InvoicePaymentDialog> createState() => _InvoicePaymentDialogState();
+}
+
+class _InvoicePaymentDialogState extends State<InvoicePaymentDialog> {
+  final _formKey = GlobalKey<FormState>();
+  final _amountCtrl = TextEditingController();
+  final _discountCtrl = TextEditingController(text: '0');
+  final _refNoCtrl = TextEditingController();
+  final _upiIdCtrl = TextEditingController();
+  final _chequeNoCtrl = TextEditingController();
+  final _chequeDateCtrl = TextEditingController();
+  final _bankNameCtrl = TextEditingController();
+  final _bankAcNoCtrl = TextEditingController();
+  final _bankIfscCtrl = TextEditingController();
+  final _bankAddrCtrl = TextEditingController();
+  final _remarksCtrl = TextEditingController();
+
+  DateTime _paymentDate = DateTime.now();
+  String? _selectedPaymentAccount;
+  String? _selectedPaymentMode;
+  String _bankAcType = 'Savings';
+
+  List<dynamic> _paymentAccounts = [];
+  List<dynamic> _paymentModes = [];
+  List<Map<String, String>> _savedBanks = [];
+  List<Map<String, String>> _savedUpis = [];
+  List<Map<String, dynamic>> _paymentHistory = [];
+
+  bool _loading = true;
+  bool _saving = false;
+  String? _errorMessage;
+  String? _idempotencyKey;
+
+  double get _grandTotal => (widget.invoice['grand_total'] as num?)?.toDouble() ?? 0.0;
+  double get _prevPaid {
+    final p1 = (widget.invoice['previous_paid'] as num?)?.toDouble() ?? 0.0;
+    final p2 = (widget.invoice['paid_amount'] as num?)?.toDouble() ?? 0.0;
+    return CalculationService.roundStockQuantity(widget.isPurchase ? (p1 + p2) : p2, decimals: 2);
+  }
+
+  double get _prevDiscount => (widget.invoice['discount'] as num?)?.toDouble() ?? 0.0;
+  double get _outstanding {
+    final calc = CalculationService.calculatePurchaseInvoiceBalance(
+      grandTotal: _grandTotal,
+      previousPaid: 0.0,
+      currentPaid: _prevPaid,
+      discount: _prevDiscount,
+    );
+    final rawBal = (widget.invoice['balance_amount'] as num?)?.toDouble();
+    if (rawBal != null && rawBal >= 0 && rawBal <= calc + 0.05) {
+      return CalculationService.roundStockQuantity(rawBal, decimals: 2);
+    }
+    return calc;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _amountCtrl.text = _outstanding.toStringAsFixed(2);
+    _remarksCtrl.text = (widget.invoice['remarks'] ?? '').toString();
+    _initData();
+  }
+
+  @override
+  void dispose() {
+    _amountCtrl.dispose();
+    _discountCtrl.dispose();
+    _refNoCtrl.dispose();
+    _upiIdCtrl.dispose();
+    _chequeNoCtrl.dispose();
+    _chequeDateCtrl.dispose();
+    _bankNameCtrl.dispose();
+    _bankAcNoCtrl.dispose();
+    _bankIfscCtrl.dispose();
+    _bankAddrCtrl.dispose();
+    _remarksCtrl.dispose();
+    super.dispose();
+  }
+
+  String _fmtDate(DateTime d) =>
+      '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')}/${d.year}';
+
+  String _isoDate(DateTime d) =>
+      '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+
+  Future<void> _initData() async {
+    try {
+      final api = Provider.of<ApiService>(context, listen: false);
+      final pAccs = await api.getAppConfigurations(category: 'Payment Account', status: 'Active');
+      List<dynamic> combinedAccs = [...pAccs];
+      try {
+        final ledgerAccs = await TransactionService().getAccountsWithBalances();
+        final seen = combinedAccs
+            .map((a) => (a['name'] ?? '').toString().trim().toLowerCase())
+            .where((n) => n.isNotEmpty)
+            .toSet();
+        for (final acc in ledgerAccs) {
+          final nm = (acc['name'] ?? '').toString().trim();
+          if (nm.isNotEmpty && !seen.contains(nm.toLowerCase())) {
+            seen.add(nm.toLowerCase());
+            combinedAccs.add(acc);
+          }
+        }
+      } catch (_) {}
+      final pModes = await api.getAppConfigurations(category: 'Payment Mode', status: 'Active');
+
+      List<Map<String, dynamic>> history = [];
+      final invId = widget.invoice['id'];
+      final int? idInt = invId is int ? invId : int.tryParse(invId?.toString() ?? '');
+      if (idInt != null && idInt > 0) {
+        try {
+          history = widget.isPurchase
+              ? await api.getPurchaseInvoicePayments(idInt)
+              : await api.getGstInvoicePayments(idInt);
+        } catch (_) {}
+      }
+
+      if (mounted) {
+        setState(() {
+          _paymentAccounts = combinedAccs;
+          _paymentModes = pModes;
+          _paymentHistory = history;
+          _selectedPaymentAccount = _resolveInitialAccount();
+          _selectedPaymentMode = _resolveInitialMode();
+          _loadBankAndUpiDefaults();
+          _loading = false;
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _selectedPaymentAccount = _resolveInitialAccount();
+          _selectedPaymentMode = _resolveInitialMode();
+          _loadBankAndUpiDefaults();
+          _loading = false;
+        });
+      }
+    }
+  }
+
+  String _resolveInitialAccount() {
+    final existing = (widget.invoice['payment_account'] ?? '').toString().trim();
+    if (existing.isNotEmpty) return existing;
+    final defAcc = TransactionService.pickDefaultAccount(_paymentAccounts);
+    final defName = defAcc?['name']?.toString().trim() ?? '';
+    if (defName.isNotEmpty) return defName;
+    for (final a in _paymentAccounts) {
+      final nm = (a['name'] ?? '').toString().trim();
+      if (nm.isNotEmpty) return nm;
+    }
+    return 'Petty Cash';
+  }
+
+  String _resolveInitialMode() {
+    final existing = (widget.invoice['payment_account_type'] ?? widget.invoice['payment_method'] ?? '')
+        .toString()
+        .trim();
+    if (existing.isNotEmpty) return existing;
+    for (final m in _paymentModes) {
+      final nm = (m['name'] ?? '').toString().trim();
+      if (nm.isNotEmpty) return nm;
+    }
+    return 'Cash';
+  }
+
+  void _loadBankAndUpiDefaults() {
+    _savedBanks = [];
+    _savedUpis = [];
+    if (widget.isPurchase) {
+      final vendor = widget.invoice['vendor'] is Map
+          ? Map<String, dynamic>.from(widget.invoice['vendor'] as Map)
+          : (widget.vendorOrCompany ?? {});
+      _extractBanksAndUpisFromParty(vendor);
+      _bankNameCtrl.text = (widget.invoice['vendor_bank_name'] ?? _savedBanks.firstOrNull?['bank_name'] ?? '').toString();
+      _bankAcNoCtrl.text = (widget.invoice['vendor_account_no'] ?? _savedBanks.firstOrNull?['ac_no'] ?? '').toString();
+      _bankIfscCtrl.text = (widget.invoice['vendor_ifsc'] ?? _savedBanks.firstOrNull?['ifsc'] ?? '').toString();
+      _bankAddrCtrl.text = (widget.invoice['vendor_bank_address'] ?? _savedBanks.firstOrNull?['bank_address'] ?? '').toString();
+      _upiIdCtrl.text = (widget.invoice['vendor_upi_id'] ?? _savedUpis.firstOrNull?['upi_id'] ?? '').toString();
+      final acType = (widget.invoice['vendor_account_type'] ?? _savedBanks.firstOrNull?['ac_type'] ?? 'Savings').toString();
+      _bankAcType = ['Savings', 'Current'].contains(acType) ? acType : 'Savings';
+    } else {
+      // Sales: populate Seller/Company or selected Payment Account bank/UPI details
+      _applySelectedCompanyAccountBankFields();
+      if ((widget.invoice['upi_id'] ?? '').toString().trim().isNotEmpty) {
+        _upiIdCtrl.text = widget.invoice['upi_id'].toString().trim();
+      }
+    }
+    if ((widget.invoice['cheque_no'] ?? '').toString().trim().isNotEmpty) {
+      _chequeNoCtrl.text = widget.invoice['cheque_no'].toString().trim();
+    }
+    if ((widget.invoice['cheque_date'] ?? '').toString().trim().isNotEmpty) {
+      _chequeDateCtrl.text = widget.invoice['cheque_date'].toString().trim();
+    }
+    if ((widget.invoice['reference_no'] ?? '').toString().trim().isNotEmpty) {
+      _refNoCtrl.text = widget.invoice['reference_no'].toString().trim();
+    }
+  }
+
+  void _extractBanksAndUpisFromParty(Map<String, dynamic> party) {
+    try {
+      final rawBanks = party['bank_accounts'];
+      if (rawBanks != null && rawBanks.toString().trim().isNotEmpty) {
+        final decoded = rawBanks is String ? jsonDecode(rawBanks) : rawBanks;
+        if (decoded is List) {
+          _savedBanks = decoded
+              .whereType<Map>()
+              .map((b) => b.map((k, v) => MapEntry(k.toString(), (v ?? '').toString())))
+              .toList();
+        }
+      }
+    } catch (_) {}
+    try {
+      final rawUpis = party['upi_ids'];
+      if (rawUpis != null && rawUpis.toString().trim().isNotEmpty) {
+        final decoded = rawUpis is String ? jsonDecode(rawUpis) : rawUpis;
+        if (decoded is List) {
+          _savedUpis = decoded
+              .whereType<Map>()
+              .map((u) => u.map((k, v) => MapEntry(k.toString(), (v ?? '').toString())))
+              .where((u) => (u['upi_id'] ?? '').trim().isNotEmpty)
+              .toList();
+        }
+      }
+    } catch (_) {}
+  }
+
+  void _applySelectedCompanyAccountBankFields() {
+    if (widget.isPurchase) return;
+    _savedBanks = [];
+    _savedUpis = [];
+    for (final a in _paymentAccounts) {
+      try {
+        final extraRaw = a['extra_data'];
+        final d = extraRaw is Map
+            ? Map<String, dynamic>.from(extraRaw)
+            : (extraRaw != null && extraRaw.toString().trim().isNotEmpty
+                ? Map<String, dynamic>.from(jsonDecode(extraRaw.toString()) as Map)
+                : <String, dynamic>{});
+        final bName = (d['bank_name'] ?? '').toString().trim();
+        final acNo = (d['account_number'] ?? '').toString().trim();
+        final ifsc = (d['ifsc'] ?? '').toString().trim();
+        final branch = (d['branch_name'] ?? '').toString().trim();
+        final upi = (d['upi_id'] ?? '').toString().trim();
+        if (bName.isNotEmpty || acNo.isNotEmpty) {
+          _savedBanks.add({
+            'account_label': (a['name'] ?? '').toString(),
+            'bank_name': bName,
+            'ac_no': acNo,
+            'ifsc': ifsc,
+            'bank_address': branch,
+            'ac_type': (d['account_type'] ?? 'Current').toString(),
+          });
+        }
+        if (upi.isNotEmpty) {
+          _savedUpis.add({
+            'label': (a['name'] ?? 'UPI').toString(),
+            'upi_id': upi,
+          });
+        }
+        if ((a['name'] ?? '').toString().trim().toLowerCase() ==
+            (_selectedPaymentAccount ?? '').trim().toLowerCase()) {
+          if (bName.isNotEmpty) _bankNameCtrl.text = bName;
+          if (acNo.isNotEmpty) _bankAcNoCtrl.text = acNo;
+          if (ifsc.isNotEmpty) _bankIfscCtrl.text = ifsc;
+          if (branch.isNotEmpty) _bankAddrCtrl.text = branch;
+          if (upi.isNotEmpty && _upiIdCtrl.text.trim().isEmpty) _upiIdCtrl.text = upi;
+        }
+      } catch (_) {}
+    }
+    final compBank = (widget.vendorOrCompany?['bank_details'] ?? '').toString().trim();
+    if (_bankNameCtrl.text.trim().isEmpty && compBank.isNotEmpty && _bankAcNoCtrl.text.trim().isEmpty) {
+      _bankNameCtrl.text = compBank;
+    }
+  }
+
+  String _composeModeBankSummary(String modeClass) {
+    switch (modeClass) {
+      case 'cash':
+        return '';
+      case 'upi':
+        final upi = _upiIdCtrl.text.trim();
+        final ref = _refNoCtrl.text.trim();
+        if (upi.isEmpty && ref.isEmpty) return '';
+        return [
+          if (upi.isNotEmpty) 'UPI ID: $upi',
+          if (ref.isNotEmpty) 'Ref: $ref',
+        ].join(' | ');
+      case 'cheque':
+        return [
+          if (_bankNameCtrl.text.trim().isNotEmpty) 'Bank: ${_bankNameCtrl.text.trim()}',
+          if (_bankAcNoCtrl.text.trim().isNotEmpty) 'A/C: ${_bankAcNoCtrl.text.trim()}',
+          if (_chequeNoCtrl.text.trim().isNotEmpty) 'Cheque No: ${_chequeNoCtrl.text.trim()}',
+          if (_chequeDateCtrl.text.trim().isNotEmpty) 'Cheque Date: ${_chequeDateCtrl.text.trim()}',
+        ].join(' | ');
+      case 'bank_transfer':
+      default:
+        return [
+          if (_bankNameCtrl.text.trim().isNotEmpty) 'Bank: ${_bankNameCtrl.text.trim()} (${_bankAcType})',
+          if (_bankAcNoCtrl.text.trim().isNotEmpty) 'A/C: ${_bankAcNoCtrl.text.trim()}',
+          if (_bankIfscCtrl.text.trim().isNotEmpty) 'IFSC: ${_bankIfscCtrl.text.trim()}',
+          if (_refNoCtrl.text.trim().isNotEmpty) 'Ref: ${_refNoCtrl.text.trim()}',
+        ].join(' | ');
+    }
+  }
+
+  Future<void> _submit() async {
+    if (_saving) return;
+    if (!(_formKey.currentState?.validate() ?? false)) return;
+
+    final double amt = double.tryParse(_amountCtrl.text.trim()) ?? 0.0;
+    final double disc = double.tryParse(_discountCtrl.text.trim()) ?? 0.0;
+    if (amt < 0 || disc < 0) {
+      setState(() => _errorMessage = 'Payment and discount cannot be negative.');
+      return;
+    }
+    if (amt == 0 && disc == 0) {
+      setState(() => _errorMessage = 'Enter a payment amount or discount greater than 0.');
+      return;
+    }
+    if (amt + disc > _outstanding + 0.01) {
+      setState(() => _errorMessage =
+          'Payment + Discount (₹${(amt + disc).toStringAsFixed(2)}) cannot exceed Outstanding Balance (₹${_outstanding.toStringAsFixed(2)}).');
+      return;
+    }
+    if (amt > 0 && (_selectedPaymentAccount == null || _selectedPaymentAccount!.trim().isEmpty)) {
+      setState(() => _errorMessage = 'Please select a Payment Account.');
+      return;
+    }
+
+    int? accId;
+    for (final a in _paymentAccounts) {
+      if ((a['name'] ?? '').toString().trim().toLowerCase() ==
+          (_selectedPaymentAccount ?? '').trim().toLowerCase()) {
+        accId = int.tryParse(a['id']?.toString() ?? '');
+        break;
+      }
+    }
+
+    final modeClass = CalculationService.classifyPaymentMode(_selectedPaymentMode);
+    _idempotencyKey ??= 'invpay_${widget.isPurchase ? 'p' : 's'}_${widget.invoice['id']}_${DateTime.now().microsecondsSinceEpoch}';
+
+    setState(() {
+      _saving = true;
+      _errorMessage = null;
+    });
+
+    try {
+      final api = Provider.of<ApiService>(context, listen: false);
+      final int invId = (widget.invoice['id'] as num).toInt();
+      final payload = <String, dynamic>{
+        'amount': CalculationService.roundStockQuantity(amt, decimals: 2),
+        'discount_amount': CalculationService.roundStockQuantity(disc, decimals: 2),
+        'payment_date': _isoDate(_paymentDate),
+        'payment_account_id': accId,
+        'payment_account': _selectedPaymentAccount,
+        'payment_mode': _selectedPaymentMode,
+        'reference_no': modeClass == 'cash' ? null : _refNoCtrl.text.trim(),
+        'upi_id': modeClass == 'upi' ? _upiIdCtrl.text.trim() : null,
+        'cheque_no': modeClass == 'cheque' ? _chequeNoCtrl.text.trim() : null,
+        'cheque_date': modeClass == 'cheque' ? _chequeDateCtrl.text.trim() : null,
+        'bank_details': _composeModeBankSummary(modeClass),
+        'remarks': _remarksCtrl.text.trim(),
+        'idempotency_key': _idempotencyKey,
+      };
+
+      if (widget.isPurchase) {
+        await api.recordPurchaseInvoicePayment(invId, payload, idempotencyKey: _idempotencyKey);
+      } else {
+        await api.recordGstInvoicePayment(invId, payload, idempotencyKey: _idempotencyKey);
+      }
+
+      widget.onSaved?.call();
+      if (mounted) {
+        Navigator.pop(context, true);
+      }
+    } catch (e) {
+      final msg = e.toString().replaceAll('Exception:', '').trim();
+      final lower = msg.toLowerCase();
+      if (!lower.contains('timeout') && !lower.contains('socket') && !lower.contains('500')) {
+        _idempotencyKey = null;
+      }
+      if (mounted) {
+        setState(() {
+          _saving = false;
+          _errorMessage = msg;
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final invNo = (widget.invoice['invoice_no'] ?? '#${widget.invoice['id']}').toString();
+    final partyName = (widget.invoice['vendor_name'] ??
+            widget.invoice['vendor']?['name'] ??
+            widget.invoice['customer_name'] ??
+            widget.invoice['customer']?['name_board'] ??
+            '')
+        .toString();
+
+    final accNames = _paymentAccounts
+        .map((a) => a['name']?.toString().trim() ?? '')
+        .where((n) => n.isNotEmpty)
+        .toSet()
+        .toList();
+    if (_selectedPaymentAccount != null &&
+        _selectedPaymentAccount!.isNotEmpty &&
+        !accNames.contains(_selectedPaymentAccount)) {
+      accNames.insert(0, _selectedPaymentAccount!);
+    }
+
+    final modeNames = _paymentModes
+        .map((m) => m['name']?.toString().trim() ?? '')
+        .where((n) => n.isNotEmpty)
+        .toSet()
+        .toList();
+    if (modeNames.isEmpty) {
+      modeNames.addAll(['Cash', 'UPI', 'Bank Transfer', 'Cheque', 'Other']);
+    }
+    if (_selectedPaymentMode != null &&
+        _selectedPaymentMode!.isNotEmpty &&
+        !modeNames.contains(_selectedPaymentMode)) {
+      modeNames.insert(0, _selectedPaymentMode!);
+    }
+
+    final modeClass = CalculationService.classifyPaymentMode(_selectedPaymentMode);
+    final double curAmt = double.tryParse(_amountCtrl.text.trim()) ?? 0.0;
+    final double curDisc = double.tryParse(_discountCtrl.text.trim()) ?? 0.0;
+    final double afterBal = (_outstanding - curAmt - curDisc).clamp(0.0, double.infinity);
+
+    return Dialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 640, maxHeight: 740),
+        child: _loading
+            ? const Center(child: Padding(padding: EdgeInsets.all(32), child: CircularProgressIndicator()))
+            : Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 8, 8),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.payments_outlined,
+                          color: widget.isPurchase ? Colors.teal.shade700 : Colors.green.shade700,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                widget.isPurchase ? 'Purchase Invoice Payment' : 'Sales Invoice Payment',
+                                style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+                              ),
+                              Text(
+                                '$invNo${partyName.isNotEmpty ? ' • $partyName' : ''}',
+                                style: const TextStyle(fontSize: 12, color: Colors.blueGrey),
+                              ),
+                            ],
+                          ),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.close),
+                          onPressed: _saving ? null : () => Navigator.pop(context, false),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Divider(height: 1),
+                  Expanded(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.all(16),
+                      child: Form(
+                        key: _formKey,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            // Balance Summary Card
+                            Container(
+                              padding: const EdgeInsets.all(12),
+                              decoration: BoxDecoration(
+                                color: widget.isPurchase ? Colors.teal.shade50 : Colors.green.shade50,
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(
+                                  color: widget.isPurchase ? Colors.teal.shade200 : Colors.green.shade200,
+                                ),
+                              ),
+                              child: Column(
+                                children: [
+                                  _kvRow('Grand Total', '₹${_grandTotal.toStringAsFixed(2)}'),
+                                  _kvRow('Previously Paid', '₹${_prevPaid.toStringAsFixed(2)}'),
+                                  if (_prevDiscount > 0)
+                                    _kvRow('Discount Applied', '₹${_prevDiscount.toStringAsFixed(2)}'),
+                                  const Divider(height: 12),
+                                  _kvRow(
+                                    'Outstanding Balance',
+                                    '₹${_outstanding.toStringAsFixed(2)}',
+                                    bold: true,
+                                    color: Colors.red.shade800,
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(height: 14),
+
+                            if (_errorMessage != null) ...[
+                              Container(
+                                width: double.infinity,
+                                padding: const EdgeInsets.all(10),
+                                margin: const EdgeInsets.only(bottom: 12),
+                                decoration: BoxDecoration(
+                                  color: Colors.red.shade50,
+                                  borderRadius: BorderRadius.circular(6),
+                                  border: Border.all(color: Colors.red.shade300),
+                                ),
+                                child: Text(_errorMessage!, style: TextStyle(color: Colors.red.shade900, fontSize: 12)),
+                              ),
+                            ],
+
+                            // Date & Payment Account & Mode
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: InkWell(
+                                    onTap: () async {
+                                      final picked = await showDatePicker(
+                                        context: context,
+                                        initialDate: _paymentDate,
+                                        firstDate: DateTime(2000),
+                                        lastDate: DateTime(2100),
+                                      );
+                                      if (picked != null && mounted) setState(() => _paymentDate = picked);
+                                    },
+                                    child: InputDecorator(
+                                      decoration: const InputDecoration(
+                                        labelText: 'Payment Date *',
+                                        border: OutlineInputBorder(),
+                                        isDense: true,
+                                        suffixIcon: Icon(Icons.calendar_today, size: 16),
+                                      ),
+                                      child: Text(_fmtDate(_paymentDate)),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: ContextualLookupDropdown(
+                                    key: const Key('inv_pay_account_dropdown'),
+                                    value: accNames.contains(_selectedPaymentAccount) ? _selectedPaymentAccount : null,
+                                    items: accNames,
+                                    lookupCategory: 'Payment Account',
+                                    labelText: 'Payment Account *',
+                                    isDense: true,
+                                    onChanged: (v) => setState(() {
+                                      _selectedPaymentAccount = v;
+                                      if (!widget.isPurchase) _applySelectedCompanyAccountBankFields();
+                                    }),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 10),
+
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: ContextualLookupDropdown(
+                                    key: const Key('inv_pay_mode_dropdown'),
+                                    value: modeNames.contains(_selectedPaymentMode) ? _selectedPaymentMode : null,
+                                    items: modeNames,
+                                    lookupCategory: 'Payment Mode',
+                                    labelText: 'Payment Mode *',
+                                    isDense: true,
+                                    onChanged: (v) => setState(() => _selectedPaymentMode = v),
+                                  ),
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: TextFormField(
+                                    key: const Key('inv_pay_amount_field'),
+                                    controller: _amountCtrl,
+                                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                    decoration: const InputDecoration(
+                                      labelText: 'Payment Amount (₹) *',
+                                      border: OutlineInputBorder(),
+                                      isDense: true,
+                                    ),
+                                    onChanged: (_) => setState(() {}),
+                                  ),
+                                ),
+                                const SizedBox(width: 10),
+                                SizedBox(
+                                  width: 120,
+                                  child: TextFormField(
+                                    key: const Key('inv_pay_discount_field'),
+                                    controller: _discountCtrl,
+                                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                    decoration: const InputDecoration(
+                                      labelText: 'Discount (₹)',
+                                      border: OutlineInputBorder(),
+                                      isDense: true,
+                                    ),
+                                    onChanged: (_) => setState(() {}),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 8),
+                            Align(
+                              alignment: Alignment.centerRight,
+                              child: Text(
+                                'Remaining After This Payment: ₹${afterBal.toStringAsFixed(2)}',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 12,
+                                  color: afterBal <= 0.01 ? Colors.green.shade800 : Colors.orange.shade900,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+
+                            // Mode-specific Bank / UPI / Cheque fields
+                            if (modeClass == 'cash')
+                              Container(
+                                key: const Key('inv_pay_cash_note'),
+                                width: double.infinity,
+                                padding: const EdgeInsets.all(10),
+                                decoration: BoxDecoration(
+                                  color: Colors.grey.shade100,
+                                  borderRadius: BorderRadius.circular(6),
+                                  border: Border.all(color: Colors.grey.shade300),
+                                ),
+                                child: const Text(
+                                  'Cash mode selected — no bank, UPI, or cheque details required.',
+                                  style: TextStyle(fontSize: 12, color: Colors.black54),
+                                ),
+                              )
+                            else if (modeClass == 'upi') ...[
+                              if (_savedUpis.isNotEmpty) ...[
+                                DropdownButtonFormField<int>(
+                                  decoration: InputDecoration(
+                                    labelText: widget.isPurchase ? 'Select Vendor UPI ID' : 'Select Company UPI ID',
+                                    border: const OutlineInputBorder(),
+                                    isDense: true,
+                                  ),
+                                  items: _savedUpis.asMap().entries.map((e) {
+                                    return DropdownMenuItem<int>(
+                                      value: e.key,
+                                      child: Text('${e.value['label'] ?? 'UPI'} • ${e.value['upi_id']}'),
+                                    );
+                                  }).toList(),
+                                  onChanged: (idx) {
+                                    if (idx != null) setState(() => _upiIdCtrl.text = _savedUpis[idx]['upi_id'] ?? '');
+                                  },
+                                ),
+                                const SizedBox(height: 8),
+                              ],
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: TextFormField(
+                                      key: const Key('inv_pay_upi_field'),
+                                      controller: _upiIdCtrl,
+                                      decoration: const InputDecoration(
+                                        labelText: 'UPI ID',
+                                        border: OutlineInputBorder(),
+                                        isDense: true,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: TextFormField(
+                                      key: const Key('inv_pay_ref_field'),
+                                      controller: _refNoCtrl,
+                                      decoration: const InputDecoration(
+                                        labelText: 'UPI / Transaction Ref No',
+                                        border: OutlineInputBorder(),
+                                        isDense: true,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ] else ...[
+                              if (_savedBanks.isNotEmpty) ...[
+                                DropdownButtonFormField<int>(
+                                  decoration: InputDecoration(
+                                    labelText: widget.isPurchase
+                                        ? 'Select Vendor Bank Account'
+                                        : 'Select Company / Seller Bank Account',
+                                    border: const OutlineInputBorder(),
+                                    isDense: true,
+                                  ),
+                                  items: _savedBanks.asMap().entries.map((e) {
+                                    final b = e.value;
+                                    return DropdownMenuItem<int>(
+                                      value: e.key,
+                                      child: Text('${b['bank_name'] ?? ''} • ${b['ac_no'] ?? ''}'),
+                                    );
+                                  }).toList(),
+                                  onChanged: (idx) {
+                                    if (idx != null) {
+                                      final b = _savedBanks[idx];
+                                      setState(() {
+                                        _bankNameCtrl.text = b['bank_name'] ?? '';
+                                        _bankAcNoCtrl.text = b['ac_no'] ?? '';
+                                        _bankIfscCtrl.text = b['ifsc'] ?? '';
+                                        _bankAddrCtrl.text = b['bank_address'] ?? '';
+                                        if (['Savings', 'Current'].contains(b['ac_type'])) {
+                                          _bankAcType = b['ac_type']!;
+                                        }
+                                      });
+                                    }
+                                  },
+                                ),
+                                const SizedBox(height: 8),
+                              ],
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: TextFormField(
+                                      key: const Key('inv_pay_bank_name_field'),
+                                      controller: _bankNameCtrl,
+                                      decoration: const InputDecoration(
+                                        labelText: 'Bank Name',
+                                        border: OutlineInputBorder(),
+                                        isDense: true,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: TextFormField(
+                                      key: const Key('inv_pay_ac_no_field'),
+                                      controller: _bankAcNoCtrl,
+                                      decoration: const InputDecoration(
+                                        labelText: 'Account Number',
+                                        border: OutlineInputBorder(),
+                                        isDense: true,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 8),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: TextFormField(
+                                      key: const Key('inv_pay_ifsc_field'),
+                                      controller: _bankIfscCtrl,
+                                      decoration: const InputDecoration(
+                                        labelText: 'IFSC Code',
+                                        border: OutlineInputBorder(),
+                                        isDense: true,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  if (modeClass == 'cheque') ...[
+                                    Expanded(
+                                      child: TextFormField(
+                                        key: const Key('inv_pay_cheque_no_field'),
+                                        controller: _chequeNoCtrl,
+                                        decoration: const InputDecoration(
+                                          labelText: 'Cheque Number *',
+                                          border: OutlineInputBorder(),
+                                          isDense: true,
+                                        ),
+                                        validator: (v) => (modeClass == 'cheque' && (v == null || v.trim().isEmpty))
+                                            ? 'Cheque No required'
+                                            : null,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: TextFormField(
+                                        key: const Key('inv_pay_cheque_date_field'),
+                                        controller: _chequeDateCtrl,
+                                        decoration: const InputDecoration(
+                                          labelText: 'Cheque Date (DD/MM/YYYY)',
+                                          border: OutlineInputBorder(),
+                                          isDense: true,
+                                        ),
+                                      ),
+                                    ),
+                                  ] else ...[
+                                    Expanded(
+                                      child: TextFormField(
+                                        key: const Key('inv_pay_ref_field'),
+                                        controller: _refNoCtrl,
+                                        decoration: const InputDecoration(
+                                          labelText: 'Reference / UTR Number',
+                                          border: OutlineInputBorder(),
+                                          isDense: true,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ],
+                            const SizedBox(height: 10),
+                            TextFormField(
+                              key: const Key('inv_pay_remarks_field'),
+                              controller: _remarksCtrl,
+                              decoration: const InputDecoration(
+                                labelText: 'Remarks',
+                                border: OutlineInputBorder(),
+                                isDense: true,
+                              ),
+                            ),
+
+                            if (_paymentHistory.isNotEmpty) ...[
+                              const SizedBox(height: 14),
+                              const Text(
+                                'Recorded Payments History',
+                                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                              ),
+                              const SizedBox(height: 6),
+                              ..._paymentHistory.map((p) {
+                                final pAmt = (p['amount'] as num?)?.toDouble() ?? 0.0;
+                                final pDisc = (p['discount_amount'] as num?)?.toDouble() ?? 0.0;
+                                final bulk = (p['bulk_payment_ref'] ?? '').toString();
+                                return Card(
+                                  margin: const EdgeInsets.only(bottom: 4),
+                                  child: ListTile(
+                                    dense: true,
+                                    title: Text(
+                                      '₹${pAmt.toStringAsFixed(2)}${pDisc > 0 ? ' + Disc ₹${pDisc.toStringAsFixed(2)}' : ''} • ${p['payment_mode'] ?? ''} (${p['payment_account'] ?? 'N/A'})',
+                                      style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12),
+                                    ),
+                                    subtitle: Text(
+                                      'Date: ${p['payment_date'] ?? ''}${bulk.isNotEmpty ? ' • Bulk Ref: $bulk' : ''}',
+                                      style: const TextStyle(fontSize: 11),
+                                    ),
+                                  ),
+                                );
+                              }),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  const Divider(height: 1),
+                  Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: [
+                        TextButton(
+                          onPressed: _saving ? null : () => Navigator.pop(context, false),
+                          child: const Text('Cancel'),
+                        ),
+                        const SizedBox(width: 8),
+                        ElevatedButton.icon(
+                          key: const Key('inv_pay_submit_btn'),
+                          onPressed: _saving ? null : _submit,
+                          icon: _saving
+                              ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                              : const Icon(Icons.check_circle_outline),
+                          label: const Text('Save Payment'),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: widget.isPurchase ? Colors.teal.shade700 : Colors.green.shade700,
+                            foregroundColor: Colors.white,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+      ),
+    );
+  }
+
+  Widget _kvRow(String label, String val, {bool bold = false, Color? color}) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 2),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text(label, style: TextStyle(fontSize: 12, fontWeight: bold ? FontWeight.bold : FontWeight.w500)),
+            Text(
+              val,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: bold ? FontWeight.bold : FontWeight.w600,
+                color: color,
+              ),
+            ),
+          ],
+        ),
+      );
+}

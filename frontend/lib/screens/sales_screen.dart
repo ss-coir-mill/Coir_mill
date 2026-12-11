@@ -11,6 +11,7 @@ import '../widgets/invoice_success_dialog.dart';
 import '../services/pdf_invoice_service.dart';
 import '../services/calculation_service.dart';
 import '../services/transaction_service.dart';
+import '../widgets/invoice_payment_dialog.dart';
 
 class SalesTab extends StatelessWidget {
   const SalesTab({super.key});
@@ -765,6 +766,7 @@ class _SalesListTabState extends State<SalesListTab> {
 
     final salePayload = <String, dynamic>{
       'saleId': inv['id'],
+      'sale_order_date': inv['date'],
       'clientId': client['id'] ?? inv['client_id'],
       'clientName': client['company_name'],
       'clientGstin': client['gstin'],
@@ -809,7 +811,6 @@ class _SalesListTabState extends State<SalesListTab> {
               editInvoiceId: existingGstId,
               initialSaleData: existingGstId == null ? salePayload : null,
               onSaved: () {
-                Navigator.pop(ctx);
                 _loadData();
               },
               onCancel: () {
@@ -820,6 +821,33 @@ class _SalesListTabState extends State<SalesListTab> {
         ),
       ),
     );
+  }
+
+  Future<void> _openAddPaymentForSale(Map<String, dynamic> saleInv, Map<String, dynamic>? linkedGst) async {
+    if (linkedGst != null && linkedGst['id'] != null) {
+      final int gstId = (linkedGst['id'] as num).toInt();
+      final fullGst = await InvoiceService().getGstInvoiceById(gstId) ?? linkedGst;
+      final api = Provider.of<ApiService>(context, listen: false);
+      Map<String, dynamic> comp = {};
+      try {
+        comp = await api.getCompanyProfile() ?? {};
+      } catch (_) {}
+      if (!mounted) return;
+      final paidOk = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => InvoicePaymentDialog(
+          isPurchase: false,
+          invoice: fullGst,
+          vendorOrCompany: comp,
+        ),
+      );
+      if (paidOk == true && mounted) {
+        _loadData();
+      }
+      return;
+    }
+    _showPaymentDialog(saleInv);
   }
 
   Future<void> _deleteInvoice(int id) async {
@@ -989,58 +1017,94 @@ class _SalesListTabState extends State<SalesListTab> {
                     children: [
                       SizedBox(
                         width: 40,
-                        child: PopupMenuButton<String>(
-                          icon: const Icon(Icons.more_vert, size: 20),
-                          onSelected: (val) {
-                            if (val == 'details') _showDetails(inv);
-                            if (val == 'edit') _showAddEditDialog(inv);
-                            if (val == 'payment') _showPaymentDialog(inv);
-                            if (val == 'delete') _deleteInvoice(inv['id']);
-                            if (val == 'create_gst') {
-                              _openCreateGstInvoiceFromSale(
-                                Map<String, dynamic>.from(inv as Map),
-                              );
-                            }
+                        child: Builder(
+                          builder: (context) {
+                            final linkedGst = _getLinkedGst(inv);
+                            final paySummary = InvoiceService.summarizeSalesOrderPayments(
+                              saleOrder: inv,
+                              gstInvoices: _gstInvoices,
+                            );
+                            final bool isPaid =
+                                (paySummary['status'] ?? '').toString().trim().toLowerCase() == 'paid' ||
+                                    ((paySummary['remainingBalance'] as num?)?.toDouble() ?? 0.0) <= 0.01;
+                            final bool canPay = company.isSuperAdmin ||
+                                company.hasPermission('sales.receipts', 'collect') ||
+                                company.hasPermission('sales.invoices', 'edit') ||
+                                company.hasPermission('sales', 'update');
+
+                            return PopupMenuButton<String>(
+                              icon: const Icon(Icons.more_vert, size: 20),
+                              onSelected: (val) {
+                                if (val == 'details') _showDetails(inv);
+                                if (val == 'edit') _showAddEditDialog(inv);
+                                if (val == 'payment') {
+                                  _openAddPaymentForSale(
+                                    Map<String, dynamic>.from(inv as Map),
+                                    linkedGst,
+                                  );
+                                }
+                                if (val == 'delete') _deleteInvoice(inv['id']);
+                                if (val == 'create_gst') {
+                                  _openCreateGstInvoiceFromSale(
+                                    Map<String, dynamic>.from(inv as Map),
+                                  );
+                                }
+                              },
+                              itemBuilder: (context) => [
+                                const PopupMenuItem(
+                                  value: 'details',
+                                  child: ListTile(
+                                    leading: Icon(Icons.info),
+                                    title: Text("Details"),
+                                  ),
+                                ),
+                                if (company.isSuperAdmin || company.hasPermission('sales', 'update'))
+                                  const PopupMenuItem(
+                                    value: 'edit',
+                                    child: ListTile(
+                                      leading: Icon(Icons.edit),
+                                      title: Text("Edit"),
+                                    ),
+                                  ),
+                                if (linkedGst == null &&
+                                    (company.isSuperAdmin ||
+                                        company.hasPermission('sales', 'create') ||
+                                        company.hasPermission('sales', 'update')))
+                                  const PopupMenuItem(
+                                    value: 'create_gst',
+                                    child: ListTile(
+                                      leading: Icon(
+                                        Icons.receipt,
+                                        color: Colors.teal,
+                                      ),
+                                      title: Text("Create GST Invoice"),
+                                    ),
+                                  ),
+                                if (linkedGst != null && !isPaid && canPay)
+                                  const PopupMenuItem(
+                                    value: 'payment',
+                                    child: ListTile(
+                                      leading: Icon(
+                                        Icons.payments_outlined,
+                                        color: Colors.orange,
+                                      ),
+                                      title: Text("Add Payment"),
+                                    ),
+                                  ),
+                                if (company.isSuperAdmin || company.hasPermission('sales', 'delete'))
+                                  const PopupMenuItem(
+                                    value: 'delete',
+                                    child: ListTile(
+                                      leading: Icon(Icons.delete, color: Colors.red),
+                                      title: Text(
+                                        "Delete",
+                                        style: TextStyle(color: Colors.red),
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            );
                           },
-                          itemBuilder: (context) => [
-                            const PopupMenuItem(
-                              value: 'details',
-                              child: ListTile(
-                                leading: Icon(Icons.info),
-                                title: Text("Details"),
-                              ),
-                            ),
-                            if (company.isSuperAdmin || company.hasPermission('sales', 'update'))
-                              const PopupMenuItem(
-                                value: 'edit',
-                                child: ListTile(
-                                  leading: Icon(Icons.edit),
-                                  title: Text("Edit"),
-                                ),
-                              ),
-                            if (company.isSuperAdmin || company.hasPermission('sales', 'create') || company.hasPermission('sales', 'update'))
-                              const PopupMenuItem(
-                                value: 'create_gst',
-                                child: ListTile(
-                                  leading: Icon(
-                                    Icons.receipt,
-                                    color: Colors.teal,
-                                  ),
-                                  title: Text("Create GST Invoice"),
-                                ),
-                              ),
-                            if (company.isSuperAdmin || company.hasPermission('sales', 'delete'))
-                              const PopupMenuItem(
-                                value: 'delete',
-                                child: ListTile(
-                                  leading: Icon(Icons.delete, color: Colors.red),
-                                  title: Text(
-                                    "Delete",
-                                    style: TextStyle(color: Colors.red),
-                                  ),
-                                ),
-                              ),
-                          ],
                         ),
                       ),
                       SizedBox(
@@ -1286,27 +1350,33 @@ class _SalesInvoicesTabState extends State<SalesInvoicesTab> {
 
     final freight = (inv['freight_charges'] as num?)?.toDouble() ?? 0.0;
     final loading = (inv['loading_charges'] as num?)?.toDouble() ?? 0.0;
-    final freightPaidBy = inv['freight_paid_by']?.toString() ?? 'Buyer';
-    double taxableAmount = subtotal;
-    if (freightPaidBy == 'Buyer') taxableAmount += loading + freight;
-
-    final rawTotal = freightPaidBy == 'Company'
-        ? (taxableAmount + gstAmount - loading - freight).clamp(0.0, double.infinity)
-        : (taxableAmount + gstAmount);
-    final rounded = rawTotal.roundToDouble();
-    final roundOff = rounded - rawTotal;
+    final freightPaidBy = CalculationService.normalizeFreightPaidBy(
+      inv['freight_paid_by']?.toString(),
+      isSales: true,
+    );
+    final summary = CalculationService.calculateSalesInvoiceSummary(
+      subtotal: subtotal,
+      loadingCharges: loading,
+      freightCharges: freight,
+      freightPaidBy: freightPaidBy,
+      itemCgst: cgst,
+      itemSgst: sgst,
+      itemIgst: igst,
+      freightGstRate: (inv['gst_rate'] as num?)?.toDouble() ?? 0.0,
+      isInterState: isInter,
+    );
 
     return {
       'subtotal': subtotal,
-      'taxable_amount': taxableAmount,
-      'cgst': cgst,
-      'sgst': sgst,
-      'igst': igst,
-      'gst_amount': gstAmount,
-      'loading': loading,
-      'freight': freight,
-      'round_off': roundOff,
-      'grand_total': rounded,
+      'taxable_amount': summary['taxable_amount']!,
+      'cgst': summary['cgst']!,
+      'sgst': summary['sgst']!,
+      'igst': summary['igst']!,
+      'gst_amount': summary['gst_amount']!,
+      'loading': summary['loading_charges']!,
+      'freight': summary['freight_charges']!,
+      'round_off': summary['round_off']!,
+      'grand_total': summary['grand_total']!,
     };
   }
 
@@ -1554,23 +1624,23 @@ class _SalesInvoicesTabState extends State<SalesInvoicesTab> {
                   child: Column(
                     children: [
                       _summaryRow('Sub Total', totals['subtotal']!),
-                      if ((totals['loading'] ?? 0) > 0 ||
-                          (totals['freight'] ?? 0) > 0) ...[
+                      if (CalculationService.isFreightChargesEnabled(gstInv?['freight_paid_by']?.toString()) &&
+                          ((totals['loading'] ?? 0) > 0 || (totals['freight'] ?? 0) > 0)) ...[
                         if ((totals['loading'] ?? 0) > 0)
                           _summaryRow(
-                            (gstInv?['freight_paid_by']?.toString() == 'Company')
-                                ? 'Less: Loading (Company)'
-                                : 'Loading Charges',
-                            (gstInv?['freight_paid_by']?.toString() == 'Company')
+                            CalculationService.shouldDeductFreightCharges(gstInv?['freight_paid_by']?.toString(), isSales: true)
+                                ? 'Less: Loading (Buyer)'
+                                : 'Loading Charges (Seller)',
+                            CalculationService.shouldDeductFreightCharges(gstInv?['freight_paid_by']?.toString(), isSales: true)
                                 ? -(totals['loading']!)
                                 : totals['loading']!,
                           ),
                         if ((totals['freight'] ?? 0) > 0)
                           _summaryRow(
-                            (gstInv?['freight_paid_by']?.toString() == 'Company')
-                                ? 'Less: Freight (Company)'
-                                : 'Freight Charges',
-                            (gstInv?['freight_paid_by']?.toString() == 'Company')
+                            CalculationService.shouldDeductFreightCharges(gstInv?['freight_paid_by']?.toString(), isSales: true)
+                                ? 'Less: Freight (Buyer)'
+                                : 'Freight Charges (Seller)',
+                            CalculationService.shouldDeductFreightCharges(gstInv?['freight_paid_by']?.toString(), isSales: true)
                                 ? -(totals['freight']!)
                                 : totals['freight']!,
                           ),

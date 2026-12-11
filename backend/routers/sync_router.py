@@ -41,6 +41,7 @@ SYNC_TABLES = [
     'gst_customers',
     'gst_invoices',
     'gst_invoice_items',
+    'invoice_payments',
     'attendances',
     'wage_records',
     'payrolls',
@@ -243,6 +244,14 @@ def _verify_sync_action_permission(
             req_perms = [("sales.invoices", "edit")]
         elif act == "delete":
             req_perms = [("sales.invoices", "cancel")]
+
+    elif tbl == "invoice_payments":
+        if act == "insert":
+            req_perms = [("purchases.payments", "disburse"), ("sales.receipts", "collect")]
+        elif act == "update":
+            req_perms = [("purchases.payments", "disburse"), ("sales.receipts", "collect")]
+        elif act == "delete":
+            req_perms = [("purchases", "delete"), ("sales", "delete")]
 
     elif tbl in ("clients", "gst_customers"):
         if act == "insert":
@@ -760,6 +769,7 @@ def wipe_user_data(
         'invoice_items',
         'gst_invoices',
         'gst_invoice_items',
+        'invoice_payments',
         'product_entries',
         'raw_material_purchases',
         'purchase_invoices',
@@ -1153,6 +1163,10 @@ def db_insert(
     if table.lower() == "organisations":
         table = "organizations"
 
+    if table.lower() in ("gst_invoices", "purchase_invoices", "invoice_payments"):
+        from services.invoice_payment_service import ensure_payment_management_schema
+        ensure_payment_management_schema(db)
+
     insp = inspect(db.bind)
     existing_tables = set(insp.get_table_names())
     if table not in existing_tables:
@@ -1338,6 +1352,10 @@ def db_update(
         raise HTTPException(status_code=400, detail="Missing 'table' or 'values'")
     if table.lower() == "organisations":
         table = "organizations"
+
+    if table.lower() in ("gst_invoices", "purchase_invoices", "invoice_payments"):
+        from services.invoice_payment_service import ensure_payment_management_schema
+        ensure_payment_management_schema(db)
 
     insp = inspect(db.bind)
     existing_tables = set(insp.get_table_names())

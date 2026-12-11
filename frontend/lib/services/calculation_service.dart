@@ -482,24 +482,135 @@ class CalculationService {
     return formatted == '-0' ? '0' : formatted;
   }
 
-  /// Calculates Purchase Invoice tax, freight, round-off, and grand total.
-  /// - `freightPaidBy == 'Buyer'`: loading + freight are included on the vendor invoice bill & taxable base.
-  /// - `freightPaidBy == 'Company'`: freight is borne directly by company/excluded from vendor payable bill.
-  /// Returns the freight amount to deduct from payable balance when borne by the Company.
-  /// - `'Buyer'`: added to taxable subtotal & grand total (0 deducted from balance).
-  /// - `'Company'`: excluded from grand total and deducted from payable balance.
-  /// - `'None'`: neither added to grand total nor deducted from payable balance.
-  static double companyFreightDeduction(String? freightPaidBy, double freightCharges) {
-    if (freightPaidBy == 'Company' && freightCharges > 0) {
-      return roundStockQuantity(freightCharges, decimals: 2);
+  /// Normalizes Freight Paid By labels to canonical values: `'Buyer'`, `'Seller'`, or `'None'`.
+  /// Preserves backward compatibility with legacy `'Company'` rows (`isSales ? 'Buyer' : 'Seller'`).
+  static String normalizeFreightPaidBy(String? freightPaidBy, {required bool isSales}) {
+    final clean = (freightPaidBy ?? '').trim().toLowerCase();
+    if (clean == 'none') return 'None';
+    if (clean == 'seller') return 'Seller';
+    if (clean == 'buyer') return 'Buyer';
+    if (clean == 'company') return isSales ? 'Buyer' : 'Seller';
+    return 'Buyer';
+  }
+
+  /// Returns true when Transport & Additional Charges apply (`'Buyer'` or `'Seller'`).
+  static bool isFreightChargesEnabled(String? freightPaidBy) {
+    return (freightPaidBy ?? '').trim().toLowerCase() != 'none';
+  }
+
+  /// Returns true when Transport & Additional Charges must be ADDED to Taxable Amount & Grand Total.
+  /// - Purchase: `'Buyer'` adds charges.
+  /// - Sales: `'Seller'` adds charges.
+  static bool shouldAddFreightCharges(String? freightPaidBy, {required bool isSales}) {
+    final normalized = normalizeFreightPaidBy(freightPaidBy, isSales: isSales);
+    return isSales ? (normalized == 'Seller') : (normalized == 'Buyer');
+  }
+
+  /// Returns true when Transport & Additional Charges must be DEDUCTED from Grand Total.
+  /// - Purchase: `'Seller'` deducts charges.
+  /// - Sales: `'Buyer'` deducts charges.
+  static bool shouldDeductFreightCharges(String? freightPaidBy, {required bool isSales}) {
+    final normalized = normalizeFreightPaidBy(freightPaidBy, isSales: isSales);
+    return isSales ? (normalized == 'Buyer') : (normalized == 'Seller');
+  }
+
+  /// Shared invoice calculation engine with explicit opposite rules for Purchase vs Sales:
+  /// - Purchase: `'Buyer'` adds charges, `'Seller'` deducts charges, `'None'` zeros & excludes charges.
+  /// - Sales: `'Seller'` adds charges, `'Buyer'` deducts charges, `'None'` zeros & excludes charges.
+  static Map<String, double> calculateInvoiceFreightSummary({
+    required bool isSales,
+    required double subtotal,
+    required double loadingCharges,
+    required double freightCharges,
+    required String freightPaidBy,
+    double? itemCgst,
+    double? itemSgst,
+    double? itemIgst,
+    double gstRate = 0.0,
+    double? freightGstRate,
+    bool isInterState = false,
+  }) {
+    final normalized = normalizeFreightPaidBy(freightPaidBy, isSales: isSales);
+    final bool chargesEnabled = normalized != 'None';
+    final double effectiveLoading = chargesEnabled ? loadingCharges : 0.0;
+    final double effectiveFreight = chargesEnabled ? freightCharges : 0.0;
+    final double transportTotal = effectiveLoading + effectiveFreight;
+
+    final bool addCharges = shouldAddFreightCharges(normalized, isSales: isSales);
+    final bool deductCharges = shouldDeductFreightCharges(normalized, isSales: isSales);
+    final double taxable = subtotal + (addCharges ? transportTotal : 0.0);
+
+    double cgst;
+    double sgst;
+    double igst;
+    if (itemCgst != null || itemSgst != null || itemIgst != null) {
+      cgst = itemCgst ?? 0.0;
+      sgst = itemSgst ?? 0.0;
+      igst = itemIgst ?? 0.0;
+      final double fRate = freightGstRate ?? gstRate;
+      if (addCharges && transportTotal > 0 && fRate > 0) {
+        final fGst = calculateGST(
+          taxableAmount: transportTotal,
+          gstRatePercentage: fRate,
+          isInterState: isInterState,
+        );
+        cgst += fGst['cgst']!;
+        sgst += fGst['sgst']!;
+        igst += fGst['igst']!;
+      }
+    } else {
+      final baseTax = calculateGST(
+        taxableAmount: subtotal,
+        gstRatePercentage: gstRate,
+        isInterState: isInterState,
+      );
+      cgst = baseTax['cgst']!;
+      sgst = baseTax['sgst']!;
+      igst = baseTax['igst']!;
+      final double fRate = freightGstRate ?? gstRate;
+      if (addCharges && transportTotal > 0 && fRate > 0) {
+        final fGst = calculateGST(
+          taxableAmount: transportTotal,
+          gstRatePercentage: fRate,
+          isInterState: isInterState,
+        );
+        cgst += fGst['cgst']!;
+        sgst += fGst['sgst']!;
+        igst += fGst['igst']!;
+      }
     }
+
+    final double gstAmount = cgst + sgst + igst;
+    final double rawTotal = addCharges
+        ? (subtotal + transportTotal + gstAmount)
+        : (deductCharges
+            ? (subtotal + gstAmount - transportTotal).clamp(0.0, double.infinity)
+            : (subtotal + gstAmount));
+    final double grandTotal = rawTotal.roundToDouble();
+    final double roundOff = roundStockQuantity(grandTotal - rawTotal, decimals: 2);
+
+    return {
+      'loading_charges': roundStockQuantity(effectiveLoading, decimals: 2),
+      'freight_charges': roundStockQuantity(effectiveFreight, decimals: 2),
+      'taxable_amount': roundStockQuantity(taxable, decimals: 2),
+      'cgst': roundStockQuantity(cgst, decimals: 2),
+      'sgst': roundStockQuantity(sgst, decimals: 2),
+      'igst': roundStockQuantity(igst, decimals: 2),
+      'gst_amount': roundStockQuantity(gstAmount, decimals: 2),
+      'round_off': roundOff,
+      'grand_total': grandTotal,
+    };
+  }
+
+  /// Freight is already applied directly to invoice `grand_total`; keep legacy helper at 0.0.
+  static double companyFreightDeduction(String? freightPaidBy, double freightCharges) {
     return 0.0;
   }
 
-  /// Calculates Purchase Invoice totals identically to GST Tax Invoice formulas.
-  /// - `freightPaidBy == 'Buyer'`: loading + freight added to taxable subtotal (+ freight GST) and grand total.
-  /// - `freightPaidBy == 'Company'`: excluded from taxable/grand total; freight deducted from payable balance.
-  /// - `freightPaidBy == 'None'`: neither added to taxable/grand total nor deducted from payable balance.
+  /// Calculates Purchase Invoice totals:
+  /// - `freightPaidBy == 'Buyer'`: loading + freight ADDED to taxable subtotal (+ freight GST) and Grand Total.
+  /// - `freightPaidBy == 'Seller'`: loading + freight DEDUCTED from Grand Total.
+  /// - `freightPaidBy == 'None'`: charges forced to 0 and excluded from all calculations.
   static Map<String, double> calculatePurchaseInvoiceSummary({
     required double subtotal,
     required double loadingCharges,
@@ -511,42 +622,49 @@ class CalculationService {
     double freightGstRate = 0.0,
     bool isInterState = false,
   }) {
-    final bool includeTransportOnBill = freightPaidBy == 'Buyer';
-    final double transportTotal = loadingCharges + freightCharges;
-    final double taxable = subtotal + (includeTransportOnBill ? transportTotal : 0.0);
-    double cgst = itemCgst;
-    double sgst = itemSgst;
-    double igst = itemIgst;
+    return calculateInvoiceFreightSummary(
+      isSales: false,
+      subtotal: subtotal,
+      loadingCharges: loadingCharges,
+      freightCharges: freightCharges,
+      freightPaidBy: freightPaidBy,
+      itemCgst: itemCgst,
+      itemSgst: itemSgst,
+      itemIgst: itemIgst,
+      freightGstRate: freightGstRate,
+      isInterState: isInterState,
+    );
+  }
 
-    if (includeTransportOnBill && transportTotal > 0 && freightGstRate > 0) {
-      final fGst = calculateGST(
-        taxableAmount: transportTotal,
-        gstRatePercentage: freightGstRate,
-        isInterState: isInterState,
-      );
-      cgst += fGst['cgst']!;
-      sgst += fGst['sgst']!;
-      igst += fGst['igst']!;
-    }
-
-    final double gstAmount = cgst + sgst + igst;
-    final double rawTotal = includeTransportOnBill
-        ? (subtotal + transportTotal + gstAmount)
-        : (freightPaidBy == 'Company'
-            ? (subtotal + gstAmount - transportTotal).clamp(0.0, double.infinity)
-            : (subtotal + gstAmount));
-    final double grandTotal = rawTotal.roundToDouble();
-    final double roundOff = roundStockQuantity(grandTotal - rawTotal, decimals: 2);
-
-    return {
-      'taxable_amount': roundStockQuantity(taxable, decimals: 2),
-      'cgst': roundStockQuantity(cgst, decimals: 2),
-      'sgst': roundStockQuantity(sgst, decimals: 2),
-      'igst': roundStockQuantity(igst, decimals: 2),
-      'gst_amount': roundStockQuantity(gstAmount, decimals: 2),
-      'round_off': roundOff,
-      'grand_total': grandTotal,
-    };
+  /// Calculates Sales Invoice totals (opposite direction of Purchase):
+  /// - `freightPaidBy == 'Seller'`: loading + freight ADDED to taxable subtotal (+ freight GST) and Grand Total.
+  /// - `freightPaidBy == 'Buyer'`: loading + freight DEDUCTED from Grand Total.
+  /// - `freightPaidBy == 'None'`: charges forced to 0 and excluded from all calculations.
+  static Map<String, double> calculateSalesInvoiceSummary({
+    required double subtotal,
+    required double loadingCharges,
+    required double freightCharges,
+    required String freightPaidBy,
+    double? itemCgst,
+    double? itemSgst,
+    double? itemIgst,
+    double gstRate = 0.0,
+    double? freightGstRate,
+    bool isInterState = false,
+  }) {
+    return calculateInvoiceFreightSummary(
+      isSales: true,
+      subtotal: subtotal,
+      loadingCharges: loadingCharges,
+      freightCharges: freightCharges,
+      freightPaidBy: freightPaidBy,
+      itemCgst: itemCgst,
+      itemSgst: itemSgst,
+      itemIgst: itemIgst,
+      gstRate: gstRate,
+      freightGstRate: freightGstRate,
+      isInterState: isInterState,
+    );
   }
 
   /// Calculates remaining Vendor payable balance against the original Purchase Invoice Grand Total.
@@ -559,5 +677,98 @@ class CalculationService {
   }) {
     final rem = grandTotal - previousPaid - currentPaid - discount - companyFreight;
     return rem <= 0 ? 0.0 : roundStockQuantity(rem, decimals: 2);
+  }
+
+  /// Classifies a configured Payment Mode label into one of:
+  /// `'cash' | 'upi' | 'bank_transfer' | 'cheque' | 'other'`
+  /// so forms, payment dialogs, PDFs, and print templates show only relevant details.
+  static String classifyPaymentMode(String? mode) {
+    final clean = (mode ?? '').trim().toLowerCase();
+    if (clean.isEmpty) return 'other';
+    if (clean == 'cash' || clean.contains('petty cash')) return 'cash';
+    if (clean.contains('upi') ||
+        clean.contains('gpay') ||
+        clean.contains('phonepe') ||
+        clean.contains('paytm') ||
+        clean.contains('qr')) {
+      return 'upi';
+    }
+    if (clean.contains('cheque') || clean.contains('check') || clean.contains('dd')) {
+      return 'cheque';
+    }
+    if (clean.contains('bank') ||
+        clean.contains('neft') ||
+        clean.contains('rtgs') ||
+        clean.contains('imps') ||
+        clean.contains('transfer') ||
+        clean.contains('wire')) {
+      return 'bank_transfer';
+    }
+    return 'other';
+  }
+
+  /// Parses DD/MM/YYYY, YYYY-MM-DD, or ISO timestamp strings safely for chronological oldest-first ordering.
+  static DateTime parseInvoiceDateForSort(String? rawDate) {
+    final s = (rawDate ?? '').trim();
+    if (s.isEmpty) return DateTime(9999, 12, 31);
+    final dateOnly = s.split('T').first.split(' ').first;
+    if (dateOnly.contains('/')) {
+      final parts = dateOnly.split('/');
+      if (parts.length == 3) {
+        final d = int.tryParse(parts[0]);
+        final m = int.tryParse(parts[1]);
+        var y = int.tryParse(parts[2]);
+        if (d != null && m != null && y != null) {
+          if (y < 100) y += 2000;
+          return DateTime(y, m, d);
+        }
+      }
+    }
+    final parsed = DateTime.tryParse(dateOnly);
+    return parsed ?? DateTime(9999, 12, 31);
+  }
+
+  static int toPaise(num? val) {
+    if (val == null) return 0;
+    return (val.toDouble() * 100).round();
+  }
+
+  static double fromPaise(int paise) {
+    return (paise / 100.0);
+  }
+
+  /// Allocates [totalPayment] and [totalDiscount] oldest-first across [outstandingBalances].
+  /// Returns list of `{payment: double, discount: double, remaining_after: double}` aligned to input indices.
+  /// Discount is applied first and never creates a cash/bank payment entry.
+  static List<Map<String, double>> allocateOldestFirst({
+    required List<double> outstandingBalances,
+    required double totalPayment,
+    double totalDiscount = 0.0,
+  }) {
+    final balPaise = outstandingBalances.map((b) => b <= 0 ? 0 : toPaise(b)).toList();
+    var remDiscP = totalDiscount <= 0 ? 0 : toPaise(totalDiscount);
+    var remPayP = totalPayment <= 0 ? 0 : toPaise(totalPayment);
+
+    final discAlloc = List<int>.filled(balPaise.length, 0);
+    final afterDisc = List<int>.filled(balPaise.length, 0);
+    for (int i = 0; i < balPaise.length; i++) {
+      final d = remDiscP < balPaise[i] ? remDiscP : balPaise[i];
+      discAlloc[i] = d;
+      remDiscP -= d;
+      afterDisc[i] = balPaise[i] - d;
+    }
+
+    final out = <Map<String, double>>[];
+    for (int i = 0; i < balPaise.length; i++) {
+      final p = remPayP < afterDisc[i] ? remPayP : afterDisc[i];
+      remPayP -= p;
+      final remAfter = afterDisc[i] - p;
+      out.add({
+        'payment': fromPaise(p),
+        'discount': fromPaise(discAlloc[i]),
+        'remaining_after': fromPaise(remAfter),
+      });
+    }
+    return out;
   }
 }

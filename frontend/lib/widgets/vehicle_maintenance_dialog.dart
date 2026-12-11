@@ -58,11 +58,11 @@ class _VehicleMaintenanceDialogState extends State<VehicleMaintenanceDialog> {
   Future<void> _loadData() async {
     final api = Provider.of<ApiService>(context, listen: false);
     _vehicles = await api.getVehicles();
-    final pAccounts = await api.getAppConfigurations(category: 'Payment Account');
+    final pAccounts = await api.getAppConfigurations(category: 'Payment Account', status: 'Active');
     _paymentAccounts = pAccounts.map((e) => e['name'].toString()).toList();
     if (_paymentAccounts.isEmpty) _paymentAccounts = ['Default Bank', 'Cash Desk'];
 
-    final pAccountTypes = await api.getAppConfigurations(category: 'Payment Account Type');
+    final pAccountTypes = await api.getAppConfigurations(category: 'Payment Account Type', status: 'Active');
     _paymentAccountTypes = pAccountTypes.map((e) => e['name'].toString()).toList();
     if (_paymentAccountTypes.isEmpty) _paymentAccountTypes = ['UPI', 'Cash', 'Bank Transfer', 'Card', 'Cheque', 'Other'];
 
@@ -89,13 +89,15 @@ class _VehicleMaintenanceDialogState extends State<VehicleMaintenanceDialog> {
           ) ??
           DateTime.now();
       _paid = (widget.initialData!['paid_amount'] as num?)?.toDouble() ?? 0.0;
-      if (_paymentAccounts.contains(widget.initialData!['payment_account'])) {
-        _paymentAccount = widget.initialData!['payment_account'];
+      final initAcc = widget.initialData!['payment_account']?.toString().trim() ?? '';
+      if (initAcc.isNotEmpty) {
+        if (!_paymentAccounts.contains(initAcc)) _paymentAccounts.insert(0, initAcc);
+        _paymentAccount = initAcc;
       }
-      if (_paymentAccountTypes.contains(
-        widget.initialData!['payment_account_type'],
-      )) {
-        _paymentAccountType = widget.initialData!['payment_account_type'];
+      final initType = widget.initialData!['payment_account_type']?.toString().trim() ?? '';
+      if (initType.isNotEmpty) {
+        if (!_paymentAccountTypes.contains(initType)) _paymentAccountTypes.insert(0, initType);
+        _paymentAccountType = initType;
       }
       if (widget.initialData!['status'] != null && _statusOptions.contains(widget.initialData!['status'])) {
         _status = widget.initialData!['status'];

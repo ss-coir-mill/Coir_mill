@@ -626,11 +626,68 @@ class _AppConfigListState extends State<AppConfigList> {
     }
   }
 
+  static const List<String> _paymentModeCategories = [
+    'Cash',
+    'UPI',
+    'Bank Transfer',
+    'Cheque',
+    'Card',
+    'Other',
+  ];
+
+  static String _inferPaymentModeCategory(String? modeName) {
+    final clean = (modeName ?? '').trim().toLowerCase();
+    if (clean.contains('cash') || clean.contains('petty')) return 'Cash';
+    if (clean.contains('upi') || clean.contains('gpay') || clean.contains('phonepe') || clean.contains('paytm')) {
+      return 'UPI';
+    }
+    if (clean.contains('cheque') || clean.contains('demand draft') || clean == 'dd') return 'Cheque';
+    if (clean.contains('bank') || clean.contains('neft') || clean.contains('rtgs') || clean.contains('imps')) {
+      return 'Bank Transfer';
+    }
+    if (clean.contains('card') || clean.contains('debit') || clean.contains('credit') || clean.contains('pos')) {
+      return 'Card';
+    }
+    if (clean.isEmpty) return 'Cash';
+    return 'Other';
+  }
+
+  static Map<String, dynamic> _parseConfigExtraData(dynamic raw) {
+    if (raw == null) return {};
+    if (raw is Map) return Map<String, dynamic>.from(raw);
+    final str = raw.toString().trim();
+    if (str.isEmpty || str == 'null') return {};
+    try {
+      final decoded = jsonDecode(str);
+      if (decoded is Map) return Map<String, dynamic>.from(decoded);
+    } catch (_) {}
+    return {};
+  }
+
   Future<String?> _showAddEditDialog([Map<String, dynamic>? item]) async {
     final nameCtrl = TextEditingController(text: item?['name']);
     final descCtrl = TextEditingController(text: item?['description']?.toString() ?? '');
     final sortOrderCtrl = TextEditingController(text: (item?['sort_order'] ?? 0).toString());
     bool isActive = (item?['status'] ?? 'Active') == 'Active';
+    final bool isPaymentMode = widget.category == 'Payment Mode';
+    final existingExtra = _parseConfigExtraData(item?['extra_data']);
+
+    String selectedModeType = (existingExtra['mode_type'] ?? '').toString().trim();
+    if (!_paymentModeCategories.contains(selectedModeType)) {
+      selectedModeType = _inferPaymentModeCategory(item?['name']?.toString());
+    }
+    bool modeTypeManuallyChosen = item != null || (existingExtra['mode_type'] != null);
+
+    final upiIdCtrl = TextEditingController(text: existingExtra['upi_id']?.toString() ?? '');
+    final upiProviderCtrl = TextEditingController(text: existingExtra['provider']?.toString() ?? '');
+    final transferRailCtrl = TextEditingController(text: existingExtra['rail']?.toString() ?? '');
+    final bankNoteCtrl = TextEditingController(text: existingExtra['bank_note']?.toString() ?? '');
+    final chequeTypeCtrl = TextEditingController(text: existingExtra['cheque_type']?.toString() ?? '');
+    final clearingDaysCtrl = TextEditingController(text: existingExtra['clearing_days']?.toString() ?? '');
+    final cardNetworkCtrl = TextEditingController(text: existingExtra['card_network']?.toString() ?? '');
+    final otherNoteCtrl = TextEditingController(text: existingExtra['note']?.toString() ?? '');
+    bool requiresRef = existingExtra['req_ref'] == true;
+
     String? dialogError;
     bool isSaving = false;
 
@@ -639,7 +696,7 @@ class _AppConfigListState extends State<AppConfigList> {
       barrierDismissible: false,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
-          title: Text(item == null ? 'Add ${widget.category}' : 'Edit Option'),
+          title: Text(item == null ? 'Add ${widget.category}' : 'Edit ${widget.category}'),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -670,9 +727,19 @@ class _AppConfigListState extends State<AppConfigList> {
                   ),
                 ],
                 TextField(
+                  key: const Key('config_name_field'),
                   controller: nameCtrl,
                   autofocus: true,
                   enabled: !isSaving,
+                  onChanged: isPaymentMode
+                      ? (v) {
+                          if (!modeTypeManuallyChosen) {
+                            setDialogState(() {
+                              selectedModeType = _inferPaymentModeCategory(v);
+                            });
+                          }
+                        }
+                      : null,
                   decoration: InputDecoration(
                     labelText: widget.category == 'Payment Mode'
                         ? 'Payment Mode Name *'
@@ -691,6 +758,139 @@ class _AppConfigListState extends State<AppConfigList> {
                     border: const OutlineInputBorder(),
                   ),
                 ),
+                if (isPaymentMode) ...[
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<String>(
+                    key: const Key('pm_mode_type_dropdown'),
+                    initialValue: selectedModeType,
+                    decoration: const InputDecoration(
+                      labelText: 'Mode Category *',
+                      border: OutlineInputBorder(),
+                    ),
+                    items: _paymentModeCategories
+                        .map((m) => DropdownMenuItem(value: m, child: Text(m)))
+                        .toList(),
+                    onChanged: isSaving
+                        ? null
+                        : (val) {
+                            if (val != null) {
+                              setDialogState(() {
+                                modeTypeManuallyChosen = true;
+                                selectedModeType = val;
+                                dialogError = null;
+                              });
+                            }
+                          },
+                  ),
+                  if (selectedModeType == 'UPI') ...[
+                    const SizedBox(height: 12),
+                    TextField(
+                      key: const Key('pm_upi_id_field'),
+                      controller: upiIdCtrl,
+                      enabled: !isSaving,
+                      decoration: const InputDecoration(
+                        labelText: 'Default UPI ID / VPA (Optional)',
+                        hintText: 'e.g. coirmill@upi',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      key: const Key('pm_upi_provider_field'),
+                      controller: upiProviderCtrl,
+                      enabled: !isSaving,
+                      decoration: const InputDecoration(
+                        labelText: 'UPI App / Handle (Optional)',
+                        hintText: 'e.g. GPay / PhonePe / Paytm',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                  ] else if (selectedModeType == 'Bank Transfer') ...[
+                    const SizedBox(height: 12),
+                    TextField(
+                      key: const Key('pm_transfer_rail_field'),
+                      controller: transferRailCtrl,
+                      enabled: !isSaving,
+                      decoration: const InputDecoration(
+                        labelText: 'Transfer Method / Rail (Optional)',
+                        hintText: 'e.g. NEFT / RTGS / IMPS / Direct',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      key: const Key('pm_bank_note_field'),
+                      controller: bankNoteCtrl,
+                      enabled: !isSaving,
+                      decoration: const InputDecoration(
+                        labelText: 'Clearing / Bank Instructions (Optional)',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                  ] else if (selectedModeType == 'Cheque') ...[
+                    const SizedBox(height: 12),
+                    TextField(
+                      key: const Key('pm_cheque_type_field'),
+                      controller: chequeTypeCtrl,
+                      enabled: !isSaving,
+                      decoration: const InputDecoration(
+                        labelText: 'Cheque / DD Type (Optional)',
+                        hintText: 'e.g. Account Payee / PDC / Demand Draft',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      key: const Key('pm_clearing_days_field'),
+                      controller: clearingDaysCtrl,
+                      enabled: !isSaving,
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(
+                        labelText: 'Clearing Days (Optional)',
+                        hintText: 'e.g. 2',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                  ] else if (selectedModeType == 'Card') ...[
+                    const SizedBox(height: 12),
+                    TextField(
+                      key: const Key('pm_card_network_field'),
+                      controller: cardNetworkCtrl,
+                      enabled: !isSaving,
+                      decoration: const InputDecoration(
+                        labelText: 'Card Network / POS (Optional)',
+                        hintText: 'e.g. Visa / Mastercard / RuPay',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                  ] else if (selectedModeType == 'Other') ...[
+                    const SizedBox(height: 12),
+                    TextField(
+                      key: const Key('pm_other_note_field'),
+                      controller: otherNoteCtrl,
+                      enabled: !isSaving,
+                      decoration: const InputDecoration(
+                        labelText: 'Mode Details / Instructions (Optional)',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                  ],
+                  if (selectedModeType != 'Cash') ...[
+                    const SizedBox(height: 6),
+                    SwitchListTile(
+                      key: const Key('pm_requires_ref_switch'),
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(
+                        selectedModeType == 'Cheque'
+                            ? 'Require Cheque Number / Ref'
+                            : 'Require Transaction Ref / UTR',
+                        style: const TextStyle(fontSize: 13),
+                      ),
+                      value: requiresRef,
+                      onChanged: isSaving ? null : (val) => setDialogState(() => requiresRef = val),
+                    ),
+                  ],
+                ],
                 const SizedBox(height: 12),
                 TextField(
                   controller: descCtrl,
@@ -733,17 +933,53 @@ class _AppConfigListState extends State<AppConfigList> {
                   setDialogState(() => dialogError = 'Name cannot be empty.');
                   return;
                 }
+                String? extraDataJson;
+                if (isPaymentMode) {
+                  final upiVal = upiIdCtrl.text.trim();
+                  if (selectedModeType == 'UPI' &&
+                      upiVal.isNotEmpty &&
+                      (!upiVal.contains('@') || upiVal.contains(' '))) {
+                    setDialogState(() => dialogError = 'Please enter a valid UPI ID (e.g. business@upi).');
+                    return;
+                  }
+                  final clearVal = clearingDaysCtrl.text.trim();
+                  if (selectedModeType == 'Cheque' && clearVal.isNotEmpty) {
+                    final parsedDays = int.tryParse(clearVal);
+                    if (parsedDays == null || parsedDays < 0) {
+                      setDialogState(() => dialogError = 'Clearing Days must be a valid non-negative number.');
+                      return;
+                    }
+                  }
+                  final extraMap = <String, dynamic>{
+                    'mode_type': selectedModeType,
+                    if (upiVal.isNotEmpty) 'upi_id': upiVal,
+                    if (upiProviderCtrl.text.trim().isNotEmpty) 'provider': upiProviderCtrl.text.trim(),
+                    if (transferRailCtrl.text.trim().isNotEmpty) 'rail': transferRailCtrl.text.trim(),
+                    if (bankNoteCtrl.text.trim().isNotEmpty) 'bank_note': bankNoteCtrl.text.trim(),
+                    if (chequeTypeCtrl.text.trim().isNotEmpty) 'cheque_type': chequeTypeCtrl.text.trim(),
+                    if (clearVal.isNotEmpty) 'clearing_days': int.parse(clearVal),
+                    if (cardNetworkCtrl.text.trim().isNotEmpty) 'card_network': cardNetworkCtrl.text.trim(),
+                    if (otherNoteCtrl.text.trim().isNotEmpty) 'note': otherNoteCtrl.text.trim(),
+                    if (selectedModeType != 'Cash' && requiresRef) 'req_ref': true,
+                  };
+                  extraDataJson = jsonEncode(extraMap);
+                  if (extraDataJson.length > 255) {
+                    setDialogState(() => dialogError = 'Mode configuration details exceed 255 characters. Shorten optional notes.');
+                    return;
+                  }
+                }
                 setDialogState(() {
                   isSaving = true;
                   dialogError = null;
                 });
                 final api = Provider.of<ApiService>(context, listen: false);
-                final data = {
+                final data = <String, dynamic>{
                   'category': widget.category,
                   'name': trimmed,
                   'description': descCtrl.text.trim().isNotEmpty ? descCtrl.text.trim() : null,
                   'sort_order': int.tryParse(sortOrderCtrl.text.trim()) ?? 0,
                   'status': isActive ? 'Active' : 'Inactive',
+                  if (extraDataJson != null) 'extra_data': extraDataJson,
                 };
                 try {
                   if (item == null) {
@@ -864,6 +1100,29 @@ class _AppConfigListState extends State<AppConfigList> {
                     final isActive = item['status'] == 'Active';
                     final desc = item['description']?.toString() ?? '';
                     final sortOrder = item['sort_order'];
+                    final pmExtra = widget.category == 'Payment Mode'
+                        ? _parseConfigExtraData(item['extra_data'])
+                        : const <String, dynamic>{};
+                    final pmModeType = widget.category == 'Payment Mode'
+                        ? ((pmExtra['mode_type'] ?? '').toString().trim().isNotEmpty
+                            ? pmExtra['mode_type'].toString().trim()
+                            : _inferPaymentModeCategory(item['name']?.toString()))
+                        : '';
+                    final pmSummaryParts = <String>[
+                      if ((pmExtra['upi_id'] ?? '').toString().trim().isNotEmpty)
+                        'UPI: ${pmExtra['upi_id']}',
+                      if ((pmExtra['provider'] ?? '').toString().trim().isNotEmpty)
+                        '${pmExtra['provider']}',
+                      if ((pmExtra['rail'] ?? '').toString().trim().isNotEmpty)
+                        'Rail: ${pmExtra['rail']}',
+                      if ((pmExtra['cheque_type'] ?? '').toString().trim().isNotEmpty)
+                        '${pmExtra['cheque_type']}',
+                      if (pmExtra['clearing_days'] != null)
+                        'Clearing: ${pmExtra['clearing_days']}d',
+                      if ((pmExtra['card_network'] ?? '').toString().trim().isNotEmpty)
+                        '${pmExtra['card_network']}',
+                      if (pmExtra['req_ref'] == true) 'Ref Required',
+                    ];
                     return Card(
                       margin: const EdgeInsets.symmetric(
                         horizontal: 12,
@@ -913,6 +1172,21 @@ class _AppConfigListState extends State<AppConfigList> {
                                     ),
                                   ),
                                 ),
+                                if (pmModeType.isNotEmpty) ...[
+                                  const SizedBox(width: 6),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                    decoration: BoxDecoration(
+                                      color: Colors.indigo.shade50,
+                                      borderRadius: BorderRadius.circular(4),
+                                      border: Border.all(color: Colors.indigo.shade200),
+                                    ),
+                                    child: Text(
+                                      pmModeType,
+                                      style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Colors.indigo.shade800),
+                                    ),
+                                  ),
+                                ],
                                 if (sortOrder != null) ...[
                                   const SizedBox(width: 8),
                                   Text(
@@ -922,6 +1196,13 @@ class _AppConfigListState extends State<AppConfigList> {
                                 ],
                               ],
                             ),
+                            if (pmSummaryParts.isNotEmpty) ...[
+                              const SizedBox(height: 3),
+                              Text(
+                                pmSummaryParts.join(' • '),
+                                style: TextStyle(fontSize: 11, color: Colors.teal.shade800),
+                              ),
+                            ],
                           ],
                         ),
                         trailing: canManage

@@ -1,4 +1,6 @@
 // ignore_for_file: prefer_interpolation_to_compose_strings
+import '../services/calculation_service.dart';
+
 double _toD(dynamic v, [double def = 0.0]) {
   if (v == null) return def;
   if (v is num) return v.toDouble();
@@ -13,11 +15,21 @@ String generateInvoiceHtml(
   final customer = inv['customer'] ?? {};
   final bool isInterState =
       (inv['is_inter_state'] ?? 0) == 1 || (inv['is_inter_state'] == true);
-  final String freightPaidBy = (inv['freight_paid_by'] ?? 'Buyer').toString();
-  final bool freightByBuyer = freightPaidBy == 'Buyer';
+  final String freightPaidBy = CalculationService.normalizeFreightPaidBy(
+    inv['freight_paid_by']?.toString(),
+    isSales: true,
+  );
+  final bool addFreightCharges = CalculationService.shouldAddFreightCharges(
+    freightPaidBy,
+    isSales: true,
+  );
+  final bool deductFreightCharges = CalculationService.shouldDeductFreightCharges(
+    freightPaidBy,
+    isSales: true,
+  );
   final double subtotal = _toD(inv['subtotal']);
-  final double loading = _toD(inv['loading_charges']);
-  final double freight = _toD(inv['freight_charges']);
+  final double loading = freightPaidBy == 'None' ? 0.0 : _toD(inv['loading_charges']);
+  final double freight = freightPaidBy == 'None' ? 0.0 : _toD(inv['freight_charges']);
   final double taxable = _toD(inv['taxable_amount']);
   final double cgst = _toD(inv['cgst_amount']);
   final double sgst = _toD(inv['sgst_amount']);
@@ -63,32 +75,23 @@ String generateInvoiceHtml(
       <tr><td>Total SGST</td><td class="right">₹${_fmt(sgst)}</td></tr>''';
   }
 
-  // Freight section (show only if freight != 0)
+  // Freight section (Sales: Seller = Add, Buyer = Deduct, None = Hidden/0)
   String freightRow = '';
-  if (freight > 0 || loading > 0) {
-    if (freightByBuyer) {
+  if (freightPaidBy != 'None' && (freight > 0 || loading > 0)) {
+    if (addFreightCharges) {
       if (loading > 0)
         freightRow +=
-            '<tr><td>Loading Charges</td><td class="right">₹${_fmt(loading)}</td></tr>';
+            '<tr><td>Loading Charges <span class="note">(Seller)</span></td><td class="right">₹${_fmt(loading)}</td></tr>';
       if (freight > 0)
         freightRow +=
-            '<tr><td>Freight Charges</td><td class="right">₹${_fmt(freight)}</td></tr>';
-    } else if (freightPaidBy == 'Company') {
-      // Company pays loading & freight — deducted from grand total
+            '<tr><td>Freight Charges <span class="note">(Seller)</span></td><td class="right">₹${_fmt(freight)}</td></tr>';
+    } else if (deductFreightCharges) {
       if (loading > 0)
         freightRow +=
-            '<tr><td>Less: Loading Charges <span class="note">(Company)</span></td><td class="right">-₹${_fmt(loading)}</td></tr>';
+            '<tr><td>Less: Loading Charges <span class="note">(Buyer)</span></td><td class="right">-₹${_fmt(loading)}</td></tr>';
       if (freight > 0)
         freightRow +=
-            '<tr><td>Less: Freight Charges <span class="note">(Company)</span></td><td class="right">-₹${_fmt(freight)}</td></tr>';
-    } else {
-      // None — show greyed-out info (not added or deducted)
-      if (loading > 0)
-        freightRow +=
-            '<tr class="company-expense"><td>Loading Charges <span class="note">(None / Excluded)</span></td><td class="right">₹${_fmt(loading)}</td></tr>';
-      if (freight > 0)
-        freightRow +=
-            '<tr class="company-expense"><td>Freight Charges <span class="note">(None / Excluded)</span></td><td class="right">₹${_fmt(freight)}</td></tr>';
+            '<tr><td>Less: Freight Charges <span class="note">(Buyer)</span></td><td class="right">-₹${_fmt(freight)}</td></tr>';
     }
   }
 
@@ -97,8 +100,39 @@ String generateInvoiceHtml(
   final String coPhone = company['phone'] ?? '';
   final String coGst = company['gst'] ?? '';
   final String coEmail = company['email'] ?? '';
-  final String bankDetails =
-      inv['bank_details'] ?? company['bank_details'] ?? '';
+  final String paymentMode =
+      (inv['payment_account_type'] ?? inv['payment_method'] ?? '').toString().trim();
+  final String modeClass = CalculationService.classifyPaymentMode(paymentMode);
+  final String rawBankFallback = inv['bank_details'] ?? company['bank_details'] ?? '';
+  String bankDetails = '';
+  if (modeClass == 'cash') {
+    bankDetails = 'Payment Mode: Cash';
+  } else if (modeClass == 'upi') {
+    final upi = (inv['upi_id'] ?? '').toString().trim();
+    final ref = (inv['reference_no'] ?? '').toString().trim();
+    if (upi.isNotEmpty || ref.isNotEmpty) {
+      bankDetails = [
+        if (upi.isNotEmpty) 'UPI ID: $upi',
+        if (ref.isNotEmpty) 'Ref: $ref',
+      ].join('\n');
+    } else {
+      bankDetails = rawBankFallback.toString();
+    }
+  } else if (modeClass == 'cheque') {
+    final chqNo = (inv['cheque_no'] ?? '').toString().trim();
+    final chqDate = (inv['cheque_date'] ?? '').toString().trim();
+    bankDetails = [
+      if (rawBankFallback.toString().trim().isNotEmpty) rawBankFallback.toString().trim(),
+      if (chqNo.isNotEmpty) 'Cheque No: $chqNo',
+      if (chqDate.isNotEmpty) 'Cheque Date: $chqDate',
+    ].join('\n');
+  } else {
+    final ref = (inv['reference_no'] ?? '').toString().trim();
+    bankDetails = [
+      if (rawBankFallback.toString().trim().isNotEmpty) rawBankFallback.toString().trim(),
+      if (ref.isNotEmpty && !rawBankFallback.toString().contains(ref)) 'Ref: $ref',
+    ].join('\n');
+  }
 
   return '''<!DOCTYPE html>
 <html lang="en">
@@ -220,6 +254,7 @@ String generateInvoiceHtml(
       <table>
         <tr><td>Invoice No:</td><td><strong>${inv['invoice_no'] ?? ''}</strong></td></tr>
                 <tr><td>Date:</td><td>${inv['date'] ?? ''}</td></tr>
+        ${(inv['sale_order_date'] ?? '').toString().trim().isNotEmpty ? '<tr><td>Sales Order Date:</td><td>${inv['sale_order_date']}</td></tr>' : ''}
         ${inv['due_date']?.toString().isNotEmpty == true ? '<tr><td>Due Date:</td><td>${inv['due_date']}</td></tr>' : ''}
         ${inv['e_way_bill_no']?.toString().isNotEmpty == true ? '<tr><td>E-Way Bill:</td><td>${inv['e_way_bill_no']}</td></tr>' : ''}
         ${inv['irn']?.toString().isNotEmpty == true ? '<tr><td>IRN:</td><td>${inv['irn']}</td></tr>' : ''}
@@ -257,7 +292,7 @@ String generateInvoiceHtml(
       <p><strong>Gross Weight:</strong> ${_fmt(weight)} kg &nbsp; Adj: ${weightAdj >= 0 ? '+' : ''}${_fmt(weightAdj)} kg</p>
       <p><strong>Net Weight:</strong> ${_fmt(totalWeight)} kg</p>
       <p><strong>Freight Paid By:</strong>&nbsp;
-        <span class="freight-badge ${freightByBuyer ? 'freight-buyer' : 'freight-company'}">$freightPaidBy</span>
+        <span class="freight-badge ${addFreightCharges ? 'freight-buyer' : 'freight-company'}">$freightPaidBy</span>
       </p>
     </div>
   </div>

@@ -7815,6 +7815,179 @@ class ApiService {
     SyncService.notifyDataChanged();
   }
 
+  Future<Map<String, dynamic>> getVendorEligiblePurchaseInvoices(int vendorId) async {
+    var headers = await _getAuthHeadersWithCompany();
+    final uri = Uri.parse('$_baseUrl/inventory/vendors/$vendorId/eligible-purchase-invoices');
+    var res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
+    if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+      headers = await _getAuthHeadersWithCompany();
+      res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
+    }
+    if (res.statusCode == 200) {
+      final decoded = jsonDecode(res.body);
+      if (decoded is Map) return Map<String, dynamic>.from(decoded);
+    }
+    throw Exception(_extractApiError(res, 'Failed to load eligible vendor invoices', uri: uri));
+  }
+
+  Future<List<Map<String, dynamic>>> getPurchaseInvoicePayments(int invoiceId) async {
+    var headers = await _getAuthHeadersWithCompany();
+    final uri = Uri.parse('$_baseUrl/inventory/purchase-invoices/$invoiceId/payments');
+    var res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
+    if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+      headers = await _getAuthHeadersWithCompany();
+      res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
+    }
+    if (res.statusCode == 200) {
+      final decoded = jsonDecode(res.body);
+      if (decoded is List) return decoded.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    }
+    throw Exception(_extractApiError(res, 'Failed to load invoice payment history', uri: uri));
+  }
+
+  Future<Map<String, dynamic>> recordPurchaseInvoicePayment(
+    int invoiceId,
+    Map<String, dynamic> payload, {
+    String? idempotencyKey,
+  }) async {
+    var headers = await _getAuthHeadersWithCompany(idempotencyKey: idempotencyKey);
+    final uri = Uri.parse('$_baseUrl/inventory/purchase-invoices/$invoiceId/payments');
+    final body = jsonEncode(payload);
+    var res = await http.post(uri, headers: headers, body: body).timeout(const Duration(seconds: 25));
+    if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+      headers = await _getAuthHeadersWithCompany(idempotencyKey: idempotencyKey);
+      res = await http.post(uri, headers: headers, body: body).timeout(const Duration(seconds: 25));
+    }
+    if (res.statusCode == 200 || res.statusCode == 201) {
+      final decoded = jsonDecode(res.body);
+      if (decoded is Map) {
+        SyncService.notifyDataChanged();
+        return Map<String, dynamic>.from(decoded);
+      }
+    }
+    throw Exception(_extractApiError(res, 'Failed to record purchase invoice payment', uri: uri));
+  }
+
+  Future<Map<String, dynamic>> bulkPayPurchaseInvoices(
+    Map<String, dynamic> payload, {
+    String? idempotencyKey,
+  }) async {
+    var headers = await _getAuthHeadersWithCompany(idempotencyKey: idempotencyKey);
+    final uri = Uri.parse('$_baseUrl/inventory/purchase-invoices/bulk-payment');
+    final body = jsonEncode(payload);
+    var res = await http.post(uri, headers: headers, body: body).timeout(const Duration(seconds: 30));
+    if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+      headers = await _getAuthHeadersWithCompany(idempotencyKey: idempotencyKey);
+      res = await http.post(uri, headers: headers, body: body).timeout(const Duration(seconds: 30));
+    }
+    if (res.statusCode == 200 || res.statusCode == 201) {
+      final decoded = jsonDecode(res.body);
+      if (decoded is Map) {
+        SyncService.notifyDataChanged();
+        return Map<String, dynamic>.from(decoded);
+      }
+    }
+    throw Exception(_extractApiError(res, 'Failed to process vendor bulk payment', uri: uri));
+  }
+
+  Future<Map<String, dynamic>> getClientEligibleGstInvoices(int clientId) async {
+    var headers = await _getAuthHeadersWithCompany();
+    final uri = Uri.parse('$_baseUrl/sales/clients/$clientId/eligible-gst-invoices');
+    var res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
+    if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+      headers = await _getAuthHeadersWithCompany();
+      res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
+    }
+    if (res.statusCode == 200) {
+      final decoded = jsonDecode(res.body);
+      if (decoded is Map) return Map<String, dynamic>.from(decoded);
+    }
+    throw Exception(_extractApiError(res, 'Failed to load eligible client invoices', uri: uri));
+  }
+
+  Future<List<Map<String, dynamic>>> getGstInvoicePayments(int invoiceId) async {
+    var headers = await _getAuthHeadersWithCompany();
+    final uri = Uri.parse('$_baseUrl/sales/gst-invoices/$invoiceId/payments');
+    var res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
+    if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+      headers = await _getAuthHeadersWithCompany();
+      res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
+    }
+    if (res.statusCode == 200) {
+      final decoded = jsonDecode(res.body);
+      if (decoded is List) return decoded.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    }
+    throw Exception(_extractApiError(res, 'Failed to load GST invoice payment history', uri: uri));
+  }
+
+  Future<Map<String, dynamic>> recordGstInvoicePayment(
+    int invoiceId,
+    Map<String, dynamic> payload, {
+    String? idempotencyKey,
+  }) async {
+    var headers = await _getAuthHeadersWithCompany(idempotencyKey: idempotencyKey);
+    final uri = Uri.parse('$_baseUrl/sales/gst-invoices/$invoiceId/payments');
+    final body = jsonEncode(payload);
+    var res = await http.post(uri, headers: headers, body: body).timeout(const Duration(seconds: 25));
+    if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+      headers = await _getAuthHeadersWithCompany(idempotencyKey: idempotencyKey);
+      res = await http.post(uri, headers: headers, body: body).timeout(const Duration(seconds: 25));
+    }
+    if (res.statusCode == 200 || res.statusCode == 201) {
+      final decoded = jsonDecode(res.body);
+      if (decoded is Map) {
+        SyncService.notifyDataChanged();
+        return Map<String, dynamic>.from(decoded);
+      }
+    }
+    throw Exception(_extractApiError(res, 'Failed to record sales invoice payment', uri: uri));
+  }
+
+  Future<Map<String, dynamic>> bulkPayGstInvoices(
+    Map<String, dynamic> payload, {
+    String? idempotencyKey,
+  }) async {
+    var headers = await _getAuthHeadersWithCompany(idempotencyKey: idempotencyKey);
+    final uri = Uri.parse('$_baseUrl/sales/gst-invoices/bulk-payment');
+    final body = jsonEncode(payload);
+    var res = await http.post(uri, headers: headers, body: body).timeout(const Duration(seconds: 30));
+    if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+      headers = await _getAuthHeadersWithCompany(idempotencyKey: idempotencyKey);
+      res = await http.post(uri, headers: headers, body: body).timeout(const Duration(seconds: 30));
+    }
+    if (res.statusCode == 200 || res.statusCode == 201) {
+      final decoded = jsonDecode(res.body);
+      if (decoded is Map) {
+        SyncService.notifyDataChanged();
+        return Map<String, dynamic>.from(decoded);
+      }
+    }
+    throw Exception(_extractApiError(res, 'Failed to process client bulk payment', uri: uri));
+  }
+
+  Future<Map<String, dynamic>> recordSalesOrderPayment(
+    int saleId,
+    Map<String, dynamic> payload, {
+    String? idempotencyKey,
+  }) async {
+    var headers = await _getAuthHeadersWithCompany(idempotencyKey: idempotencyKey);
+    final uri = Uri.parse('$_baseUrl/sales/orders/$saleId/payment');
+    final body = jsonEncode(payload);
+    var res = await http.post(uri, headers: headers, body: body).timeout(const Duration(seconds: 25));
+    if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+      headers = await _getAuthHeadersWithCompany(idempotencyKey: idempotencyKey);
+      res = await http.post(uri, headers: headers, body: body).timeout(const Duration(seconds: 25));
+    }
+    if (res.statusCode == 200 || res.statusCode == 201) {
+      final decoded = jsonDecode(res.body);
+      if (decoded is Map) {
+        SyncService.notifyDataChanged();
+        return Map<String, dynamic>.from(decoded);
+      }
+    }
+    throw Exception(_extractApiError(res, 'Failed to record sales order payment', uri: uri));
+  }
+
   Future<void> _safeInsertInventoryLedger(dynamic dbExec, Map<String, dynamic> row) async {
     try {
       await dbExec.insert('inventory_ledger', row);
@@ -10560,11 +10733,20 @@ class ApiService {
       if (isDefault) {
         await _clearOtherDefaultPaymentAccounts(db, compId, excludeName: data['name']?.toString());
       }
-      
-      final isBank = accType != 'Petty Cash' && accType != 'Cash';
+
+      final trimmedAccName = (data['name'] ?? '').toString().trim();
+      final dupAcc = await db.rawQuery(
+        'SELECT id FROM accounts WHERE (company_id = ? OR company_id IS NULL) AND LOWER(TRIM(name)) = LOWER(?) AND (active >= 0 OR active IS NULL) LIMIT 1',
+        [compId, trimmedAccName],
+      );
+      if (dupAcc.isNotEmpty) {
+        throw Exception('Payment Account "$trimmedAccName" already exists.');
+      }
+
+      final isBank = accType.toLowerCase() != 'petty cash' && accType.toLowerCase() != 'cash';
       await db.insert('accounts', {
         'company_id': compId,
-        'name': data['name'],
+        'name': trimmedAccName,
         'type': isBank ? 'Bank' : 'Cash',
         'active': data['status'] == 'Active' ? 1 : 0,
         'opening_balance': openBal,
@@ -10675,9 +10857,16 @@ class ApiService {
         );
       }
 
+      final trimmedAccName = (data['name'] ?? '').toString().trim();
+      final dupAcc = await db.rawQuery(
+        'SELECT id FROM accounts WHERE id != ? AND (company_id = ? OR company_id IS NULL) AND LOWER(TRIM(name)) = LOWER(?) AND (active >= 0 OR active IS NULL) LIMIT 1',
+        [id, compId, trimmedAccName],
+      );
+      if (dupAcc.isNotEmpty) {
+        throw Exception('Payment Account "$trimmedAccName" already exists.');
+      }
 
-
-      final isBank = accType != 'Petty Cash' && accType != 'Cash';
+      final isBank = accType.toLowerCase() != 'petty cash' && accType.toLowerCase() != 'cash';
 
       await db.update('accounts', {
 

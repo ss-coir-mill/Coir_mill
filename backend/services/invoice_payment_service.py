@@ -1,0 +1,1303 @@
+"""
+Authoritative Purchase & Sales Invoice Payment Service
+======================================================
+Handles:
+- Non-destructive schema ensures for `invoice_payments` and mode/order-date columns
+- Oldest-first payment & discount allocation using Decimal / integer paise arithmetic
+- Eligible unpaid / partially paid invoice queries by Vendor (Purchase) or Client (Sales)
+- Individual invoice payments (Purchase Invoice, GST/Sales Invoice, Sales Order link)
+- Bulk payment batches creating separate `InvoicePayment` rows + separate Daily Ledger `Transaction` rows
+- Idempotency, tenant/company isolation, lock acquisition, verification checks, and audit logging
+"""
+
+from datetime import date, datetime
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+import json
+import uuid
+from typing import Any, Dict, List, Optional, Tuple
+
+from fastapi import HTTPException
+from sqlalchemy import inspect, text
+from sqlalchemy.orm import Session
+
+import models
+from services.common_account_service import recalculate_account_balance_common_aware
+from services.governance_guard import (
+    GovernanceAuditHook,
+    IdempotencyGuard,
+    VerificationLockGuard,
+)
+from services.lock_manager import LockManager
+from services.tenant_guard import TenantGuard
+
+
+EXCLUDED_STATUSES = {"cancelled", "void", "reversed", "deleted"}
+
+
+def to_paise(val: Any) -> int:
+    if val is None or val == "":
+        return 0
+    try:
+        dec = Decimal(str(val)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        return int(dec * 100)
+    except (InvalidOperation, ValueError, TypeError):
+        return 0
+
+
+def from_paise(paise: int) -> float:
+    return float((Decimal(int(paise)) / Decimal(100)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+
+
+def parse_date_sort_key(raw: Optional[str]) -> Tuple[int, int, int]:
+    """Parses DD/MM/YYYY or YYYY-MM-DD (or ISO) into (YYYY, MM, DD) for oldest-first sorting."""
+    s = str(raw or "").strip()
+    if not s:
+        return (9999, 12, 31)
+    if "T" in s:
+        s = s.split("T", 1)[0]
+    if " " in s:
+        s = s.split(" ", 1)[0]
+    if "/" in s:
+        parts = s.split("/")
+        if len(parts) == 3:
+            try:
+                d, m, y = int(parts[0]), int(parts[1]), int(parts[2])
+                if y < 100:
+                    y += 2000
+                date(y, m, d)
+                return (y, m, d)
+            except ValueError:
+                pass
+    if "-" in s:
+        parts = s.split("-")
+        if len(parts) == 3:
+            try:
+                y, m, d = int(parts[0]), int(parts[1]), int(parts[2])
+                date(y, m, d)
+                return (y, m, d)
+            except ValueError:
+                pass
+    return (9999, 12, 31)
+
+
+def parse_ledger_date_str(raw: Optional[str]) -> str:
+    s = str(raw or "").strip()
+    if "/" in s:
+        parts = s.split("/")
+        if len(parts) == 3:
+            return f"{parts[2]}-{parts[1].zfill(2)}-{parts[0].zfill(2)}"
+    if "-" in s:
+        return s.split("T")[0].split(" ")[0]
+    return datetime.utcnow().strftime("%Y-%m-%d")
+
+
+def format_display_date(raw: Optional[str]) -> str:
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    if "/" in s:
+        parts = s.split("/")
+        if len(parts) == 3:
+            return f"{parts[0].zfill(2)}/{parts[1].zfill(2)}/{parts[2]}"
+    if "-" in s:
+        base = s.split("T")[0].split(" ")[0]
+        parts = base.split("-")
+        if len(parts) == 3 and len(parts[0]) == 4:
+            return f"{parts[2].zfill(2)}/{parts[1].zfill(2)}/{parts[0]}"
+    return s
+
+
+def ensure_payment_management_schema(db: Session) -> None:
+    """Non-destructively creates invoice_payments and adds new payment-mode / sale_order_date columns."""
+    try:
+        bind = db.get_bind()
+        insp = inspect(bind)
+        tables = set(insp.get_table_names())
+        if "purchase_invoices" not in tables:
+            models.PurchaseInvoice.__table__.create(bind=bind, checkfirst=True)
+        if "purchase_invoice_items" not in tables:
+            models.PurchaseInvoiceItem.__table__.create(bind=bind, checkfirst=True)
+        if "gst_invoices" not in tables:
+            models.GstInvoice.__table__.create(bind=bind, checkfirst=True)
+        if "gst_invoice_items" not in tables:
+            models.GstInvoiceItem.__table__.create(bind=bind, checkfirst=True)
+        if "invoice_payments" not in tables:
+            models.InvoicePayment.__table__.create(bind=bind, checkfirst=True)
+
+        tables = set(insp.get_table_names())
+        if "gst_invoices" in tables:
+            existing_gst_cols = {c["name"] for c in insp.get_columns("gst_invoices")}
+            for col_name, col_ddl in (
+                ("sale_order_date", "VARCHAR(50)"),
+                ("upi_id", "VARCHAR(120)"),
+                ("cheque_no", "VARCHAR(80)"),
+                ("cheque_date", "VARCHAR(50)"),
+                ("reference_no", "VARCHAR(120)"),
+            ):
+                if col_name not in existing_gst_cols:
+                    db.execute(text(f"ALTER TABLE gst_invoices ADD COLUMN {col_name} {col_ddl}"))
+            db.flush()
+
+        if "purchase_invoices" in tables:
+            existing_pinv_cols = {c["name"] for c in insp.get_columns("purchase_invoices")}
+            for col_name, col_ddl in (
+                ("vendor_upi_id", "VARCHAR(120)"),
+                ("cheque_no", "VARCHAR(80)"),
+                ("cheque_date", "VARCHAR(50)"),
+                ("reference_no", "VARCHAR(120)"),
+            ):
+                if col_name not in existing_pinv_cols:
+                    db.execute(text(f"ALTER TABLE purchase_invoices ADD COLUMN {col_name} {col_ddl}"))
+            db.flush()
+    except Exception:
+        # Never block a caller if dialect / permissions disallow DDL after already migrated
+        pass
+
+
+def resolve_payment_account(
+    db: Session,
+    company_id: int,
+    account_id: Optional[int],
+    account_name: Optional[str],
+) -> Optional[models.Account]:
+    if account_id:
+        acc = (
+            db.query(models.Account)
+            .filter(
+                models.Account.id == account_id,
+                (models.Account.company_id == company_id) | (models.Account.company_id.is_(None)),
+            )
+            .first()
+        )
+        if acc:
+            return acc
+    clean = str(account_name or "").strip()
+    if not clean:
+        return None
+    acc = (
+        db.query(models.Account)
+        .filter(
+            models.Account.name == clean,
+            (models.Account.company_id == company_id) | (models.Account.company_id.is_(None)),
+        )
+        .first()
+    )
+    if acc:
+        return acc
+    candidates = (
+        db.query(models.Account)
+        .filter((models.Account.company_id == company_id) | (models.Account.company_id.is_(None)))
+        .all()
+    )
+    for cand in candidates:
+        if (cand.name or "").strip().lower() == clean.lower():
+            return cand
+    return None
+
+
+def compute_purchase_invoice_financials(inv: models.PurchaseInvoice) -> Dict[str, Any]:
+    grand_p = to_paise(inv.grand_total)
+    prev_p = to_paise(inv.previous_paid)
+    paid_p = to_paise(inv.paid_amount)
+    disc_p = to_paise(inv.discount)
+    outstanding_p = max(0, grand_p - prev_p - paid_p - disc_p)
+    cum_paid_p = prev_p + paid_p
+    raw_status = str(inv.status or "").strip().lower()
+    if raw_status in EXCLUDED_STATUSES:
+        status = inv.status
+    elif outstanding_p <= 1 and grand_p > 0:
+        status = "Paid"
+    elif cum_paid_p > 1:
+        status = "Partial"
+    elif disc_p > 0 and outstanding_p <= 1:
+        status = "Paid"
+    else:
+        status = "Unpaid"
+    return {
+        "grand_total": from_paise(grand_p),
+        "previous_paid": from_paise(prev_p),
+        "paid_amount": from_paise(paid_p),
+        "cumulative_paid": from_paise(cum_paid_p),
+        "discount": from_paise(disc_p),
+        "outstanding_balance": from_paise(outstanding_p),
+        "outstanding_paise": outstanding_p,
+        "status": status,
+    }
+
+
+def compute_gst_invoice_financials(inv: models.GstInvoice) -> Dict[str, Any]:
+    grand_p = to_paise(inv.grand_total)
+    paid_p = to_paise(inv.paid_amount)
+    disc_p = to_paise(inv.discount)
+    outstanding_p = max(0, grand_p - paid_p - disc_p)
+    raw_status = str(inv.status or "").strip().lower()
+    if raw_status in EXCLUDED_STATUSES:
+        status = inv.status
+    elif outstanding_p <= 1 and grand_p > 0:
+        status = "Paid"
+    elif paid_p > 1:
+        status = "Partial"
+    elif disc_p > 0 and outstanding_p <= 1:
+        status = "Paid"
+    else:
+        status = "Unpaid"
+    return {
+        "grand_total": from_paise(grand_p),
+        "previous_paid": from_paise(paid_p),
+        "paid_amount": from_paise(paid_p),
+        "cumulative_paid": from_paise(paid_p),
+        "discount": from_paise(disc_p),
+        "outstanding_balance": from_paise(outstanding_p),
+        "outstanding_paise": outstanding_p,
+        "status": status,
+    }
+
+
+def allocate_oldest_first_paise(
+    balances_paise: List[int],
+    total_payment_paise: int,
+    total_discount_paise: int,
+) -> List[Tuple[int, int]]:
+    """
+    Decimal/paise-safe oldest-first allocation:
+    1) Allocates discount first against each remaining balance (never creating cash/ledger entry).
+    2) Allocates cash payment against remaining balance after discount.
+    """
+    if total_payment_paise < 0 or total_discount_paise < 0:
+        raise HTTPException(status_code=400, detail="Payment and discount amounts cannot be negative.")
+    total_available = sum(max(0, b) for b in balances_paise)
+    if total_discount_paise > total_available:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Total discount (Rs.{from_paise(total_discount_paise):.2f}) exceeds combined outstanding balance (Rs.{from_paise(total_available):.2f}).",
+        )
+
+    rem_disc = total_discount_paise
+    discounts: List[int] = []
+    after_disc: List[int] = []
+    for bal in balances_paise:
+        safe_bal = max(0, bal)
+        d = min(rem_disc, safe_bal)
+        rem_disc -= d
+        discounts.append(d)
+        after_disc.append(safe_bal - d)
+
+    total_after_disc = sum(after_disc)
+    if total_payment_paise > total_after_disc:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Total payment (Rs.{from_paise(total_payment_paise):.2f}) exceeds remaining payable balance after discount (Rs.{from_paise(total_after_disc):.2f}).",
+        )
+
+    rem_pay = total_payment_paise
+    result: List[Tuple[int, int]] = []
+    for i, avail in enumerate(after_disc):
+        p = min(rem_pay, avail)
+        rem_pay -= p
+        result.append((p, discounts[i]))
+    return result
+
+
+def serialize_invoice_payment(pay: models.InvoicePayment) -> dict:
+    return {
+        "id": pay.id,
+        "company_id": pay.company_id,
+        "invoice_type": pay.invoice_type,
+        "invoice_id": pay.invoice_id,
+        "source_order_id": pay.source_order_id,
+        "party_type": pay.party_type,
+        "party_id": pay.party_id,
+        "party_name": pay.party_name,
+        "invoice_no": pay.invoice_no,
+        "bulk_payment_ref": pay.bulk_payment_ref,
+        "payment_date": pay.payment_date,
+        "amount": pay.amount,
+        "discount_amount": pay.discount_amount,
+        "payment_account_id": pay.payment_account_id,
+        "payment_account": pay.payment_account,
+        "payment_mode": pay.payment_mode,
+        "reference_no": pay.reference_no,
+        "upi_id": pay.upi_id,
+        "cheque_no": pay.cheque_no,
+        "cheque_date": pay.cheque_date,
+        "bank_details": pay.bank_details,
+        "remarks": pay.remarks,
+        "ledger_transaction_id": pay.ledger_transaction_id,
+        "idempotency_key": pay.idempotency_key,
+        "created_by": pay.created_by,
+        "created_at": pay.created_at,
+    }
+
+
+def _sync_purchase_order_from_invoices(db: Session, purchase_id: Optional[int], company_id: int) -> None:
+    if not purchase_id:
+        return
+    purchase = (
+        db.query(models.RawMaterialPurchase)
+        .filter(
+            models.RawMaterialPurchase.id == purchase_id,
+            (models.RawMaterialPurchase.company_id == company_id) | (models.RawMaterialPurchase.company_id.is_(None)),
+        )
+        .first()
+    )
+    if not purchase:
+        return
+
+    linked = (
+        db.query(models.PurchaseInvoice)
+        .filter(
+            models.PurchaseInvoice.purchase_id == purchase_id,
+            (models.PurchaseInvoice.company_id == company_id) | (models.PurchaseInvoice.company_id.is_(None)),
+        )
+        .order_by(models.PurchaseInvoice.id.asc())
+        .all()
+    )
+    active = [
+        inv for inv in linked
+        if str(inv.status or "").strip().lower() not in EXCLUDED_STATUSES
+    ]
+    cum_paid_p = sum(to_paise(inv.paid_amount) for inv in active if to_paise(inv.paid_amount) > 0)
+    sum_disc_p = sum(to_paise(inv.discount) for inv in active if to_paise(inv.discount) > 0)
+    max_grand_p = max([to_paise(inv.grand_total) for inv in active] or [0])
+    last_inv = active[-1] if active else None
+
+    orig_total_p = max_grand_p if max_grand_p > 0 else to_paise(purchase.cost)
+    rem_p = max(0, orig_total_p - cum_paid_p - sum_disc_p)
+    if rem_p <= 1 and orig_total_p > 0:
+        status = "Paid"
+    elif cum_paid_p > 1:
+        status = "Partial"
+    else:
+        status = "Unpaid"
+
+    purchase.paid_amount = from_paise(cum_paid_p)
+    purchase.discount = from_paise(sum_disc_p)
+    purchase.payment_status = status
+    if last_inv and last_inv.payment_account:
+        purchase.payment_account = last_inv.payment_account
+    if last_inv and last_inv.payment_date:
+        purchase.payment_date = last_inv.payment_date
+
+
+def _sync_sale_order_from_gst_invoices(db: Session, sale_id: Optional[int], company_id: int) -> None:
+    if not sale_id:
+        return
+    sale = (
+        db.query(models.Invoice)
+        .filter(
+            models.Invoice.id == sale_id,
+            (models.Invoice.company_id == company_id) | (models.Invoice.company_id.is_(None)),
+        )
+        .first()
+    )
+    if not sale:
+        return
+
+    linked = (
+        db.query(models.GstInvoice)
+        .filter(
+            models.GstInvoice.sale_id == sale_id,
+            (models.GstInvoice.company_id == company_id) | (models.GstInvoice.company_id.is_(None)),
+        )
+        .order_by(models.GstInvoice.id.asc())
+        .all()
+    )
+    active = [
+        gi for gi in linked
+        if str(gi.status or "").strip().lower() not in EXCLUDED_STATUSES
+    ]
+    cum_paid_p = sum(to_paise(gi.paid_amount) for gi in active if to_paise(gi.paid_amount) > 0)
+    sum_disc_p = sum(to_paise(gi.discount) for gi in active if to_paise(gi.discount) > 0)
+    max_grand_p = max([to_paise(gi.grand_total) for gi in active] or [0])
+    last_gi = active[-1] if active else None
+
+    orig_total_p = max_grand_p if max_grand_p > 0 else to_paise(sale.total_amount)
+    rem_p = max(0, orig_total_p - cum_paid_p - sum_disc_p)
+    if rem_p <= 1 and orig_total_p > 0:
+        status = "Paid"
+    elif cum_paid_p > 1:
+        status = "Partial"
+    else:
+        status = "Unpaid"
+
+    sale.paid_amount = from_paise(cum_paid_p)
+    sale.discount = from_paise(sum_disc_p)
+    sale.payment_status = status
+    if last_gi and last_gi.payment_account:
+        sale.payment_account = last_gi.payment_account
+
+
+def resolve_eligible_purchase_invoices(
+    db: Session,
+    company_id: int,
+    vendor_id: int,
+) -> Dict[str, Any]:
+    ensure_payment_management_schema(db)
+    vendor = (
+        db.query(models.Vendor)
+        .filter(
+            models.Vendor.id == vendor_id,
+            (models.Vendor.company_id == company_id) | (models.Vendor.company_id.is_(None)),
+        )
+        .first()
+    )
+    if not vendor:
+        raise HTTPException(status_code=404, detail="Vendor not found in this company.")
+
+    invs = (
+        db.query(models.PurchaseInvoice)
+        .filter(
+            models.PurchaseInvoice.vendor_id == vendor_id,
+            (models.PurchaseInvoice.company_id == company_id) | (models.PurchaseInvoice.company_id.is_(None)),
+        )
+        .all()
+    )
+
+    eligible: List[Dict[str, Any]] = []
+    for inv in invs:
+        fin = compute_purchase_invoice_financials(inv)
+        if str(fin["status"] or "").strip().lower() in (EXCLUDED_STATUSES | {"paid"}):
+            continue
+        if fin["outstanding_paise"] <= 1:
+            continue
+        items = (
+            db.query(models.PurchaseInvoiceItem)
+            .filter(models.PurchaseInvoiceItem.purchase_invoice_id == inv.id)
+            .order_by(models.PurchaseInvoiceItem.s_no.asc())
+            .all()
+        )
+        eligible.append(
+            {
+                "id": inv.id,
+                "invoice_type": "purchase_invoice",
+                "invoice_no": inv.invoice_no or f"PINV-{inv.id}",
+                "invoice_date": inv.invoice_date or "",
+                "order_date": inv.purchase_date or inv.invoice_date or "",
+                "purchase_id": inv.purchase_id,
+                "vendor_id": inv.vendor_id,
+                "party_name": vendor.name,
+                "grand_total": fin["grand_total"],
+                "previous_paid": fin["cumulative_paid"],
+                "paid_amount": fin["paid_amount"],
+                "discount": fin["discount"],
+                "outstanding_balance": fin["outstanding_balance"],
+                "status": fin["status"],
+                "sort_key": parse_date_sort_key(inv.invoice_date or inv.purchase_date),
+                "items": [
+                    {
+                        "id": it.id,
+                        "description": it.description or "Raw Material",
+                        "amount": round(float(it.amount or 0.0), 2),
+                        "qty": it.primary_qty,
+                        "unit": it.primary_unit or "",
+                    }
+                    for it in items
+                ],
+            }
+        )
+
+    eligible.sort(key=lambda r: (r["sort_key"], r["id"]))
+    for row in eligible:
+        row.pop("sort_key", None)
+
+    return {
+        "party_type": "vendor",
+        "party_id": vendor.id,
+        "party_name": vendor.name,
+        "vendor": {
+            "id": vendor.id,
+            "name": vendor.name,
+            "gstin": vendor.gstin or "",
+            "state": vendor.state or "",
+            "bank_accounts": vendor.bank_accounts,
+            "upi_ids": vendor.upi_ids,
+        },
+        "invoices": eligible,
+    }
+
+
+def _gst_invoice_matches_client(
+    gi: models.GstInvoice,
+    client_id: int,
+    client_name_lower: str,
+    client_gstin_lower: str,
+    client_sale_ids: set[int],
+    matching_gst_customer_ids: set[int],
+    gst_customers_by_id: dict[int, models.GstCustomer],
+) -> bool:
+    if gi.sale_id is not None:
+        if gi.sale_id in client_sale_ids:
+            return True
+        # When linked to a sale whose client_id is known and differs, do not cross-mix
+        return False
+
+    if gi.customer_id is not None and gi.customer_id in matching_gst_customer_ids:
+        return True
+
+    if gi.customer_snapshot:
+        try:
+            snap = json.loads(gi.customer_snapshot)
+            if isinstance(snap, dict):
+                snap_cid = snap.get("client_id")
+                if snap_cid is not None and str(snap_cid).isdigit() and int(snap_cid) == client_id:
+                    return True
+                s_name = str(snap.get("name_board") or snap.get("company_name") or "").strip().lower()
+                s_gst = str(snap.get("gstin") or "").strip().lower()
+                if client_name_lower and s_name == client_name_lower:
+                    return True
+                if client_gstin_lower and s_gst and s_gst == client_gstin_lower:
+                    return True
+                if s_name or s_gst:
+                    return False
+        except Exception:
+            pass
+
+    if gi.customer_id is not None and gi.customer_id in gst_customers_by_id:
+        gc = gst_customers_by_id[gi.customer_id]
+        gc_name = str(gc.name_board or "").strip().lower()
+        gc_gst = str(gc.gstin or "").strip().lower()
+        if client_name_lower and gc_name == client_name_lower:
+            return True
+        if client_gstin_lower and gc_gst and gc_gst == client_gstin_lower:
+            return True
+    return False
+
+
+def resolve_eligible_sales_invoices(
+    db: Session,
+    company_id: int,
+    client_id: int,
+) -> Dict[str, Any]:
+    ensure_payment_management_schema(db)
+    client_obj = (
+        db.query(models.Client)
+        .filter(
+            models.Client.id == client_id,
+            (models.Client.company_id == company_id) | (models.Client.company_id.is_(None)),
+        )
+        .first()
+    )
+    if not client_obj:
+        raise HTTPException(status_code=404, detail="Client not found in this company.")
+
+    c_name = str(client_obj.company_name or "").strip().lower()
+    c_gst = str(client_obj.gstin or "").strip().lower()
+
+    client_sales = (
+        db.query(models.Invoice.id)
+        .filter(
+            models.Invoice.client_id == client_id,
+            (models.Invoice.company_id == company_id) | (models.Invoice.company_id.is_(None)),
+        )
+        .all()
+    )
+    client_sale_ids = {int(row[0]) for row in client_sales}
+
+    gst_customers = (
+        db.query(models.GstCustomer)
+        .filter((models.GstCustomer.company_id == company_id) | (models.GstCustomer.company_id.is_(None)))
+        .all()
+    )
+    gst_customers_by_id = {gc.id: gc for gc in gst_customers}
+    matching_gc_ids = {
+        gc.id
+        for gc in gst_customers
+        if (c_name and str(gc.name_board or "").strip().lower() == c_name)
+        or (c_gst and str(gc.gstin or "").strip().lower() == c_gst)
+    }
+
+    invs = (
+        db.query(models.GstInvoice)
+        .filter((models.GstInvoice.company_id == company_id) | (models.GstInvoice.company_id.is_(None)))
+        .all()
+    )
+
+    eligible: List[Dict[str, Any]] = []
+    for gi in invs:
+        if not _gst_invoice_matches_client(
+            gi, client_id, c_name, c_gst, client_sale_ids, matching_gc_ids, gst_customers_by_id
+        ):
+            continue
+        fin = compute_gst_invoice_financials(gi)
+        if str(fin["status"] or "").strip().lower() in (EXCLUDED_STATUSES | {"paid"}):
+            continue
+        if fin["outstanding_paise"] <= 1:
+            continue
+        items = (
+            db.query(models.GstInvoiceItem)
+            .filter(models.GstInvoiceItem.invoice_id == gi.id)
+            .order_by(models.GstInvoiceItem.s_no.asc())
+            .all()
+        )
+        eligible.append(
+            {
+                "id": gi.id,
+                "invoice_type": "gst_invoice",
+                "invoice_no": gi.invoice_no or f"INV-{gi.id}",
+                "invoice_date": gi.date or "",
+                "order_date": gi.sale_order_date or gi.date or "",
+                "sale_id": gi.sale_id,
+                "client_id": client_id,
+                "party_name": client_obj.company_name,
+                "grand_total": fin["grand_total"],
+                "previous_paid": fin["cumulative_paid"],
+                "paid_amount": fin["paid_amount"],
+                "discount": fin["discount"],
+                "outstanding_balance": fin["outstanding_balance"],
+                "status": fin["status"],
+                "sort_key": parse_date_sort_key(gi.date or gi.sale_order_date),
+                "items": [
+                    {
+                        "id": it.id,
+                        "description": it.description or "Item",
+                        "amount": round(float(it.amount or 0.0), 2),
+                        "qty": it.qty,
+                        "unit": it.unit or "",
+                    }
+                    for it in items
+                ],
+            }
+        )
+
+    eligible.sort(key=lambda r: (r["sort_key"], r["id"]))
+    for row in eligible:
+        row.pop("sort_key", None)
+
+    return {
+        "party_type": "client",
+        "party_id": client_obj.id,
+        "party_name": client_obj.company_name,
+        "client": {
+            "id": client_obj.id,
+            "company_name": client_obj.company_name,
+            "gstin": client_obj.gstin or "",
+            "state": client_obj.state or "",
+            "bank_accounts": client_obj.bank_accounts,
+            "upi_ids": client_obj.upi_ids,
+        },
+        "invoices": eligible,
+    }
+
+
+def _create_ledger_txn_for_payment(
+    db: Session,
+    *,
+    company_id: int,
+    inv_pay: models.InvoicePayment,
+    is_purchase: bool,
+    pay_acc: models.Account,
+    current_user: models.User,
+    reg_db: Optional[Session],
+) -> models.Transaction:
+    txn_date = parse_ledger_date_str(inv_pay.payment_date)
+    now_str = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+    offline_id = f"INVPAY_{inv_pay.id}"
+    disc_note = (
+        f" | Discount: Rs.{inv_pay.discount_amount:.2f}"
+        if (inv_pay.discount_amount or 0) > 0
+        else ""
+    )
+    ref_note = f" | Ref: {inv_pay.reference_no}" if inv_pay.reference_no else ""
+    bulk_note = f" | Bulk: {inv_pay.bulk_payment_ref}" if inv_pay.bulk_payment_ref else ""
+
+    if is_purchase:
+        source_mod = "PURCHASE_INVOICE"
+        source_sec = "PURCHASE_INVOICE"
+        source_txn_type = "PURCHASE_INVOICE_PAYMENT"
+        txn_type = "Debit"
+        module = "Purchase"
+        category = "Raw Material"
+        subcat = inv_pay.payment_mode or "Purchase Invoice Payment"
+        desc = f"Payment for Purchase Invoice {inv_pay.invoice_no or ''} - {inv_pay.party_name or ''}{disc_note}{bulk_note}".strip()
+    else:
+        source_mod = "GST_INVOICE"
+        source_sec = "GST_INVOICE"
+        source_txn_type = "GST_INVOICE_PAYMENT"
+        txn_type = "Credit"
+        module = "Sales"
+        category = "Sale Payment" if inv_pay.source_order_id else "Invoice Payment"
+        subcat = inv_pay.payment_mode or "Sales Invoice Payment"
+        desc = f"Receipt for Sales Invoice {inv_pay.invoice_no or ''} - {inv_pay.party_name or ''}{disc_note}{bulk_note}".strip()
+
+    detail = (
+        f"Account: {pay_acc.name}"
+        f"{f' ({inv_pay.payment_mode})' if inv_pay.payment_mode else ''}"
+        f"{ref_note}{disc_note}{bulk_note}"
+    ).strip()
+
+    txn = models.Transaction(
+        company_id=company_id,
+        offline_id=offline_id,
+        txn_date=txn_date,
+        txn_type=txn_type,
+        module=module,
+        category=category,
+        subcategory=subcat,
+        payment_account=pay_acc.name,
+        amount=round(float(inv_pay.amount or 0.0), 2),
+        related_record_id=inv_pay.invoice_id,
+        reference=inv_pay.reference_no or inv_pay.invoice_no,
+        description=desc,
+        detail=detail,
+        source_module=source_mod,
+        source_section=source_sec,
+        source_record_id=inv_pay.invoice_id,
+        source_transaction_type=source_txn_type,
+        created_at=now_str,
+        updated_at=now_str,
+    )
+    db.add(txn)
+    db.flush()
+    inv_pay.ledger_transaction_id = txn.id
+    db.flush()
+
+    recalculate_account_balance_common_aware(
+        db,
+        company_id,
+        account_name=pay_acc.name,
+        account_id=pay_acc.id,
+        reg_db=reg_db,
+    )
+    GovernanceAuditHook.record_audit(
+        db=db,
+        actor=current_user,
+        action="CREATE",
+        entity_type="transactions",
+        entity_id=txn.id,
+        company_id=company_id,
+        organisation_id=getattr(current_user, "organization_id", None),
+        after_state={
+            "txn_date": txn_date,
+            "txn_type": txn_type,
+            "payment_account": pay_acc.name,
+            "amount": round(float(inv_pay.amount or 0.0), 2),
+            "invoice_payment_id": inv_pay.id,
+            "invoice_id": inv_pay.invoice_id,
+            "bulk_payment_ref": inv_pay.bulk_payment_ref,
+        },
+    )
+    return txn
+
+
+def _check_db_idempotency(
+    db: Session,
+    company_id: int,
+    idempotency_key: Optional[str],
+    user_id: int,
+    payload: dict,
+) -> Optional[dict]:
+    if not idempotency_key:
+        return None
+    cached = IdempotencyGuard.check_or_reserve(
+        idempotency_key, user_id, payload, tenant_id=company_id
+    )
+    if cached:
+        return cached[1] if isinstance(cached[1], dict) else {"status": "duplicate", "idempotency_key": idempotency_key}
+
+    existing_rows = (
+        db.query(models.InvoicePayment)
+        .filter(
+            (models.InvoicePayment.company_id == company_id) | (models.InvoicePayment.company_id.is_(None)),
+            models.InvoicePayment.idempotency_key == idempotency_key,
+        )
+        .order_by(models.InvoicePayment.id.asc())
+        .all()
+    )
+    if existing_rows:
+        return {
+            "status": "duplicate",
+            "idempotent_replay": True,
+            "idempotency_key": idempotency_key,
+            "bulk_payment_ref": existing_rows[0].bulk_payment_ref,
+            "payments": [serialize_invoice_payment(r) for r in existing_rows],
+        }
+    return None
+
+
+def _apply_payment_to_invoice_record(
+    db: Session,
+    *,
+    is_purchase: bool,
+    inv: Any,
+    pay_p: int,
+    disc_p: int,
+    party_id: Optional[int],
+    party_name: str,
+    payment_date: str,
+    pay_acc: Optional[models.Account],
+    payment_mode: Optional[str],
+    reference_no: Optional[str],
+    upi_id: Optional[str],
+    cheque_no: Optional[str],
+    cheque_date: Optional[str],
+    bank_details: Optional[str],
+    remarks: Optional[str],
+    bulk_ref: Optional[str],
+    idem_key: Optional[str],
+    current_user: models.User,
+    company_id: int,
+    reg_db: Optional[Session],
+) -> Tuple[models.InvoicePayment, Optional[models.Transaction]]:
+    inv_type = "purchase_invoice" if is_purchase else "gst_invoice"
+    entity_type = "purchase_invoices" if is_purchase else "gst_invoices"
+
+    # Recompute inside lock
+    fin = (
+        compute_purchase_invoice_financials(inv)
+        if is_purchase
+        else compute_gst_invoice_financials(inv)
+    )
+    avail_p = fin["outstanding_paise"]
+    if str(fin["status"] or "").strip().lower() in (EXCLUDED_STATUSES | {"paid"}) or avail_p <= 1:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invoice {getattr(inv, 'invoice_no', inv.id)} is already paid or inactive.",
+        )
+    if pay_p + disc_p > avail_p:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Allocation Rs.{from_paise(pay_p + disc_p):.2f} exceeds remaining balance "
+                f"Rs.{from_paise(avail_p):.2f} on invoice {getattr(inv, 'invoice_no', inv.id)}."
+            ),
+        )
+    if pay_p > 0 and pay_acc is None:
+        raise HTTPException(status_code=400, detail="Valid active Payment Account is required when payment amount > 0.")
+
+    before_state = {
+        "paid_amount": float(inv.paid_amount or 0.0),
+        "discount": float(inv.discount or 0.0),
+        "balance_amount": float(inv.balance_amount or 0.0),
+        "status": inv.status,
+    }
+
+    now_iso = datetime.utcnow().isoformat()
+    inv_no = getattr(inv, "invoice_no", None) or (f"PINV-{inv.id}" if is_purchase else f"INV-{inv.id}")
+    order_id = getattr(inv, "purchase_id", None) if is_purchase else getattr(inv, "sale_id", None)
+
+    inv_pay = models.InvoicePayment(
+        company_id=company_id,
+        invoice_type=inv_type,
+        invoice_id=inv.id,
+        source_order_id=order_id,
+        party_type="vendor" if is_purchase else "client",
+        party_id=party_id,
+        party_name=party_name,
+        invoice_no=inv_no,
+        bulk_payment_ref=bulk_ref,
+        payment_date=payment_date,
+        amount=from_paise(pay_p),
+        discount_amount=from_paise(disc_p),
+        payment_account_id=pay_acc.id if pay_acc else None,
+        payment_account=pay_acc.name if pay_acc else None,
+        payment_mode=payment_mode,
+        reference_no=reference_no,
+        upi_id=upi_id,
+        cheque_no=cheque_no,
+        cheque_date=cheque_date,
+        bank_details=bank_details,
+        remarks=remarks,
+        idempotency_key=idem_key,
+        created_by=current_user.id,
+        created_at=now_iso,
+    )
+    db.add(inv_pay)
+    db.flush()
+
+    # Update invoice cumulative balances
+    inv.paid_amount = from_paise(to_paise(inv.paid_amount) + pay_p)
+    inv.discount = from_paise(to_paise(inv.discount) + disc_p)
+    if pay_acc is not None:
+        inv.payment_account = pay_acc.name
+        inv.payment_account_id = pay_acc.id
+    if payment_mode:
+        inv.payment_account_type = payment_mode
+        inv.payment_method = payment_mode
+    if is_purchase:
+        inv.payment_date = payment_date
+    if upi_id:
+        if is_purchase:
+            inv.vendor_upi_id = upi_id
+        else:
+            inv.upi_id = upi_id
+    if cheque_no:
+        inv.cheque_no = cheque_no
+    if cheque_date:
+        inv.cheque_date = cheque_date
+    if reference_no:
+        inv.reference_no = reference_no
+    if bank_details:
+        inv.bank_details = bank_details
+
+    new_fin = (
+        compute_purchase_invoice_financials(inv)
+        if is_purchase
+        else compute_gst_invoice_financials(inv)
+    )
+    inv.balance_amount = new_fin["outstanding_balance"]
+    inv.status = new_fin["status"]
+    db.flush()
+
+    txn = None
+    if pay_p > 0 and pay_acc is not None:
+        txn = _create_ledger_txn_for_payment(
+            db,
+            company_id=company_id,
+            inv_pay=inv_pay,
+            is_purchase=is_purchase,
+            pay_acc=pay_acc,
+            current_user=current_user,
+            reg_db=reg_db,
+        )
+
+    if is_purchase:
+        _sync_purchase_order_from_invoices(db, getattr(inv, "purchase_id", None), company_id)
+    else:
+        _sync_sale_order_from_gst_invoices(db, getattr(inv, "sale_id", None), company_id)
+
+    VerificationLockGuard.apply_post_mutation_transition(entity_type, inv.id)
+    GovernanceAuditHook.record_audit(
+        db=db,
+        actor=current_user,
+        action="PAYMENT",
+        entity_type=entity_type,
+        entity_id=inv.id,
+        company_id=company_id,
+        organisation_id=getattr(current_user, "organization_id", None),
+        before_state=before_state,
+        after_state={
+            "paid_amount": inv.paid_amount,
+            "discount": inv.discount,
+            "balance_amount": inv.balance_amount,
+            "status": inv.status,
+            "payment_id": inv_pay.id,
+            "bulk_payment_ref": bulk_ref,
+        },
+    )
+    return inv_pay, txn
+
+
+def process_individual_payment(
+    db: Session,
+    *,
+    is_purchase: bool,
+    invoice_id: int,
+    payload: Dict[str, Any],
+    company_id: int,
+    current_user: models.User,
+    reg_db: Optional[Session],
+    idempotency_key: Optional[str] = None,
+) -> Dict[str, Any]:
+    ensure_payment_management_schema(db)
+    eff_idem = idempotency_key or payload.get("idempotency_key")
+    cached = _check_db_idempotency(db, company_id, eff_idem, current_user.id, {"invoice_id": invoice_id, **payload})
+    if cached:
+        return cached
+
+    pay_p = to_paise(payload.get("amount") if payload.get("amount") is not None else payload.get("paid_amount"))
+    disc_p = to_paise(payload.get("discount_amount") if payload.get("discount_amount") is not None else payload.get("discount"))
+    if pay_p < 0 or disc_p < 0:
+        raise HTTPException(status_code=400, detail="Payment and discount amounts cannot be negative.")
+    if pay_p == 0 and disc_p == 0:
+        raise HTTPException(status_code=400, detail="Enter a payment amount or discount greater than 0.")
+
+    acc_id = payload.get("payment_account_id")
+    acc_name = payload.get("payment_account")
+    pay_acc = None
+    if pay_p > 0:
+        pay_acc = resolve_payment_account(db, company_id, acc_id, acc_name)
+        if not pay_acc:
+            raise HTTPException(status_code=400, detail="Valid active Payment Account is required when payment amount > 0.")
+    elif acc_name or acc_id:
+        pay_acc = resolve_payment_account(db, company_id, acc_id, acc_name)
+
+    payment_mode = str(payload.get("payment_mode") or "").strip() or None
+    payment_date = str(payload.get("payment_date") or datetime.utcnow().strftime("%Y-%m-%d")).strip()
+
+    model_cls = models.PurchaseInvoice if is_purchase else models.GstInvoice
+    entity_type = "purchase_invoices" if is_purchase else "gst_invoices"
+    inv = LockManager.acquire_level1_entity(db, model_cls, invoice_id)
+    if not inv:
+        raise HTTPException(status_code=404, detail="Invoice not found.")
+    TenantGuard.validate_record_access(db, current_user, inv)
+    VerificationLockGuard.check_mutation_allowed(
+        db=db, current_user=current_user, entity_type=entity_type, entity_id=invoice_id
+    )
+
+    party_id = getattr(inv, "vendor_id", None) if is_purchase else getattr(inv, "customer_id", None)
+    party_name = ""
+    if is_purchase and inv.vendor_id:
+        v = db.query(models.Vendor).filter(models.Vendor.id == inv.vendor_id).first()
+        party_name = v.name if v else ""
+    elif not is_purchase:
+        if inv.sale_id:
+            s_obj = db.query(models.Invoice).filter(models.Invoice.id == inv.sale_id).first()
+            if s_obj:
+                party_id = s_obj.client_id
+                c_obj = db.query(models.Client).filter(models.Client.id == s_obj.client_id).first()
+                party_name = c_obj.company_name if c_obj else ""
+        if not party_name and inv.customer_snapshot:
+            try:
+                snap = json.loads(inv.customer_snapshot)
+                party_name = str(snap.get("name_board") or snap.get("company_name") or "")
+            except Exception:
+                pass
+
+    try:
+        inv_pay, txn = _apply_payment_to_invoice_record(
+            db,
+            is_purchase=is_purchase,
+            inv=inv,
+            pay_p=pay_p,
+            disc_p=disc_p,
+            party_id=party_id,
+            party_name=party_name,
+            payment_date=payment_date,
+            pay_acc=pay_acc,
+            payment_mode=payment_mode,
+            reference_no=str(payload.get("reference_no") or "").strip() or None,
+            upi_id=str(payload.get("upi_id") or "").strip() or None,
+            cheque_no=str(payload.get("cheque_no") or "").strip() or None,
+            cheque_date=str(payload.get("cheque_date") or "").strip() or None,
+            bank_details=str(payload.get("bank_details") or "").strip() or None,
+            remarks=str(payload.get("remarks") or "").strip() or None,
+            bulk_ref=None,
+            idem_key=eff_idem,
+            current_user=current_user,
+            company_id=company_id,
+            reg_db=reg_db,
+        )
+        db.commit()
+    except HTTPException:
+        db.rollback()
+        if eff_idem:
+            IdempotencyGuard.record_failed(eff_idem, current_user.id, tenant_id=company_id)
+        raise
+    except Exception as exc:
+        db.rollback()
+        if eff_idem:
+            IdempotencyGuard.record_failed(eff_idem, current_user.id, tenant_id=company_id)
+        raise HTTPException(status_code=400, detail=f"Failed to record payment: {str(exc)}")
+
+    db.refresh(inv_pay)
+    db.refresh(inv)
+    res = {
+        "status": "success",
+        "payment": serialize_invoice_payment(inv_pay),
+        "invoice": {
+            "id": inv.id,
+            "invoice_no": inv.invoice_no,
+            "grand_total": inv.grand_total,
+            "paid_amount": inv.paid_amount,
+            "discount": inv.discount,
+            "balance_amount": inv.balance_amount,
+            "status": inv.status,
+        },
+        "ledger_transaction_id": txn.id if txn else None,
+    }
+    if eff_idem:
+        IdempotencyGuard.record_completed(eff_idem, current_user.id, 200, res, tenant_id=company_id)
+    return res
+
+
+def process_bulk_payment(
+    db: Session,
+    *,
+    is_purchase: bool,
+    payload: Dict[str, Any],
+    company_id: int,
+    current_user: models.User,
+    reg_db: Optional[Session],
+    idempotency_key: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Executes an atomic Bulk Payment batch for a single Vendor (Purchase) or Client (Sales).
+    Validates party isolation, recomputes server-side balances, allocates oldest-first or validates manual allocations,
+    creates separate `InvoicePayment` + `Transaction` records sharing `bulk_payment_ref`, and rolls back on any failure.
+    """
+    ensure_payment_management_schema(db)
+    eff_idem = idempotency_key or payload.get("idempotency_key")
+    cached = _check_db_idempotency(db, company_id, eff_idem, current_user.id, payload)
+    if cached:
+        return cached
+
+    party_id_raw = payload.get("vendor_id") if is_purchase else payload.get("client_id")
+    try:
+        party_id = int(party_id_raw)
+    except (TypeError, ValueError):
+        raise HTTPException(
+            status_code=400,
+            detail=f"{'Vendor' if is_purchase else 'Client'} selection is required for Bulk Payment.",
+        )
+
+    eligible_bundle = (
+        resolve_eligible_purchase_invoices(db, company_id, party_id)
+        if is_purchase
+        else resolve_eligible_sales_invoices(db, company_id, party_id)
+    )
+    eligible_rows = eligible_bundle["invoices"]
+    party_name = eligible_bundle["party_name"]
+    if not eligible_rows:
+        raise HTTPException(status_code=400, detail="No unpaid or partially paid invoices found for the selected party.")
+
+    eligible_by_id = {row["id"]: row for row in eligible_rows}
+    manual_allocs = payload.get("allocations")
+
+    # Determine allocation pairs (invoice_id -> (pay_paise, discount_paise))
+    alloc_plan: List[Tuple[int, int, int]] = []
+    if isinstance(manual_allocs, list) and len(manual_allocs) > 0:
+        seen_ids: set[int] = set()
+        for entry in manual_allocs:
+            try:
+                inv_id = int(entry.get("invoice_id"))
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=400, detail="Invalid invoice_id in bulk allocations.")
+            if inv_id in seen_ids:
+                raise HTTPException(status_code=400, detail=f"Duplicate allocation for invoice #{inv_id}.")
+            seen_ids.add(inv_id)
+            if inv_id not in eligible_by_id:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Invoice #{inv_id} is not eligible (wrong vendor/client, paid, or outside company).",
+                )
+            p_amt = to_paise(entry.get("amount") if entry.get("amount") is not None else entry.get("payment_amount"))
+            d_amt = to_paise(entry.get("discount_amount") if entry.get("discount_amount") is not None else entry.get("discount"))
+            if p_amt < 0 or d_amt < 0:
+                raise HTTPException(status_code=400, detail="Allocated payment and discount cannot be negative.")
+            avail = to_paise(eligible_by_id[inv_id]["outstanding_balance"])
+            if p_amt + d_amt > avail:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Allocation exceeds outstanding balance for invoice {eligible_by_id[inv_id]['invoice_no']}.",
+                )
+            if p_amt > 0 or d_amt > 0:
+                alloc_plan.append((inv_id, p_amt, d_amt))
+    else:
+        total_pay_p = to_paise(payload.get("total_payment_amount") if payload.get("total_payment_amount") is not None else payload.get("payment_amount"))
+        total_disc_p = to_paise(payload.get("total_discount") if payload.get("total_discount") is not None else payload.get("discount"))
+        balances = [to_paise(row["outstanding_balance"]) for row in eligible_rows]
+        pairs = allocate_oldest_first_paise(balances, total_pay_p, total_disc_p)
+        for idx, (p_amt, d_amt) in enumerate(pairs):
+            if p_amt > 0 or d_amt > 0:
+                alloc_plan.append((eligible_rows[idx]["id"], p_amt, d_amt))
+
+    if not alloc_plan:
+        raise HTTPException(status_code=400, detail="No invoice received a positive payment or discount allocation.")
+
+    total_cash_p = sum(p for _, p, _ in alloc_plan)
+    acc_id = payload.get("payment_account_id")
+    acc_name = payload.get("payment_account")
+    pay_acc = None
+    if total_cash_p > 0:
+        pay_acc = resolve_payment_account(db, company_id, acc_id, acc_name)
+        if not pay_acc:
+            raise HTTPException(status_code=400, detail="Valid active Payment Account is required when total payment > 0.")
+    elif acc_name or acc_id:
+        pay_acc = resolve_payment_account(db, company_id, acc_id, acc_name)
+
+    payment_mode = str(payload.get("payment_mode") or "").strip() or None
+    payment_date = str(payload.get("payment_date") or datetime.utcnow().strftime("%Y-%m-%d")).strip()
+    bulk_ref = f"BLK-{datetime.utcnow().strftime('%y%m%d')}-{uuid.uuid4().hex[:6].upper()}"
+
+    model_cls = models.PurchaseInvoice if is_purchase else models.GstInvoice
+    entity_type = "purchase_invoices" if is_purchase else "gst_invoices"
+
+    created_payments: List[models.InvoicePayment] = []
+    updated_invoices: List[dict] = []
+    try:
+        for inv_id, p_amt, d_amt in alloc_plan:
+            inv = LockManager.acquire_level1_entity(db, model_cls, inv_id)
+            if not inv:
+                raise HTTPException(status_code=404, detail=f"Invoice #{inv_id} no longer exists.")
+            TenantGuard.validate_record_access(db, current_user, inv)
+            VerificationLockGuard.check_mutation_allowed(
+                db=db, current_user=current_user, entity_type=entity_type, entity_id=inv_id
+            )
+            inv_pay, _txn = _apply_payment_to_invoice_record(
+                db,
+                is_purchase=is_purchase,
+                inv=inv,
+                pay_p=p_amt,
+                disc_p=d_amt,
+                party_id=party_id,
+                party_name=party_name,
+                payment_date=payment_date,
+                pay_acc=pay_acc,
+                payment_mode=payment_mode,
+                reference_no=str(payload.get("reference_no") or "").strip() or None,
+                upi_id=str(payload.get("upi_id") or "").strip() or None,
+                cheque_no=str(payload.get("cheque_no") or "").strip() or None,
+                cheque_date=str(payload.get("cheque_date") or "").strip() or None,
+                bank_details=str(payload.get("bank_details") or "").strip() or None,
+                remarks=str(payload.get("remarks") or "").strip() or None,
+                bulk_ref=bulk_ref,
+                idem_key=eff_idem,
+                current_user=current_user,
+                company_id=company_id,
+                reg_db=reg_db,
+            )
+            created_payments.append(inv_pay)
+            updated_invoices.append(
+                {
+                    "id": inv.id,
+                    "invoice_no": inv.invoice_no,
+                    "grand_total": inv.grand_total,
+                    "paid_amount": inv.paid_amount,
+                    "discount": inv.discount,
+                    "balance_amount": inv.balance_amount,
+                    "status": inv.status,
+                }
+            )
+        db.commit()
+    except HTTPException:
+        db.rollback()
+        if eff_idem:
+            IdempotencyGuard.record_failed(eff_idem, current_user.id, tenant_id=company_id)
+        raise
+    except Exception as exc:
+        db.rollback()
+        if eff_idem:
+            IdempotencyGuard.record_failed(eff_idem, current_user.id, tenant_id=company_id)
+        raise HTTPException(status_code=400, detail=f"Bulk payment failed and was rolled back: {str(exc)}")
+
+    for p_row in created_payments:
+        db.refresh(p_row)
+    res = {
+        "status": "success",
+        "bulk_payment_ref": bulk_ref,
+        "party_type": "vendor" if is_purchase else "client",
+        "party_id": party_id,
+        "party_name": party_name,
+        "total_allocated_payment": from_paise(sum(p for _, p, _ in alloc_plan)),
+        "total_allocated_discount": from_paise(sum(d for _, _, d in alloc_plan)),
+        "payment_account": pay_acc.name if pay_acc else None,
+        "payment_mode": payment_mode,
+        "payment_date": payment_date,
+        "payments": [serialize_invoice_payment(p) for p in created_payments],
+        "invoices": updated_invoices,
+    }
+    if eff_idem:
+        IdempotencyGuard.record_completed(eff_idem, current_user.id, 200, res, tenant_id=company_id)
+    return res
+
+
+def list_invoice_payments(
+    db: Session,
+    *,
+    is_purchase: bool,
+    invoice_id: int,
+    company_id: int,
+) -> List[dict]:
+    ensure_payment_management_schema(db)
+    inv_type = "purchase_invoice" if is_purchase else "gst_invoice"
+    rows = (
+        db.query(models.InvoicePayment)
+        .filter(
+            models.InvoicePayment.invoice_type == inv_type,
+            models.InvoicePayment.invoice_id == invoice_id,
+            (models.InvoicePayment.company_id == company_id) | (models.InvoicePayment.company_id.is_(None)),
+        )
+        .order_by(models.InvoicePayment.id.desc())
+        .all()
+    )
+    return [serialize_invoice_payment(r) for r in rows]

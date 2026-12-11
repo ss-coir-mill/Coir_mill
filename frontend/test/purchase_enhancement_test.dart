@@ -140,9 +140,9 @@ void main() {
   });
 
   group('Purchase Invoice Calculation & PDF generation', () {
-    test('calculatePurchaseInvoiceSummary handles Buyer-billed vs Company-direct freight correctly', () {
-      // Freight billed on vendor invoice ('Buyer')
-      final billedRes = CalculationService.calculatePurchaseInvoiceSummary(
+    test('calculatePurchaseInvoiceSummary handles Buyer (add), Seller (deduct), and None (zeroed)', () {
+      // Purchase + Buyer: loading + freight ADDED to taxable & Grand Total
+      final buyerRes = CalculationService.calculatePurchaseInvoiceSummary(
         subtotal: 12000.0,
         loadingCharges: 500.0,
         freightCharges: 1500.0,
@@ -154,28 +154,28 @@ void main() {
         isInterState: false,
       );
       // Taxable = 12000 + 2000 = 14000; Freight GST = 100 (50 CGST + 50 SGST); Grand = 14700
-      expect(billedRes['taxable_amount'], 14000.0);
-      expect(billedRes['cgst'], 350.0);
-      expect(billedRes['sgst'], 350.0);
-      expect(billedRes['grand_total'], 14700.0);
+      expect(buyerRes['taxable_amount'], 14000.0);
+      expect(buyerRes['cgst'], 350.0);
+      expect(buyerRes['sgst'], 350.0);
+      expect(buyerRes['grand_total'], 14700.0);
 
-      // Freight paid directly by company ('Company') -> freight deducted directly from Grand Total
-      final directRes = CalculationService.calculatePurchaseInvoiceSummary(
+      // Purchase + Seller: loading + freight DEDUCTED directly from Grand Total
+      final sellerRes = CalculationService.calculatePurchaseInvoiceSummary(
         subtotal: 12000.0,
         loadingCharges: 500.0,
         freightCharges: 1500.0,
-        freightPaidBy: 'Company',
+        freightPaidBy: 'Seller',
         itemCgst: 300.0,
         itemSgst: 300.0,
         itemIgst: 0.0,
         freightGstRate: 5.0,
         isInterState: false,
       );
-      expect(directRes['taxable_amount'], 12000.0);
-      expect(directRes['grand_total'], 10600.0);
+      expect(sellerRes['taxable_amount'], 12000.0);
+      expect(sellerRes['grand_total'], 10600.0);
       expect(
         CalculationService.calculatePurchaseInvoiceBalance(
-          grandTotal: directRes['grand_total']!,
+          grandTotal: sellerRes['grand_total']!,
           previousPaid: 0.0,
           currentPaid: 0.0,
           discount: 0.0,
@@ -183,7 +183,7 @@ void main() {
         10600.0,
       );
 
-      // Freight paid by 'None' -> neither added to grand total nor deducted from balance
+      // Purchase + None -> charges forced to 0, neither added nor deducted
       final noneRes = CalculationService.calculatePurchaseInvoiceSummary(
         subtotal: 12000.0,
         loadingCharges: 500.0,
@@ -195,6 +195,8 @@ void main() {
         freightGstRate: 5.0,
         isInterState: false,
       );
+      expect(noneRes['loading_charges'], 0.0);
+      expect(noneRes['freight_charges'], 0.0);
       expect(noneRes['taxable_amount'], 12000.0);
       expect(noneRes['cgst'], 300.0);
       expect(noneRes['sgst'], 300.0);
@@ -210,8 +212,8 @@ void main() {
       );
     });
 
-    test('summarizePurchasePayments does not double-deduct Company freight when already reduced from Grand Total', () {
-      final companySummary = PurchaseInvoiceService.summarizePurchasePayments(
+    test('summarizePurchasePayments does not double-deduct Seller freight when already reduced from Grand Total', () {
+      final sellerSummary = PurchaseInvoiceService.summarizePurchasePayments(
         purchase: {'id': 42, 'cost': 12000.0},
         purchaseInvoices: [
           {
@@ -220,7 +222,7 @@ void main() {
             'grand_total': 11100.0,
             'paid_amount': 5000.0,
             'discount': 200.0,
-            'freight_paid_by': 'Company',
+            'freight_paid_by': 'Seller',
             'freight_charges': 1500.0,
             'status': 'Partial',
           },
@@ -230,16 +232,16 @@ void main() {
             'grand_total': 11100.0,
             'paid_amount': 4000.0,
             'discount': 200.0,
-            'freight_paid_by': 'Company',
+            'freight_paid_by': 'Seller',
             'freight_charges': 1500.0,
             'status': 'Partial',
           },
         ],
       );
-      expect(companySummary['companyFreight'], 0.0);
+      expect(sellerSummary['companyFreight'], 0.0);
       // 11100 - 9000 - 200 = 1900 (no double-deduction of 1500)
-      expect(companySummary['remainingBalance'], 1900.0);
-      expect(companySummary['status'], 'Partial');
+      expect(sellerSummary['remainingBalance'], 1900.0);
+      expect(sellerSummary['status'], 'Partial');
 
       final noneSummary = PurchaseInvoiceService.summarizePurchasePayments(
         purchase: {'id': 42, 'cost': 12000.0},
@@ -632,26 +634,32 @@ void main() {
       expect(tester.widget<Text>(find.byKey(const Key('pinv_grand_total_text'))).data, '₹14700.00');
       expect(tester.widget<TextFormField>(find.byKey(const Key('pinv_balance_field'))).controller!.text, '14700.00');
 
-      // Select Company: Grand Total reduced by Loading (500) + Freight (1500) -> 12600 - 2000 = 10600.00
-      final companyRadio = find.byKey(const Key('pinv_freight_company'));
-      await tester.ensureVisible(companyRadio);
-      await tester.tap(companyRadio);
+      // Select Seller: Grand Total reduced by Loading (500) + Freight (1500) -> 12600 - 2000 = 10600.00
+      final sellerRadio = find.byKey(const Key('pinv_freight_seller'));
+      await tester.ensureVisible(sellerRadio);
+      await tester.tap(sellerRadio);
       await tester.pumpAndSettle();
       expect(tester.widget<Text>(find.byKey(const Key('pinv_grand_total_text'))).data, '₹10600.00');
       expect(tester.widget<TextFormField>(find.byKey(const Key('pinv_balance_field'))).controller!.text, '10600.00');
 
-      // Select None: Grand = 12600.00, Balance neither adds nor deducts = 12600.00
+      // Select None: Transport charges hidden and reset to 0 -> Grand = 12600.00
       final noneRadio = find.byKey(const Key('pinv_freight_none'));
       await tester.ensureVisible(noneRadio);
       await tester.tap(noneRadio);
       await tester.pumpAndSettle();
+      expect(find.byKey(const Key('pinv_loading_field')), findsNothing);
+      expect(find.byKey(const Key('pinv_freight_field')), findsNothing);
       expect(tester.widget<Text>(find.byKey(const Key('pinv_grand_total_text'))).data, '₹12600.00');
       expect(tester.widget<TextFormField>(find.byKey(const Key('pinv_balance_field'))).controller!.text, '12600.00');
 
-      // Back to Buyer: restores 14700.00
+      // Back to Buyer: charge inputs reappear at 0 and can be re-entered to restore 14700.00
       final buyerRadio = find.byKey(const Key('pinv_freight_buyer'));
       await tester.ensureVisible(buyerRadio);
       await tester.tap(buyerRadio);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('pinv_loading_field')), findsOneWidget);
+      await tester.enterText(find.byKey(const Key('pinv_loading_field')), '500');
+      await tester.enterText(find.byKey(const Key('pinv_freight_field')), '1500');
       await tester.pumpAndSettle();
       expect(tester.widget<Text>(find.byKey(const Key('pinv_grand_total_text'))).data, '₹14700.00');
       expect(tester.widget<TextFormField>(find.byKey(const Key('pinv_balance_field'))).controller!.text, '14700.00');

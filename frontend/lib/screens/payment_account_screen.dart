@@ -323,8 +323,13 @@ class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
                         final rawOpen = item['opening_balance'] ?? extraData['opening_balance'];
                         final openBal = double.parse(((rawOpen is num ? rawOpen.toDouble() : double.tryParse(rawOpen?.toString() ?? '')) ?? 0.0).toStringAsFixed(2));
 
-                        final accType = extraData['account_type'] ?? (item['name'].toString().toLowerCase().contains('cash') ? 'Petty Cash' : 'Bank');
-                        final isBank = accType != 'Petty Cash' && accType != 'Cash';
+                        final accType = (extraData['account_type'] ??
+                                (item['name'].toString().toLowerCase().contains('cash') ? 'Petty Cash' : 'Bank Account'))
+                            .toString();
+                        final accKind = classifyPaymentAccountType(accType);
+                        final isBankOrDigital = accKind != PaymentAccountKind.cash;
+                        final isBank = accKind == PaymentAccountKind.bank;
+                        final isUpi = accKind == PaymentAccountKind.upi;
                         final isDefault = TransactionService.isAccountDefault(item);
                         final isCommonOrg = TransactionService.isCommonOrgAccount(item);
                         final bankStr = extraData['bank_name']?.toString().trim() ?? '';
@@ -332,6 +337,7 @@ class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
                         final holderStr = extraData['holder_name']?.toString().trim() ?? '';
                         final ifscStr = extraData['ifsc']?.toString().trim() ?? '';
                         final branchStr = extraData['branch']?.toString().trim() ?? '';
+                        final upiStr = extraData['upi_id']?.toString().trim() ?? '';
 
                         return Card(
                           margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -345,11 +351,17 @@ class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
                                   children: [
                                     CircleAvatar(
                                       radius: 18,
-                                      backgroundColor: isBank ? Colors.indigo.shade100 : Colors.teal.shade100,
+                                      backgroundColor: isBank
+                                          ? Colors.indigo.shade100
+                                          : (isUpi ? Colors.purple.shade100 : Colors.teal.shade100),
                                       child: Icon(
-                                        isBank ? Icons.account_balance : Icons.payments,
+                                        isBank
+                                            ? Icons.account_balance
+                                            : (isUpi ? Icons.qr_code_2 : Icons.payments),
                                         size: 20,
-                                        color: isBank ? Colors.indigo.shade800 : Colors.teal.shade800,
+                                        color: isBank
+                                            ? Colors.indigo.shade800
+                                            : (isUpi ? Colors.purple.shade800 : Colors.teal.shade800),
                                       ),
                                     ),
                                     const SizedBox(width: 10),
@@ -456,42 +468,53 @@ class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
                                   ],
                                 ),
                                 const Divider(height: 16),
-                                if (isBank) ...[
-                                  if (bankStr.isNotEmpty || accNumStr.isNotEmpty) ...[
+                                if (isBankOrDigital) ...[
+                                  if (bankStr.isNotEmpty || accNumStr.isNotEmpty || upiStr.isNotEmpty) ...[
                                     Row(
                                       children: [
                                         if (bankStr.isNotEmpty)
                                           Expanded(
                                             child: Text('Bank: $bankStr', style: const TextStyle(fontWeight: FontWeight.w500, fontSize: 13)),
                                           ),
-                                        if (accNumStr.isNotEmpty)
+                                        if (accNumStr.isNotEmpty && isBank)
                                           Expanded(
                                             child: Text('A/C No: $accNumStr', style: const TextStyle(fontWeight: FontWeight.w500, fontSize: 13)),
+                                          )
+                                        else if (upiStr.isNotEmpty)
+                                          Expanded(
+                                            child: Text('UPI ID: $upiStr', style: const TextStyle(fontWeight: FontWeight.w500, fontSize: 13)),
                                           ),
                                       ],
                                     ),
                                     const SizedBox(height: 4),
                                   ],
-                                  if (holderStr.isNotEmpty || ifscStr.isNotEmpty || branchStr.isNotEmpty) ...[
+                                  if (holderStr.isNotEmpty ||
+                                      (isBank && (ifscStr.isNotEmpty || branchStr.isNotEmpty)) ||
+                                      (isBank && upiStr.isNotEmpty && accNumStr.isNotEmpty)) ...[
                                     Wrap(
                                       spacing: 12,
                                       runSpacing: 4,
                                       children: [
                                         if (holderStr.isNotEmpty)
                                           Text('Holder: $holderStr', style: TextStyle(color: Colors.grey.shade700, fontSize: 12)),
-                                        if (ifscStr.isNotEmpty)
+                                        if (isBank && ifscStr.isNotEmpty)
                                           Text('IFSC: $ifscStr', style: TextStyle(color: Colors.grey.shade700, fontSize: 12)),
-                                        if (branchStr.isNotEmpty)
+                                        if (isBank && branchStr.isNotEmpty)
                                           Text('Branch: $branchStr', style: TextStyle(color: Colors.grey.shade700, fontSize: 12)),
+                                        if (isBank && upiStr.isNotEmpty && accNumStr.isNotEmpty)
+                                          Text('UPI: $upiStr', style: TextStyle(color: Colors.grey.shade700, fontSize: 12)),
                                       ],
                                     ),
                                     const SizedBox(height: 6),
                                   ],
-                                  if (bankStr.isEmpty && accNumStr.isEmpty)
+                                  if ((isBank && bankStr.isEmpty && accNumStr.isEmpty) ||
+                                      (isUpi && upiStr.isEmpty))
                                     Padding(
                                       padding: const EdgeInsets.only(bottom: 6),
                                       child: Text(
-                                        'Bank details not configured yet - tap edit icon to add.',
+                                        isUpi
+                                            ? 'UPI ID not configured yet - tap edit icon to add.'
+                                            : 'Bank details not configured yet - tap edit icon to add.',
                                         style: TextStyle(fontStyle: FontStyle.italic, color: Colors.orange.shade800, fontSize: 12),
                                       ),
                                     ),
@@ -549,6 +572,23 @@ class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
   }
 }
 
+enum PaymentAccountKind { cash, upi, bank }
+
+PaymentAccountKind classifyPaymentAccountType(String? accountType) {
+  final t = (accountType ?? '').trim().toLowerCase();
+  if (t.contains('cash') || t.contains('petty')) {
+    return PaymentAccountKind.cash;
+  }
+  if (t.contains('upi') ||
+      t.contains('wallet') ||
+      t.contains('gpay') ||
+      t.contains('phonepe') ||
+      t.contains('paytm')) {
+    return PaymentAccountKind.upi;
+  }
+  return PaymentAccountKind.bank;
+}
+
 bool canSetDefaultAccount(BuildContext context) {
   try {
     final cp = Provider.of<CompanyProvider?>(context, listen: false);
@@ -582,6 +622,7 @@ class _PaymentAccountAddEditDialogState extends State<_PaymentAccountAddEditDial
   late TextEditingController _accNumberCtrl;
   late TextEditingController _ifscCtrl;
   late TextEditingController _branchCtrl;
+  late TextEditingController _upiIdCtrl;
   late TextEditingController _openingBalanceCtrl;
   late bool _isActive;
   late bool _isDefault;
@@ -616,6 +657,7 @@ class _PaymentAccountAddEditDialogState extends State<_PaymentAccountAddEditDial
     _accNumberCtrl = TextEditingController(text: extraData['account_number']?.toString() ?? '');
     _ifscCtrl = TextEditingController(text: extraData['ifsc']?.toString() ?? '');
     _branchCtrl = TextEditingController(text: extraData['branch']?.toString() ?? '');
+    _upiIdCtrl = TextEditingController(text: extraData['upi_id']?.toString() ?? '');
     final rawOpen = item?['opening_balance'] ?? extraData['opening_balance'];
     final initialOpeningBal = (rawOpen is num ? rawOpen.toDouble() : double.tryParse(rawOpen?.toString() ?? '')) ?? 0.0;
     _openingBalanceCtrl = TextEditingController(text: initialOpeningBal.toStringAsFixed(2));
@@ -641,6 +683,7 @@ class _PaymentAccountAddEditDialogState extends State<_PaymentAccountAddEditDial
     _accNumberCtrl.dispose();
     _ifscCtrl.dispose();
     _branchCtrl.dispose();
+    _upiIdCtrl.dispose();
     _openingBalanceCtrl.dispose();
     super.dispose();
   }
@@ -648,7 +691,11 @@ class _PaymentAccountAddEditDialogState extends State<_PaymentAccountAddEditDial
   Future<void> _save() async {
     final trimmedName = _nameCtrl.text.trim();
     if (trimmedName.isEmpty) {
-      setState(() => _dialogError = 'Account Alias (Name) is required.');
+      setState(() => _dialogError = 'Account Name is required.');
+      return;
+    }
+    if (_accType.trim().isEmpty) {
+      setState(() => _dialogError = 'Account Type is required.');
       return;
     }
     final openText = _openingBalanceCtrl.text.trim().replaceAll(',', '').replaceAll(' ', '');
@@ -658,6 +705,32 @@ class _PaymentAccountAddEditDialogState extends State<_PaymentAccountAddEditDial
       return;
     }
     final exactOpenBal = double.parse(parsedOpen.toStringAsFixed(2));
+
+    final kind = classifyPaymentAccountType(_accType);
+    final upiText = _upiIdCtrl.text.trim();
+    if (kind == PaymentAccountKind.bank) {
+      if (_bankNameCtrl.text.trim().isEmpty) {
+        setState(() => _dialogError = 'Bank Name is required for $_accType.');
+        return;
+      }
+      if (_accNumberCtrl.text.trim().isEmpty) {
+        setState(() => _dialogError = 'Account Number is required for $_accType.');
+        return;
+      }
+      final ifscClean = _ifscCtrl.text.trim().toUpperCase();
+      if (ifscClean.isNotEmpty && !RegExp(r'^[A-Z0-9]{4,15}$').hasMatch(ifscClean)) {
+        setState(() => _dialogError = 'Please enter a valid alphanumeric IFSC Code without spaces.');
+        return;
+      }
+    } else if (kind == PaymentAccountKind.upi) {
+      if (upiText.isEmpty || !upiText.contains('@') || upiText.contains(' ')) {
+        setState(() => _dialogError = 'Please enter a valid UPI ID (e.g. business@upi).');
+        return;
+      }
+    } else if (upiText.isNotEmpty && (!upiText.contains('@') || upiText.contains(' '))) {
+      setState(() => _dialogError = 'Please enter a valid UPI ID (e.g. business@upi).');
+      return;
+    }
 
     setState(() {
       _isSaving = true;
@@ -670,11 +743,13 @@ class _PaymentAccountAddEditDialogState extends State<_PaymentAccountAddEditDial
       currentOrgId = Provider.of<CompanyProvider?>(context, listen: false)?.currentOrgId;
     } catch (_) {}
     final newExtraData = {
+      // Preserve controller values even when temporarily hidden so type switching is non-destructive
       'holder_name': _holderNameCtrl.text.trim(),
       'bank_name': _bankNameCtrl.text.trim(),
       'account_number': _accNumberCtrl.text.trim(),
-      'ifsc': _ifscCtrl.text.trim(),
+      'ifsc': _ifscCtrl.text.trim().toUpperCase(),
       'branch': _branchCtrl.text.trim(),
+      'upi_id': upiText,
       'account_type': _accType,
       'opening_balance': exactOpenBal,
       'is_default': _isActive ? _isDefault : false,
@@ -712,6 +787,7 @@ class _PaymentAccountAddEditDialogState extends State<_PaymentAccountAddEditDial
 
   @override
   Widget build(BuildContext context) {
+    final accountKind = classifyPaymentAccountType(_accType);
     return AlertDialog(
       title: Text(widget.item == null ? 'Add Payment Account' : 'Edit Payment Account'),
       content: SingleChildScrollView(
@@ -719,47 +795,84 @@ class _PaymentAccountAddEditDialogState extends State<_PaymentAccountAddEditDial
           mainAxisSize: MainAxisSize.min,
           children: [
             TextField(
+              key: const Key('pa_name_field'),
               controller: _nameCtrl,
               decoration: const InputDecoration(labelText: 'Account Alias (Name)', border: OutlineInputBorder()),
             ),
             const SizedBox(height: 12),
             TextField(
+              key: const Key('pa_opening_balance_field'),
               controller: _openingBalanceCtrl,
               keyboardType: const TextInputType.numberWithOptions(decimal: true),
               decoration: const InputDecoration(labelText: 'Opening Balance (₹)', border: OutlineInputBorder()),
             ),
             const SizedBox(height: 12),
             DropdownButtonFormField<String>(
+              key: const Key('pa_type_dropdown'),
               initialValue: _accType,
               items: _availableTypes.map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(),
-              onChanged: (val) => setState(() => _accType = val ?? _accType),
-              decoration: const InputDecoration(labelText: 'Account Type', border: OutlineInputBorder()),
+              onChanged: (val) => setState(() {
+                _accType = val ?? _accType;
+                _dialogError = null;
+              }),
+              decoration: const InputDecoration(labelText: 'Account Type *', border: OutlineInputBorder()),
             ),
             const SizedBox(height: 12),
-            if (_accType != 'Petty Cash' && _accType != 'Cash') ...[
+            if (accountKind == PaymentAccountKind.bank) ...[
               TextField(
+                key: const Key('pa_bank_name_field'),
+                controller: _bankNameCtrl,
+                decoration: const InputDecoration(labelText: 'Bank Name *', border: OutlineInputBorder()),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                key: const Key('pa_account_number_field'),
+                controller: _accNumberCtrl,
+                decoration: const InputDecoration(labelText: 'Account Number *', border: OutlineInputBorder()),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                key: const Key('pa_holder_name_field'),
                 controller: _holderNameCtrl,
                 decoration: const InputDecoration(labelText: 'Account Holder Name', border: OutlineInputBorder()),
               ),
               const SizedBox(height: 12),
               TextField(
-                controller: _bankNameCtrl,
-                decoration: const InputDecoration(labelText: 'Bank Name', border: OutlineInputBorder()),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: _accNumberCtrl,
-                decoration: const InputDecoration(labelText: 'Account Number', border: OutlineInputBorder()),
-              ),
-              const SizedBox(height: 12),
-              TextField(
+                key: const Key('pa_ifsc_field'),
                 controller: _ifscCtrl,
-                decoration: const InputDecoration(labelText: 'IFSC Code', border: OutlineInputBorder()),
+                textCapitalization: TextCapitalization.characters,
+                decoration: const InputDecoration(labelText: 'IFSC Code', hintText: 'e.g. SBIN0001234', border: OutlineInputBorder()),
               ),
               const SizedBox(height: 12),
               TextField(
+                key: const Key('pa_branch_field'),
                 controller: _branchCtrl,
                 decoration: const InputDecoration(labelText: 'Branch Name', border: OutlineInputBorder()),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                key: const Key('pa_upi_id_field'),
+                controller: _upiIdCtrl,
+                decoration: const InputDecoration(labelText: 'Linked UPI ID (Optional)', hintText: 'e.g. business@sbi', border: OutlineInputBorder()),
+              ),
+              const SizedBox(height: 12),
+            ] else if (accountKind == PaymentAccountKind.upi) ...[
+              TextField(
+                key: const Key('pa_upi_id_field'),
+                controller: _upiIdCtrl,
+                decoration: const InputDecoration(labelText: 'UPI ID *', hintText: 'e.g. business@upi', border: OutlineInputBorder()),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                key: const Key('pa_holder_name_field'),
+                controller: _holderNameCtrl,
+                decoration: const InputDecoration(labelText: 'Account Holder Name', border: OutlineInputBorder()),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                key: const Key('pa_bank_name_field'),
+                controller: _bankNameCtrl,
+                decoration: const InputDecoration(labelText: 'Linked Bank Name (Optional)', border: OutlineInputBorder()),
               ),
               const SizedBox(height: 12),
             ],

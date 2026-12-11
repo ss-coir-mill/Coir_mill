@@ -5,6 +5,8 @@ import '../providers/company_provider.dart';
 import '../widgets/contextual_lookup_dropdown.dart';
 import '../services/purchase_invoice_service.dart';
 import '../services/pdf_invoice_service.dart';
+import '../widgets/bulk_payment_dialog.dart';
+import '../widgets/invoice_payment_dialog.dart';
 import 'purchase_invoice_screen.dart';
 
 import 'dart:convert';
@@ -342,6 +344,28 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
     }
   }
 
+  Future<void> _openAddPaymentForPurchase(Map<String, dynamic> inv) async {
+    final invId = inv['id'];
+    if (invId == null) return;
+    final int idInt = invId is int ? invId : int.tryParse(invId.toString()) ?? 0;
+    if (idInt <= 0) return;
+    final api = Provider.of<ApiService>(context, listen: false);
+    final fullInv = await PurchaseInvoiceService(api: api).getPurchaseInvoiceById(idInt) ?? inv;
+    if (!mounted) return;
+    final paidOk = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => InvoicePaymentDialog(
+        isPurchase: true,
+        invoice: fullInv,
+      ),
+    );
+    if (paidOk == true && mounted) {
+      PurchaseTab.purchaseUpdateNotifier.value++;
+      _loadData();
+    }
+  }
+
   void _showDetails(dynamic item) {
     final dt = DateTime.tryParse(item['date']?.toString() ?? '')?.toLocal() ?? DateTime.now();
     final emp = _employees.firstWhere(
@@ -595,6 +619,18 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
                     : <String, dynamic>{},
               );
               final vendorName = (vendor['name'] ?? item['supplier'] ?? '').toString().trim();
+              final purSummary = PurchaseInvoiceService.summarizePurchasePayments(
+                purchase: itemWithResolvedProd,
+                purchaseInvoices: _purchaseInvoices,
+              );
+              final bool hasPurInv = (purSummary['matchingInvoices'] as List).isNotEmpty;
+              final bool purPaid = (purSummary['status'] ?? '').toString().trim().toLowerCase() == 'paid' ||
+                  ((purSummary['remainingBalance'] as num?)?.toDouble() ?? 0.0) <= 0.01;
+              final Map<String, dynamic>? latestPurInv = purSummary['latestInvoice'] as Map<String, dynamic>?;
+              final bool canPurPay = company.isSuperAdmin ||
+                  company.hasPermission('purchases.payments', 'disburse') ||
+                  company.hasPermission('purchases.orders', 'edit') ||
+                  company.hasPermission('purchases', 'update');
 
               return Card(
                 margin: const EdgeInsets.symmetric(
@@ -613,6 +649,9 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
                             if (value == 'edit') _showAddEditDialog(item);
                             if (value == 'details') _showDetails(item);
                             if (value == 'create_invoice') _openCreatePurchaseInvoice(item);
+                            if (value == 'add_payment' && latestPurInv != null) {
+                              _openAddPaymentForPurchase(latestPurInv);
+                            }
                             if (value == 'delete') _deleteItem(item['id']);
                           },
                           itemBuilder: (context) => [
@@ -631,10 +670,11 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
                                   title: Text("Edit"),
                                 ),
                               ),
-                            if (company.isSuperAdmin ||
-                                company.hasPermission('purchases.orders', 'create') ||
-                                company.hasPermission('purchases', 'create') ||
-                                company.hasPermission('purchases', 'update'))
+                            if (!hasPurInv &&
+                                (company.isSuperAdmin ||
+                                    company.hasPermission('purchases.orders', 'create') ||
+                                    company.hasPermission('purchases', 'create') ||
+                                    company.hasPermission('purchases', 'update')))
                               const PopupMenuItem(
                                 value: 'create_invoice',
                                 child: ListTile(
@@ -643,6 +683,17 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
                                     color: Colors.teal,
                                   ),
                                   title: Text("Create Purchase Invoice"),
+                                ),
+                              ),
+                            if (hasPurInv && !purPaid && latestPurInv != null && canPurPay)
+                              const PopupMenuItem(
+                                value: 'add_payment',
+                                child: ListTile(
+                                  leading: Icon(
+                                    Icons.payments_outlined,
+                                    color: Colors.orange,
+                                  ),
+                                  title: Text("Add Payment"),
                                 ),
                               ),
                             if (company.isSuperAdmin || company.hasPermission('purchases', 'delete'))
@@ -904,6 +955,39 @@ class _PurchaseInvoicesTabState extends State<PurchaseInvoicesTab> {
     }
   }
 
+  Future<void> _openPaymentForInvoice(int id) async {
+    final fullInv = await _invSvc.getPurchaseInvoiceById(id);
+    if (fullInv == null || !mounted) return;
+    final paidOk = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => InvoicePaymentDialog(
+        isPurchase: true,
+        invoice: fullInv,
+      ),
+    );
+    if (paidOk == true && mounted) {
+      PurchaseTab.purchaseUpdateNotifier.value++;
+      _loadInvoices();
+    }
+  }
+
+  Future<void> _openBulkPayment() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => BulkPaymentDialog(
+        isPurchase: true,
+        onCompleted: () {
+          PurchaseTab.purchaseUpdateNotifier.value++;
+        },
+      ),
+    );
+    if (ok == true && mounted) {
+      _loadInvoices();
+    }
+  }
+
   Future<void> _openPrintPreview(int id) async {
     final fullInv = await _invSvc.getPurchaseInvoiceById(id);
     if (fullInv == null || !mounted) return;
@@ -1004,13 +1088,22 @@ class _PurchaseInvoicesTabState extends State<PurchaseInvoicesTab> {
                   _detailRow('Purchase Date', inv['purchase_date'].toString()),
                 if (inv['purchase_id'] != null) _detailRow('Purchase Ref', 'PUR-${inv['purchase_id']}'),
                 const SizedBox(height: 8),
-                _sectionLabel('Vendor & Delivery Details'),
+                _sectionLabel('Vendor Details'),
                 _detailRow('Vendor', (vendor['name'] ?? inv['vendor_name'] ?? 'Unknown').toString()),
-                if ((vendor['gstin'] ?? '').toString().isNotEmpty) _detailRow('GSTIN', vendor['gstin'].toString()),
-                if ((vendor['state'] ?? '').toString().isNotEmpty) _detailRow('State', vendor['state'].toString()),
-                if ((vendor['address'] ?? '').toString().isNotEmpty) _detailRow('Address', vendor['address'].toString()),
+                if ((vendor['gstin'] ?? '').toString().isNotEmpty) _detailRow('Vendor GSTIN', vendor['gstin'].toString()),
+                if ((vendor['state'] ?? '').toString().isNotEmpty) _detailRow('Vendor State', vendor['state'].toString()),
+                if ((vendor['address'] ?? '').toString().isNotEmpty) _detailRow('Vendor Address', vendor['address'].toString()),
+                const SizedBox(height: 6),
+                _sectionLabel('Delivery Details (Buyer)'),
+                if ((inv['delivery_name'] ?? '').toString().isNotEmpty)
+                  _detailRow('Buyer Name', inv['delivery_name'].toString()),
                 if ((inv['delivery_address'] ?? '').toString().isNotEmpty)
-                  _detailRow('Delivery', '${inv['delivery_address']} (${inv['delivery_state'] ?? ''})'),
+                  _detailRow('Delivery Address', '${inv['delivery_address']}${(inv['delivery_state'] ?? '').toString().isNotEmpty ? ' (${inv['delivery_state']})' : ''}'),
+                if ((inv['delivery_gstin'] ?? '').toString().isNotEmpty)
+                  _detailRow('Buyer GSTIN', inv['delivery_gstin'].toString()),
+                if ((inv['delivery_phone'] ?? '').toString().isNotEmpty)
+                  _detailRow('Contact / Phone', '${inv['delivery_contact'] ?? '-'} | ${inv['delivery_phone']}'),
+                _detailRow('Freight Paid By', CalculationService.normalizeFreightPaidBy(inv['freight_paid_by']?.toString(), isSales: false)),
                 if ((inv['vehicle_no'] ?? '').toString().isNotEmpty || (inv['transporter'] ?? '').toString().isNotEmpty)
                   _detailRow('Transport', 'Veh: ${inv['vehicle_no'] ?? '-'} | LR: ${inv['lr_no'] ?? '-'} | ${inv['transporter'] ?? '-'}'),
                 const SizedBox(height: 8),
@@ -1056,21 +1149,23 @@ class _PurchaseInvoicesTabState extends State<PurchaseInvoicesTab> {
                   child: Column(
                     children: [
                       _summaryRow('Item Subtotal', (inv['subtotal'] as num?)?.toDouble() ?? 0.0),
-                      if (((inv['loading_charges'] as num?)?.toDouble() ?? 0.0) > 0)
+                      if (CalculationService.isFreightChargesEnabled(inv['freight_paid_by']?.toString()) &&
+                          ((inv['loading_charges'] as num?)?.toDouble() ?? 0.0) > 0)
                         _summaryRow(
-                          inv['freight_paid_by']?.toString() == 'Company'
-                              ? 'Less: Loading (Company)'
-                              : 'Loading Charges',
-                          inv['freight_paid_by']?.toString() == 'Company'
+                          CalculationService.shouldDeductFreightCharges(inv['freight_paid_by']?.toString(), isSales: false)
+                              ? 'Less: Loading (Seller)'
+                              : 'Loading Charges (Buyer)',
+                          CalculationService.shouldDeductFreightCharges(inv['freight_paid_by']?.toString(), isSales: false)
                               ? -((inv['loading_charges'] as num).toDouble())
                               : (inv['loading_charges'] as num).toDouble(),
                         ),
-                      if (((inv['freight_charges'] as num?)?.toDouble() ?? 0.0) > 0)
+                      if (CalculationService.isFreightChargesEnabled(inv['freight_paid_by']?.toString()) &&
+                          ((inv['freight_charges'] as num?)?.toDouble() ?? 0.0) > 0)
                         _summaryRow(
-                          inv['freight_paid_by']?.toString() == 'Company'
-                              ? 'Less: Freight (Company)'
-                              : 'Freight (${inv['freight_paid_by'] ?? 'Buyer'})',
-                          inv['freight_paid_by']?.toString() == 'Company'
+                          CalculationService.shouldDeductFreightCharges(inv['freight_paid_by']?.toString(), isSales: false)
+                              ? 'Less: Freight (Seller)'
+                              : 'Freight Charges (Buyer)',
+                          CalculationService.shouldDeductFreightCharges(inv['freight_paid_by']?.toString(), isSales: false)
                               ? -((inv['freight_charges'] as num).toDouble())
                               : (inv['freight_charges'] as num).toDouble(),
                         ),
@@ -1090,12 +1185,24 @@ class _PurchaseInvoicesTabState extends State<PurchaseInvoicesTab> {
                     ],
                   ),
                 ),
-                if ((inv['vendor_bank_name'] ?? '').toString().isNotEmpty ||
-                    (inv['vendor_account_no'] ?? '').toString().isNotEmpty) ...[
+                if ((inv['vendor_upi_id'] ?? '').toString().isNotEmpty ||
+                    (inv['cheque_no'] ?? '').toString().isNotEmpty ||
+                    (inv['vendor_bank_name'] ?? '').toString().isNotEmpty ||
+                    (inv['vendor_account_no'] ?? '').toString().isNotEmpty ||
+                    (inv['bank_details'] ?? '').toString().isNotEmpty) ...[
                   const SizedBox(height: 8),
-                  _sectionLabel('Vendor Bank Details'),
-                  _detailRow('Bank', '${inv['vendor_bank_name'] ?? ''} (${inv['vendor_account_type'] ?? ''})'),
-                  _detailRow('A/C & IFSC', '${inv['vendor_account_no'] ?? ''} • IFSC: ${inv['vendor_ifsc'] ?? ''}'),
+                  _sectionLabel('Vendor Payment Details'),
+                  if ((inv['vendor_upi_id'] ?? '').toString().isNotEmpty)
+                    _detailRow('UPI ID', inv['vendor_upi_id'].toString()),
+                  if ((inv['vendor_bank_name'] ?? '').toString().isNotEmpty ||
+                      (inv['vendor_account_no'] ?? '').toString().isNotEmpty) ...[
+                    _detailRow('Bank', '${inv['vendor_bank_name'] ?? ''} (${inv['vendor_account_type'] ?? ''})'),
+                    _detailRow('A/C & IFSC', '${inv['vendor_account_no'] ?? ''} • IFSC: ${inv['vendor_ifsc'] ?? ''}'),
+                  ],
+                  if ((inv['cheque_no'] ?? '').toString().isNotEmpty)
+                    _detailRow('Cheque', '${inv['cheque_no']}${(inv['cheque_date'] ?? '').toString().isNotEmpty ? ' (${inv['cheque_date']})' : ''}'),
+                  if ((inv['reference_no'] ?? '').toString().isNotEmpty)
+                    _detailRow('Reference', inv['reference_no'].toString()),
                 ],
                 if ((inv['remarks'] ?? '').toString().isNotEmpty) ...[
                   const SizedBox(height: 6),
@@ -1106,6 +1213,21 @@ class _PurchaseInvoicesTabState extends State<PurchaseInvoicesTab> {
                   spacing: 8,
                   runSpacing: 8,
                   children: [
+                    if (status.trim().toLowerCase() != 'paid' && bal > 0.01 &&
+                        (company.isSuperAdmin ||
+                            company.hasPermission('purchases.payments', 'disburse') ||
+                            company.hasPermission('purchases.orders', 'edit') ||
+                            company.hasPermission('purchases', 'update')))
+                      ElevatedButton.icon(
+                        key: const Key('pinv_detail_payment_btn'),
+                        onPressed: () {
+                          Navigator.pop(dialogCtx);
+                          _openPaymentForInvoice(id);
+                        },
+                        icon: const Icon(Icons.payments_outlined, size: 16),
+                        label: const Text('Payment'),
+                        style: ElevatedButton.styleFrom(backgroundColor: Colors.orange.shade700, foregroundColor: Colors.white),
+                      ),
                     OutlinedButton.icon(
                       onPressed: () => _openPrintPreview(id),
                       icon: const Icon(Icons.print, size: 16),
@@ -1166,16 +1288,16 @@ class _PurchaseInvoicesTabState extends State<PurchaseInvoicesTab> {
               ),
               const Spacer(),
               if (company.isSuperAdmin ||
-                  company.hasPermission('purchases.orders', 'create') ||
-                  company.hasPermission('purchases', 'create') ||
+                  company.hasPermission('purchases.payments', 'disburse') ||
+                  company.hasPermission('purchases.orders', 'edit') ||
                   company.hasPermission('purchases', 'update'))
                 ElevatedButton.icon(
-                  key: const Key('create_purchase_invoice_top_btn'),
-                  onPressed: () => _openCreateOrEditForm(),
-                  icon: const Icon(Icons.add),
-                  label: const Text('Create Purchase Invoice'),
+                  key: const Key('purchase_bulk_payment_top_btn'),
+                  onPressed: _openBulkPayment,
+                  icon: const Icon(Icons.account_balance_wallet_outlined, size: 18),
+                  label: const Text('Bulk Payment'),
                   style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.teal.shade700,
+                    backgroundColor: Colors.orange.shade700,
                     foregroundColor: Colors.white,
                   ),
                 ),
@@ -1187,7 +1309,7 @@ class _PurchaseInvoicesTabState extends State<PurchaseInvoicesTab> {
           child: _purchaseInvoices.isEmpty
               ? const Center(
                   child: Text(
-                    'No purchase invoices yet.\nCreate one from a Purchase row or click Create Purchase Invoice above.',
+                    'No purchase invoices yet.\nCreate one from a Purchase row in the Purchases tab.',
                     textAlign: TextAlign.center,
                   ),
                 )
@@ -1239,17 +1361,29 @@ class _PurchaseInvoicesTabState extends State<PurchaseInvoicesTab> {
                             ),
                             PopupMenuButton<String>(
                               onSelected: (v) {
+                                if (v == 'payment') _openPaymentForInvoice(invId);
                                 if (v == 'view') _showInvoiceDetails(invId);
                                 if (v == 'print') _openPrintPreview(invId);
                                 if (v == 'pdf') _savePdf(invId);
                                 if (v == 'edit') _openCreateOrEditForm(editInvoiceId: invId);
                                 if (v == 'delete') _deleteInvoice(invId);
                               },
-                              itemBuilder: (_) => [
-                                const PopupMenuItem(
-                                  value: 'view',
-                                  child: ListTile(leading: Icon(Icons.visibility, color: Colors.teal), title: Text('View Details')),
-                                ),
+                              itemBuilder: (_) {
+                                final isPaid = status.trim().toLowerCase() == 'paid' || bal <= 0.01;
+                                final canPay = company.isSuperAdmin ||
+                                    company.hasPermission('purchases.payments', 'disburse') ||
+                                    company.hasPermission('purchases.orders', 'edit') ||
+                                    company.hasPermission('purchases', 'update');
+                                return [
+                                  if (!isPaid && canPay)
+                                    const PopupMenuItem(
+                                      value: 'payment',
+                                      child: ListTile(leading: Icon(Icons.payments_outlined, color: Colors.orange), title: Text('Payment')),
+                                    ),
+                                  const PopupMenuItem(
+                                    value: 'view',
+                                    child: ListTile(leading: Icon(Icons.visibility, color: Colors.teal), title: Text('View Details')),
+                                  ),
                                 const PopupMenuItem(
                                   value: 'print',
                                   child: ListTile(leading: Icon(Icons.print, color: Colors.blue), title: Text('Print Purchase Invoice')),
@@ -1275,7 +1409,8 @@ class _PurchaseInvoicesTabState extends State<PurchaseInvoicesTab> {
                                       title: Text('Delete', style: TextStyle(color: Colors.red)),
                                     ),
                                   ),
-                              ],
+                                ];
+                              },
                             ),
                           ],
                         ),

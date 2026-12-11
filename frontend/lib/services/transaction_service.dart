@@ -104,6 +104,16 @@ class TransactionService {
           if (accType.isNotEmpty && (acc['type'] == null || acc['type'].toString().isEmpty)) {
             acc['type'] = accType;
           }
+          for (final k in ['bank_name', 'account_number', 'ifsc', 'branch', 'upi_id']) {
+            final v = (meta[k] ?? '').toString().trim();
+            if (v.isNotEmpty) acc[k] = v;
+          }
+        }
+        for (final k in ['holder_name', 'bank_name', 'account_number', 'ifsc', 'branch', 'upi_id']) {
+          final v = (accExtra[k] ?? '').toString().trim();
+          if (v.isNotEmpty && (acc[k] == null || acc[k].toString().trim().isEmpty)) {
+            acc[k] = v;
+          }
         }
         final resolvedDefault = isAccountDefault(acc) ||
             (accExtra['is_default'] == null &&

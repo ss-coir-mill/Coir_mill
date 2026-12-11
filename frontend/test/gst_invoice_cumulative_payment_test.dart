@@ -211,9 +211,22 @@ void main() {
       expect(summary['status'], 'Partial');
     });
 
-    test('GST Invoice Freight Paid By Buyer/Company/None calculations and template output', () {
+    test('GST Invoice Freight Paid By Seller (add) / Buyer (deduct) / None (0) calculations and template output', () {
       final invSvc = InvoiceService();
-      // Buyer: adds loading (500) + freight (1500) to taxable and grand total
+      // Sales + Seller: adds loading (500) + freight (1500) to taxable and grand total
+      final sellerRes = invSvc.calculateGst(
+        subtotal: 10000.0,
+        gstRate: 5.0,
+        isInterState: false,
+        loadingCharges: 500.0,
+        freightCharges: 1500.0,
+        freightPaidBy: 'Seller',
+      );
+      expect(sellerRes['taxable_amount'], 12000.0);
+      expect(sellerRes['gst_amount'], 600.0);
+      expect(sellerRes['grand_total'], 12600.0);
+
+      // Sales + Buyer: deducts loading (500) + freight (1500) directly from Grand Total -> 10500 - 2000 = 8500
       final buyerRes = invSvc.calculateGst(
         subtotal: 10000.0,
         gstRate: 5.0,
@@ -222,24 +235,11 @@ void main() {
         freightCharges: 1500.0,
         freightPaidBy: 'Buyer',
       );
-      expect(buyerRes['taxable_amount'], 12000.0);
-      expect(buyerRes['gst_amount'], 600.0);
-      expect(buyerRes['grand_total'], 12600.0);
+      expect(buyerRes['taxable_amount'], 10000.0);
+      expect(buyerRes['gst_amount'], 500.0);
+      expect(buyerRes['grand_total'], 8500.0);
 
-      // Company: reduces loading (500) + freight (1500) directly from Grand Total -> 10500 - 2000 = 8500
-      final companyRes = invSvc.calculateGst(
-        subtotal: 10000.0,
-        gstRate: 5.0,
-        isInterState: false,
-        loadingCharges: 500.0,
-        freightCharges: 1500.0,
-        freightPaidBy: 'Company',
-      );
-      expect(companyRes['taxable_amount'], 10000.0);
-      expect(companyRes['gst_amount'], 500.0);
-      expect(companyRes['grand_total'], 8500.0);
-
-      final companySummary = InvoiceService.summarizeSalesOrderPayments(
+      final buyerSummary = InvoiceService.summarizeSalesOrderPayments(
         saleOrder: {'id': 42, 'total_amount': 8500.0},
         gstInvoices: [
           {
@@ -248,17 +248,17 @@ void main() {
             'grand_total': 8500.0,
             'paid_amount': 2000.0,
             'discount': 0.0,
-            'freight_paid_by': 'Company',
+            'freight_paid_by': 'Buyer',
             'loading_charges': 500.0,
             'freight_charges': 1500.0,
             'status': 'Partial',
           },
         ],
       );
-      expect(companySummary['companyFreight'], 0.0);
-      expect(companySummary['remainingBalance'], 6500.0);
+      expect(buyerSummary['companyFreight'], 0.0);
+      expect(buyerSummary['remainingBalance'], 6500.0);
 
-      // None: grand total = subtotal + gst (10500), nothing added or deducted
+      // Sales + None: grand total = subtotal + gst (10500), charges zeroed & excluded
       final noneRes = invSvc.calculateGst(
         subtotal: 10000.0,
         gstRate: 5.0,
@@ -267,6 +267,8 @@ void main() {
         freightCharges: 1500.0,
         freightPaidBy: 'None',
       );
+      expect(noneRes['loading_charges'], 0.0);
+      expect(noneRes['freight_charges'], 0.0);
       expect(noneRes['taxable_amount'], 10000.0);
       expect(noneRes['gst_amount'], 500.0);
       expect(noneRes['grand_total'], 10500.0);
@@ -304,7 +306,8 @@ void main() {
         },
         {'company_name': 'SS Coir Mill'},
       );
-      expect(noneHtml, contains('None / Excluded'));
+      expect(noneHtml, isNot(contains('Loading Charges')));
+      expect(noneHtml, isNot(contains('Freight Charges')));
       expect(noneHtml, contains('>None<'));
     });
   });

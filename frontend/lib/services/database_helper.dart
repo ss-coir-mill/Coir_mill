@@ -51,7 +51,7 @@ class DatabaseHelper {
     'employees', 'expense_attachments', 'expense_cost_fields', 'expense_cost_items',
     'expense_types', 'expenses', 'factory_assets', 'factory_maintenance_particulars',
     'factory_maintenance_records', 'gst_customers', 'gst_invoice_items', 'gst_invoices',
-    'inventory_ledger', 'invoice_items', 'invoices', 'job_types', 'job_work_entries',
+    'inventory_ledger', 'invoice_items', 'invoice_payments', 'invoices', 'job_types', 'job_work_entries',
     'organizations',
     'payrolls', 'permissions', 'product_entries', 'product_types', 'products', 'ratio_configs',
     'raw_material_purchases', 'purchase_invoices', 'purchase_invoice_items',

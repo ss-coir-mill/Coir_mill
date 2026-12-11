@@ -788,6 +788,11 @@ class GstInvoice(Base):
     payment_due_date = Column(String(50))
     declaration = Column(Text)
     created_at = Column(String(255))
+    sale_order_date = Column(String(50), nullable=True)
+    upi_id = Column(String(120), nullable=True)
+    cheque_no = Column(String(80), nullable=True)
+    cheque_date = Column(String(50), nullable=True)
+    reference_no = Column(String(120), nullable=True)
 
 class GstInvoiceItem(Base):
     __tablename__ = 'gst_invoice_items'
@@ -866,6 +871,10 @@ class PurchaseInvoice(Base):
     vendor_ifsc = Column(String(50))
     vendor_account_type = Column(String(50))
     vendor_bank_address = Column(String(255))
+    vendor_upi_id = Column(String(120), nullable=True)
+    cheque_no = Column(String(80), nullable=True)
+    cheque_date = Column(String(50), nullable=True)
+    reference_no = Column(String(120), nullable=True)
     created_at = Column(String(255))
 
 class PurchaseInvoiceItem(Base):
@@ -891,6 +900,35 @@ class PurchaseInvoiceItem(Base):
     sgst_amount = Column(Float, default=0.0)
     igst_amount = Column(Float, default=0.0)
     amount = Column(Float(53), default=0.0)
+
+class InvoicePayment(Base):
+    __tablename__ = 'invoice_payments'
+    company_id = Column(Integer, ForeignKey('companies.id'), nullable=True, index=True)
+    id = Column(Integer, primary_key=True, index=True)
+    invoice_type = Column(String(30), nullable=False, index=True)  # purchase_invoice | gst_invoice | purchase_order | sales_order
+    invoice_id = Column(Integer, nullable=False, index=True)
+    source_order_id = Column(Integer, nullable=True, index=True)
+    party_type = Column(String(20), nullable=False)  # vendor | client
+    party_id = Column(Integer, nullable=True, index=True)
+    party_name = Column(String(255), nullable=True)
+    invoice_no = Column(String(120), nullable=True)
+    bulk_payment_ref = Column(String(100), nullable=True, index=True)
+    payment_date = Column(String(50), nullable=True)
+    amount = Column(Float(53), default=0.0)
+    discount_amount = Column(Float(53), default=0.0)
+    payment_account_id = Column(Integer, nullable=True)
+    payment_account = Column(String(255), nullable=True)
+    payment_mode = Column(String(100), nullable=True)
+    reference_no = Column(String(120), nullable=True)
+    upi_id = Column(String(120), nullable=True)
+    cheque_no = Column(String(80), nullable=True)
+    cheque_date = Column(String(50), nullable=True)
+    bank_details = Column(Text, nullable=True)
+    remarks = Column(Text, nullable=True)
+    ledger_transaction_id = Column(Integer, nullable=True, index=True)
+    idempotency_key = Column(String(128), nullable=True, index=True)
+    created_by = Column(Integer, nullable=True)
+    created_at = Column(String(50), nullable=True)
 
 class VehicleDocument(Base):
     __tablename__ = 'vehicle_documents'

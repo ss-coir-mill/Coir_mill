@@ -12,6 +12,9 @@ import '../templates/gst_invoice_template.dart';
 import '../services/pdf_invoice_service.dart';
 import '../services/calculation_service.dart';
 import '../services/transaction_service.dart';
+import '../providers/company_provider.dart';
+import '../widgets/bulk_payment_dialog.dart';
+import '../widgets/invoice_payment_dialog.dart';
 import 'package:path/path.dart' as p;
 
 class InvoicesTab extends StatelessWidget {
@@ -111,7 +114,6 @@ class _GstInvoiceListTabState extends State<GstInvoiceListTab> {
             child: GstInvoiceFormTab(
               editInvoiceId: id,
               onSaved: () {
-                Navigator.pop(ctx);
                 _load();
               },
               onCancel: () {
@@ -124,95 +126,182 @@ class _GstInvoiceListTabState extends State<GstInvoiceListTab> {
     );
   }
 
+  Future<void> _openAddPayment(Map<String, dynamic> inv) async {
+    final fullInv = await _svc.getGstInvoiceById((inv['id'] as num).toInt());
+    if (!mounted) return;
+    final api = Provider.of<ApiService>(context, listen: false);
+    Map<String, dynamic> companyProfile = {};
+    try {
+      companyProfile = await api.getCompanyProfile() ?? {};
+    } catch (_) {}
+    if (!mounted) return;
+    final paidOk = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => InvoicePaymentDialog(
+        isPurchase: false,
+        invoice: fullInv ?? inv,
+        vendorOrCompany: companyProfile,
+      ),
+    );
+    if (paidOk == true && mounted) {
+      _load();
+    }
+  }
+
+  Future<void> _openBulkPayment() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => BulkPaymentDialog(
+        isPurchase: false,
+        onCompleted: () {
+          InvoiceService.gstInvoiceUpdateNotifier.value++;
+        },
+      ),
+    );
+    if (ok == true && mounted) {
+      _load();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_loading) return const Center(child: CircularProgressIndicator());
-    if (_invoices.isEmpty)
-      return const Center(
-        child: Text(
-          'No GST invoices yet.\nCreate one from the Sales tab.',
-          textAlign: TextAlign.center,
-        ),
-      );
-    return ListView.builder(
-      itemCount: _invoices.length,
-      padding: const EdgeInsets.all(8),
-      itemBuilder: (_, i) {
-        final inv = _invoices[i];
-        final grandTot = (inv['grand_total'] as num?)?.toDouble() ?? 0.0;
-        final pAmt = (inv['paid_amount'] as num?)?.toDouble() ?? 0.0;
-        final bAmt = (inv['balance_amount'] as num?)?.toDouble() ?? (grandTot - pAmt).clamp(0.0, double.infinity);
-        String invStatus = inv['status']?.toString() ?? 'Unpaid';
-        if (bAmt <= 0.01 && grandTot > 0) {
-          invStatus = 'Paid';
-        } else if (pAmt > 0.01 && (invStatus == 'Unpaid' || invStatus == 'Draft')) {
-          invStatus = 'Partial';
-        }
-        return Card(
-          child: ListTile(
-            leading: CircleAvatar(
-              backgroundColor: Colors.green.shade700,
-              child: const Icon(Icons.receipt, color: Colors.white),
-            ),
-            title: Text(
-              inv['invoice_no'] ?? '',
-              style: const TextStyle(fontWeight: FontWeight.bold),
-            ),
-            subtitle: Text(
-              '${inv['customer_name'] ?? 'Unknown'} • ${inv['date'] ?? ''}${inv['payment_account'] != null && inv['payment_account'].toString().isNotEmpty ? '\nA/C: ${inv['payment_account']}' : ''} • $invStatus${bAmt > 0.01 ? ' (Bal: ₹${bAmt.toStringAsFixed(2)})' : ''}',
-            ),
-            isThreeLine: true,
-            trailing: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  invStatus == 'Partial' && pAmt > 0
-                      ? '₹${pAmt.toStringAsFixed(0)}'
-                      : '₹${(inv['grand_total'] ?? 0).toStringAsFixed(0)}',
-                  style: const TextStyle(
-                    fontWeight: FontWeight.bold,
-                    color: Colors.green,
-                    fontSize: 15,
+    final company = Provider.of<CompanyProvider>(context);
+    final canPay = company.isSuperAdmin ||
+        company.hasPermission('sales.receipts', 'collect') ||
+        company.hasPermission('sales.invoices', 'edit') ||
+        company.hasPermission('sales', 'update');
+
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          child: Row(
+            children: [
+              Text(
+                'Sales Invoices (${_invoices.length})',
+                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+              ),
+              const Spacer(),
+              if (canPay)
+                ElevatedButton.icon(
+                  key: const Key('sales_bulk_payment_top_btn'),
+                  onPressed: _openBulkPayment,
+                  icon: const Icon(Icons.account_balance_wallet_outlined, size: 18),
+                  label: const Text('Bulk Payment'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Colors.green.shade700,
+                    foregroundColor: Colors.white,
                   ),
                 ),
-                PopupMenuButton<String>(
-                  onSelected: (v) {
-                    if (v == 'print') _open(inv['id']);
-                    if (v == 'edit') _edit(inv['id']);
-                    if (v == 'delete') _delete(inv['id']);
-                  },
-                  itemBuilder: (_) => [
-                    const PopupMenuItem(
-                      value: 'print',
+            ],
+          ),
+        ),
+        const Divider(height: 1),
+        Expanded(
+          child: _invoices.isEmpty
+              ? const Center(
+                  child: Text(
+                    'No GST invoices yet.\nCreate one from the Sales tab.',
+                    textAlign: TextAlign.center,
+                  ),
+                )
+              : ListView.builder(
+                  itemCount: _invoices.length,
+                  padding: const EdgeInsets.all(8),
+                  itemBuilder: (_, i) {
+                    final inv = _invoices[i];
+                    final grandTot = (inv['grand_total'] as num?)?.toDouble() ?? 0.0;
+                    final pAmt = (inv['paid_amount'] as num?)?.toDouble() ?? 0.0;
+                    final dAmt = (inv['discount'] as num?)?.toDouble() ?? 0.0;
+                    final bAmt = (inv['balance_amount'] as num?)?.toDouble() ??
+                        (grandTot - pAmt - dAmt).clamp(0.0, double.infinity);
+                    String invStatus = inv['status']?.toString() ?? 'Unpaid';
+                    if (bAmt <= 0.01 && grandTot > 0) {
+                      invStatus = 'Paid';
+                    } else if (pAmt > 0.01 && (invStatus == 'Unpaid' || invStatus == 'Draft')) {
+                      invStatus = 'Partial';
+                    }
+                    final bool isPaid = invStatus.trim().toLowerCase() == 'paid' || bAmt <= 0.01;
+                    return Card(
                       child: ListTile(
-                        leading: Icon(Icons.print),
-                        title: Text('View / Print'),
-                      ),
-                    ),
-                    const PopupMenuItem(
-                      value: 'edit',
-                      child: ListTile(
-                        leading: Icon(Icons.edit, color: Colors.blue),
-                        title: Text('Edit'),
-                      ),
-                    ),
-                    const PopupMenuItem(
-                      value: 'delete',
-                      child: ListTile(
-                        leading: Icon(Icons.delete, color: Colors.red),
+                        leading: CircleAvatar(
+                          backgroundColor: Colors.green.shade700,
+                          child: const Icon(Icons.receipt, color: Colors.white),
+                        ),
                         title: Text(
-                          'Delete',
-                          style: TextStyle(color: Colors.red),
+                          inv['invoice_no'] ?? '',
+                          style: const TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                        subtitle: Text(
+                          '${inv['customer_name'] ?? 'Unknown'} • ${inv['date'] ?? ''}${inv['payment_account'] != null && inv['payment_account'].toString().isNotEmpty ? '\nA/C: ${inv['payment_account']}' : ''} • $invStatus${bAmt > 0.01 ? ' (Bal: ₹${bAmt.toStringAsFixed(2)})' : ''}',
+                        ),
+                        isThreeLine: true,
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              invStatus == 'Partial' && pAmt > 0
+                                  ? '₹${pAmt.toStringAsFixed(0)}'
+                                  : '₹${(inv['grand_total'] ?? 0).toStringAsFixed(0)}',
+                              style: const TextStyle(
+                                fontWeight: FontWeight.bold,
+                                color: Colors.green,
+                                fontSize: 15,
+                              ),
+                            ),
+                            PopupMenuButton<String>(
+                              onSelected: (v) {
+                                if (v == 'payment') _openAddPayment(inv);
+                                if (v == 'print') _open(inv['id']);
+                                if (v == 'edit') _edit(inv['id']);
+                                if (v == 'delete') _delete(inv['id']);
+                              },
+                              itemBuilder: (_) => [
+                                if (!isPaid && canPay)
+                                  const PopupMenuItem(
+                                    value: 'payment',
+                                    child: ListTile(
+                                      leading: Icon(Icons.payments_outlined, color: Colors.orange),
+                                      title: Text('Add Payment'),
+                                    ),
+                                  ),
+                                const PopupMenuItem(
+                                  value: 'print',
+                                  child: ListTile(
+                                    leading: Icon(Icons.print),
+                                    title: Text('View / Print'),
+                                  ),
+                                ),
+                                const PopupMenuItem(
+                                  value: 'edit',
+                                  child: ListTile(
+                                    leading: Icon(Icons.edit, color: Colors.blue),
+                                    title: Text('Edit'),
+                                  ),
+                                ),
+                                const PopupMenuItem(
+                                  value: 'delete',
+                                  child: ListTile(
+                                    leading: Icon(Icons.delete, color: Colors.red),
+                                    title: Text(
+                                      'Delete',
+                                      style: TextStyle(color: Colors.red),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
                         ),
                       ),
-                    ),
-                  ],
+                    );
+                  },
                 ),
-              ],
-            ),
-          ),
-        );
-      },
+        ),
+      ],
     );
   }
 }
@@ -256,6 +345,8 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
   double _previousPaid = 0.0;
   double _previousDiscount = 0.0;
   DateTime _date = DateTime.now();
+  String _saleOrderDateStr = '';
+  final _saleOrderDateCtrl = TextEditingController();
   int? _saleId;
 
   // Customer
@@ -321,9 +412,17 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
   double _gstRate = 18.0;
   String _companyState = '';
 
-  // Remarks / Bank
+  // Remarks / Bank & Mode-Specific Payment Details
   final _remarksCtrl = TextEditingController();
   final _bankCtrl = TextEditingController();
+  final _bankNameCtrl = TextEditingController();
+  final _bankAcNoCtrl = TextEditingController();
+  final _bankIfscCtrl = TextEditingController();
+  final _upiIdCtrl = TextEditingController();
+  final _chequeNoCtrl = TextEditingController();
+  final _chequeDateCtrl = TextEditingController();
+  final _refNoCtrl = TextEditingController();
+  String _companyBankDetailsFallback = '';
   final _paidAmountCtrl = TextEditingController(text: '0');
   final _discountCtrl = TextEditingController(text: '0');
   final _balanceAmountCtrl = TextEditingController(text: '0');
@@ -355,13 +454,18 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
     if (!mounted) return;
     final api = Provider.of<ApiService>(context, listen: false);
     final company = await api.getCompanyProfile();
-    final pAccs = await api.getAppConfigurations(category: 'Payment Account');
-    final pAccTypes = await api.getAppConfigurations(category: 'Payment Mode', status: 'Active');
-    if (mounted) setState(() { _paymentAccounts = pAccs; _paymentAccountTypes = pAccTypes; });
+    final pAccs = await api.getAppConfigurations(category: 'Payment Account', status: 'Active');
+    final pModes = await api.getAppConfigurations(category: 'Payment Mode', status: 'Active');
+    if (mounted) {
+      setState(() {
+        _paymentAccounts = pAccs;
+        _paymentAccountTypes = pModes;
+      });
+    }
     _companyState = company?['state'] ?? company?['address'] ?? '';
-    final bankInfo =
-        '${company?['company_name'] ?? ''}\n${company?['bank_details'] ?? ''}';
-    _bankCtrl.text = bankInfo;
+    _companyBankDetailsFallback =
+        '${company?['company_name'] ?? ''}\n${company?['bank_details'] ?? ''}'.trim();
+    _bankCtrl.text = _companyBankDetailsFallback;
 
     if (widget.editInvoiceId != null) {
       final inv = await _svc.getGstInvoiceById(widget.editInvoiceId!);
@@ -369,6 +473,8 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
         _invoiceNo = inv['invoice_no'] ?? '';
         _invNoCtrl.text = _invoiceNo;
         _saleId = inv['sale_id'] as int?;
+        _saleOrderDateStr = _formatDisplayDate(inv['sale_order_date']?.toString());
+        _saleOrderDateCtrl.text = _saleOrderDateStr;
         if (inv['date'] != null) {
           try {
             final parts = (inv['date'] as String).split('/');
@@ -460,17 +566,32 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
 
         _weightCtrl.text = (inv['weight'] ?? 0).toString();
         _weightAdjCtrl.text = (inv['weight_adj'] ?? 0).toString();
-        _loadingCtrl.text = (inv['loading_charges'] ?? 0).toString();
-        _freightCtrl.text = (inv['freight_charges'] ?? 0).toString();
-        _freightPaidBy = inv['freight_paid_by'] ?? 'Buyer';
+        _freightPaidBy = CalculationService.normalizeFreightPaidBy(
+          inv['freight_paid_by']?.toString(),
+          isSales: true,
+        );
+        if (_freightPaidBy == 'None') {
+          _loadingCtrl.text = '0';
+          _freightCtrl.text = '0';
+        } else {
+          _loadingCtrl.text = (inv['loading_charges'] ?? 0).toString();
+          _freightCtrl.text = (inv['freight_charges'] ?? 0).toString();
+        }
         _vehicleCtrl.text = inv['vehicle_no'] ?? '';
         _lrCtrl.text = inv['lr_no'] ?? '';
         _transporterCtrl.text = inv['transporter'] ?? '';
         _gstRate = (inv['gst_rate'] as num?)?.toDouble() ?? 18.0;
         _remarksCtrl.text = inv['remarks'] ?? '';
+        _upiIdCtrl.text = (inv['upi_id'] ?? '').toString();
+        _chequeNoCtrl.text = (inv['cheque_no'] ?? '').toString();
+        _chequeDateCtrl.text = (inv['cheque_date'] ?? '').toString();
+        _refNoCtrl.text = (inv['reference_no'] ?? '').toString();
         if (inv['bank_details'] != null &&
             inv['bank_details'].toString().isNotEmpty) {
           _bankCtrl.text = inv['bank_details'];
+          _parseSavedBankFields(inv['bank_details'].toString());
+        } else {
+          _updateBankDetailsText();
         }
         if (_saleId != null) {
           await _loadPreviousPayments(
@@ -535,11 +656,19 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
       _vehicleCtrl.text = (lastPrev['vehicle_no'] ?? '').toString();
       _lrCtrl.text = (lastPrev['lr_no'] ?? '').toString();
       _transporterCtrl.text = (lastPrev['transporter'] ?? '').toString();
-      _freightCtrl.text =
-          ((lastPrev['freight_charges'] as num?)?.toDouble() ?? 0.0).toString();
-      _freightPaidBy = (lastPrev['freight_paid_by'] ?? _freightPaidBy).toString();
-      _loadingCtrl.text =
-          ((lastPrev['loading_charges'] as num?)?.toDouble() ?? 0.0).toString();
+      _freightPaidBy = CalculationService.normalizeFreightPaidBy(
+        (lastPrev['freight_paid_by'] ?? _freightPaidBy).toString(),
+        isSales: true,
+      );
+      if (_freightPaidBy == 'None') {
+        _loadingCtrl.text = '0';
+        _freightCtrl.text = '0';
+      } else {
+        _freightCtrl.text =
+            ((lastPrev['freight_charges'] as num?)?.toDouble() ?? 0.0).toString();
+        _loadingCtrl.text =
+            ((lastPrev['loading_charges'] as num?)?.toDouble() ?? 0.0).toString();
+      }
       if (_previousDiscount > 0) {
         _discountCtrl.text = _previousDiscount.toStringAsFixed(2);
       }
@@ -570,6 +699,11 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
 
   Future<void> _applyPendingSaleData(Map<String, dynamic> data) async {
     _saleId = data['saleId'] as int?;
+    final rawSoDate = (data['sale_order_date'] ?? data['order_date'] ?? data['date'] ?? '').toString().trim();
+    if (rawSoDate.isNotEmpty) {
+      _saleOrderDateStr = _formatDisplayDate(rawSoDate);
+      _saleOrderDateCtrl.text = _saleOrderDateStr;
+    }
     if (_customers.isEmpty) {
       _customers = await _svc.getGstCustomers();
     }
@@ -703,18 +837,106 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
     if (mounted) setState(() {});
   }
 
-  void _updateBankDetailsText() {
-    if (_selectedPaymentAccount == null) return;
-    final acc = _paymentAccounts.firstWhere((a) => a['name'] == _selectedPaymentAccount, orElse: () => <String, dynamic>{});
-    if (acc.isNotEmpty) {
-      try {
-        final d = jsonDecode(acc['extra_data'] ?? '{}');
-        String typeStr = _selectedPaymentAccountType != null ? '\nAccount Type: $_selectedPaymentAccountType' : '';
-        _bankCtrl.text = 'Bank Name: ${d['bank_name']}\nA/C No: ${d['account_number']}\nIFSC: ${d['ifsc']}$typeStr';
-      } catch(_) {
-        _bankCtrl.text = '$_selectedPaymentAccount ${_selectedPaymentAccountType != null ? '- $_selectedPaymentAccountType' : ''}';
+  String _formatDisplayDate(String? raw) {
+    final s = (raw ?? '').trim();
+    if (s.isEmpty) return '';
+    if (s.contains('/')) {
+      final parts = s.split('/');
+      if (parts.length == 3) {
+        return '${parts[0].padLeft(2, '0')}/${parts[1].padLeft(2, '0')}/${parts[2]}';
+      }
+      return s;
+    }
+    final dt = DateTime.tryParse(s);
+    if (dt != null) {
+      final local = dt.toLocal();
+      return '${local.day.toString().padLeft(2, '0')}/${local.month.toString().padLeft(2, '0')}/${local.year}';
+    }
+    return s;
+  }
+
+  void _parseSavedBankFields(String raw) {
+    for (final line in raw.split(RegExp(r'[\n|]'))) {
+      final clean = line.trim();
+      final lower = clean.toLowerCase();
+      if (lower.startsWith('bank name:') || lower.startsWith('bank:')) {
+        _bankNameCtrl.text = clean.split(':').sublist(1).join(':').trim();
+      } else if (lower.startsWith('a/c no:') || lower.startsWith('a/c:')) {
+        _bankAcNoCtrl.text = clean.split(':').sublist(1).join(':').trim();
+      } else if (lower.startsWith('ifsc:')) {
+        _bankIfscCtrl.text = clean.split(':').sublist(1).join(':').trim();
+      } else if (lower.startsWith('upi id:') && _upiIdCtrl.text.trim().isEmpty) {
+        _upiIdCtrl.text = clean.split(':').sublist(1).join(':').trim();
+      } else if (lower.startsWith('cheque no:') && _chequeNoCtrl.text.trim().isEmpty) {
+        _chequeNoCtrl.text = clean.split(':').sublist(1).join(':').trim();
+      } else if (lower.startsWith('cheque date:') && _chequeDateCtrl.text.trim().isEmpty) {
+        _chequeDateCtrl.text = clean.split(':').sublist(1).join(':').trim();
+      } else if (lower.startsWith('ref:') && _refNoCtrl.text.trim().isEmpty) {
+        _refNoCtrl.text = clean.split(':').sublist(1).join(':').trim();
       }
     }
+  }
+
+  void _syncBankCtrlFromMode() {
+    final modeClass = CalculationService.classifyPaymentMode(_selectedPaymentAccountType ?? _paymentMethod);
+    if (modeClass == 'cash') {
+      _bankCtrl.text = '';
+    } else if (modeClass == 'upi') {
+      _bankCtrl.text = [
+        if (_upiIdCtrl.text.trim().isNotEmpty) 'UPI ID: ${_upiIdCtrl.text.trim()}',
+        if (_refNoCtrl.text.trim().isNotEmpty) 'Ref: ${_refNoCtrl.text.trim()}',
+      ].join('\n');
+    } else if (modeClass == 'cheque') {
+      _bankCtrl.text = [
+        if (_bankNameCtrl.text.trim().isNotEmpty) 'Bank Name: ${_bankNameCtrl.text.trim()}',
+        if (_bankAcNoCtrl.text.trim().isNotEmpty) 'A/C No: ${_bankAcNoCtrl.text.trim()}',
+        if (_bankIfscCtrl.text.trim().isNotEmpty) 'IFSC: ${_bankIfscCtrl.text.trim()}',
+        if (_chequeNoCtrl.text.trim().isNotEmpty) 'Cheque No: ${_chequeNoCtrl.text.trim()}',
+        if (_chequeDateCtrl.text.trim().isNotEmpty) 'Cheque Date: ${_chequeDateCtrl.text.trim()}',
+      ].join('\n');
+    } else {
+      final typeStr = _selectedPaymentAccountType != null ? '\nAccount Type: $_selectedPaymentAccountType' : '';
+      final built = [
+        if (_bankNameCtrl.text.trim().isNotEmpty) 'Bank Name: ${_bankNameCtrl.text.trim()}',
+        if (_bankAcNoCtrl.text.trim().isNotEmpty) 'A/C No: ${_bankAcNoCtrl.text.trim()}',
+        if (_bankIfscCtrl.text.trim().isNotEmpty) 'IFSC: ${_bankIfscCtrl.text.trim()}',
+        if (_refNoCtrl.text.trim().isNotEmpty) 'Ref: ${_refNoCtrl.text.trim()}',
+      ].join('\n');
+      if (built.isNotEmpty) {
+        _bankCtrl.text = '$built$typeStr'.trim();
+      }
+    }
+  }
+
+  void _updateBankDetailsText() {
+    final modeClass = CalculationService.classifyPaymentMode(_selectedPaymentAccountType ?? _paymentMethod);
+    if (_selectedPaymentAccount != null) {
+      final acc = _paymentAccounts.firstWhere((a) => a['name'] == _selectedPaymentAccount, orElse: () => <String, dynamic>{});
+      if (acc.isNotEmpty) {
+        try {
+          final d = acc['extra_data'] is Map
+              ? Map<String, dynamic>.from(acc['extra_data'] as Map)
+              : jsonDecode((acc['extra_data'] ?? '{}').toString());
+          if ((d['bank_name'] ?? '').toString().trim().isNotEmpty) {
+            _bankNameCtrl.text = d['bank_name'].toString().trim();
+          }
+          if ((d['account_number'] ?? '').toString().trim().isNotEmpty) {
+            _bankAcNoCtrl.text = d['account_number'].toString().trim();
+          }
+          if ((d['ifsc'] ?? '').toString().trim().isNotEmpty) {
+            _bankIfscCtrl.text = d['ifsc'].toString().trim();
+          }
+          if ((d['upi_id'] ?? '').toString().trim().isNotEmpty && _upiIdCtrl.text.trim().isEmpty) {
+            _upiIdCtrl.text = d['upi_id'].toString().trim();
+          }
+        } catch (_) {}
+      }
+    }
+    if (modeClass == 'bank_transfer' && _bankNameCtrl.text.trim().isEmpty && _companyBankDetailsFallback.isNotEmpty) {
+      _bankCtrl.text = _companyBankDetailsFallback;
+      return;
+    }
+    _syncBankCtrlFromMode();
   }
 
   void _addItem() {
@@ -742,8 +964,9 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
   });
 
   Map<String, double> get _gst {
-    final loading = double.tryParse(_loadingCtrl.text) ?? 0;
-    final freight = double.tryParse(_freightCtrl.text) ?? 0;
+    final bool chargesEnabled = CalculationService.isFreightChargesEnabled(_freightPaidBy);
+    final loading = chargesEnabled ? (double.tryParse(_loadingCtrl.text) ?? 0) : 0.0;
+    final freight = chargesEnabled ? (double.tryParse(_freightCtrl.text) ?? 0) : 0.0;
     final customerState = _stateCtrl.text.trim().toLowerCase();
     final companyState = _companyState.toLowerCase();
     final isInter =
@@ -751,18 +974,17 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
         companyState.isNotEmpty &&
         customerState != companyState;
 
-    double taxable = 0.0;
+    double itemSubtotal = 0.0;
     double cgst = 0.0;
     double sgst = 0.0;
     double igst = 0.0;
-    double gstAmount = 0.0;
 
     for (var it in _items) {
       final qty = double.tryParse((it['qty'] as TextEditingController).text) ?? 0;
       final rate = double.tryParse((it['rate'] as TextEditingController).text) ?? 0;
       final discount = double.tryParse((it['discount'] as TextEditingController).text) ?? 0;
       final itemAmount = (qty * rate) - discount;
-      taxable += itemAmount;
+      itemSubtotal += itemAmount;
 
       final itemGstRate = double.tryParse((it['gst_rate'] as TextEditingController).text) ?? 0;
       if (itemGstRate > 0) {
@@ -774,43 +996,20 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
         cgst += taxRes['cgst']!;
         sgst += taxRes['sgst']!;
         igst += taxRes['igst']!;
-        gstAmount += taxRes['total_tax']!;
       }
     }
 
-    if (_freightPaidBy == 'Buyer') {
-      taxable += loading + freight;
-      if ((loading + freight) > 0 && _gstRate > 0) {
-        final freightTaxRes = CalculationService.calculateGST(
-          taxableAmount: loading + freight,
-          gstRatePercentage: _gstRate,
-          isInterState: isInter,
-        );
-        cgst += freightTaxRes['cgst']!;
-        sgst += freightTaxRes['sgst']!;
-        igst += freightTaxRes['igst']!;
-        gstAmount += freightTaxRes['total_tax']!;
-      }
-    }
-
-    final double rawTotal = _freightPaidBy == 'Buyer'
-        ? (_subtotal + loading + freight + gstAmount)
-        : (_freightPaidBy == 'Company'
-            ? (_subtotal + gstAmount - loading - freight).clamp(0.0, double.infinity)
-            : (_subtotal + gstAmount));
-
-    final double rounded = rawTotal.roundToDouble();
-    final double roundOff = rounded - rawTotal;
-
-    return {
-      'taxable_amount': taxable,
-      'gst_amount': gstAmount,
-      'cgst': cgst,
-      'sgst': sgst,
-      'igst': igst,
-      'grand_total': rounded,
-      'round_off': roundOff,
-    };
+    return CalculationService.calculateSalesInvoiceSummary(
+      subtotal: itemSubtotal,
+      loadingCharges: loading,
+      freightCharges: freight,
+      freightPaidBy: _freightPaidBy,
+      itemCgst: cgst,
+      itemSgst: sgst,
+      itemIgst: igst,
+      freightGstRate: _gstRate,
+      isInterState: isInter,
+    );
   }
 
   void _fillCustomer(int id) {
@@ -856,8 +1055,10 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
         _invNoCtrl.text = _invoiceNo;
       }
 
-      final loading = double.tryParse(_loadingCtrl.text) ?? 0;
-      final freight = double.tryParse(_freightCtrl.text) ?? 0;
+      final bool chargesEnabled = CalculationService.isFreightChargesEnabled(_freightPaidBy);
+      final normalizedFreightBy = CalculationService.normalizeFreightPaidBy(_freightPaidBy, isSales: true);
+      final loading = chargesEnabled ? (double.tryParse(_loadingCtrl.text) ?? 0) : 0.0;
+      final freight = chargesEnabled ? (double.tryParse(_freightCtrl.text) ?? 0) : 0.0;
       final weight = double.tryParse(_weightCtrl.text) ?? 0;
       final weightAdj = double.tryParse(_weightAdjCtrl.text) ?? 0;
       final gstResult = _gst;
@@ -889,10 +1090,17 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
         computedStatus = 'Unpaid';
       }
 
+      _syncBankCtrlFromMode();
+      final modeClass = CalculationService.classifyPaymentMode(_selectedPaymentAccountType ?? _paymentMethod);
       final invData = {
         'invoice_no': _invoiceNo,
         'date': '${_date.day}/${_date.month}/${_date.year}',
+        'sale_order_date': _saleOrderDateStr,
         'sale_id': _saleId,
+        'upi_id': modeClass == 'upi' ? _upiIdCtrl.text.trim() : '',
+        'cheque_no': modeClass == 'cheque' ? _chequeNoCtrl.text.trim() : '',
+        'cheque_date': modeClass == 'cheque' ? _chequeDateCtrl.text.trim() : '',
+        'reference_no': modeClass == 'cash' ? '' : _refNoCtrl.text.trim(),
         'customer_id': custId,
         'customer_snapshot': jsonEncode(custData),
         'weight': weight,
@@ -900,7 +1108,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
         'total_weight': weight + weightAdj,
         'loading_charges': loading,
         'freight_charges': freight,
-        'freight_paid_by': _freightPaidBy,
+        'freight_paid_by': normalizedFreightBy,
         'due_date': _dueDateCtrl.text.trim(),
         'place_of_supply': _placeOfSupplyCtrl.text.trim(),
         'reverse_charge': _reverseCharge ? 1 : 0,
@@ -1216,6 +1424,25 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
               ],
             ),
             const SizedBox(height: 8),
+            if (_saleOrderDateStr.isNotEmpty || _saleId != null)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: TextFormField(
+                  key: const Key('gst_sale_order_date_field'),
+                  controller: _saleOrderDateCtrl,
+                  readOnly: true,
+                  enabled: false,
+                  decoration: InputDecoration(
+                    labelText: 'Sales Order Date (Original Order Date)',
+                    border: const OutlineInputBorder(),
+                    isDense: true,
+                    contentPadding: const EdgeInsets.all(10),
+                    filled: true,
+                    fillColor: Colors.grey.shade100,
+                    prefixIcon: const Icon(Icons.event_note, size: 18),
+                  ),
+                ),
+              ),
 
             // Customer
             _sectionTitle('Customer Details'),
@@ -1470,27 +1697,6 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                 ),
               ],
             ),
-            Row(
-              children: [
-                Expanded(
-                  child: _field(
-                    _loadingCtrl,
-                    'Loading Charges ₹',
-                    keyboard: TextInputType.number,
-                    onChanged: (_) => _recalculateBalanceFromInputs(),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: _field(
-                    _freightCtrl,
-                    'Freight Charges ₹',
-                    keyboard: TextInputType.number,
-                    onChanged: (_) => _recalculateBalanceFromInputs(),
-                  ),
-                ),
-              ],
-            ),
             const Text(
               'Freight Paid By:',
               style: TextStyle(fontWeight: FontWeight.bold),
@@ -1514,12 +1720,12 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                 ),
                 Expanded(
                   child: RadioListTile<String>(
-                    key: const Key('gst_freight_company'),
+                    key: const Key('gst_freight_seller'),
                     contentPadding: EdgeInsets.zero,
                     dense: true,
                     visualDensity: VisualDensity.compact,
-                    title: const Text('Company', style: TextStyle(fontSize: 13)),
-                    value: 'Company',
+                    title: const Text('Seller', style: TextStyle(fontSize: 13)),
+                    value: 'Seller',
                     groupValue: _freightPaidBy,
                     onChanged: (v) => setState(() {
                       _freightPaidBy = v!;
@@ -1538,12 +1744,45 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                     groupValue: _freightPaidBy,
                     onChanged: (v) => setState(() {
                       _freightPaidBy = v!;
+                      if (_freightPaidBy == 'None') {
+                        _loadingCtrl.text = '0';
+                        _freightCtrl.text = '0';
+                      }
                       _recalculateBalanceFromInputs();
                     }),
                   ),
                 ),
               ],
             ),
+            if (_freightPaidBy != 'None') ...[
+              const SizedBox(height: 6),
+              const Text(
+                'Transport & Additional Charges',
+                style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12),
+              ),
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  Expanded(
+                    child: _field(
+                      _loadingCtrl,
+                      'Loading Charges ₹',
+                      keyboard: TextInputType.number,
+                      onChanged: (_) => _recalculateBalanceFromInputs(),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: _field(
+                      _freightCtrl,
+                      'Freight Charges ₹',
+                      keyboard: TextInputType.number,
+                      onChanged: (_) => _recalculateBalanceFromInputs(),
+                    ),
+                  ),
+                ],
+              ),
+            ],
             Row(
               children: [
                 Expanded(child: _field(_vehicleCtrl, 'Vehicle No')),
@@ -1562,29 +1801,18 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                 child: Column(
                   children: [
                     _sumRow('Sub Total', _subtotal),
-                    if (_freightPaidBy == 'Buyer') ...[
+                    if (_freightPaidBy != 'None') ...[
                       _sumRow(
-                        'Loading Charges',
-                        double.tryParse(_loadingCtrl.text) ?? 0,
-                      ),
-                      _sumRow(
-                        'Freight Charges',
-                        double.tryParse(_freightCtrl.text) ?? 0,
-                      ),
-                    ] else ...[
-                      _sumRow(
-                        _freightPaidBy == 'Company' ? 'Less: Loading (Company)' : 'Loading (None / Excluded)',
-                        _freightPaidBy == 'Company'
+                        _freightPaidBy == 'Buyer' ? 'Less: Loading (Buyer)' : 'Loading Charges (Seller)',
+                        _freightPaidBy == 'Buyer'
                             ? -(double.tryParse(_loadingCtrl.text) ?? 0)
                             : (double.tryParse(_loadingCtrl.text) ?? 0),
-                        grey: _freightPaidBy == 'None',
                       ),
                       _sumRow(
-                        _freightPaidBy == 'Company' ? 'Less: Freight (Company)' : 'Freight (None / Excluded)',
-                        _freightPaidBy == 'Company'
+                        _freightPaidBy == 'Buyer' ? 'Less: Freight (Buyer)' : 'Freight Charges (Seller)',
+                        _freightPaidBy == 'Buyer'
                             ? -(double.tryParse(_freightCtrl.text) ?? 0)
                             : (double.tryParse(_freightCtrl.text) ?? 0),
-                        grey: _freightPaidBy == 'None',
                       ),
                     ],
                     _sumRow('Taxable Amount', gstResult['taxable_amount']!),
@@ -1756,7 +1984,20 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                   }
                 }
                 if (typeList.isEmpty) {
-                  typeList.addAll(['Cash', 'Bank Transfer', 'UPI', 'Cheque', 'NEFT/RTGS']);
+                  typeList.addAll(
+                    Provider.of<ApiService>(context, listen: false).getConfigList('Payment Mode', [
+                      'Cash',
+                      'UPI',
+                      'Bank Transfer',
+                      'NEFT',
+                      'RTGS',
+                      'IMPS',
+                      'Cheque',
+                      'Debit Card',
+                      'Credit Card',
+                      'Other',
+                    ]),
+                  );
                 }
                 if (_selectedPaymentAccountType != null && _selectedPaymentAccountType!.trim().isNotEmpty && !typeList.contains(_selectedPaymentAccountType!.trim())) {
                   typeList.insert(0, _selectedPaymentAccountType!.trim());
@@ -1765,48 +2006,207 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                 final currentAccValue = (accList.contains(_selectedPaymentAccount)) ? _selectedPaymentAccount : null;
                 final currentTypeValue = (typeList.contains(_selectedPaymentAccountType)) ? _selectedPaymentAccountType : null;
 
-                return Row(
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Expanded(
-                      child: ContextualLookupDropdown(
-                        value: currentAccValue,
-                        items: accList,
-                        lookupCategory: 'Payment Account',
-                        labelText: 'Payment Account',
-                        isDense: true,
-                        onChanged: (v) {
-                          setState(() {
-                            _selectedPaymentAccount = v;
-                            _updateBankDetailsText();
-                          });
-                        },
-                      ),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: ContextualLookupDropdown(
+                            value: currentAccValue,
+                            items: accList,
+                            lookupCategory: 'Payment Account',
+                            labelText: 'Payment Account',
+                            isDense: true,
+                            onRefreshRequested: () async {
+                              final refreshed = await Provider.of<ApiService>(context, listen: false)
+                                  .getAppConfigurations(category: 'Payment Account', status: 'Active');
+                              if (mounted) setState(() => _paymentAccounts = refreshed);
+                            },
+                            onChanged: (v) {
+                              setState(() {
+                                _selectedPaymentAccount = v;
+                                _updateBankDetailsText();
+                              });
+                            },
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: ContextualLookupDropdown(
+                            key: const Key('gst_payment_mode_dropdown'),
+                            value: currentTypeValue,
+                            items: typeList,
+                            lookupCategory: 'Payment Mode',
+                            labelText: 'Payment Mode',
+                            isDense: true,
+                            onRefreshRequested: () async {
+                              final refreshed = await Provider.of<ApiService>(context, listen: false)
+                                  .getAppConfigurations(category: 'Payment Mode', status: 'Active');
+                              if (mounted) setState(() => _paymentAccountTypes = refreshed);
+                            },
+                            onChanged: (v) {
+                              setState(() {
+                                _selectedPaymentAccountType = v;
+                                _updateBankDetailsText();
+                              });
+                            },
+                          ),
+                        ),
+                      ],
                     ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: ContextualLookupDropdown(
-                        value: currentTypeValue,
-                        items: typeList,
-                        lookupCategory: 'Payment Mode',
-                        labelText: 'Payment Mode',
-                        isDense: true,
-                        onChanged: (v) {
-                          setState(() {
-                            _selectedPaymentAccountType = v;
-                            _updateBankDetailsText();
-                          });
-                        },
-                      ),
+                    const SizedBox(height: 10),
+                    Builder(
+                      builder: (_) {
+                        final modeClass = CalculationService.classifyPaymentMode(
+                          _selectedPaymentAccountType ?? _paymentMethod,
+                        );
+                        if (modeClass == 'cash') {
+                          return Container(
+                            key: const Key('gst_cash_bank_hidden_note'),
+                            width: double.infinity,
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: Colors.grey.shade100,
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(color: Colors.grey.shade300),
+                            ),
+                            child: const Text(
+                              'Cash Payment Mode selected — seller bank/UPI/cheque details are hidden.',
+                              style: TextStyle(fontSize: 12, color: Colors.black54),
+                            ),
+                          );
+                        }
+                        if (modeClass == 'upi') {
+                          return Row(
+                            children: [
+                              Expanded(
+                                child: TextFormField(
+                                  key: const Key('gst_upi_id_field'),
+                                  controller: _upiIdCtrl,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Company / Seller UPI ID',
+                                    border: OutlineInputBorder(),
+                                    isDense: true,
+                                  ),
+                                  onChanged: (_) => _syncBankCtrlFromMode(),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: TextFormField(
+                                  key: const Key('gst_ref_no_field'),
+                                  controller: _refNoCtrl,
+                                  decoration: const InputDecoration(
+                                    labelText: 'UPI / Transaction Ref No',
+                                    border: OutlineInputBorder(),
+                                    isDense: true,
+                                  ),
+                                  onChanged: (_) => _syncBankCtrlFromMode(),
+                                ),
+                              ),
+                            ],
+                          );
+                        }
+                        return Column(
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: TextFormField(
+                                    key: const Key('gst_bank_name_field'),
+                                    controller: _bankNameCtrl,
+                                    decoration: const InputDecoration(
+                                      labelText: 'Seller Bank Name',
+                                      border: OutlineInputBorder(),
+                                      isDense: true,
+                                    ),
+                                    onChanged: (_) => _syncBankCtrlFromMode(),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: TextFormField(
+                                    key: const Key('gst_bank_ac_field'),
+                                    controller: _bankAcNoCtrl,
+                                    decoration: const InputDecoration(
+                                      labelText: 'Account Number',
+                                      border: OutlineInputBorder(),
+                                      isDense: true,
+                                    ),
+                                    onChanged: (_) => _syncBankCtrlFromMode(),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: TextFormField(
+                                    key: const Key('gst_bank_ifsc_field'),
+                                    controller: _bankIfscCtrl,
+                                    decoration: const InputDecoration(
+                                      labelText: 'IFSC Code',
+                                      border: OutlineInputBorder(),
+                                      isDense: true,
+                                    ),
+                                    onChanged: (_) => _syncBankCtrlFromMode(),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 8),
+                            if (modeClass == 'cheque')
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: TextFormField(
+                                      key: const Key('gst_cheque_no_field'),
+                                      controller: _chequeNoCtrl,
+                                      decoration: const InputDecoration(
+                                        labelText: 'Cheque Number',
+                                        border: OutlineInputBorder(),
+                                        isDense: true,
+                                      ),
+                                      onChanged: (_) => _syncBankCtrlFromMode(),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: TextFormField(
+                                      key: const Key('gst_cheque_date_field'),
+                                      controller: _chequeDateCtrl,
+                                      decoration: const InputDecoration(
+                                        labelText: 'Cheque Date (DD/MM/YYYY)',
+                                        border: OutlineInputBorder(),
+                                        isDense: true,
+                                      ),
+                                      onChanged: (_) => _syncBankCtrlFromMode(),
+                                    ),
+                                  ),
+                                ],
+                              )
+                            else
+                              TextFormField(
+                                key: const Key('gst_ref_no_field'),
+                                controller: _refNoCtrl,
+                                decoration: const InputDecoration(
+                                  labelText: 'UTR / Transaction Reference',
+                                  border: OutlineInputBorder(),
+                                  isDense: true,
+                                ),
+                                onChanged: (_) => _syncBankCtrlFromMode(),
+                              ),
+                            const SizedBox(height: 8),
+                            _field(
+                              _bankCtrl,
+                              'Formatted Bank Details (Auto-populated & Editable)',
+                              hint: 'Bank name, A/C No, IFSC...',
+                            ),
+                          ],
+                        );
+                      },
                     ),
                   ],
                 );
               },
-            ),
-            const SizedBox(height: 10),
-            _field(
-              _bankCtrl,
-              'Formatted Bank Details (Auto-populated & Editable)',
-              hint: 'Bank name, A/C No, IFSC...',
             ),
             const SizedBox(height: 16),
             Row(
@@ -1995,9 +2395,19 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text(
-                        'Date: ${inv['date'] ?? ''}',
-                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Date: ${inv['date'] ?? ''}',
+                            style: const TextStyle(fontWeight: FontWeight.w600),
+                          ),
+                          if ((inv['sale_order_date'] ?? '').toString().trim().isNotEmpty)
+                            Text(
+                              'Sales Order Date: ${inv['sale_order_date']}',
+                              style: TextStyle(fontSize: 12, color: Colors.blueGrey.shade700),
+                            ),
+                        ],
                       ),
                       Container(
                         padding: const EdgeInsets.symmetric(
@@ -2376,11 +2786,51 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                   ),
                 ),
               ),
+              if (((inv['balance_amount'] as num?)?.toDouble() ?? 0.0) > 0.01 &&
+                  (inv['status'] ?? '').toString().toLowerCase() != 'paid')
+                ElevatedButton.icon(
+                  key: const Key('gst_success_add_payment_btn'),
+                  onPressed: () async {
+                    final api = Provider.of<ApiService>(context, listen: false);
+                    Map<String, dynamic> comp = {};
+                    try {
+                      comp = await api.getCompanyProfile() ?? {};
+                    } catch (_) {}
+                    if (!mounted) return;
+                    final paidOk = await showDialog<bool>(
+                      context: context,
+                      barrierDismissible: false,
+                      builder: (_) => InvoicePaymentDialog(
+                        isPurchase: false,
+                        invoice: inv,
+                        vendorOrCompany: comp,
+                      ),
+                    );
+                    if (paidOk == true && mounted) {
+                      final invId = inv['id'];
+                      if (invId is int) {
+                        final refreshed = await _svc.getGstInvoiceById(invId);
+                        if (refreshed != null && mounted) {
+                          setState(() => _generatedInvoice = refreshed);
+                        }
+                      }
+                      widget.onSaved?.call();
+                    }
+                  },
+                  icon: const Icon(Icons.payments_outlined, size: 18),
+                  label: const Text('Payment'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Colors.orange.shade700,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  ),
+                ),
               OutlinedButton.icon(
                 onPressed: (_isPrintingPdf || _isSavingPdf)
                     ? null
                     : () {
                         widget.onSaved?.call();
+                        widget.onCancel?.call();
                       },
                 icon: const Icon(Icons.close_rounded, size: 18),
                 label: const Text('Close'),

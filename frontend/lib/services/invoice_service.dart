@@ -71,39 +71,15 @@ class InvoiceService {
     required double gstRate,
     required bool isInterState,
   }) {
-    double taxable = subtotal;
-    if (freightPaidBy == 'Buyer') {
-      taxable += loadingCharges + freightCharges;
-    }
-
-    final gstResult = CalculationService.calculateGST(
-      taxableAmount: taxable,
-      gstRatePercentage: gstRate,
+    return CalculationService.calculateSalesInvoiceSummary(
+      subtotal: subtotal,
+      loadingCharges: loadingCharges,
+      freightCharges: freightCharges,
+      freightPaidBy: freightPaidBy,
+      gstRate: gstRate,
+      freightGstRate: gstRate,
       isInterState: isInterState,
     );
-    final double gstAmount = gstResult['total_tax']!;
-    final double cgst = gstResult['cgst']!;
-    final double sgst = gstResult['sgst']!;
-    final double igst = gstResult['igst']!;
-
-    final double rawTotal = freightPaidBy == 'Buyer'
-        ? (subtotal + loadingCharges + freightCharges + gstAmount)
-        : (freightPaidBy == 'Company'
-            ? (subtotal + gstAmount - loadingCharges - freightCharges).clamp(0.0, double.infinity)
-            : (subtotal + gstAmount));
-
-    final double rounded = rawTotal.roundToDouble();
-    final double roundOff = rounded - rawTotal;
-
-    return {
-      'taxable_amount': taxable,
-      'gst_amount': gstAmount,
-      'cgst': cgst,
-      'sgst': sgst,
-      'igst': igst,
-      'grand_total': rounded,
-      'round_off': roundOff,
-    };
   }
 
   // ── Amount In Words ─────────────────────────────────────────────────────────
@@ -327,9 +303,21 @@ class InvoiceService {
   Future<void> _ensureSaleIdColumn(dynamic db) async {
     try {
       final cols = await db.rawQuery("PRAGMA table_info(gst_invoices)");
-      final hasSaleId = cols.any((c) => c['name'] == 'sale_id');
-      if (!hasSaleId) {
+      final names = cols.map((c) => (c['name'] ?? '').toString()).toSet();
+      if (!names.contains('sale_id')) {
         await db.execute("ALTER TABLE gst_invoices ADD COLUMN sale_id INTEGER");
+      }
+      for (final colDef in const [
+        'sale_order_date TEXT',
+        'upi_id TEXT',
+        'cheque_no TEXT',
+        'cheque_date TEXT',
+        'reference_no TEXT',
+      ]) {
+        final colName = colDef.split(' ').first;
+        if (!names.contains(colName)) {
+          await db.execute("ALTER TABLE gst_invoices ADD COLUMN $colDef");
+        }
       }
     } catch (_) {}
   }
@@ -390,6 +378,31 @@ class InvoiceService {
       try {
         inv['customer'] = jsonDecode(inv['customer_snapshot']);
       } catch (_) {}
+    }
+    if ((inv['sale_order_date'] ?? '').toString().trim().isEmpty && inv['sale_id'] != null) {
+      try {
+        final sRows = await db.query(
+          'invoices',
+          columns: ['date'],
+          where: 'id = ?',
+          whereArgs: [inv['sale_id']],
+          limit: 1,
+        );
+        if (sRows.isNotEmpty && (sRows.first['date'] ?? '').toString().trim().isNotEmpty) {
+          inv['sale_order_date'] = sRows.first['date'].toString();
+        }
+      } catch (_) {}
+    }
+    try {
+      final payRows = await db.query(
+        'invoice_payments',
+        where: 'invoice_type = ? AND invoice_id = ?',
+        whereArgs: ['gst_invoice', id],
+        orderBy: 'id DESC',
+      );
+      inv['payment_history'] = payRows;
+    } catch (_) {
+      inv['payment_history'] = const [];
     }
     return inv;
   }
@@ -708,6 +721,20 @@ class InvoiceService {
 
   Future<void> _syncGstInvoiceToLedger(int invoiceId, Map<String, dynamic> invoiceData) async {
     try {
+      // Preserve independent multi-payment records created via individual/bulk Payment workflows
+      try {
+        final db = await _db.database;
+        final existingPayRows = await db.query(
+          'invoice_payments',
+          columns: ['id'],
+          where: 'invoice_type = ? AND invoice_id = ?',
+          whereArgs: ['gst_invoice', invoiceId],
+          limit: 1,
+        );
+        if (existingPayRows.isNotEmpty) {
+          return;
+        }
+      } catch (_) {}
       final txnSvc = TransactionService();
       final double paidAmt = (invoiceData['paid_amount'] as num?)?.toDouble() ?? 
                              double.tryParse(invoiceData['paid_amount']?.toString() ?? '0') ?? 0.0;

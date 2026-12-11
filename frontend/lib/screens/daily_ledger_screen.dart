@@ -15,6 +15,7 @@ import 'transaction_module_selection_screen.dart';
 import '../services/transaction_source_registry.dart';
 import '../widgets/governance_badge.dart';
 import '../services/governance_service.dart';
+import '../widgets/contextual_lookup_dropdown.dart';
 import '../widgets/request_edit_delete_dialog.dart';
 
 class DailyLedgerScreen extends StatefulWidget {
@@ -3208,16 +3209,17 @@ class _TransactionDialogState extends State<TransactionDialog> {
                 validator: (v) => v == null ? 'Please select a payment account' : null,
               ),
               const SizedBox(height: 12),
-              DropdownButtonFormField<String>(
-                value: _selectedPaymentMode,
+              ContextualLookupDropdown(
+                value: _paymentModes.contains(_selectedPaymentMode) ? _selectedPaymentMode : null,
+                items: _paymentModes,
+                lookupCategory: 'Payment Mode',
+                labelText: 'Payment Mode',
                 decoration: const InputDecoration(
                   labelText: 'Payment Mode',
                   border: OutlineInputBorder(),
                   prefixIcon: Icon(Icons.payments_outlined),
                 ),
-                items: _paymentModes
-                    .map((mode) => DropdownMenuItem(value: mode, child: Text(mode)))
-                    .toList(),
+                onRefreshRequested: _loadPaymentModes,
                 onChanged: (v) {
                   if (v != null) {
                     setState(() => _selectedPaymentMode = v);
