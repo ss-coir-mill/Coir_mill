@@ -20,6 +20,11 @@ class _PaymentWorkflowFakeApi extends ApiService {
   Map<String, dynamic>? lastIndividualPaymentPayload;
   Map<String, dynamic>? lastBulkPaymentPayload;
   bool? lastBulkWasPurchase;
+  Map<String, dynamic>? lastUpdatedPurchasePayload;
+  int? lastUpdatedPurchaseId;
+  Map<String, dynamic>? lastUpdatedGstPayload;
+  int? lastUpdatedGstId;
+  bool returnNullForGstById = false;
 
   final List<Map<String, dynamic>> mockVendors = [
     {
@@ -212,17 +217,41 @@ class _PaymentWorkflowFakeApi extends ApiService {
     if (id == 901) {
       return {
         'id': 901,
+        'purchase_id': 502,
         'invoice_no': 'PINV-OLD-01',
         'invoice_date': '01/11/2026',
+        'purchase_date': '01/11/2026',
         'vendor_id': 11,
         'vendor_name': 'Sri Murugan Husk Traders',
         'vendor': mockVendors.first,
-        'grand_total': 10000.0,
-        'paid_amount': 0.0,
-        'discount': 0.0,
-        'balance_amount': 10000.0,
-        'status': 'Unpaid',
-        'items': [{'description': 'Husk Lot A', 'primary_qty': 1000, 'primary_unit': 'KG', 'price_per_primary': 10, 'amount': 10000.0}],
+        'freight_paid_by': 'Buyer',
+        'loading_charges': 250.0,
+        'freight_charges': 500.0,
+        'grand_total': 10750.0,
+        'previous_paid': 1000.0,
+        'paid_amount': 2000.0,
+        'discount': 500.0,
+        'balance_amount': 7250.0,
+        'status': 'Partial',
+        'payment_account': 'ICICI Current',
+        'payment_method': 'UPI',
+        'vendor_upi_id': 'murugan@sbi',
+        'remarks': 'Persisted vendor note',
+        'recorded_payment_total': 2000.0,
+        'recorded_discount_total': 500.0,
+        'payment_history_count': 1,
+        'items': [
+          {
+            'product_id': 101,
+            'description': 'Custom Edited Husk Lot A',
+            'hsn': '5305',
+            'primary_qty': 1000,
+            'primary_unit': 'KG',
+            'price_per_primary': 10,
+            'gst_rate': 5,
+            'amount': 10000.0
+          }
+        ],
       };
     }
     return null;
@@ -234,6 +263,74 @@ class _PaymentWorkflowFakeApi extends ApiService {
     final created = {...payload, 'id': nextId};
     storedPurchaseInvoices.add(created);
     return created;
+  }
+
+  @override
+  Future<Map<String, dynamic>> updatePurchaseInvoice(int id, Map<String, dynamic> payload) async {
+    lastUpdatedPurchaseId = id;
+    lastUpdatedPurchasePayload = Map<String, dynamic>.from(payload);
+    return {...payload, 'id': id};
+  }
+
+  @override
+  Future<Map<String, dynamic>?> getGstInvoiceById(int id) async {
+    if (returnNullForGstById) return null;
+    if (id == 601) {
+      return {
+        'id': 601,
+        'sale_id': 301,
+        'invoice_no': 'INV/2612/0601',
+        'date': '2026-12-03',
+        'sale_order_date': '2026-11-28',
+        'customer_id': 21,
+        'customer': {
+          'id': 21,
+          'name_board': 'Lakshmi Coir Exports',
+          'company_name': 'Lakshmi Coir Exports',
+          'gstin': '33LAKSH1234F1Z2',
+          'state': 'Tamil Nadu',
+          'address': 'Coimbatore',
+          'contact_person': 'Karthik',
+          'phone': '9000011111',
+        },
+        'freight_paid_by': 'Seller',
+        'loading_charges': 100.0,
+        'freight_charges': 200.0,
+        'gst_rate': 5.0,
+        'grand_total': 5565.0,
+        'paid_amount': 1000.0,
+        'discount': 0.0,
+        'balance_amount': 4565.0,
+        'status': 'Partial',
+        'payment_account': 'ICICI Current',
+        'payment_account_type': 'UPI',
+        'upi_id': 'sscoir@icici',
+        'remarks': 'Saved sales remark',
+        'recorded_payment_total': 1000.0,
+        'recorded_discount_total': 0.0,
+        'payment_history_count': 1,
+        'items': [
+          {
+            'description': 'Coir Pith 5KG',
+            'hsn': '5305',
+            'qty': 10,
+            'rate': 500,
+            'cgst_rate': 2.5,
+            'sgst_rate': 2.5,
+            'igst_rate': 0.0,
+            'unit': 'Blocks',
+          }
+        ],
+      };
+    }
+    return null;
+  }
+
+  @override
+  Future<Map<String, dynamic>> updateGstInvoice(int id, Map<String, dynamic> payload) async {
+    lastUpdatedGstId = id;
+    lastUpdatedGstPayload = Map<String, dynamic>.from(payload);
+    return {...payload, 'id': id};
   }
 
   @override
@@ -262,8 +359,9 @@ class _PaymentWorkflowFakeApi extends ApiService {
           'invoice_date': '01/11/2026',
           'grand_total': 10000.0,
           'previous_paid': 0.0,
-          'discount': 0.0,
-          'outstanding_balance': 10000.0,
+          'discount': 500.0,
+          'existing_discount': 500.0,
+          'outstanding_balance': 9500.0,
           'status': 'Unpaid',
           'items': [{'description': 'Husk Lot A', 'amount': 10000.0}],
         },
@@ -609,22 +707,46 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Purchase Bulk Payment (Vendor)'), findsOneWidget);
 
-      // Enter overall Rs.20,000 -> auto-allocates [10000.00, 10000.00, 0.00]
+      // Enter overall Rs.19,500 -> auto-allocates [9500.00, 10000.00, 0.00]
       final totalPayField = find.byKey(const Key('bulk_total_payment_field'));
       await tester.ensureVisible(totalPayField);
-      await tester.enterText(totalPayField, '20000');
+      await tester.enterText(totalPayField, '19500');
       await tester.pumpAndSettle();
 
-      expect(tester.widget<TextFormField>(find.byKey(const Key('bulk_inv_0_pay_field'))).controller!.text, '10000.00');
+      expect(tester.widget<TextFormField>(find.byKey(const Key('bulk_inv_0_pay_field'))).controller!.text, '9500.00');
       expect(tester.widget<TextFormField>(find.byKey(const Key('bulk_inv_1_pay_field'))).controller!.text, '10000.00');
       expect(tester.widget<TextFormField>(find.byKey(const Key('bulk_inv_2_pay_field'))).controller!.text, '0.00');
 
-      // Scenario D: Manual override on invoice 2 (newest) -> Rs.3000 -> Total Payment updates to 23000.00
+      // Scenario D: Manual override on invoice 2 (newest) -> Rs.3000 -> Total Payment updates to 22500.00
       final inv2Field = find.byKey(const Key('bulk_inv_2_pay_field'));
       await tester.ensureVisible(inv2Field);
       await tester.enterText(inv2Field, '3000');
       await tester.pumpAndSettle();
-      expect(tester.widget<TextFormField>(totalPayField).controller!.text, '23000.00');
+      expect(tester.widget<TextFormField>(totalPayField).controller!.text, '22500.00');
+
+      // Per-invoice independent Discount on invoice 1 (Rs.1000) keeps invoice 0 & 2 discounts at 0.00,
+      // and does not alter invoice 1 payment (10000 <= 15000 - 1000).
+      // Entering Rs.6000 discount on invoice 1 clamps invoice 1 payment cleanly from 10000 to 9000!
+      final inv1DiscField = find.byKey(const Key('bulk_inv_1_disc_field'));
+      await tester.ensureVisible(inv1DiscField);
+      await tester.enterText(inv1DiscField, '6000');
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextFormField>(find.byKey(const Key('bulk_inv_0_disc_field'))).controller!.text, '0.00');
+      expect(tester.widget<TextFormField>(find.byKey(const Key('bulk_inv_2_disc_field'))).controller!.text, '0.00');
+      expect(tester.widget<TextFormField>(find.byKey(const Key('bulk_inv_1_pay_field'))).controller!.text, '9000.00');
+      expect(find.text('Unallocated Payment Amount'), findsOneWidget);
+
+      // Reset invoice 1 discount to Rs.1000 and restore invoice 1 payment to 10000.00
+      await tester.enterText(inv1DiscField, '1000');
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const Key('bulk_inv_1_pay_field')), '10000');
+      await tester.pumpAndSettle();
+
+      // Overall summary shows separate Existing vs New Discounts & all 7 lines
+      expect(find.text('Total Invoice Amount'), findsOneWidget);
+      expect(find.text('Total Existing Discounts'), findsOneWidget);
+      expect(find.text('Total New Discounts'), findsOneWidget);
+      expect(find.text('Total Remaining Balance'), findsOneWidget);
 
       // Submit Bulk Payment
       final submitBtn = find.byKey(const Key('bulk_submit_btn'));
@@ -633,10 +755,134 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(api.lastBulkWasPurchase, isTrue);
-      expect(api.lastBulkPaymentPayload!['total_payment_amount'], 23000.0);
+      expect(api.lastBulkPaymentPayload!['total_payment_amount'], 22500.0);
+      expect(api.lastBulkPaymentPayload!['total_discount'], 1000.0);
       expect((api.lastBulkPaymentPayload!['allocations'] as List).length, 3);
       expect(find.text('Bulk Payment Recorded'), findsOneWidget);
       expect(find.textContaining('BLK-261211-ABC123'), findsOneWidget);
+    });
+
+    testWidgets('Edit PurchaseInvoice & GstInvoice load exact saved data, protect history, and show error if missing', (tester) async {
+      final api = _PaymentWorkflowFakeApi();
+      final cp = CompanyProvider()..isGlobalAdmin = true;
+
+      // 1. Purchase Invoice Edit loads saved items, freight, UPI, remarks, and Payment History Lock Banner
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            Provider<ApiService>.value(value: api),
+            ChangeNotifierProvider<CompanyProvider>.value(value: cp),
+          ],
+          child: MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 900,
+                height: 750,
+                child: PurchaseInvoiceFormDialog(
+                  purchases: api.mockPurchases,
+                  products: api.mockProducts,
+                  vendors: api.mockVendors,
+                  editInvoiceId: 901,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(tester.widget<TextFormField>(find.byKey(const Key('pinv_no_field'))).controller!.text, 'PINV-OLD-01');
+      expect(find.text('Raw Coconut Husk'), findsOneWidget);
+      expect(tester.widget<TextFormField>(find.byKey(const Key('pinv_loading_field'))).controller!.text, '250.0');
+      expect(tester.widget<TextFormField>(find.byKey(const Key('pinv_freight_field'))).controller!.text, '500.0');
+      expect(tester.widget<TextFormField>(find.byKey(const Key('pinv_upi_id_field'))).controller!.text, 'murugan@sbi');
+      expect(tester.widget<TextFormField>(find.byKey(const Key('pinv_remarks_field'))).controller!.text, 'Persisted vendor note');
+      expect(find.byKey(const Key('pinv_payment_history_lock_banner')), findsOneWidget);
+
+      // Saving Edit updates existing invoice ID 901 rather than creating a new invoice
+      await tester.enterText(find.byKey(const Key('pinv_remarks_field')), 'Updated vendor note');
+      await tester.ensureVisible(find.byKey(const Key('pinv_save_btn')));
+      await tester.tap(find.byKey(const Key('pinv_save_btn')));
+      await tester.pumpAndSettle();
+      expect(api.lastUpdatedPurchaseId, 901);
+      expect(api.lastUpdatedPurchasePayload!['invoice_no'], 'PINV-OLD-01');
+      expect(api.lastUpdatedPurchasePayload!['remarks'], 'Updated vendor note');
+
+      // 2. Missing Purchase Invoice ID shows error view, NEVER a blank Create form
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            Provider<ApiService>.value(value: api),
+            ChangeNotifierProvider<CompanyProvider>.value(value: cp),
+          ],
+          child: MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 900,
+                height: 750,
+                child: PurchaseInvoiceFormDialog(
+                  purchases: api.mockPurchases,
+                  products: api.mockProducts,
+                  vendors: api.mockVendors,
+                  editInvoiceId: 99999,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Unable to Open Invoice for Editing'), findsOneWidget);
+      expect(find.byKey(const Key('pinv_no_field')), findsNothing);
+
+      // 3. Sales/GST Invoice Edit loads exact invoice 601 with GST%, Sales Order Date, Payment History lock & updates existing ID
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            Provider<ApiService>.value(value: api),
+            ChangeNotifierProvider<CompanyProvider>.value(value: cp),
+          ],
+          child: const MaterialApp(
+            home: Scaffold(
+              body: GstInvoiceFormTab(editInvoiceId: 601),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Edit GST Invoice'), findsOneWidget);
+      expect(tester.widget<TextFormField>(find.byKey(const Key('gst_inv_no_field'))).controller!.text, 'INV/2612/0601');
+      expect(tester.widget<TextFormField>(find.byKey(const Key('gst_sale_order_date_field'))).controller!.text, '28/11/2026');
+      expect(find.byKey(const Key('gst_payment_history_lock_banner')), findsOneWidget);
+      expect(find.text('5.0'), findsOneWidget);
+
+      // Saving edited GST Invoice updates existing ID 601 (never creates a duplicate invoice)
+      final updateGstBtn = find.text('Update Invoice');
+      await tester.ensureVisible(updateGstBtn);
+      await tester.tap(updateGstBtn);
+      await tester.pumpAndSettle();
+      expect(api.lastUpdatedGstId, 601);
+      expect(api.lastUpdatedGstPayload!['invoice_no'], 'INV/2612/0601');
+
+      // Missing GST Invoice shows explicit error screen instead of blank form
+      api.returnNullForGstById = true;
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            Provider<ApiService>.value(value: api),
+            ChangeNotifierProvider<CompanyProvider>.value(value: cp),
+          ],
+          child: const MaterialApp(
+            home: Scaffold(
+              body: GstInvoiceFormTab(editInvoiceId: 88888),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Unable to Open Sales Invoice for Editing'), findsOneWidget);
+      expect(find.byKey(const Key('gst_inv_no_field')), findsNothing);
     });
 
     testWidgets('InvoicePaymentDialog validates amount, switches Cash/UPI/Cheque fields, and submits individual payment', (tester) async {

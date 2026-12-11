@@ -254,10 +254,11 @@ class _GstInvoiceListTabState extends State<GstInvoiceListTab> {
                             ),
                             PopupMenuButton<String>(
                               onSelected: (v) {
+                                final int invId = (inv['id'] as num).toInt();
                                 if (v == 'payment') _openAddPayment(inv);
-                                if (v == 'print') _open(inv['id']);
-                                if (v == 'edit') _edit(inv['id']);
-                                if (v == 'delete') _delete(inv['id']);
+                                if (v == 'print') _open(invId);
+                                if (v == 'edit') _edit(invId);
+                                if (v == 'delete') _delete(invId);
                               },
                               itemBuilder: (_) => [
                                 if (!isPaid && canPay)
@@ -331,6 +332,8 @@ class GstInvoiceFormTab extends StatefulWidget {
 class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
   final _svc = InvoiceService();
   final _form = GlobalKey<FormState>();
+  bool _loading = false;
+  String? _loadError;
   bool _saving = false;
   bool _isPrintingPdf = false;
   bool _isSavingPdf = false;
@@ -338,6 +341,10 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
   String? _savedGstPdfPath;
   Map<String, dynamic>? _generatedInvoice;
   String? _errorMessage;
+  String? _originalCreatedAt;
+  double _recordedPaymentTotal = 0.0;
+  double _recordedDiscountTotal = 0.0;
+  int _paymentHistoryCount = 0;
 
   // Invoice meta
   String _invoiceNo = '';
@@ -436,6 +443,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
   @override
   void initState() {
     super.initState();
+    _loading = widget.editInvoiceId != null;
     if (widget.initialSaleData != null) {
       _capturedPendingSaleData = Map<String, dynamic>.from(widget.initialSaleData!);
       GstInvoiceFormTab.pendingSaleData = null;
@@ -449,13 +457,64 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
     _init();
   }
 
+  @override
+  void didUpdateWidget(covariant GstInvoiceFormTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.editInvoiceId != widget.editInvoiceId) {
+      setState(() {
+        _loading = widget.editInvoiceId != null;
+        _loadError = null;
+        _generatedInvoice = null;
+        _errorMessage = null;
+      });
+      _init();
+    }
+  }
+
+  int? _toIntVal(dynamic v) {
+    if (v == null) return null;
+    if (v is int) return v;
+    if (v is num) return v.toInt();
+    return int.tryParse(v.toString());
+  }
+
+  DateTime? _parseFlexDate(String? raw) {
+    final s = (raw ?? '').trim();
+    if (s.isEmpty) return null;
+    if (s.contains('/')) {
+      final parts = s.split('/');
+      if (parts.length == 3) {
+        final d = int.tryParse(parts[0]);
+        final m = int.tryParse(parts[1]);
+        final y = int.tryParse(parts[2]);
+        if (d != null && m != null && y != null) {
+          return DateTime(y < 100 ? y + 2000 : y, m, d);
+        }
+      }
+    }
+    return DateTime.tryParse(s);
+  }
+
   Future<void> _init() async {
-    _customers = await _svc.getGstCustomers();
+    try {
+      _customers = await _svc.getGstCustomers();
+    } catch (_) {
+      _customers = [];
+    }
     if (!mounted) return;
     final api = Provider.of<ApiService>(context, listen: false);
-    final company = await api.getCompanyProfile();
-    final pAccs = await api.getAppConfigurations(category: 'Payment Account', status: 'Active');
-    final pModes = await api.getAppConfigurations(category: 'Payment Mode', status: 'Active');
+    Map<String, dynamic>? company;
+    List<Map<String, dynamic>> pAccs = [];
+    List<Map<String, dynamic>> pModes = [];
+    try {
+      company = await api.getCompanyProfile();
+    } catch (_) {}
+    try {
+      pAccs = await api.getAppConfigurations(category: 'Payment Account', status: 'Active');
+    } catch (_) {}
+    try {
+      pModes = await api.getAppConfigurations(category: 'Payment Mode', status: 'Active');
+    } catch (_) {}
     if (mounted) {
       setState(() {
         _paymentAccounts = pAccs;
@@ -468,138 +527,186 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
     _bankCtrl.text = _companyBankDetailsFallback;
 
     if (widget.editInvoiceId != null) {
-      final inv = await _svc.getGstInvoiceById(widget.editInvoiceId!);
-      if (inv != null) {
-        _invoiceNo = inv['invoice_no'] ?? '';
-        _invNoCtrl.text = _invoiceNo;
-        _saleId = inv['sale_id'] as int?;
-        _saleOrderDateStr = _formatDisplayDate(inv['sale_order_date']?.toString());
-        _saleOrderDateCtrl.text = _saleOrderDateStr;
-        if (inv['date'] != null) {
-          try {
-            final parts = (inv['date'] as String).split('/');
-            if (parts.length == 3) {
-              _date = DateTime(
-                int.parse(parts[2]),
-                int.parse(parts[1]),
-                int.parse(parts[0]),
-              );
-            }
-          } catch (_) {}
-        }
-        _selectedCustomerId = inv['customer_id'] as int?;
-
-        final cust = inv['customer'] ?? {};
-        _nameCtrl.text =
-            cust['name_board'] ??
-            cust['company_name'] ??
-            inv['customer_name'] ??
-            '';
-        _gstinCtrl.text = cust['gstin'] ?? '';
-        _stateCtrl.text = cust['state'] ?? '';
-        _addrCtrl.text = cust['address'] ?? '';
-        _contactCtrl.text = cust['contact_person'] ?? '';
-                _phoneCtrl.text = cust['phone'] ?? '';
-        
-        _dueDateCtrl.text = inv['due_date'] ?? '';
-        _placeOfSupplyCtrl.text = inv['place_of_supply'] ?? '';
-        _reverseCharge = (inv['reverse_charge'] == 1);
-        _irnCtrl.text = inv['irn'] ?? '';
-        _ackNoCtrl.text = inv['ack_no'] ?? '';
-        _ackDateCtrl.text = inv['ack_date'] ?? '';
-        _qrCodeCtrl.text = inv['qr_code'] ?? '';
-        _eWayBillCtrl.text = inv['e_way_bill_no'] ?? '';
-        
-        _shipNameCtrl.text = inv['ship_name'] ?? '';
-        _shipAddressCtrl.text = inv['ship_address'] ?? '';
-        _shipGstinCtrl.text = inv['ship_gstin'] ?? '';
-        _shipStateCtrl.text = inv['ship_state'] ?? '';
-        _shipStateCodeCtrl.text = inv['ship_state_code'] ?? '';
-        _shipContactCtrl.text = inv['ship_contact'] ?? '';
-        _shipPhoneCtrl.text = inv['ship_phone'] ?? '';
-        if (_shipNameCtrl.text.isNotEmpty) _sameAsBilling = false;
-
-        _transportModeCtrl.text = inv['transport_mode'] ?? '';
-        _deliveryDateCtrl.text = inv['delivery_date'] ?? '';
-        
-        _paymentTermsCtrl.text = inv['payment_terms'] ?? '';
-        _paymentDueDateCtrl.text = inv['payment_due_date'] ?? '';
-        _paymentMethod = inv['payment_method'] ?? 'Bank';
-        _paymentAccountId = inv['payment_account_id'];
-        _selectedPaymentAccount = inv['payment_account']?.toString();
-        _selectedPaymentAccountType = inv['payment_account_type']?.toString();
-        if (_selectedPaymentAccount == null && _paymentAccountId != null) {
-          final found = _paymentAccounts.firstWhere((a) => a['id'] == _paymentAccountId, orElse: () => <String, dynamic>{});
-          if (found.isNotEmpty) {
-            _selectedPaymentAccount = found['name']?.toString();
-          }
-        }
-        final pAmt = (inv['paid_amount'] as num?)?.toDouble() ?? 0.0;
-        _paidAmountCtrl.text = pAmt > 0 ? pAmt.toString() : '0';
-        final dAmt = (inv['discount'] as num?)?.toDouble() ?? 0.0;
-        _discountCtrl.text = dAmt > 0 ? dAmt.toStringAsFixed(2) : '0';
-        final grandTotVal = (inv['grand_total'] as num?)?.toDouble() ?? 0.0;
-        final bAmt = (inv['balance_amount'] as num?)?.toDouble() ?? (grandTotVal - pAmt - dAmt).clamp(0.0, double.infinity);
-        _balanceAmountCtrl.text = bAmt > 0 ? bAmt.toStringAsFixed(2) : '0';
-        _declarationCtrl.text = inv['declaration'] ?? '';
-        _status = inv['status'] ?? 'Draft';
-
-
-        final itemList = inv['items'] as List? ?? [];
-        _items.clear();
-        if (itemList.isNotEmpty) {
-          for (var it in itemList) {
-            _items.add({
-              'desc': TextEditingController(text: it['description'] ?? ''),
-              'hsn': TextEditingController(text: it['hsn'] ?? ''),
-              'qty': TextEditingController(text: (it['qty'] ?? 1).toString()),
-              'rate': TextEditingController(text: (it['rate'] ?? 0).toString()),
-                            'gst_rate': TextEditingController(text: (it['gst_rate'] ?? 0.0).toString()),
-              'discount': TextEditingController(text: (it['discount'] ?? 0.0).toString()),
-              'unit': TextEditingController(text: (it['unit'] ?? '').toString()),
-
+      Map<String, dynamic>? inv;
+      try {
+        inv = await api.getGstInvoiceById(widget.editInvoiceId!);
+        inv ??= await _svc.getGstInvoiceById(widget.editInvoiceId!);
+      } catch (e) {
+        inv = await _svc.getGstInvoiceById(widget.editInvoiceId!);
+        if (inv == null) {
+          if (mounted) {
+            setState(() {
+              _loading = false;
+              _loadError = 'Failed to load Sales Invoice #${widget.editInvoiceId}: ${e.toString().replaceAll('Exception:', '').trim()}';
             });
           }
-        } else {
-          _addItem();
-        }
-
-        _weightCtrl.text = (inv['weight'] ?? 0).toString();
-        _weightAdjCtrl.text = (inv['weight_adj'] ?? 0).toString();
-        _freightPaidBy = CalculationService.normalizeFreightPaidBy(
-          inv['freight_paid_by']?.toString(),
-          isSales: true,
-        );
-        if (_freightPaidBy == 'None') {
-          _loadingCtrl.text = '0';
-          _freightCtrl.text = '0';
-        } else {
-          _loadingCtrl.text = (inv['loading_charges'] ?? 0).toString();
-          _freightCtrl.text = (inv['freight_charges'] ?? 0).toString();
-        }
-        _vehicleCtrl.text = inv['vehicle_no'] ?? '';
-        _lrCtrl.text = inv['lr_no'] ?? '';
-        _transporterCtrl.text = inv['transporter'] ?? '';
-        _gstRate = (inv['gst_rate'] as num?)?.toDouble() ?? 18.0;
-        _remarksCtrl.text = inv['remarks'] ?? '';
-        _upiIdCtrl.text = (inv['upi_id'] ?? '').toString();
-        _chequeNoCtrl.text = (inv['cheque_no'] ?? '').toString();
-        _chequeDateCtrl.text = (inv['cheque_date'] ?? '').toString();
-        _refNoCtrl.text = (inv['reference_no'] ?? '').toString();
-        if (inv['bank_details'] != null &&
-            inv['bank_details'].toString().isNotEmpty) {
-          _bankCtrl.text = inv['bank_details'];
-          _parseSavedBankFields(inv['bank_details'].toString());
-        } else {
-          _updateBankDetailsText();
-        }
-        if (_saleId != null) {
-          await _loadPreviousPayments(
-            excludeInvoiceId: widget.editInvoiceId,
-            populateTransportAndDiscount: false,
-          );
+          return;
         }
       }
+      if (inv == null) {
+        if (mounted) {
+          setState(() {
+            _loading = false;
+            _loadError = 'Sales Invoice #${widget.editInvoiceId} could not be loaded. It may have been deleted or belongs to another company.';
+          });
+        }
+        return;
+      }
+
+      _invoiceNo = (inv['invoice_no'] ?? '').toString();
+      _invNoCtrl.text = _invoiceNo;
+      _saleId = _toIntVal(inv['sale_id']);
+      _originalCreatedAt = inv['created_at']?.toString();
+      _recordedPaymentTotal = (inv['recorded_payment_total'] as num?)?.toDouble() ?? 0.0;
+      _recordedDiscountTotal = (inv['recorded_discount_total'] as num?)?.toDouble() ?? 0.0;
+      _paymentHistoryCount = (inv['payment_history_count'] as num?)?.toInt() ?? 0;
+
+      _saleOrderDateStr = _formatDisplayDate(inv['sale_order_date']?.toString());
+      _saleOrderDateCtrl.text = _saleOrderDateStr;
+      _date = _parseFlexDate(inv['date']?.toString()) ?? DateTime.now();
+      _selectedCustomerId = _toIntVal(inv['customer_id']);
+
+      Map<String, dynamic> cust = {};
+      if (inv['customer'] is Map) {
+        cust = Map<String, dynamic>.from(inv['customer'] as Map);
+      }
+      if (cust.isEmpty && _selectedCustomerId != null) {
+        final match = _customers.firstWhere(
+          (c) => _toIntVal(c['id']) == _selectedCustomerId,
+          orElse: () => <String, dynamic>{},
+        );
+        if (match.isNotEmpty) cust = Map<String, dynamic>.from(match);
+      }
+      _nameCtrl.text =
+          (cust['name_board'] ?? cust['company_name'] ?? inv['customer_name'] ?? '').toString();
+      _gstinCtrl.text = (cust['gstin'] ?? '').toString();
+      _stateCtrl.text = (cust['state'] ?? '').toString();
+      _addrCtrl.text = (cust['address'] ?? '').toString();
+      _contactCtrl.text = (cust['contact_person'] ?? '').toString();
+      _phoneCtrl.text = (cust['phone'] ?? '').toString();
+
+      _dueDateCtrl.text = (inv['due_date'] ?? '').toString();
+      _placeOfSupplyCtrl.text = (inv['place_of_supply'] ?? '').toString();
+      _reverseCharge = (inv['reverse_charge'] == 1 || inv['reverse_charge'] == true);
+      _irnCtrl.text = (inv['irn'] ?? '').toString();
+      _ackNoCtrl.text = (inv['ack_no'] ?? '').toString();
+      _ackDateCtrl.text = (inv['ack_date'] ?? '').toString();
+      _qrCodeCtrl.text = (inv['qr_code'] ?? '').toString();
+      _eWayBillCtrl.text = (inv['e_way_bill_no'] ?? '').toString();
+
+      _shipNameCtrl.text = (inv['ship_name'] ?? '').toString();
+      _shipAddressCtrl.text = (inv['ship_address'] ?? '').toString();
+      _shipGstinCtrl.text = (inv['ship_gstin'] ?? '').toString();
+      _shipStateCtrl.text = (inv['ship_state'] ?? '').toString();
+      _shipStateCodeCtrl.text = (inv['ship_state_code'] ?? '').toString();
+      _shipContactCtrl.text = (inv['ship_contact'] ?? '').toString();
+      _shipPhoneCtrl.text = (inv['ship_phone'] ?? '').toString();
+      final bool shipMatchesBilling =
+          _shipNameCtrl.text.trim().toLowerCase() == _nameCtrl.text.trim().toLowerCase() &&
+          _shipAddressCtrl.text.trim().toLowerCase() == _addrCtrl.text.trim().toLowerCase() &&
+          _shipGstinCtrl.text.trim().toLowerCase() == _gstinCtrl.text.trim().toLowerCase();
+      _sameAsBilling = _shipNameCtrl.text.trim().isEmpty || shipMatchesBilling;
+
+      _transportModeCtrl.text = (inv['transport_mode'] ?? '').toString();
+      _deliveryDateCtrl.text = (inv['delivery_date'] ?? '').toString();
+
+      _paymentTermsCtrl.text = (inv['payment_terms'] ?? '').toString();
+      _paymentDueDateCtrl.text = (inv['payment_due_date'] ?? '').toString();
+      _paymentMethod = (inv['payment_method'] ?? 'Bank').toString();
+      _paymentAccountId = _toIntVal(inv['payment_account_id']);
+      final rawAcc = inv['payment_account']?.toString().trim() ?? '';
+      _selectedPaymentAccount = rawAcc.isNotEmpty ? rawAcc : null;
+      final rawType = inv['payment_account_type']?.toString().trim() ?? '';
+      _selectedPaymentAccountType = rawType.isNotEmpty ? rawType : (_paymentMethod.isNotEmpty ? _paymentMethod : null);
+      if (_selectedPaymentAccount == null && _paymentAccountId != null) {
+        final found = _paymentAccounts.firstWhere((a) => _toIntVal(a['id']) == _paymentAccountId, orElse: () => <String, dynamic>{});
+        if (found.isNotEmpty) {
+          _selectedPaymentAccount = found['name']?.toString();
+        }
+      }
+      final pAmt = (inv['paid_amount'] as num?)?.toDouble() ?? 0.0;
+      _paidAmountCtrl.text = pAmt > 0 ? pAmt.toString() : '0';
+      final dAmt = (inv['discount'] as num?)?.toDouble() ?? 0.0;
+      _discountCtrl.text = dAmt > 0 ? dAmt.toStringAsFixed(2) : '0';
+      final grandTotVal = (inv['grand_total'] as num?)?.toDouble() ?? 0.0;
+      final bAmt = (inv['balance_amount'] as num?)?.toDouble() ?? (grandTotVal - pAmt - dAmt).clamp(0.0, double.infinity);
+      _balanceAmountCtrl.text = bAmt > 0 ? bAmt.toStringAsFixed(2) : '0';
+      _declarationCtrl.text = (inv['declaration'] ?? '').toString();
+      _status = (inv['status'] ?? 'Unpaid').toString();
+
+      _gstRate = (inv['gst_rate'] as num?)?.toDouble() ?? 18.0;
+      final itemList = inv['items'] as List? ?? [];
+      _items.clear();
+      if (itemList.isNotEmpty) {
+        for (var it in itemList) {
+          double itemGst = (it['gst_rate'] as num?)?.toDouble() ?? 0.0;
+          if (itemGst <= 0) {
+            final cRate = (it['cgst_rate'] as num?)?.toDouble() ?? 0.0;
+            final sRate = (it['sgst_rate'] as num?)?.toDouble() ?? 0.0;
+            final iRate = (it['igst_rate'] as num?)?.toDouble() ?? 0.0;
+            itemGst = cRate + sRate + iRate;
+          }
+          if (itemGst <= 0) {
+            final taxAmt = ((it['cgst_amount'] as num?)?.toDouble() ?? 0.0) +
+                ((it['sgst_amount'] as num?)?.toDouble() ?? 0.0) +
+                ((it['igst_amount'] as num?)?.toDouble() ?? 0.0);
+            if (taxAmt > 0 && _gstRate > 0) {
+              itemGst = _gstRate;
+            }
+          }
+          _items.add({
+            'desc': TextEditingController(text: (it['description'] ?? '').toString()),
+            'hsn': TextEditingController(text: (it['hsn'] ?? '').toString()),
+            'qty': TextEditingController(text: (it['qty'] ?? 1).toString()),
+            'rate': TextEditingController(text: (it['rate'] ?? 0).toString()),
+            'gst_rate': TextEditingController(text: itemGst.toString()),
+            'discount': TextEditingController(text: (it['discount'] ?? 0.0).toString()),
+            'unit': TextEditingController(text: (it['unit'] ?? '').toString()),
+            'unit_type': (it['unit_type'] ?? '').toString(),
+            'secondary_quantity': (it['secondary_quantity'] ?? '').toString(),
+            'secondary_unit': (it['secondary_unit'] ?? '').toString(),
+          });
+        }
+      } else {
+        _addItem();
+      }
+
+      _weightCtrl.text = (inv['weight'] ?? 0).toString();
+      _weightAdjCtrl.text = (inv['weight_adj'] ?? 0).toString();
+      _freightPaidBy = CalculationService.normalizeFreightPaidBy(
+        inv['freight_paid_by']?.toString(),
+        isSales: true,
+      );
+      if (_freightPaidBy == 'None') {
+        _loadingCtrl.text = '0';
+        _freightCtrl.text = '0';
+      } else {
+        _loadingCtrl.text = (inv['loading_charges'] ?? 0).toString();
+        _freightCtrl.text = (inv['freight_charges'] ?? 0).toString();
+      }
+      _vehicleCtrl.text = (inv['vehicle_no'] ?? '').toString();
+      _lrCtrl.text = (inv['lr_no'] ?? '').toString();
+      _transporterCtrl.text = (inv['transporter'] ?? '').toString();
+      _remarksCtrl.text = (inv['remarks'] ?? '').toString();
+      _upiIdCtrl.text = (inv['upi_id'] ?? '').toString();
+      _chequeNoCtrl.text = (inv['cheque_no'] ?? '').toString();
+      _chequeDateCtrl.text = (inv['cheque_date'] ?? '').toString();
+      _refNoCtrl.text = (inv['reference_no'] ?? '').toString();
+      if (inv['bank_details'] != null && inv['bank_details'].toString().isNotEmpty) {
+        _bankCtrl.text = inv['bank_details'].toString();
+        _parseSavedBankFields(inv['bank_details'].toString());
+      } else {
+        _updateBankDetailsText();
+      }
+      if (_saleId != null) {
+        await _loadPreviousPayments(
+          excludeInvoiceId: widget.editInvoiceId,
+          populateTransportAndDiscount: false,
+        );
+      } else {
+        _recalculateBalanceFromInputs();
+      }
+      _loading = false;
     } else {
       _invoiceNo = await _svc.generateInvoiceNo();
       _invNoCtrl.text = _invoiceNo;
@@ -619,6 +726,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
           _updateBankDetailsText();
         }
       }
+      _loading = false;
     }
 
     if (mounted) setState(() {});
@@ -1078,6 +1186,32 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
       final paidAmt = double.tryParse(_paidAmountCtrl.text) ?? 0.0;
       final discAmt = double.tryParse(_discountCtrl.text) ?? 0.0;
       final grandTot = gstResult['grand_total'] ?? 0.0;
+      if (widget.editInvoiceId != null && _recordedPaymentTotal > 0) {
+        if (paidAmt + 0.01 < _recordedPaymentTotal) {
+          setState(() {
+            _saving = false;
+            _errorMessage =
+                'Paid Amount (₹${paidAmt.toStringAsFixed(2)}) cannot be less than recorded payment history (₹${_recordedPaymentTotal.toStringAsFixed(2)}).';
+          });
+          return;
+        }
+        if (discAmt + 0.01 < _recordedDiscountTotal) {
+          setState(() {
+            _saving = false;
+            _errorMessage =
+                'Discount (₹${discAmt.toStringAsFixed(2)}) cannot be less than recorded payment discount (₹${_recordedDiscountTotal.toStringAsFixed(2)}).';
+          });
+          return;
+        }
+        if (grandTot + 0.01 < (_recordedPaymentTotal + _recordedDiscountTotal)) {
+          setState(() {
+            _saving = false;
+            _errorMessage =
+                'Grand Total (₹${grandTot.toStringAsFixed(2)}) cannot be less than settled payments (₹${(_recordedPaymentTotal + _recordedDiscountTotal).toStringAsFixed(2)}).';
+          });
+          return;
+        }
+      }
       final cumulativePaid = _previousPaid + paidAmt;
       final balAmt = (grandTot - cumulativePaid - discAmt).clamp(0.0, double.infinity);
 
@@ -1153,39 +1287,70 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
         'discount': discAmt,
         'balance_amount': balAmt,
         'payment_date': _date.toIso8601String(),
-        'created_at': DateTime.now().toIso8601String(),
+        'created_at': (widget.editInvoiceId != null && (_originalCreatedAt ?? '').isNotEmpty)
+            ? _originalCreatedAt
+            : DateTime.now().toIso8601String(),
       };
 
-      final itemList = _items
-          .map(
-            (it) => {
-              'description': (it['desc'] as TextEditingController).text.trim().isNotEmpty
-                  ? (it['desc'] as TextEditingController).text.trim()
-                  : 'Item',
-              'hsn': (it['hsn'] as TextEditingController).text.trim(),
-              'qty': double.tryParse((it['qty'] as TextEditingController).text) ?? 0,
-              'rate': double.tryParse((it['rate'] as TextEditingController).text) ?? 0,
-              'gst_rate': double.tryParse((it['gst_rate'] as TextEditingController).text) ?? 0.0,
-              'discount': double.tryParse((it['discount'] as TextEditingController?)?.text ?? '0') ?? 0.0,
-              'unit': (it['unit'] as TextEditingController?)?.text.trim() ?? '',
-              'amount':
-                  (double.tryParse((it['qty'] as TextEditingController).text) ?? 0) *
-                  (double.tryParse((it['rate'] as TextEditingController).text) ?? 0),
-              'unit_type': it['unit_type'] ?? '',
-              'secondary_quantity': it['secondary_quantity'] ?? '',
-              'secondary_unit': it['secondary_unit'] ?? '',
-            },
-          )
-          .toList();
+      final itemList = _items.map((it) {
+        final q = double.tryParse((it['qty'] as TextEditingController).text) ?? 0;
+        final r = double.tryParse((it['rate'] as TextEditingController).text) ?? 0;
+        final d = double.tryParse((it['discount'] as TextEditingController?)?.text ?? '0') ?? 0.0;
+        final gRate = double.tryParse((it['gst_rate'] as TextEditingController).text) ?? 0.0;
+        final taxable = ((q * r) - d).clamp(0.0, double.infinity);
+        final taxRes = CalculationService.calculateGST(
+          taxableAmount: taxable,
+          gstRatePercentage: gRate,
+          isInterState: isInter == 1,
+        );
+        return {
+          'description': (it['desc'] as TextEditingController).text.trim().isNotEmpty
+              ? (it['desc'] as TextEditingController).text.trim()
+              : 'Item',
+          'hsn': (it['hsn'] as TextEditingController).text.trim(),
+          'qty': q,
+          'rate': r,
+          'gst_rate': gRate,
+          'discount': d,
+          'taxable_amount': taxable,
+          'cgst_rate': isInter == 1 ? 0.0 : gRate / 2.0,
+          'cgst_amount': taxRes['cgst'],
+          'sgst_rate': isInter == 1 ? 0.0 : gRate / 2.0,
+          'sgst_amount': taxRes['sgst'],
+          'igst_rate': isInter == 1 ? gRate : 0.0,
+          'igst_amount': taxRes['igst'],
+          'item_total': taxable + (taxRes['total_tax'] ?? 0.0),
+          'unit': (it['unit'] as TextEditingController?)?.text.trim() ?? '',
+          'amount': q * r,
+          'unit_type': it['unit_type'] ?? '',
+          'secondary_quantity': it['secondary_quantity'] ?? '',
+          'secondary_unit': it['secondary_unit'] ?? '',
+        };
+      }).toList();
 
       int id;
+      Map<String, dynamic>? updatedFromApi;
       if (widget.editInvoiceId != null) {
         id = widget.editInvoiceId!;
-        await _svc.updateGstInvoice(
-          id,
-          invoiceData: invData,
-          items: itemList,
-        );
+        final apiSvc = Provider.of<ApiService>(context, listen: false);
+        try {
+          updatedFromApi = await apiSvc.updateGstInvoice(id, {
+            ...invData,
+            'items': itemList,
+          });
+          InvoiceService.gstInvoiceUpdateNotifier.value++;
+        } catch (e) {
+          final msg = e.toString().toLowerCase();
+          if (msg.contains('404') || msg.contains('not found')) {
+            await _svc.updateGstInvoice(
+              id,
+              invoiceData: invData,
+              items: itemList,
+            );
+          } else {
+            rethrow;
+          }
+        }
       } else {
         id = await _svc.saveGstInvoice(
           invoiceData: invData,
@@ -1197,12 +1362,12 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
         widget.onSaved!();
       }
 
-      final fullInv = await _svc.getGstInvoiceById(id);
+      final fullInv = updatedFromApi ?? await _svc.getGstInvoiceById(id);
       if (!mounted) return;
       final api = Provider.of<ApiService>(context, listen: false);
       final company = await api.getCompanyProfile() ?? {};
 
-      if (fullInv != null) {
+      if (fullInv != null && widget.editInvoiceId == null) {
         _openInBrowser(fullInv, company);
       }
 
@@ -1277,6 +1442,51 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
 
   @override
   Widget build(BuildContext context) {
+    if (_loading) {
+      return const Center(
+        child: Padding(
+          padding: EdgeInsets.all(32),
+          child: CircularProgressIndicator(),
+        ),
+      );
+    }
+    if (_loadError != null) {
+      return Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.error_outline, color: Colors.red.shade700, size: 48),
+            const SizedBox(height: 12),
+            const Text('Unable to Open Sales Invoice for Editing', style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 8),
+            Text(_loadError!, textAlign: TextAlign.center, style: const TextStyle(color: Colors.black87)),
+            const SizedBox(height: 16),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                OutlinedButton(
+                  onPressed: widget.onCancel ?? () => Navigator.pop(context, false),
+                  child: const Text('Close'),
+                ),
+                const SizedBox(width: 10),
+                ElevatedButton.icon(
+                  onPressed: () {
+                    setState(() {
+                      _loading = true;
+                      _loadError = null;
+                    });
+                    _init();
+                  },
+                  icon: const Icon(Icons.refresh),
+                  label: const Text('Retry'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      );
+    }
     if (_generatedInvoice != null) {
       return _buildInvoiceSuccessView(_generatedInvoice!);
     }
@@ -1343,7 +1553,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                       ),
                       const SizedBox(width: 8),
                       Text(
-                        _previousPaid > 0 ? 'Update GST Invoice' : 'Create GST Invoice',
+                        widget.editInvoiceId != null ? 'Edit GST Invoice' : 'Create GST Invoice',
                         style: const TextStyle(
                           fontSize: 18,
                           fontWeight: FontWeight.bold,
@@ -1857,13 +2067,33 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                       ),
                     ],
                     const SizedBox(height: 10),
+                    if (_paymentHistoryCount > 0 || _recordedPaymentTotal > 0 || _recordedDiscountTotal > 0) ...[
+                      Container(
+                        width: double.infinity,
+                        margin: const EdgeInsets.only(bottom: 8),
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          color: Colors.amber.shade50,
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(color: Colors.amber.shade300),
+                        ),
+                        child: Text(
+                          'Recorded Payment History ($_paymentHistoryCount payment(s)): Paid ₹${_recordedPaymentTotal.toStringAsFixed(2)}'
+                          '${_recordedDiscountTotal > 0 ? ' • Discount ₹${_recordedDiscountTotal.toStringAsFixed(2)}' : ''}. '
+                          'Editing this invoice preserves recorded payments.',
+                          key: const Key('gst_payment_history_lock_banner'),
+                          style: TextStyle(fontSize: 11, color: Colors.amber.shade900, fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                    ],
                     Row(
                       children: [
                         Expanded(
                           child: _field(
                             _paidAmountCtrl,
-                            'Paid Amount ₹',
+                            _recordedPaymentTotal > 0 ? 'Paid Amount ₹ (Locked by History)' : 'Paid Amount ₹',
                             keyboard: TextInputType.number,
+                            readOnly: _recordedPaymentTotal > 0,
                             onChanged: (_) {
                               _recalculateBalanceFromInputs();
                               setState(() {});
@@ -2291,95 +2521,102 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(6),
-                    decoration: BoxDecoration(
-                      color: Colors.green.shade100,
-                      shape: BoxShape.circle,
-                    ),
-                    child: Icon(
-                      Icons.check_circle,
-                      color: Colors.green.shade700,
-                      size: 28,
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text(
-                        'Invoice Generated',
-                        style: TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.bold,
-                        ),
+              Expanded(
+                child: Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(6),
+                      decoration: BoxDecoration(
+                        color: Colors.green.shade100,
+                        shape: BoxShape.circle,
                       ),
-                      const SizedBox(height: 3),
-                      const Text(
-                        'Invoice has been generated successfully.',
-                        style: TextStyle(
-                          color: Color(0xFF616161),
-                          fontSize: 13,
-                        ),
+                      child: Icon(
+                        Icons.check_circle,
+                        color: Colors.green.shade700,
+                        size: 28,
                       ),
-                    ],
-                  ),
-                  if ((double.tryParse(inv['paid_amount']?.toString() ?? '') ?? 0) > 0 ||
-                      (double.tryParse(inv['discount']?.toString() ?? '') ?? 0) > 0 ||
-                      (double.tryParse(inv['balance_amount']?.toString() ?? '') ?? 0) > 0) ...[
-                    const SizedBox(height: 6),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        const Text('Paid Amount', style: TextStyle(color: Colors.grey)),
-                        Text(
-                          '₹${_fmtNumber(inv['paid_amount'] ?? 0)}',
-                          style: const TextStyle(fontWeight: FontWeight.w600, color: Colors.blueGrey),
-                        ),
-                      ],
                     ),
-                    if ((double.tryParse(inv['discount']?.toString() ?? '') ?? 0) > 0) ...[
-                      const SizedBox(height: 4),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Text('Discount', style: TextStyle(color: Colors.grey)),
                           Text(
-                            '₹${_fmtNumber(inv['discount'] ?? 0)}',
-                            style: const TextStyle(fontWeight: FontWeight.w600, color: Colors.blueGrey),
+                            widget.editInvoiceId != null ? 'Invoice Updated' : 'Invoice Generated',
+                            style: const TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            widget.editInvoiceId != null
+                                ? 'Invoice has been updated successfully.'
+                                : 'Invoice has been generated successfully.',
+                            style: const TextStyle(
+                              color: Color(0xFF616161),
+                              fontSize: 13,
+                            ),
                           ),
                         ],
                       ),
-                    ],
-                    const SizedBox(height: 4),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        const Text('Balance', style: TextStyle(fontWeight: FontWeight.w600)),
-                        Text(
-                          '₹${_fmtNumber(inv['balance_amount'] ?? 0)}',
-                          style: TextStyle(
-                            fontWeight: FontWeight.bold,
-                            color: (double.tryParse(inv['balance_amount']?.toString() ?? '') ?? 0) <= 0.01
-                                ? Colors.green.shade700
-                                : Colors.red.shade700,
-                          ),
-                        ),
-                      ],
                     ),
                   ],
-                ],
+                ),
               ),
               IconButton(
                 icon: const Icon(Icons.close),
                 onPressed: () {
                   widget.onSaved?.call();
+                  widget.onCancel?.call();
                 },
               ),
             ],
           ),
+          if ((double.tryParse(inv['paid_amount']?.toString() ?? '') ?? 0) > 0 ||
+              (double.tryParse(inv['discount']?.toString() ?? '') ?? 0) > 0 ||
+              (double.tryParse(inv['balance_amount']?.toString() ?? '') ?? 0) > 0) ...[
+            const SizedBox(height: 8),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Text('Paid Amount', style: TextStyle(color: Colors.grey)),
+                Text(
+                  '₹${_fmtNumber(inv['paid_amount'] ?? 0)}',
+                  style: const TextStyle(fontWeight: FontWeight.w600, color: Colors.blueGrey),
+                ),
+              ],
+            ),
+            if ((double.tryParse(inv['discount']?.toString() ?? '') ?? 0) > 0) ...[
+              const SizedBox(height: 4),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text('Discount', style: TextStyle(color: Colors.grey)),
+                  Text(
+                    '₹${_fmtNumber(inv['discount'] ?? 0)}',
+                    style: const TextStyle(fontWeight: FontWeight.w600, color: Colors.blueGrey),
+                  ),
+                ],
+              ),
+            ],
+            const SizedBox(height: 4),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Text('Balance', style: TextStyle(fontWeight: FontWeight.w600)),
+                Text(
+                  '₹${_fmtNumber(inv['balance_amount'] ?? 0)}',
+                  style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    color: (double.tryParse(inv['balance_amount']?.toString() ?? '') ?? 0) <= 0.01
+                        ? Colors.green.shade700
+                        : Colors.red.shade700,
+                  ),
+                ),
+              ],
+            ),
+          ],
           const Divider(height: 24),
           Card(
             elevation: 1,

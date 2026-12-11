@@ -63,6 +63,7 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
 
   List<Map<String, dynamic>> _eligibleInvoices = [];
   final Map<int, TextEditingController> _invPayCtrls = {};
+  final Map<int, TextEditingController> _invDiscCtrls = {};
   final Map<int, double> _invAllocatedDisc = {};
 
   List<dynamic> _paymentAccounts = [];
@@ -74,7 +75,9 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
   bool _loadingInvoices = false;
   bool _saving = false;
   bool _hasManualOverrides = false;
+  bool _hasManualDiscOverrides = false;
   bool _isInternalSync = false;
+  double _globalTargetPay = 0.0;
   String? _errorMessage;
   String? _idempotencyKey;
   Map<String, dynamic>? _receiptResult;
@@ -98,6 +101,9 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
     _bankIfscCtrl.dispose();
     _remarksCtrl.dispose();
     for (final c in _invPayCtrls.values) {
+      c.dispose();
+    }
+    for (final c in _invDiscCtrls.values) {
       c.dispose();
     }
     super.dispose();
@@ -226,15 +232,21 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
       for (final c in _invPayCtrls.values) {
         c.dispose();
       }
+      for (final c in _invDiscCtrls.values) {
+        c.dispose();
+      }
       setState(() {
         _selectedPartyId = null;
         _selectedPartyName = '';
         _eligibleInvoices = [];
         _invPayCtrls.clear();
+        _invDiscCtrls.clear();
         _invAllocatedDisc.clear();
         _totalPayCtrl.text = '0';
         _totalDiscCtrl.text = '0';
+        _globalTargetPay = 0.0;
         _hasManualOverrides = false;
+        _hasManualDiscOverrides = false;
         _errorMessage = null;
       });
       return;
@@ -245,6 +257,8 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
       _loadingInvoices = true;
       _errorMessage = null;
       _hasManualOverrides = false;
+      _hasManualDiscOverrides = false;
+      _globalTargetPay = 0.0;
       _idempotencyKey = null;
     });
 
@@ -254,12 +268,27 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
           ? await api.getVendorEligiblePurchaseInvoices(partyId)
           : await api.getClientEligibleGstInvoices(partyId);
 
+      const blockedStatuses = {
+        'paid',
+        'cancelled',
+        'void',
+        'reversed',
+        'deleted',
+        'draft',
+        'failed',
+        'failed-save',
+        'error',
+        'invalid',
+        'rejected',
+        'pending',
+      };
       final List<Map<String, dynamic>> rawInvs = ((res['invoices'] as List?) ?? [])
           .map((e) => Map<String, dynamic>.from(e as Map))
           .where((inv) {
+            final invNo = (inv['invoice_no'] ?? '').toString().trim();
             final st = (inv['status'] ?? '').toString().trim().toLowerCase();
             final bal = (inv['outstanding_balance'] as num?)?.toDouble() ?? 0.0;
-            return st != 'paid' && st != 'cancelled' && st != 'void' && st != 'deleted' && bal > 0.01;
+            return invNo.isNotEmpty && !blockedStatuses.contains(st) && bal > 0.01;
           })
           .toList();
 
@@ -274,12 +303,17 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
       for (final c in _invPayCtrls.values) {
         c.dispose();
       }
+      for (final c in _invDiscCtrls.values) {
+        c.dispose();
+      }
       _invPayCtrls.clear();
+      _invDiscCtrls.clear();
       _invAllocatedDisc.clear();
 
       for (final inv in rawInvs) {
         final id = (inv['id'] as num).toInt();
         _invPayCtrls[id] = TextEditingController(text: '0.00');
+        _invDiscCtrls[id] = TextEditingController(text: '0.00');
         _invAllocatedDisc[id] = 0.0;
       }
 
@@ -312,23 +346,45 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
     _isInternalSync = true;
     try {
       final totalPay = double.tryParse(_totalPayCtrl.text.trim()) ?? 0.0;
-      final totalDisc = double.tryParse(_totalDiscCtrl.text.trim()) ?? 0.0;
+      _globalTargetPay = totalPay.clamp(0.0, double.infinity);
       final balances = _eligibleInvoices
           .map((inv) => (inv['outstanding_balance'] as num?)?.toDouble() ?? 0.0)
           .toList();
-      final allocs = CalculationService.allocateOldestFirst(
-        outstandingBalances: balances,
-        totalPayment: totalPay,
-        totalDiscount: totalDisc,
-      );
-      for (int i = 0; i < _eligibleInvoices.length; i++) {
-        final id = (_eligibleInvoices[i]['id'] as num).toInt();
-        final p = allocs[i]['payment'] ?? 0.0;
-        final d = allocs[i]['discount'] ?? 0.0;
-        _invAllocatedDisc[id] = d;
-        _invPayCtrls[id]?.text = p.toStringAsFixed(2);
+      if (_hasManualDiscOverrides) {
+        final postDiscBalances = <double>[];
+        for (int i = 0; i < _eligibleInvoices.length; i++) {
+          final id = (_eligibleInvoices[i]['id'] as num).toInt();
+          final d = _invAllocatedDisc[id] ?? 0.0;
+          postDiscBalances.add((balances[i] - d).clamp(0.0, double.infinity));
+        }
+        final allocs = CalculationService.allocateOldestFirst(
+          outstandingBalances: postDiscBalances,
+          totalPayment: _globalTargetPay,
+          totalDiscount: 0.0,
+        );
+        for (int i = 0; i < _eligibleInvoices.length; i++) {
+          final id = (_eligibleInvoices[i]['id'] as num).toInt();
+          final p = allocs[i]['payment'] ?? 0.0;
+          _invPayCtrls[id]?.text = p.toStringAsFixed(2);
+        }
+      } else {
+        final totalDisc = double.tryParse(_totalDiscCtrl.text.trim()) ?? 0.0;
+        final allocs = CalculationService.allocateOldestFirst(
+          outstandingBalances: balances,
+          totalPayment: _globalTargetPay,
+          totalDiscount: totalDisc,
+        );
+        for (int i = 0; i < _eligibleInvoices.length; i++) {
+          final id = (_eligibleInvoices[i]['id'] as num).toInt();
+          final p = allocs[i]['payment'] ?? 0.0;
+          final d = allocs[i]['discount'] ?? 0.0;
+          _invAllocatedDisc[id] = d;
+          _invDiscCtrls[id]?.text = d.toStringAsFixed(2);
+          _invPayCtrls[id]?.text = p.toStringAsFixed(2);
+        }
       }
       _hasManualOverrides = false;
+      _errorMessage = null;
     } finally {
       _isInternalSync = false;
     }
@@ -338,24 +394,27 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
     if (_isInternalSync) return;
     _isInternalSync = true;
     try {
+      _hasManualDiscOverrides = false;
       final totalDisc = double.tryParse(_totalDiscCtrl.text.trim()) ?? 0.0;
       final balances = _eligibleInvoices
           .map((inv) => (inv['outstanding_balance'] as num?)?.toDouble() ?? 0.0)
           .toList();
       if (!_hasManualOverrides) {
         final totalPay = double.tryParse(_totalPayCtrl.text.trim()) ?? 0.0;
+        _globalTargetPay = totalPay.clamp(0.0, double.infinity);
         final allocs = CalculationService.allocateOldestFirst(
           outstandingBalances: balances,
-          totalPayment: totalPay,
+          totalPayment: _globalTargetPay,
           totalDiscount: totalDisc,
         );
         for (int i = 0; i < _eligibleInvoices.length; i++) {
           final id = (_eligibleInvoices[i]['id'] as num).toInt();
-          _invAllocatedDisc[id] = allocs[i]['discount'] ?? 0.0;
+          final d = allocs[i]['discount'] ?? 0.0;
+          _invAllocatedDisc[id] = d;
+          _invDiscCtrls[id]?.text = d.toStringAsFixed(2);
           _invPayCtrls[id]?.text = (allocs[i]['payment'] ?? 0.0).toStringAsFixed(2);
         }
       } else {
-        // Allocate discount oldest-first cleanly & clamp any manual payment above remaining balance
         final discOnly = CalculationService.allocateOldestFirst(
           outstandingBalances: balances,
           totalPayment: 0.0,
@@ -367,9 +426,10 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
           final d = discOnly[i]['discount'] ?? 0.0;
           final maxCash = (balances[i] - d).clamp(0.0, double.infinity);
           _invAllocatedDisc[id] = d;
+          _invDiscCtrls[id]?.text = d.toStringAsFixed(2);
           double curP = double.tryParse(_invPayCtrls[id]?.text.trim() ?? '0') ?? 0.0;
           if (curP > maxCash) {
-            curP = maxCash;
+            curP = CalculationService.roundStockQuantity(maxCash, decimals: 2);
             _invPayCtrls[id]?.text = curP.toStringAsFixed(2);
           }
           if (curP < 0) {
@@ -378,8 +438,62 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
           }
           newManualSum += curP;
         }
-        _totalPayCtrl.text = newManualSum.toStringAsFixed(2);
+        _totalPayCtrl.text = CalculationService.roundStockQuantity(newManualSum, decimals: 2).toStringAsFixed(2);
+        _globalTargetPay = newManualSum;
       }
+      _errorMessage = null;
+    } finally {
+      _isInternalSync = false;
+    }
+    setState(() {});
+  }
+
+  void _onManualInvoiceDiscountChanged(int invId, String rawVal) {
+    if (_isInternalSync) return;
+    _isInternalSync = true;
+    try {
+      _hasManualDiscOverrides = true;
+      String? warnMsg;
+      Map<String, dynamic>? targetInv;
+      for (final inv in _eligibleInvoices) {
+        if ((inv['id'] as num).toInt() == invId) {
+          targetInv = inv;
+          break;
+        }
+      }
+      if (targetInv != null) {
+        final outBal = (targetInv['outstanding_balance'] as num?)?.toDouble() ?? 0.0;
+        double discVal = double.tryParse(rawVal.trim()) ?? 0.0;
+        if (discVal < 0) {
+          discVal = 0.0;
+          _invDiscCtrls[invId]?.text = '0.00';
+          warnMsg = 'Discount cannot be negative.';
+        } else if (discVal > outBal + 0.001) {
+          discVal = CalculationService.roundStockQuantity(outBal, decimals: 2);
+          _invDiscCtrls[invId]?.text = discVal.toStringAsFixed(2);
+          warnMsg =
+              'Discount on ${targetInv['invoice_no']} capped at its remaining balance (₹${outBal.toStringAsFixed(2)}).';
+        }
+        _invAllocatedDisc[invId] = CalculationService.roundStockQuantity(discVal, decimals: 2);
+
+        final maxCash = (outBal - (_invAllocatedDisc[invId] ?? 0.0)).clamp(0.0, double.infinity);
+        double curPay = double.tryParse(_invPayCtrls[invId]?.text.trim() ?? '0') ?? 0.0;
+        if (curPay > maxCash + 0.001) {
+          curPay = CalculationService.roundStockQuantity(maxCash, decimals: 2);
+          _invPayCtrls[invId]?.text = curPay.toStringAsFixed(2);
+          warnMsg ??=
+              'Payment on ${targetInv['invoice_no']} adjusted to post-discount balance (₹${maxCash.toStringAsFixed(2)}).';
+        }
+      }
+
+      final sumDisc = _sumAllocatedDiscounts;
+      final sumPay = _sumAllocatedPayments;
+      _totalDiscCtrl.text = sumDisc.toStringAsFixed(2);
+      if (_globalTargetPay <= sumPay + 0.01) {
+        _globalTargetPay = sumPay;
+        _totalPayCtrl.text = sumPay.toStringAsFixed(2);
+      }
+      _errorMessage = warnMsg;
     } finally {
       _isInternalSync = false;
     }
@@ -399,19 +513,23 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
         final disc = _invAllocatedDisc[id] ?? 0.0;
         final maxCash = (outBal - disc).clamp(0.0, double.infinity);
         double val = double.tryParse(_invPayCtrls[id]?.text.trim() ?? '0') ?? 0.0;
-        if (val < 0) {
-          val = 0.0;
-          _invPayCtrls[id]?.text = '0.00';
-          warnMsg = 'Payment amount cannot be negative.';
-        } else if (val > maxCash + 0.001) {
-          val = CalculationService.roundStockQuantity(maxCash, decimals: 2);
-          _invPayCtrls[id]?.text = val.toStringAsFixed(2);
-          warnMsg =
-              'Payment on ${inv['invoice_no']} capped at its remaining balance (₹${maxCash.toStringAsFixed(2)}).';
+        if (id == invId) {
+          if (val < 0) {
+            val = 0.0;
+            _invPayCtrls[id]?.text = '0.00';
+            warnMsg = 'Payment amount cannot be negative.';
+          } else if (val > maxCash + 0.001) {
+            val = CalculationService.roundStockQuantity(maxCash, decimals: 2);
+            _invPayCtrls[id]?.text = val.toStringAsFixed(2);
+            warnMsg =
+                'Payment on ${inv['invoice_no']} capped at its post-discount balance (₹${maxCash.toStringAsFixed(2)}).';
+          }
         }
         totalManual += val;
       }
-      _totalPayCtrl.text = CalculationService.roundStockQuantity(totalManual, decimals: 2).toStringAsFixed(2);
+      final roundedTotal = CalculationService.roundStockQuantity(totalManual, decimals: 2);
+      _globalTargetPay = roundedTotal;
+      _totalPayCtrl.text = roundedTotal.toStringAsFixed(2);
       _errorMessage = warnMsg;
     } finally {
       _isInternalSync = false;
@@ -419,17 +537,37 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
     setState(() {});
   }
 
-  double get _sumGrandTotal => _eligibleInvoices.fold(
-      0.0, (s, inv) => s + ((inv['grand_total'] as num?)?.toDouble() ?? 0.0));
+  double get _sumGrandTotal => CalculationService.roundStockQuantity(
+      _eligibleInvoices.fold(
+          0.0, (s, inv) => s + ((inv['grand_total'] as num?)?.toDouble() ?? 0.0)),
+      decimals: 2);
 
-  double get _sumPrevPaid => _eligibleInvoices.fold(
-      0.0, (s, inv) => s + ((inv['previous_paid'] as num?)?.toDouble() ?? 0.0));
+  double get _sumPrevPaid => CalculationService.roundStockQuantity(
+      _eligibleInvoices.fold(
+          0.0, (s, inv) => s + ((inv['previous_paid'] as num?)?.toDouble() ?? 0.0)),
+      decimals: 2);
 
-  double get _sumExistingDisc => _eligibleInvoices.fold(
-      0.0, (s, inv) => s + ((inv['discount'] as num?)?.toDouble() ?? 0.0));
+  double get _sumExistingDisc => CalculationService.roundStockQuantity(
+      _eligibleInvoices.fold(
+          0.0,
+          (s, inv) =>
+              s +
+              (((inv['existing_discount'] ?? inv['discount']) as num?)?.toDouble() ?? 0.0)),
+      decimals: 2);
 
-  double get _sumOutstanding => _eligibleInvoices.fold(
-      0.0, (s, inv) => s + ((inv['outstanding_balance'] as num?)?.toDouble() ?? 0.0));
+  double get _sumOutstanding => CalculationService.roundStockQuantity(
+      _eligibleInvoices.fold(
+          0.0, (s, inv) => s + ((inv['outstanding_balance'] as num?)?.toDouble() ?? 0.0)),
+      decimals: 2);
+
+  double get _sumAllocatedDiscounts {
+    double sum = 0.0;
+    for (final inv in _eligibleInvoices) {
+      final id = (inv['id'] as num).toInt();
+      sum += _invAllocatedDisc[id] ?? 0.0;
+    }
+    return CalculationService.roundStockQuantity(sum, decimals: 2);
+  }
 
   double get _sumAllocatedPayments {
     double sum = 0.0;
@@ -537,31 +675,29 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
     if (_saving || _selectedPartyId == null || _eligibleInvoices.isEmpty) return;
     if (!(_formKey.currentState?.validate() ?? false)) return;
 
-    final enteredTotalPay = double.tryParse(_totalPayCtrl.text.trim()) ?? 0.0;
-    final enteredTotalDisc = double.tryParse(_totalDiscCtrl.text.trim()) ?? 0.0;
-    if (enteredTotalPay < 0 || enteredTotalDisc < 0) {
-      setState(() => _errorMessage = 'Payment and discount cannot be negative.');
-      return;
-    }
-    if (enteredTotalDisc > _sumOutstanding + 0.01) {
-      setState(() => _errorMessage =
-          'Total Discount (₹${enteredTotalDisc.toStringAsFixed(2)}) exceeds Total Balance (₹${_sumOutstanding.toStringAsFixed(2)}).');
-      return;
-    }
-    final maxAfterDisc = (_sumOutstanding - enteredTotalDisc).clamp(0.0, double.infinity);
-    if (enteredTotalPay > maxAfterDisc + 0.01) {
-      setState(() => _errorMessage =
-          'Total Payment (₹${enteredTotalPay.toStringAsFixed(2)}) exceeds remaining payable balance after discount (₹${maxAfterDisc.toStringAsFixed(2)}).');
-      return;
-    }
-
     final allocations = <Map<String, dynamic>>[];
     double allocatedCashSum = 0.0;
     double allocatedDiscSum = 0.0;
     for (final inv in _eligibleInvoices) {
       final id = (inv['id'] as num).toInt();
+      final outBal = (inv['outstanding_balance'] as num?)?.toDouble() ?? 0.0;
       final p = double.tryParse(_invPayCtrls[id]?.text.trim() ?? '0') ?? 0.0;
       final d = _invAllocatedDisc[id] ?? 0.0;
+      if (p < 0 || d < 0) {
+        setState(() => _errorMessage = 'Payment and discount cannot be negative.');
+        return;
+      }
+      if (d > outBal + 0.01) {
+        setState(() => _errorMessage =
+            'Discount (₹${d.toStringAsFixed(2)}) exceeds outstanding balance on ${inv['invoice_no']} (₹${outBal.toStringAsFixed(2)}).');
+        return;
+      }
+      final afterDisc = (outBal - d).clamp(0.0, double.infinity);
+      if (p > afterDisc + 0.01) {
+        setState(() => _errorMessage =
+            'Payment (₹${p.toStringAsFixed(2)}) exceeds post-discount balance on ${inv['invoice_no']} (₹${afterDisc.toStringAsFixed(2)}).');
+        return;
+      }
       if (p > 0 || d > 0) {
         allocations.add({
           'invoice_id': id,
@@ -571,6 +707,18 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
         allocatedCashSum += p;
         allocatedDiscSum += d;
       }
+    }
+
+    if (allocatedDiscSum > _sumOutstanding + 0.01) {
+      setState(() => _errorMessage =
+          'Total New Discount (₹${allocatedDiscSum.toStringAsFixed(2)}) exceeds Total Balance (₹${_sumOutstanding.toStringAsFixed(2)}).');
+      return;
+    }
+    final maxAfterDisc = (_sumOutstanding - allocatedDiscSum).clamp(0.0, double.infinity);
+    if (allocatedCashSum > maxAfterDisc + 0.01) {
+      setState(() => _errorMessage =
+          'Total New Payment (₹${allocatedCashSum.toStringAsFixed(2)}) exceeds remaining payable balance after discount (₹${maxAfterDisc.toStringAsFixed(2)}).');
+      return;
     }
 
     if (allocations.isEmpty || (allocatedCashSum <= 0 && allocatedDiscSum <= 0)) {
@@ -823,9 +971,14 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
             company.hasPermission('sales.invoices', 'edit') ||
             company.hasPermission('sales', 'update'));
     final totalEnteredPay = double.tryParse(_totalPayCtrl.text.trim()) ?? 0.0;
-    final totalEnteredDisc = double.tryParse(_totalDiscCtrl.text.trim()) ?? 0.0;
+    final allocatedDiscSum = _sumAllocatedDiscounts;
     final allocatedSum = _sumAllocatedPayments;
-    final unallocated = (totalEnteredPay - allocatedSum).clamp(0.0, double.infinity);
+    final remainingAfterAll =
+        CalculationService.roundStockQuantity((_sumOutstanding - allocatedDiscSum - allocatedSum).clamp(0.0, double.infinity), decimals: 2);
+    final unallocated = CalculationService.roundStockQuantity(
+        ((_globalTargetPay > totalEnteredPay ? _globalTargetPay : totalEnteredPay) - allocatedSum)
+            .clamp(0.0, double.infinity),
+        decimals: 2);
 
     return Dialog(
       insetPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 18),
@@ -953,9 +1106,20 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
                                       final int id = (inv['id'] as num).toInt();
                                       final double total = (inv['grand_total'] as num?)?.toDouble() ?? 0.0;
                                       final double prevPaid = (inv['previous_paid'] as num?)?.toDouble() ?? 0.0;
-                                      final double existingDisc = (inv['discount'] as num?)?.toDouble() ?? 0.0;
+                                      final double existingDisc =
+                                          ((inv['existing_discount'] ?? inv['discount']) as num?)?.toDouble() ?? 0.0;
                                       final double outBal = (inv['outstanding_balance'] as num?)?.toDouble() ?? 0.0;
                                       final double newDisc = _invAllocatedDisc[id] ?? 0.0;
+                                      final double newPay =
+                                          double.tryParse(_invPayCtrls[id]?.text.trim() ?? '0') ?? 0.0;
+                                      final double afterDiscBal = CalculationService.roundStockQuantity(
+                                        (outBal - newDisc).clamp(0.0, double.infinity),
+                                        decimals: 2,
+                                      );
+                                      final double finalBal = CalculationService.roundStockQuantity(
+                                        (outBal - newDisc - newPay).clamp(0.0, double.infinity),
+                                        decimals: 2,
+                                      );
                                       final items = (inv['items'] as List?) ?? [];
 
                                       return Card(
@@ -1024,11 +1188,11 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
                                                 spacing: 16,
                                                 runSpacing: 4,
                                                 children: [
-                                                  Text('Total: ₹${total.toStringAsFixed(2)}', style: const TextStyle(fontSize: 12)),
-                                                  Text('Prev Paid: ₹${prevPaid.toStringAsFixed(2)}', style: const TextStyle(fontSize: 12)),
+                                                  Text('Total Amount: ₹${total.toStringAsFixed(2)}', style: const TextStyle(fontSize: 12)),
+                                                  Text('Previously Paid: ₹${prevPaid.toStringAsFixed(2)}', style: const TextStyle(fontSize: 12)),
                                                   Text(
-                                                    'Discount: ₹${(existingDisc + newDisc).toStringAsFixed(2)}${newDisc > 0 ? ' (+₹${newDisc.toStringAsFixed(2)})' : ''}',
-                                                    style: const TextStyle(fontSize: 12),
+                                                    'Existing Discount: ₹${existingDisc.toStringAsFixed(2)}',
+                                                    style: const TextStyle(fontSize: 12, color: Colors.blueGrey),
                                                   ),
                                                   Text(
                                                     'Outstanding Balance: ₹${outBal.toStringAsFixed(2)}',
@@ -1039,20 +1203,53 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
                                               const SizedBox(height: 8),
                                               Row(
                                                 children: [
-                                                  const Text('Payment Amount (₹):', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                                                  Expanded(
+                                                    child: TextFormField(
+                                                      key: Key('bulk_inv_${idx}_disc_field'),
+                                                      controller: _invDiscCtrls[id],
+                                                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                                      decoration: const InputDecoration(
+                                                        labelText: 'Discount (₹)',
+                                                        border: OutlineInputBorder(),
+                                                        isDense: true,
+                                                        contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                                      ),
+                                                      onChanged: (v) => _onManualInvoiceDiscountChanged(id, v),
+                                                    ),
+                                                  ),
                                                   const SizedBox(width: 10),
-                                                  SizedBox(
-                                                    width: 160,
+                                                  Expanded(
                                                     child: TextFormField(
                                                       key: Key('bulk_inv_${idx}_pay_field'),
                                                       controller: _invPayCtrls[id],
                                                       keyboardType: const TextInputType.numberWithOptions(decimal: true),
                                                       decoration: const InputDecoration(
+                                                        labelText: 'Payment Amount (₹)',
                                                         border: OutlineInputBorder(),
                                                         isDense: true,
                                                         contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                                                       ),
                                                       onChanged: (v) => _onManualInvoicePaymentChanged(id, v),
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                              const SizedBox(height: 6),
+                                              Wrap(
+                                                spacing: 16,
+                                                runSpacing: 4,
+                                                children: [
+                                                  Text(
+                                                    'After Discount: ₹${afterDiscBal.toStringAsFixed(2)}',
+                                                    style: const TextStyle(fontSize: 11, color: Colors.blueGrey),
+                                                  ),
+                                                  Text(
+                                                    'Final Balance: ₹${finalBal.toStringAsFixed(2)}',
+                                                    key: Key('bulk_inv_${idx}_final_bal_text'),
+                                                    style: TextStyle(
+                                                      fontSize: 11,
+                                                      fontWeight: FontWeight.bold,
+                                                      color: finalBal <= 0.01 ? Colors.green.shade800 : Colors.deepOrange.shade800,
                                                     ),
                                                   ),
                                                 ],
@@ -1074,26 +1271,44 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
                                             Row(
                                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                                               children: [
-                                                const Text('Overall Summary', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-                                                TextButton(
-                                                  key: const Key('bulk_fill_full_btn'),
-                                                  onPressed: () {
-                                                    final remAfterDisc = (_sumOutstanding - totalEnteredDisc).clamp(0.0, double.infinity);
-                                                    _totalPayCtrl.text = remAfterDisc.toStringAsFixed(2);
-                                                    _reallocateOldestFirst();
-                                                    setState(() {});
-                                                  },
-                                                  child: const Text('Pay Full Balance'),
+                                                const Expanded(
+                                                  child: Text('Overall Summary', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                                                ),
+                                                Wrap(
+                                                  spacing: 8,
+                                                  children: [
+                                                    if (unallocated > 0.01)
+                                                      TextButton(
+                                                        key: const Key('bulk_redistribute_btn'),
+                                                        onPressed: () {
+                                                          _reallocateOldestFirst();
+                                                          setState(() {});
+                                                        },
+                                                        child: const Text('Redistribute Oldest-First'),
+                                                      ),
+                                                    TextButton(
+                                                      key: const Key('bulk_fill_full_btn'),
+                                                      onPressed: () {
+                                                        final remAfterDisc = (_sumOutstanding - allocatedDiscSum).clamp(0.0, double.infinity);
+                                                        _totalPayCtrl.text = remAfterDisc.toStringAsFixed(2);
+                                                        _reallocateOldestFirst();
+                                                        setState(() {});
+                                                      },
+                                                      child: const Text('Pay Full Balance'),
+                                                    ),
+                                                  ],
                                                 ),
                                               ],
                                             ),
-                                            _sumRow('Grand Total (Eligible Invoices)', _sumGrandTotal),
-                                            _sumRow('Total Paid Amount', _sumPrevPaid),
-                                            _sumRow('Total Discount', _sumExistingDisc + totalEnteredDisc),
-                                            _sumRow('Total Outstanding Balance', _sumOutstanding, bold: true),
-                                            _sumRow('Total Payment to Allocate', allocatedSum, bold: true),
+                                            _sumRow('Total Invoice Amount', _sumGrandTotal),
+                                            _sumRow('Total Previously Paid Amount', _sumPrevPaid),
+                                            _sumRow('Total Existing Discounts', _sumExistingDisc),
+                                            _sumRow('Total New Discounts', allocatedDiscSum),
+                                            _sumRow('Total Outstanding Before Current Allocation', _sumOutstanding, bold: true),
+                                            _sumRow('Total New Payment Amount', allocatedSum, bold: true),
+                                            _sumRow('Total Remaining Balance', remainingAfterAll, bold: true),
                                             if (unallocated > 0.01)
-                                              _sumRow('Unallocated Remaining', unallocated),
+                                              _sumRow('Unallocated Payment Amount', unallocated),
                                           ],
                                         ),
                                       ),
@@ -1335,7 +1550,10 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
         child: Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Text(label, style: TextStyle(fontSize: 12, fontWeight: bold ? FontWeight.bold : FontWeight.w500)),
+            Expanded(
+              child: Text(label, style: TextStyle(fontSize: 12, fontWeight: bold ? FontWeight.bold : FontWeight.w500)),
+            ),
+            const SizedBox(width: 8),
             Text('₹${val.toStringAsFixed(2)}', style: TextStyle(fontSize: 12, fontWeight: bold ? FontWeight.bold : FontWeight.w600)),
           ],
         ),

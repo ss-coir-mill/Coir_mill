@@ -110,12 +110,17 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
   String _companyContact = '';
   String _companyPhone = '';
   bool _loading = true;
+  String? _loadError;
   bool _saving = false;
   bool _isPrintingPdf = false;
   bool _isSavingPdf = false;
   String? _errorMessage;
   String? _pdfStatusMessage;
   Map<String, dynamic>? _generatedInvoice;
+  String? _originalCreatedAt;
+  double _recordedPaymentTotal = 0.0;
+  double _recordedDiscountTotal = 0.0;
+  int _paymentHistoryCount = 0;
 
   // A. Details
   final _invNoCtrl = TextEditingController();
@@ -184,6 +189,20 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
     super.initState();
     _svc = PurchaseInvoiceService(api: Provider.of<ApiService>(context, listen: false));
     _initData();
+  }
+
+  @override
+  void didUpdateWidget(covariant PurchaseInvoiceFormDialog oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.editInvoiceId != widget.editInvoiceId) {
+      setState(() {
+        _loading = true;
+        _loadError = null;
+        _generatedInvoice = null;
+        _errorMessage = null;
+      });
+      _initData();
+    }
   }
 
   int? _toInt(dynamic val) {
@@ -327,9 +346,17 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
     } catch (_) {}
 
     if (widget.editInvoiceId != null) {
-      final existing = await _svc.getPurchaseInvoiceById(widget.editInvoiceId!);
-      if (existing != null) {
-        _loadExistingInvoice(existing);
+      try {
+        final existing = await _svc.getPurchaseInvoiceById(widget.editInvoiceId!);
+        if (existing == null) {
+          _loadError =
+              'Purchase Invoice #${widget.editInvoiceId} could not be loaded. It may have been deleted or belongs to another company.';
+        } else {
+          await _loadExistingInvoice(existing);
+        }
+      } catch (e) {
+        _loadError =
+            'Failed to load Purchase Invoice #${widget.editInvoiceId}: ${e.toString().replaceAll('Exception:', '').trim()}';
       }
     } else {
       _invNoCtrl.text = await _svc.generatePurchaseInvoiceNo();
@@ -638,6 +665,11 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
   Future<void> _loadExistingInvoice(Map<String, dynamic> inv) async {
     _invNoCtrl.text = (inv['invoice_no'] ?? '').toString();
     _linkedPurchaseId = _toInt(inv['purchase_id']);
+    _originalCreatedAt = inv['created_at']?.toString();
+    _recordedPaymentTotal = (inv['recorded_payment_total'] as num?)?.toDouble() ?? 0.0;
+    _recordedDiscountTotal = (inv['recorded_discount_total'] as num?)?.toDouble() ?? 0.0;
+    _paymentHistoryCount = (inv['payment_history_count'] as num?)?.toInt() ?? 0;
+
     _invoiceDate = _parseDisplayDate(inv['invoice_date']?.toString()) ?? DateTime.now();
     _purchaseDate = _parseDisplayDate(inv['purchase_date']?.toString()) ?? DateTime.now();
     _paymentDate = DateTime.tryParse(inv['payment_date']?.toString() ?? '') ?? DateTime.now();
@@ -659,10 +691,13 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
     _lrCtrl.text = (inv['lr_no'] ?? '').toString();
     _transporterCtrl.text = (inv['transporter'] ?? '').toString();
 
+    _previousPaid = (inv['previous_paid'] as num?)?.toDouble() ?? 0.0;
     _paidAmountCtrl.text = (inv['paid_amount'] ?? 0).toString();
     _discountCtrl.text = (inv['discount'] ?? 0).toString();
-    _selectedPaymentAccount = inv['payment_account']?.toString() ?? _defaultPaymentAccount();
-    _selectedPaymentMode = inv['payment_account_type']?.toString() ?? inv['payment_method']?.toString() ?? _defaultPaymentMode();
+    final rawAcc = (inv['payment_account'] ?? '').toString().trim();
+    _selectedPaymentAccount = rawAcc.isNotEmpty ? rawAcc : _defaultPaymentAccount();
+    final rawMode = (inv['payment_account_type'] ?? inv['payment_method'] ?? '').toString().trim();
+    _selectedPaymentMode = rawMode.isNotEmpty ? rawMode : _defaultPaymentMode();
 
     _remarksCtrl.text = (inv['remarks'] ?? '').toString();
     _bankNameCtrl.text = (inv['vendor_bank_name'] ?? '').toString();
@@ -676,6 +711,26 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
     _chequeNoCtrl.text = (inv['cheque_no'] ?? '').toString();
     _chequeDateCtrl.text = (inv['cheque_date'] ?? '').toString();
     _refNoCtrl.text = (inv['reference_no'] ?? '').toString();
+
+    // Populate Vendor from saved snapshot first, falling back to master vendor without overwriting saved bank/UPI fields
+    final savedVendor = inv['vendor'] is Map ? Map<String, dynamic>.from(inv['vendor'] as Map) : null;
+    final masterVendor = _findVendor(_toInt(inv['vendor_id']));
+    final mergedVendor = <String, dynamic>{
+      if (masterVendor != null) ...masterVendor,
+      if (savedVendor != null) ...savedVendor,
+    };
+    _selectedVendorId = _toInt(inv['vendor_id']) ?? _toInt(mergedVendor['id']);
+    if (mergedVendor.isNotEmpty) {
+      _vendorNameCtrl.text = (mergedVendor['name'] ?? inv['vendor_name'] ?? '').toString();
+      _vendorGstinCtrl.text = (mergedVendor['gstin'] ?? '').toString();
+      _vendorStateCtrl.text = (mergedVendor['state'] ?? '').toString();
+      _vendorAddrCtrl.text = (mergedVendor['address'] ?? '').toString();
+      _vendorContactCtrl.text = (mergedVendor['contact_person'] ?? '').toString();
+      _vendorPhoneCtrl.text = (mergedVendor['phone'] ?? '').toString();
+      _applyVendor(_selectedVendorId, overwriteFields: false, fallbackVendor: mergedVendor);
+    } else if ((inv['vendor_name'] ?? '').toString().trim().isNotEmpty) {
+      _vendorNameCtrl.text = inv['vendor_name'].toString().trim();
+    }
 
     final bool wasLegacySameAsVendor = (inv['same_as_vendor'] ?? 0) == 1 || inv['same_as_vendor'] == true;
     final rawDelName = (inv['delivery_name'] ?? '').toString().trim();
@@ -704,68 +759,14 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
       _deliveryContactCtrl.text = rawDelContact;
       _deliveryPhoneCtrl.text = rawDelPhone;
     }
-    final savedBankSnapshot = {
-      'name': _bankNameCtrl.text,
-      'ac_no': _bankAcNoCtrl.text,
-      'ifsc': _bankIfscCtrl.text,
-      'ac_type': _bankAcType,
-      'addr': _bankAddrCtrl.text,
-    };
 
-    // Always synchronize from latest valid saved source purchase if available
-    Map<String, dynamic>? latestSourcePurchase;
-    if (_linkedPurchaseId != null) {
-      for (final p in widget.purchases) {
-        if (p != null && _toInt(p['id']) == _linkedPurchaseId) {
-          latestSourcePurchase = Map<String, dynamic>.from(p as Map);
-          break;
-        }
-      }
-    }
-
-    if (latestSourcePurchase != null) {
-      final rawSavedItems = (inv['items'] as List?) ?? [];
-      await _applyLinkedPurchase(
-        latestSourcePurchase,
-        overwriteBankFields: false,
-        loadPayments: false,
-      );
-      if (rawSavedItems.isNotEmpty && _items.isNotEmpty) {
-        final firstSaved = Map<String, dynamic>.from(rawSavedItems.first as Map);
-        if (_items.first.hsnCtrl.text.trim().isEmpty && (firstSaved['hsn'] ?? '').toString().isNotEmpty) {
-          _items.first.hsnCtrl.text = firstSaved['hsn'].toString();
-        }
-        final savedGst = (firstSaved['gst_rate'] as num?)?.toDouble() ?? 0.0;
-        if ((double.tryParse(_items.first.gstRateCtrl.text) ?? 0.0) <= 0 && savedGst > 0) {
-          _items.first.gstRateCtrl.text = CalculationService.formatStockQuantity(savedGst);
-        }
-      }
-      if (!_sameAsBuyer) {
-        _deliveryNameCtrl.text = rawDelName;
-        _deliveryAddrCtrl.text = rawDelAddr;
-        _deliveryStateCtrl.text = rawDelState;
-        _deliveryGstinCtrl.text = _companyGstin;
-        _deliveryContactCtrl.text = rawDelContact;
-        _deliveryPhoneCtrl.text = rawDelPhone;
-      } else {
-        _applyCompanyToDelivery();
-      }
-      if ((savedBankSnapshot['name'] ?? '').isNotEmpty || (savedBankSnapshot['ac_no'] ?? '').isNotEmpty) {
-        _bankNameCtrl.text = savedBankSnapshot['name'] ?? '';
-        _bankAcNoCtrl.text = savedBankSnapshot['ac_no'] ?? '';
-        _bankIfscCtrl.text = savedBankSnapshot['ifsc'] ?? '';
-        _bankAcType = savedBankSnapshot['ac_type'] ?? 'Savings';
-        _bankAddrCtrl.text = savedBankSnapshot['addr'] ?? '';
-      }
-    } else {
-      final fallbackVendor = inv['vendor'] is Map ? Map<String, dynamic>.from(inv['vendor']) : null;
-      _applyVendor(_toInt(inv['vendor_id']), overwriteFields: true, fallbackVendor: fallbackVendor);
-
+    // Preserve saved invoice items on edit; only rebuild from linked purchase if invoice has no items
+    final rawItems = (inv['items'] as List?) ?? [];
+    if (rawItems.isNotEmpty) {
       for (final it in _items) {
         it.dispose();
       }
       _items.clear();
-      final rawItems = (inv['items'] as List?) ?? [];
       for (final raw in rawItems) {
         final it = Map<String, dynamic>.from(raw as Map);
         final conv = (it['conversion_factor'] as num?)?.toDouble() ?? 1.0;
@@ -789,10 +790,33 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
           ),
         );
       }
+    } else if (_linkedPurchaseId != null) {
+      Map<String, dynamic>? latestSourcePurchase;
+      for (final p in widget.purchases) {
+        if (p != null && _toInt(p['id']) == _linkedPurchaseId) {
+          latestSourcePurchase = Map<String, dynamic>.from(p as Map);
+          break;
+        }
+      }
+      if (latestSourcePurchase != null) {
+        await _applyLinkedPurchase(
+          latestSourcePurchase,
+          overwriteBankFields: false,
+          loadPayments: false,
+        );
+      }
+    } else {
+      _items.clear();
+      _addStandaloneItem();
     }
 
     if (_linkedPurchaseId != null) {
       await _loadPreviousPayments(_linkedPurchaseId!, excludeInvoiceId: widget.editInvoiceId);
+      if (_previousPaid <= 0) {
+        _originalLinkedGrandTotal = 0.0;
+      }
+    } else {
+      _originalLinkedGrandTotal = 0.0;
     }
   }
 
@@ -956,6 +980,33 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
       final grandTotal = _originalLinkedGrandTotal > 0
           ? _originalLinkedGrandTotal
           : (summary['grand_total'] ?? 0.0);
+      if (widget.editInvoiceId != null && _recordedPaymentTotal > 0) {
+        if (paidAmt + 0.01 < _recordedPaymentTotal) {
+          setState(() {
+            _saving = false;
+            _errorMessage =
+                'Paid Amount (₹${paidAmt.toStringAsFixed(2)}) cannot be less than recorded payment history (₹${_recordedPaymentTotal.toStringAsFixed(2)}).';
+          });
+          return;
+        }
+        if (discAmt + 0.01 < _recordedDiscountTotal) {
+          setState(() {
+            _saving = false;
+            _errorMessage =
+                'Discount (₹${discAmt.toStringAsFixed(2)}) cannot be less than recorded payment discount (₹${_recordedDiscountTotal.toStringAsFixed(2)}).';
+          });
+          return;
+        }
+        final minSettled = _previousPaid + _recordedPaymentTotal + _recordedDiscountTotal;
+        if (grandTotal + 0.01 < minSettled) {
+          setState(() {
+            _saving = false;
+            _errorMessage =
+                'Grand Total (₹${grandTotal.toStringAsFixed(2)}) cannot be less than settled payments (₹${minSettled.toStringAsFixed(2)}).';
+          });
+          return;
+        }
+      }
       final cumulativePaid = _previousPaid + paidAmt;
       final balAmt = CalculationService.calculatePurchaseInvoiceBalance(
         grandTotal: grandTotal,
@@ -1067,7 +1118,9 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
         'cheque_no': modeClass == 'cheque' ? _chequeNoCtrl.text.trim() : '',
         'cheque_date': modeClass == 'cheque' ? _chequeDateCtrl.text.trim() : '',
         'reference_no': modeClass == 'cash' ? '' : _refNoCtrl.text.trim(),
-        'created_at': DateTime.now().toIso8601String(),
+        'created_at': (widget.editInvoiceId != null && (_originalCreatedAt ?? '').isNotEmpty)
+            ? _originalCreatedAt
+            : DateTime.now().toIso8601String(),
       };
 
       final itemList = _items.map((it) {
@@ -1328,6 +1381,43 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
         child: Padding(
           padding: EdgeInsets.all(32),
           child: CircularProgressIndicator(),
+        ),
+      );
+    }
+    if (_loadError != null) {
+      return Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.error_outline, color: Colors.red.shade700, size: 48),
+            const SizedBox(height: 12),
+            const Text('Unable to Open Invoice for Editing', style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 8),
+            Text(_loadError!, textAlign: TextAlign.center, style: const TextStyle(color: Colors.black87)),
+            const SizedBox(height: 16),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                OutlinedButton(
+                  onPressed: widget.onCancel ?? () => Navigator.pop(context, false),
+                  child: const Text('Close'),
+                ),
+                const SizedBox(width: 10),
+                ElevatedButton.icon(
+                  onPressed: () {
+                    setState(() {
+                      _loading = true;
+                      _loadError = null;
+                    });
+                    _initData();
+                  },
+                  icon: const Icon(Icons.refresh),
+                  label: const Text('Retry'),
+                ),
+              ],
+            ),
+          ],
         ),
       );
     }
@@ -2207,6 +2297,24 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
 
                   // G. Payment Details
                   _sectionTitle('G. Payment Details'),
+                  if (_paymentHistoryCount > 0 || _recordedPaymentTotal > 0 || _recordedDiscountTotal > 0)
+                    Container(
+                      width: double.infinity,
+                      margin: const EdgeInsets.only(bottom: 8),
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: Colors.amber.shade50,
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(color: Colors.amber.shade300),
+                      ),
+                      child: Text(
+                        'Recorded Payment History ($_paymentHistoryCount payment(s)): Paid ₹${_recordedPaymentTotal.toStringAsFixed(2)}'
+                        '${_recordedDiscountTotal > 0 ? ' • Discount ₹${_recordedDiscountTotal.toStringAsFixed(2)}' : ''}. '
+                        'Editing this invoice preserves recorded payments.',
+                        key: const Key('pinv_payment_history_lock_banner'),
+                        style: TextStyle(fontSize: 11, color: Colors.amber.shade900, fontWeight: FontWeight.w600),
+                      ),
+                    ),
                   if (_previousPaid > 0)
                     Padding(
                       padding: const EdgeInsets.only(bottom: 8),
@@ -2225,8 +2333,15 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                         child: TextFormField(
                           key: const Key('pinv_paid_field'),
                           controller: _paidAmountCtrl,
+                          readOnly: _recordedPaymentTotal > 0,
                           keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                          decoration: const InputDecoration(labelText: 'Current Paid Amount (₹)', border: OutlineInputBorder(), isDense: true),
+                          decoration: InputDecoration(
+                            labelText: _recordedPaymentTotal > 0 ? 'Current Paid Amount (Locked by History)' : 'Current Paid Amount (₹)',
+                            border: const OutlineInputBorder(),
+                            isDense: true,
+                            filled: _recordedPaymentTotal > 0,
+                            fillColor: _recordedPaymentTotal > 0 ? Colors.grey.shade100 : null,
+                          ),
                           onChanged: (_) {
                             _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal);
                             setState(() {});

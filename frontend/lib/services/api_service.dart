@@ -7965,6 +7965,50 @@ class ApiService {
     throw Exception(_extractApiError(res, 'Failed to process client bulk payment', uri: uri));
   }
 
+  Future<Map<String, dynamic>?> getGstInvoiceById(int id) async {
+    try {
+      var headers = await _getAuthHeadersWithCompany();
+      final uri = Uri.parse('$_baseUrl/sales/gst-invoices/$id');
+      var res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
+      if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+        headers = await _getAuthHeadersWithCompany();
+        res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
+      }
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is Map) {
+          return Map<String, dynamic>.from(decoded);
+        }
+      }
+    } catch (e) {
+      debugPrint('[ApiService] getGstInvoiceById($id) error: $e');
+    }
+    return null;
+  }
+
+  Future<Map<String, dynamic>> updateGstInvoice(
+    int id,
+    Map<String, dynamic> payload,
+  ) async {
+    var headers = await _getAuthHeadersWithCompany();
+    final uri = Uri.parse('$_baseUrl/sales/gst-invoices/$id');
+    final body = jsonEncode(payload);
+    var res = await http.put(uri, headers: headers, body: body).timeout(const Duration(seconds: 25));
+    if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+      headers = await _getAuthHeadersWithCompany();
+      res = await http.put(uri, headers: headers, body: body).timeout(const Duration(seconds: 25));
+    }
+    if (res.statusCode == 200) {
+      final decoded = jsonDecode(res.body);
+      if (decoded is Map) {
+        SyncService.notifyDataChanged();
+        return Map<String, dynamic>.from(decoded);
+      }
+      throw Exception('Unexpected response format while updating sales invoice.');
+    }
+    throw Exception(_extractApiError(res, 'Failed to update sales invoice', uri: uri));
+  }
+
   Future<Map<String, dynamic>> recordSalesOrderPayment(
     int saleId,
     Map<String, dynamic> payload, {

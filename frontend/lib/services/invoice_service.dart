@@ -368,15 +368,53 @@ class InvoiceService {
     );
     if (rows.isEmpty) return null;
     final inv = Map<String, dynamic>.from(rows.first);
-    inv['items'] = await db.query(
+    final rawItems = await db.query(
       'gst_invoice_items',
       where: 'invoice_id = ?',
       whereArgs: [id],
       orderBy: 's_no ASC',
     );
-    if (inv['customer_snapshot'] != null) {
+    final double headerGstRate = (inv['gst_rate'] as num?)?.toDouble() ?? 0.0;
+    inv['items'] = rawItems.map((rawIt) {
+      final it = Map<String, dynamic>.from(rawIt);
+      double itemGst = (it['gst_rate'] as num?)?.toDouble() ?? 0.0;
+      if (itemGst <= 0) {
+        final cRate = (it['cgst_rate'] as num?)?.toDouble() ?? 0.0;
+        final sRate = (it['sgst_rate'] as num?)?.toDouble() ?? 0.0;
+        final iRate = (it['igst_rate'] as num?)?.toDouble() ?? 0.0;
+        itemGst = cRate + sRate + iRate;
+      }
+      if (itemGst <= 0) {
+        final taxSum = ((it['cgst_amount'] as num?)?.toDouble() ?? 0.0) +
+            ((it['sgst_amount'] as num?)?.toDouble() ?? 0.0) +
+            ((it['igst_amount'] as num?)?.toDouble() ?? 0.0);
+        if (taxSum > 0 && headerGstRate > 0) {
+          itemGst = headerGstRate;
+        }
+      }
+      it['gst_rate'] = itemGst;
+      return it;
+    }).toList();
+    if (inv['customer_snapshot'] != null && inv['customer_snapshot'].toString().trim().isNotEmpty) {
       try {
         inv['customer'] = jsonDecode(inv['customer_snapshot']);
+      } catch (_) {}
+    }
+    if ((inv['customer'] == null || (inv['customer'] is Map && (inv['customer'] as Map).isEmpty)) &&
+        inv['customer_id'] != null) {
+      try {
+        final custRows = await db.query(
+          'gst_customers',
+          where: 'id = ?',
+          whereArgs: [inv['customer_id']],
+          limit: 1,
+        );
+        if (custRows.isNotEmpty) {
+          final cMap = Map<String, dynamic>.from(custRows.first);
+          cMap['company_name'] ??= cMap['name_board'];
+          inv['customer'] = cMap;
+          inv['customer_name'] ??= cMap['name_board'];
+        }
       } catch (_) {}
     }
     if ((inv['sale_order_date'] ?? '').toString().trim().isEmpty && inv['sale_id'] != null) {
@@ -401,8 +439,20 @@ class InvoiceService {
         orderBy: 'id DESC',
       );
       inv['payment_history'] = payRows;
+      inv['payment_history_count'] = payRows.length;
+      inv['recorded_payment_total'] = CalculationService.roundStockQuantity(
+        payRows.fold<double>(0.0, (s, r) => s + ((r['amount'] as num?)?.toDouble() ?? 0.0)),
+        decimals: 2,
+      );
+      inv['recorded_discount_total'] = CalculationService.roundStockQuantity(
+        payRows.fold<double>(0.0, (s, r) => s + ((r['discount_amount'] as num?)?.toDouble() ?? 0.0)),
+        decimals: 2,
+      );
     } catch (_) {
       inv['payment_history'] = const [];
+      inv['payment_history_count'] = 0;
+      inv['recorded_payment_total'] = 0.0;
+      inv['recorded_discount_total'] = 0.0;
     }
     return inv;
   }
@@ -602,11 +652,13 @@ class InvoiceService {
     final db = await _db.database;
     await _ensureSaleIdColumn(db);
     final compId = db.companyId;
-    invoiceData['company_id'] = compId;
+    final updateData = Map<String, dynamic>.from(invoiceData);
+    updateData.remove('created_at');
+    updateData['company_id'] = compId;
     await db.transaction((txn) async {
       await txn.update(
         'gst_invoices',
-        invoiceData,
+        updateData,
         where: 'id = ?',
         whereArgs: [id],
       );
@@ -626,8 +678,8 @@ class InvoiceService {
     });
 
     // --- Ledger & Payment Account Integration ---
-    await _syncGstInvoiceToLedger(id, invoiceData);
-    await _syncToSalesInvoice(invoiceData);
+    await _syncGstInvoiceToLedger(id, updateData);
+    await _syncToSalesInvoice(updateData);
 
     gstInvoiceUpdateNotifier.value++;
     SyncService.triggerAutoSync(debounceSeconds: 2);

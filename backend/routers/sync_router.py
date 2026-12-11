@@ -1368,6 +1368,7 @@ def db_update(
     _verify_sync_action_permission(table, "update", data, current_user, company_id, reg_db)
 
     # Owner Decision 2: Guard against updating locked/verified records via DB update proxy
+    id_rows = []
     if where:
         try:
             converted_w, w_p = _convert_positional_to_named(where, where_args)
@@ -1400,6 +1401,34 @@ def db_update(
             converted_w, w_p = _convert_positional_to_named(where, where_args)
             existing_txns = db.execute(text(f"SELECT payment_account, company_id FROM transactions WHERE {converted_w}"), w_p).fetchall()
             old_accounts = [(row[0], row[1]) for row in existing_txns if row[0]]
+        except Exception:
+            pass
+    elif table.lower() in ("gst_invoices", "purchase_invoices") and where:
+        try:
+            from services.invoice_payment_service import validate_invoice_edit_against_payment_history
+
+            is_pur = table.lower() == "purchase_invoices"
+            model_cls = models.PurchaseInvoice if is_pur else models.GstInvoice
+            for r in id_rows:
+                if r and r[0]:
+                    row_obj = db.query(model_cls).filter(model_cls.id == int(r[0])).first()
+                    if row_obj:
+                        new_grand = float(data["grand_total"]) if "grand_total" in data and data["grand_total"] is not None else float(row_obj.grand_total or 0.0)
+                        new_paid = float(data["paid_amount"]) if "paid_amount" in data and data["paid_amount"] is not None else float(row_obj.paid_amount or 0.0)
+                        new_disc = float(data["discount"]) if "discount" in data and data["discount"] is not None else float(row_obj.discount or 0.0)
+                        prev_paid = float(getattr(row_obj, "previous_paid", 0.0) or 0.0) if is_pur else 0.0
+                        validate_invoice_edit_against_payment_history(
+                            db,
+                            is_purchase=is_pur,
+                            invoice_id=int(r[0]),
+                            new_grand_total=new_grand,
+                            new_paid_amount=new_paid,
+                            new_discount=new_disc,
+                            previous_paid=prev_paid,
+                            company_id=getattr(row_obj, "company_id", None) or company_id,
+                        )
+        except HTTPException:
+            raise
         except Exception:
             pass
     elif table.lower() == "accounts" and where:

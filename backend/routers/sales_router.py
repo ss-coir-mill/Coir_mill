@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Body, Depends, HTTPException, Header
 from sqlalchemy.orm import Session
 from typing import Optional
+import json
 import models, schemas, crud, auth
 from tenant_db_manager import get_tenant_db, get_registry_db
 from rbac import require_permission, RBACService
@@ -418,3 +419,353 @@ def create_sales_order_payment(
         reg_db=reg_db,
         idempotency_key=x_idempotency_key,
     )
+
+
+def _require_gst_invoice_perm(reg_db: Session, user: models.User, company_id: int, action: str):
+    if RBACService.is_read_only_user(reg_db, user, company_id) and action not in ("read", "view"):
+        raise HTTPException(status_code=403, detail="Read-only access: sales invoice modifications are not permitted.")
+    if action in ("read", "view"):
+        checks = [
+            ("sales.invoices", "view"),
+            ("sales.invoices", "view_details"),
+            ("sales.invoices", "read"),
+            ("sales", "view"),
+            ("sales", "read"),
+        ]
+    else:
+        checks = [
+            ("sales.invoices", "edit"),
+            ("sales.invoices", "update"),
+            ("sales.invoices", "manage"),
+            ("sales", "update"),
+            ("sales", "edit"),
+            ("sales", "manage"),
+        ]
+    if not any(RBACService.has_permission(reg_db, user, company_id, mod, act) for mod, act in checks):
+        raise HTTPException(status_code=403, detail=f"Access Denied: Requires sales invoice {action} permission.")
+
+
+def _serialize_gst_invoice(
+    db: Session,
+    gi: models.GstInvoice,
+    items: list[models.GstInvoiceItem],
+) -> dict:
+    from services.invoice_payment_service import (
+        compute_gst_invoice_financials,
+        from_paise,
+        get_recorded_invoice_payment_totals,
+    )
+
+    cust = None
+    if gi.customer_snapshot:
+        try:
+            parsed = json.loads(gi.customer_snapshot)
+            if isinstance(parsed, dict):
+                cust = parsed
+        except Exception:
+            cust = None
+    if not cust and gi.customer_id:
+        gc = db.query(models.GstCustomer).filter(models.GstCustomer.id == gi.customer_id).first()
+        if gc:
+            cust = {
+                "id": gc.id,
+                "name_board": gc.name_board,
+                "company_name": gc.name_board,
+                "gstin": gc.gstin or "",
+                "state": gc.state or "",
+                "address": gc.address or "",
+                "contact_person": gc.contact_person or "",
+                "phone": gc.phone or "",
+            }
+
+    sale_order_date = getattr(gi, "sale_order_date", None)
+    if (not sale_order_date) and gi.sale_id:
+        so = db.query(models.Invoice).filter(models.Invoice.id == gi.sale_id).first()
+        if so and so.date is not None:
+            sale_order_date = so.date.strftime("%d/%m/%Y") if hasattr(so.date, "strftime") else str(so.date)[:10]
+
+    rec_p, rec_d, rec_cnt = get_recorded_invoice_payment_totals(
+        db, is_purchase=False, invoice_id=gi.id, company_id=gi.company_id
+    )
+    fin = compute_gst_invoice_financials(gi)
+
+    out_items = []
+    for it in items:
+        item_gst = round(
+            float(it.cgst_rate or 0.0) + float(it.sgst_rate or 0.0) + float(it.igst_rate or 0.0),
+            2,
+        )
+        if item_gst <= 0 and (
+            float(it.cgst_amount or 0.0) + float(it.sgst_amount or 0.0) + float(it.igst_amount or 0.0) > 0
+        ):
+            item_gst = float(gi.gst_rate or 0.0)
+        out_items.append(
+            {
+                "id": it.id,
+                "invoice_id": it.invoice_id,
+                "s_no": it.s_no,
+                "description": it.description,
+                "hsn": it.hsn,
+                "qty": it.qty,
+                "rate": it.rate,
+                "amount": it.amount,
+                "unit": it.unit,
+                "discount": it.discount,
+                "taxable_amount": it.taxable_amount,
+                "cgst_rate": it.cgst_rate,
+                "cgst_amount": it.cgst_amount,
+                "sgst_rate": it.sgst_rate,
+                "sgst_amount": it.sgst_amount,
+                "igst_rate": it.igst_rate,
+                "igst_amount": it.igst_amount,
+                "gst_rate": item_gst,
+                "item_total": it.item_total,
+                "unit_type": it.unit_type,
+                "secondary_quantity": it.secondary_quantity,
+                "secondary_unit": it.secondary_unit,
+            }
+        )
+
+    return {
+        "id": gi.id,
+        "company_id": gi.company_id,
+        "sale_id": gi.sale_id,
+        "invoice_no": gi.invoice_no,
+        "date": gi.date,
+        "sale_order_date": sale_order_date,
+        "customer_id": gi.customer_id,
+        "customer": cust or {},
+        "customer_name": (cust or {}).get("name_board") or (cust or {}).get("company_name") or "",
+        "customer_snapshot": gi.customer_snapshot,
+        "weight": gi.weight,
+        "weight_adj": gi.weight_adj,
+        "total_weight": gi.total_weight,
+        "loading_charges": gi.loading_charges,
+        "freight_charges": gi.freight_charges,
+        "freight_paid_by": gi.freight_paid_by,
+        "vehicle_no": gi.vehicle_no,
+        "lr_no": gi.lr_no,
+        "transporter": gi.transporter,
+        "gst_rate": gi.gst_rate,
+        "is_inter_state": gi.is_inter_state,
+        "subtotal": gi.subtotal,
+        "taxable_amount": gi.taxable_amount,
+        "cgst_amount": gi.cgst_amount,
+        "sgst_amount": gi.sgst_amount,
+        "igst_amount": gi.igst_amount,
+        "round_off": gi.round_off,
+        "grand_total": gi.grand_total,
+        "remarks": gi.remarks,
+        "bank_details": gi.bank_details,
+        "payment_account": gi.payment_account,
+        "payment_account_type": gi.payment_account_type,
+        "payment_account_id": gi.payment_account_id,
+        "payment_method": gi.payment_method,
+        "paid_amount": gi.paid_amount,
+        "discount": gi.discount,
+        "balance_amount": fin["outstanding_balance"] if gi.balance_amount is None else gi.balance_amount,
+        "status": gi.status,
+        "due_date": gi.due_date,
+        "place_of_supply": gi.place_of_supply,
+        "reverse_charge": gi.reverse_charge,
+        "irn": gi.irn,
+        "ack_no": gi.ack_no,
+        "ack_date": gi.ack_date,
+        "qr_code": gi.qr_code,
+        "e_way_bill_no": gi.e_way_bill_no,
+        "ship_name": gi.ship_name,
+        "ship_address": gi.ship_address,
+        "ship_gstin": gi.ship_gstin,
+        "ship_state": gi.ship_state,
+        "ship_state_code": gi.ship_state_code,
+        "ship_contact": gi.ship_contact,
+        "ship_phone": gi.ship_phone,
+        "transport_mode": gi.transport_mode,
+        "delivery_date": gi.delivery_date,
+        "payment_terms": gi.payment_terms,
+        "payment_due_date": gi.payment_due_date,
+        "declaration": gi.declaration,
+        "upi_id": getattr(gi, "upi_id", None),
+        "cheque_no": getattr(gi, "cheque_no", None),
+        "cheque_date": getattr(gi, "cheque_date", None),
+        "reference_no": getattr(gi, "reference_no", None),
+        "recorded_payment_total": from_paise(rec_p),
+        "recorded_discount_total": from_paise(rec_d),
+        "payment_history_count": rec_cnt,
+        "created_at": gi.created_at,
+        "items": out_items,
+    }
+
+
+@router.get("/gst-invoices/{invoice_id}")
+def get_gst_invoice_detail(
+    invoice_id: int,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db),
+    db: Session = Depends(get_tenant_db),
+):
+    _require_gst_invoice_perm(reg_db, current_user, company_id, "read")
+    from services.invoice_payment_service import ensure_payment_management_schema
+    ensure_payment_management_schema(db)
+    gi = (
+        db.query(models.GstInvoice)
+        .filter(
+            models.GstInvoice.id == invoice_id,
+            (models.GstInvoice.company_id == company_id) | (models.GstInvoice.company_id.is_(None)),
+        )
+        .first()
+    )
+    if not gi:
+        raise HTTPException(status_code=404, detail="Sales / GST Invoice not found.")
+    items = (
+        db.query(models.GstInvoiceItem)
+        .filter(models.GstInvoiceItem.invoice_id == gi.id)
+        .order_by(models.GstInvoiceItem.s_no.asc())
+        .all()
+    )
+    return _serialize_gst_invoice(db, gi, items)
+
+
+@router.put("/gst-invoices/{invoice_id}")
+def update_gst_invoice_detail(
+    invoice_id: int,
+    payload: dict = Body(...),
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db),
+    db: Session = Depends(get_tenant_db),
+):
+    _require_gst_invoice_perm(reg_db, current_user, company_id, "update")
+    from services.invoice_payment_service import (
+        _sync_sale_order_from_gst_invoices,
+        compute_gst_invoice_financials,
+        ensure_payment_management_schema,
+        validate_invoice_edit_against_payment_history,
+    )
+    ensure_payment_management_schema(db)
+    gi = LockManager.acquire_level1_entity(db, models.GstInvoice, invoice_id)
+    if not gi:
+        raise HTTPException(status_code=404, detail="Sales / GST Invoice not found.")
+    TenantGuard.validate_record_access(db, current_user, gi)
+    VerificationLockGuard.check_mutation_allowed(
+        db=db, current_user=current_user, entity_type="gst_invoices", entity_id=invoice_id
+    )
+
+    before_state = {
+        "invoice_no": gi.invoice_no,
+        "grand_total": gi.grand_total,
+        "paid_amount": gi.paid_amount,
+        "discount": gi.discount,
+        "balance_amount": gi.balance_amount,
+        "status": gi.status,
+    }
+    try:
+        for k, v in payload.items():
+            if k in ("items", "id", "company_id", "created_at"):
+                continue
+            if k == "invoice_no":
+                clean_no = str(v or "").strip()
+                if not clean_no:
+                    raise HTTPException(status_code=400, detail="Invoice number cannot be empty.")
+                dup = (
+                    db.query(models.GstInvoice.id)
+                    .filter(
+                        models.GstInvoice.id != invoice_id,
+                        (models.GstInvoice.company_id == company_id) | (models.GstInvoice.company_id.is_(None)),
+                        models.GstInvoice.invoice_no == clean_no,
+                    )
+                    .first()
+                )
+                if dup:
+                    raise HTTPException(status_code=400, detail=f"Sales Invoice number '{clean_no}' already exists.")
+                gi.invoice_no = clean_no
+                continue
+            if hasattr(models.GstInvoice, k):
+                setattr(gi, k, v)
+
+        raw_freight_by = str(gi.freight_paid_by or "Buyer").strip().lower()
+        if raw_freight_by == "none":
+            gi.freight_paid_by = "None"
+            gi.loading_charges = 0.0
+            gi.freight_charges = 0.0
+        elif raw_freight_by == "seller":
+            gi.freight_paid_by = "Seller"
+        elif raw_freight_by == "buyer":
+            gi.freight_paid_by = "Buyer"
+
+        new_paid = float(gi.paid_amount or 0.0)
+        new_disc = float(gi.discount or 0.0)
+        new_grand = float(gi.grand_total or 0.0)
+        if new_paid < 0 or new_disc < 0:
+            raise HTTPException(status_code=400, detail="Paid amount and discount cannot be negative.")
+
+        validate_invoice_edit_against_payment_history(
+            db,
+            is_purchase=False,
+            invoice_id=invoice_id,
+            new_grand_total=new_grand,
+            new_paid_amount=new_paid,
+            new_discount=new_disc,
+            company_id=gi.company_id or company_id,
+        )
+
+        fin = compute_gst_invoice_financials(gi)
+        gi.balance_amount = fin["outstanding_balance"]
+        if str(gi.status or "").strip().lower() not in ("cancelled", "void", "reversed", "deleted"):
+            gi.status = fin["status"]
+
+        if "items" in payload:
+            db.query(models.GstInvoiceItem).filter(models.GstInvoiceItem.invoice_id == invoice_id).delete()
+            created_items = []
+            for idx, it in enumerate(payload.get("items") or [], start=1):
+                item_fields = {
+                    k: v for k, v in it.items()
+                    if k not in ("id", "company_id", "invoice_id") and hasattr(models.GstInvoiceItem, k)
+                }
+                item_fields["company_id"] = gi.company_id or company_id
+                item_fields["invoice_id"] = gi.id
+                item_fields.setdefault("s_no", idx)
+                db_item = models.GstInvoiceItem(**item_fields)
+                db.add(db_item)
+                created_items.append(db_item)
+        else:
+            created_items = (
+                db.query(models.GstInvoiceItem)
+                .filter(models.GstInvoiceItem.invoice_id == invoice_id)
+                .order_by(models.GstInvoiceItem.s_no.asc())
+                .all()
+            )
+
+        _sync_sale_order_from_gst_invoices(db, gi.sale_id, company_id)
+        VerificationLockGuard.apply_post_mutation_transition("gst_invoices", invoice_id)
+        GovernanceAuditHook.record_audit(
+            db=db,
+            actor=current_user,
+            action="UPDATE",
+            entity_type="gst_invoices",
+            entity_id=invoice_id,
+            company_id=gi.company_id or company_id,
+            organisation_id=getattr(current_user, "organization_id", None),
+            before_state=before_state,
+            after_state={
+                "invoice_no": gi.invoice_no,
+                "grand_total": gi.grand_total,
+                "paid_amount": gi.paid_amount,
+                "discount": gi.discount,
+                "balance_amount": gi.balance_amount,
+                "status": gi.status,
+            },
+        )
+        db.commit()
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=f"Failed to update sales invoice: {str(exc)}")
+
+    db.refresh(gi)
+    for it in created_items:
+        db.refresh(it)
+    return _serialize_gst_invoice(db, gi, created_items)

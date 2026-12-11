@@ -31,7 +31,103 @@ from services.lock_manager import LockManager
 from services.tenant_guard import TenantGuard
 
 
-EXCLUDED_STATUSES = {"cancelled", "void", "reversed", "deleted"}
+EXCLUDED_STATUSES = {
+    "cancelled",
+    "void",
+    "reversed",
+    "deleted",
+    "draft",
+    "failed",
+    "failed-save",
+    "error",
+    "invalid",
+    "rejected",
+    "pending",
+}
+
+
+def get_recorded_invoice_payment_totals(
+    db: Session,
+    *,
+    is_purchase: bool,
+    invoice_id: int,
+    company_id: Optional[int] = None,
+) -> Tuple[int, int, int]:
+    """Returns (total_paid_paise, total_discount_paise, payment_count) recorded in `invoice_payments`."""
+    try:
+        bind = db.get_bind()
+        if not inspect(bind).has_table("invoice_payments"):
+            return 0, 0, 0
+    except Exception:
+        return 0, 0, 0
+    inv_type = "purchase_invoice" if is_purchase else "gst_invoice"
+    q = db.query(models.InvoicePayment.amount, models.InvoicePayment.discount_amount).filter(
+        models.InvoicePayment.invoice_type == inv_type,
+        models.InvoicePayment.invoice_id == invoice_id,
+    )
+    if company_id is not None:
+        q = q.filter(
+            (models.InvoicePayment.company_id == company_id)
+            | (models.InvoicePayment.company_id.is_(None))
+        )
+    rows = q.all()
+    paid_p = sum(max(0, to_paise(r[0])) for r in rows)
+    disc_p = sum(max(0, to_paise(r[1])) for r in rows)
+    return paid_p, disc_p, len(rows)
+
+
+def validate_invoice_edit_against_payment_history(
+    db: Session,
+    *,
+    is_purchase: bool,
+    invoice_id: int,
+    new_grand_total: float,
+    new_paid_amount: float,
+    new_discount: float,
+    previous_paid: float = 0.0,
+    company_id: Optional[int] = None,
+) -> Tuple[int, int, int]:
+    """
+    Protects recorded `invoice_payments` history when editing an invoice.
+    Prevents edits that would erase recorded payments/discounts or shrink grand_total below settled amounts.
+    """
+    rec_paid_p, rec_disc_p, pay_count = get_recorded_invoice_payment_totals(
+        db, is_purchase=is_purchase, invoice_id=invoice_id, company_id=company_id
+    )
+    if pay_count == 0 and rec_paid_p == 0 and rec_disc_p == 0:
+        return rec_paid_p, rec_disc_p, pay_count
+
+    paid_p = to_paise(new_paid_amount)
+    disc_p = to_paise(new_discount)
+    grand_p = to_paise(new_grand_total)
+    prev_p = to_paise(previous_paid) if is_purchase else 0
+
+    if paid_p < rec_paid_p:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Cannot reduce Paid Amount (Rs.{from_paise(paid_p):.2f}) below recorded payment history "
+                f"(Rs.{from_paise(rec_paid_p):.2f} across {pay_count} payment record(s))."
+            ),
+        )
+    if disc_p < rec_disc_p:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Cannot reduce Discount (Rs.{from_paise(disc_p):.2f}) below recorded payment discount history "
+                f"(Rs.{from_paise(rec_disc_p):.2f})."
+            ),
+        )
+    min_required_grand = prev_p + rec_paid_p + rec_disc_p
+    if grand_p + 1 < min_required_grand:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Cannot reduce Grand Total (Rs.{from_paise(grand_p):.2f}) below settled payment history "
+                f"(Rs.{from_paise(min_required_grand):.2f})."
+            ),
+        )
+    return rec_paid_p, rec_disc_p, pay_count
 
 
 def to_paise(val: Any) -> int:
@@ -453,12 +549,27 @@ def resolve_eligible_purchase_invoices(
         .all()
     )
 
+    valid_purchase_ids = {
+        int(r[0])
+        for r in db.query(models.RawMaterialPurchase.id)
+        .filter((models.RawMaterialPurchase.company_id == company_id) | (models.RawMaterialPurchase.company_id.is_(None)))
+        .all()
+    }
+
     eligible: List[Dict[str, Any]] = []
     for inv in invs:
+        inv_no = str(inv.invoice_no or "").strip()
+        if not inv_no:
+            continue
+        raw_status = str(inv.status or "").strip().lower()
+        if raw_status in (EXCLUDED_STATUSES | {"paid"}):
+            continue
+        if inv.purchase_id is not None and int(inv.purchase_id) not in valid_purchase_ids:
+            continue
         fin = compute_purchase_invoice_financials(inv)
         if str(fin["status"] or "").strip().lower() in (EXCLUDED_STATUSES | {"paid"}):
             continue
-        if fin["outstanding_paise"] <= 1:
+        if fin["grand_total"] <= 0.0 or fin["outstanding_paise"] <= 1:
             continue
         items = (
             db.query(models.PurchaseInvoiceItem)
@@ -466,11 +577,13 @@ def resolve_eligible_purchase_invoices(
             .order_by(models.PurchaseInvoiceItem.s_no.asc())
             .all()
         )
+        if not items:
+            continue
         eligible.append(
             {
                 "id": inv.id,
                 "invoice_type": "purchase_invoice",
-                "invoice_no": inv.invoice_no or f"PINV-{inv.id}",
+                "invoice_no": inv_no,
                 "invoice_date": inv.invoice_date or "",
                 "order_date": inv.purchase_date or inv.invoice_date or "",
                 "purchase_id": inv.purchase_id,
@@ -480,6 +593,7 @@ def resolve_eligible_purchase_invoices(
                 "previous_paid": fin["cumulative_paid"],
                 "paid_amount": fin["paid_amount"],
                 "discount": fin["discount"],
+                "existing_discount": fin["discount"],
                 "outstanding_balance": fin["outstanding_balance"],
                 "status": fin["status"],
                 "sort_key": parse_date_sort_key(inv.invoice_date or inv.purchase_date),
@@ -614,6 +728,12 @@ def resolve_eligible_sales_invoices(
 
     eligible: List[Dict[str, Any]] = []
     for gi in invs:
+        inv_no = str(gi.invoice_no or "").strip()
+        if not inv_no:
+            continue
+        raw_status = str(gi.status or "").strip().lower()
+        if raw_status in (EXCLUDED_STATUSES | {"paid"}):
+            continue
         if not _gst_invoice_matches_client(
             gi, client_id, c_name, c_gst, client_sale_ids, matching_gc_ids, gst_customers_by_id
         ):
@@ -621,7 +741,7 @@ def resolve_eligible_sales_invoices(
         fin = compute_gst_invoice_financials(gi)
         if str(fin["status"] or "").strip().lower() in (EXCLUDED_STATUSES | {"paid"}):
             continue
-        if fin["outstanding_paise"] <= 1:
+        if fin["grand_total"] <= 0.0 or fin["outstanding_paise"] <= 1:
             continue
         items = (
             db.query(models.GstInvoiceItem)
@@ -629,11 +749,13 @@ def resolve_eligible_sales_invoices(
             .order_by(models.GstInvoiceItem.s_no.asc())
             .all()
         )
+        if not items:
+            continue
         eligible.append(
             {
                 "id": gi.id,
                 "invoice_type": "gst_invoice",
-                "invoice_no": gi.invoice_no or f"INV-{gi.id}",
+                "invoice_no": inv_no,
                 "invoice_date": gi.date or "",
                 "order_date": gi.sale_order_date or gi.date or "",
                 "sale_id": gi.sale_id,
@@ -643,6 +765,7 @@ def resolve_eligible_sales_invoices(
                 "previous_paid": fin["cumulative_paid"],
                 "paid_amount": fin["paid_amount"],
                 "discount": fin["discount"],
+                "existing_discount": fin["discount"],
                 "outstanding_balance": fin["outstanding_balance"],
                 "status": fin["status"],
                 "sort_key": parse_date_sort_key(gi.date or gi.sale_order_date),

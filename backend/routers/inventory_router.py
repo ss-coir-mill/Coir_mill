@@ -1344,6 +1344,7 @@ def _serialize_purchase_invoice(
     inv: models.PurchaseInvoice,
     items: list[models.PurchaseInvoiceItem],
     vendor_obj: Optional[models.Vendor] = None,
+    recorded_payment_totals: Optional[tuple[float, float, int]] = None,
 ) -> dict:
     vendor_dict = None
     if inv.vendor_snapshot:
@@ -1419,6 +1420,9 @@ def _serialize_purchase_invoice(
         "cheque_no": getattr(inv, "cheque_no", None),
         "cheque_date": getattr(inv, "cheque_date", None),
         "reference_no": getattr(inv, "reference_no", None),
+        "recorded_payment_total": recorded_payment_totals[0] if recorded_payment_totals else 0.0,
+        "recorded_discount_total": recorded_payment_totals[1] if recorded_payment_totals else 0.0,
+        "payment_history_count": recorded_payment_totals[2] if recorded_payment_totals else 0,
         "created_at": inv.created_at,
         "items": [
             {
@@ -1544,7 +1548,13 @@ def get_purchase_invoice(
         if inv.vendor_id
         else None
     )
-    return _serialize_purchase_invoice(inv, items, vendor_obj)
+    from services.invoice_payment_service import from_paise, get_recorded_invoice_payment_totals
+    rec_p, rec_d, rec_cnt = get_recorded_invoice_payment_totals(
+        db, is_purchase=True, invoice_id=inv.id, company_id=inv.company_id or company_id
+    )
+    return _serialize_purchase_invoice(
+        inv, items, vendor_obj, recorded_payment_totals=(from_paise(rec_p), from_paise(rec_d), rec_cnt)
+    )
 
 
 @router.post("/purchase-invoices")
@@ -1761,7 +1771,7 @@ def update_purchase_invoice(
     }
     try:
         for k, v in payload.items():
-            if k in ("items", "id", "company_id"):
+            if k in ("items", "id", "company_id", "created_at"):
                 continue
             if k == "invoice_no":
                 clean_no = str(v or "").strip()
@@ -1822,6 +1832,20 @@ def update_purchase_invoice(
             paid_amount=new_paid,
             discount=new_disc,
             exclude_invoice_id=invoice_id,
+        )
+        from services.invoice_payment_service import (
+            from_paise,
+            validate_invoice_edit_against_payment_history,
+        )
+        rec_p, rec_d, rec_cnt = validate_invoice_edit_against_payment_history(
+            db,
+            is_purchase=True,
+            invoice_id=invoice_id,
+            new_grand_total=float(db_inv.grand_total or 0.0),
+            new_paid_amount=new_paid,
+            new_discount=new_disc,
+            previous_paid=prev_paid,
+            company_id=db_inv.company_id or company_id,
         )
         db_inv.previous_paid = prev_paid
         db_inv.balance_amount = auth_balance
@@ -1893,7 +1917,12 @@ def update_purchase_invoice(
         if db_inv.vendor_id
         else None
     )
-    return _serialize_purchase_invoice(db_inv, created_items, vendor_obj)
+    return _serialize_purchase_invoice(
+        db_inv,
+        created_items,
+        vendor_obj,
+        recorded_payment_totals=(from_paise(rec_p), from_paise(rec_d), rec_cnt),
+    )
 
 
 @router.delete("/purchase-invoices/{invoice_id}")

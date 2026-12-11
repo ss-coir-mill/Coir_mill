@@ -647,3 +647,177 @@ def test_sales_gst_invoice_individual_order_link_and_client_bulk_payment(pay_env
     # Eligible list is now empty for Client 1, while historical invoices remain intact
     assert client.get(f"/sales/clients/{c1.id}/eligible-gst-invoices", headers=headers).json()["invoices"] == []
     assert len(client.get(f"/sales/gst-invoices/{gi1.id}/payments", headers=headers).json()) == 2
+
+
+def test_bulk_eligibility_excludes_uninvoiced_drafts_invalid_and_edit_protects_history(pay_env):
+    headers = pay_env["mgr_headers"]
+    db = pay_env["db"]
+    v2 = pay_env["v2"]
+    c2 = pay_env["c2"]
+    gc2 = pay_env["gc2"]
+    cash_acc = pay_env["cash_acc"]
+
+    # 1. RawMaterialPurchase WITHOUT any PurchaseInvoice must NEVER appear in Purchase Bulk Payment
+    raw_only = models.RawMaterialPurchase(
+        company_id=9411,
+        vendor_id=v2.id,
+        supplier=v2.name,
+        quantity_primary=500.0,
+        price_per_unit=10.0,
+        cost=5000.0,
+        paid_amount=0.0,
+        payment_status="Unpaid",
+    )
+    db.add(raw_only)
+    # Invalid / Draft / Deleted / Itemless PurchaseInvoices must also be excluded
+    pinv_draft = models.PurchaseInvoice(
+        company_id=9411, invoice_no="PINV-V2-DRAFT", invoice_date="01/12/2026", vendor_id=v2.id,
+        grand_total=3000.0, paid_amount=0.0, balance_amount=3000.0, status="Draft",
+    )
+    pinv_no_no = models.PurchaseInvoice(
+        company_id=9411, invoice_no="", invoice_date="01/12/2026", vendor_id=v2.id,
+        grand_total=3000.0, paid_amount=0.0, balance_amount=3000.0, status="Unpaid",
+    )
+    pinv_no_items = models.PurchaseInvoice(
+        company_id=9411, invoice_no="PINV-V2-EMPTY", invoice_date="01/12/2026", vendor_id=v2.id,
+        grand_total=3000.0, paid_amount=0.0, balance_amount=3000.0, status="Unpaid",
+    )
+    pinv_real = models.PurchaseInvoice(
+        company_id=9411, invoice_no="PINV-V2-VALID", invoice_date="02/12/2026", vendor_id=v2.id,
+        grand_total=5000.0, paid_amount=0.0, discount=500.0, balance_amount=4500.0, status="Unpaid",
+    )
+    db.add_all([pinv_draft, pinv_no_no, pinv_no_items, pinv_real])
+    db.commit()
+    for x in (pinv_draft, pinv_no_no, pinv_real):
+        db.refresh(x)
+        db.add(models.PurchaseInvoiceItem(company_id=9411, purchase_invoice_id=x.id, s_no=1, description="Coir Fibre", amount=x.grand_total))
+    db.refresh(pinv_no_items)
+    db.commit()
+
+    elig_v2 = client.get(f"/inventory/vendors/{v2.id}/eligible-purchase-invoices", headers=headers).json()["invoices"]
+    # p_v2 from earlier test + pinv_real; raw_only, draft, empty invoice_no, itemless excluded!
+    elig_nos = [r["invoice_no"] for r in elig_v2]
+    assert "PINV-V2-VALID" in elig_nos
+    assert "PINV-V2-DRAFT" not in elig_nos
+    assert "PINV-V2-EMPTY" not in elig_nos
+    assert all(r["invoice_no"] for r in elig_v2)
+
+    # 2. Sales Order WITHOUT any GstInvoice, Draft GstInvoice, and Itemless GstInvoice must NEVER appear
+    so_uninvoiced = models.Invoice(company_id=9411, client_id=c2.id, total_amount=9000.0, paid_amount=0.0, payment_status="Unpaid")
+    gi_draft = models.GstInvoice(
+        company_id=9411, invoice_no="INV-C2-DRAFT", date="01/12/2026",
+        customer_id=gc2.id, grand_total=4000.0, paid_amount=0.0, discount=0.0, balance_amount=4000.0, status="Draft",
+    )
+    gi_empty = models.GstInvoice(
+        company_id=9411, invoice_no="INV-C2-EMPTY", date="01/12/2026",
+        customer_id=gc2.id, grand_total=4000.0, paid_amount=0.0, discount=0.0, balance_amount=4000.0, status="Unpaid",
+    )
+    db.add_all([so_uninvoiced, gi_draft, gi_empty])
+    db.commit()
+    db.refresh(gi_draft)
+    db.add(models.GstInvoiceItem(company_id=9411, invoice_id=gi_draft.id, s_no=1, description="Pith", amount=4000.0))
+    db.commit()
+
+    elig_c2 = client.get(f"/sales/clients/{c2.id}/eligible-gst-invoices", headers=headers).json()["invoices"]
+    assert [r["invoice_no"] for r in elig_c2] == ["INV-C2-001"]
+
+    # 3. Record individual payment on PINV-V2-VALID, then verify Edit protects recorded payment history
+    pay_res = client.post(
+        f"/inventory/purchase-invoices/{pinv_real.id}/payments",
+        headers={**headers, "X-Idempotency-Key": "edit-prot-1"},
+        json={"amount": 1500.0, "discount_amount": 500.0, "payment_account": cash_acc.name, "payment_mode": "Cash", "payment_date": "2026-12-08"},
+    )
+    assert pay_res.status_code == 200, pay_res.text
+
+    get_pinv = client.get(f"/inventory/purchase-invoices/{pinv_real.id}", headers=headers)
+    assert get_pinv.status_code == 200
+    assert get_pinv.json()["recorded_payment_total"] == 1500.0
+    assert get_pinv.json()["recorded_discount_total"] == 500.0
+
+    # Reducing paid_amount below recorded payment history (1500) must be rejected (400)
+    bad_edit = client.put(
+        f"/inventory/purchase-invoices/{pinv_real.id}",
+        headers=headers,
+        json={"paid_amount": 500.0, "discount": 500.0, "grand_total": 5000.0, "payment_account": cash_acc.name},
+    )
+    assert bad_edit.status_code == 400
+
+    # Metadata edit preserving financial totals succeeds cleanly & creates NO duplicate ledger entries
+    txn_cnt_before = db.query(models.Transaction).filter(models.Transaction.source_record_id == pinv_real.id, models.Transaction.source_module == "PURCHASE_INVOICE").count()
+    good_edit = client.put(
+        f"/inventory/purchase-invoices/{pinv_real.id}",
+        headers=headers,
+        json={"remarks": "Updated delivery note", "paid_amount": 1500.0, "discount": 1000.0, "grand_total": 5000.0, "payment_account": cash_acc.name},
+    )
+    assert good_edit.status_code == 200, good_edit.text
+    assert good_edit.json()["id"] == pinv_real.id
+    assert good_edit.json()["remarks"] == "Updated delivery note"
+    assert good_edit.json()["balance_amount"] == 2500.0
+    txn_cnt_after = db.query(models.Transaction).filter(models.Transaction.source_record_id == pinv_real.id, models.Transaction.source_module == "PURCHASE_INVOICE").count()
+    assert txn_cnt_after == txn_cnt_before
+
+    # 4. Sales GST Invoice GET/PUT + Payment History Protection + Bulk per-invoice discount
+    gi_c2_id = elig_c2[0]["id"]
+    s_pay = client.post(
+        f"/sales/gst-invoices/{gi_c2_id}/payments",
+        headers={**headers, "X-Idempotency-Key": "gi-c2-p1"},
+        json={"amount": 2000.0, "discount_amount": 200.0, "payment_account": "SBI Current A/C", "payment_mode": "UPI", "payment_date": "2026-12-08"},
+    )
+    assert s_pay.status_code == 200, s_pay.text
+
+    get_gi = client.get(f"/sales/gst-invoices/{gi_c2_id}", headers=headers)
+    assert get_gi.status_code == 200
+    assert get_gi.json()["recorded_payment_total"] == 2000.0
+    assert get_gi.json()["recorded_discount_total"] == 200.0
+
+    # Reducing grand_total below settled (2200) or paid_amount below 2000 fails (400)
+    bad_gi_edit = client.put(
+        f"/sales/gst-invoices/{gi_c2_id}",
+        headers=headers,
+        json={"paid_amount": 1000.0, "discount": 200.0, "grand_total": 7000.0},
+    )
+    assert bad_gi_edit.status_code == 400
+
+    ok_gi_edit = client.put(
+        f"/sales/gst-invoices/{gi_c2_id}",
+        headers=headers,
+        json={"remarks": "Verified C2 GST edit", "paid_amount": 2000.0, "discount": 200.0, "grand_total": 7000.0},
+    )
+    assert ok_gi_edit.status_code == 200, ok_gi_edit.text
+    assert ok_gi_edit.json()["remarks"] == "Verified C2 GST edit"
+    assert ok_gi_edit.json()["balance_amount"] == 4800.0
+
+    # Verify remaining C2 bulk eligibility reflects existing_discount=200 and remaining 4800,
+    # then apply per-invoice new discount (300) + payment (4500) to settle without double counting!
+    elig_c2_after = client.get(f"/sales/clients/{c2.id}/eligible-gst-invoices", headers=headers).json()["invoices"]
+    assert len(elig_c2_after) == 1
+    assert elig_c2_after[0]["existing_discount"] == 200.0
+    assert elig_c2_after[0]["outstanding_balance"] == 4800.0
+
+    # Trying payment + new discount > 4800 must fail
+    over_alloc = client.post(
+        "/sales/gst-invoices/bulk-payment",
+        headers=headers,
+        json={
+            "client_id": c2.id,
+            "payment_account": "SBI Current A/C",
+            "payment_mode": "UPI",
+            "allocations": [{"invoice_id": gi_c2_id, "amount": 4600.0, "discount_amount": 300.0}],
+        },
+    )
+    assert over_alloc.status_code == 400
+
+    exact_alloc = client.post(
+        "/sales/gst-invoices/bulk-payment",
+        headers=headers,
+        json={
+            "client_id": c2.id,
+            "payment_account": "SBI Current A/C",
+            "payment_mode": "UPI",
+            "allocations": [{"invoice_id": gi_c2_id, "amount": 4500.0, "discount_amount": 300.0}],
+        },
+    )
+    assert exact_alloc.status_code == 200, exact_alloc.text
+    assert exact_alloc.json()["invoices"][0]["status"] == "Paid"
+    assert exact_alloc.json()["invoices"][0]["discount"] == 500.0  # 200 existing + 300 new
+    assert exact_alloc.json()["invoices"][0]["balance_amount"] == 0.0

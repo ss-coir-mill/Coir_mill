@@ -60,6 +60,7 @@ def freight_lookup_env():
         invalidate_permissions_cache()
 
         for tbl in (
+            models.InvoicePayment,
             models.Transaction,
             models.Account,
             models.AppConfiguration,
