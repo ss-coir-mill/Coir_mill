@@ -1698,7 +1698,21 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
             ),
 
             // Items
-            _sectionTitle('Item Details'),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Expanded(child: _sectionTitle('Item Details')),
+                TextButton.icon(
+                  key: const Key('gst_add_item_btn'),
+                  onPressed: () {
+                    _addItem();
+                    _recalculateBalanceFromInputs();
+                  },
+                  icon: const Icon(Icons.add_circle_outline, size: 18),
+                  label: const Text('Add Item'),
+                ),
+              ],
+            ),
             ..._items.asMap().entries.map((e) {
               final i = e.key;
               final it = e.value;
@@ -1711,14 +1725,28 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        'Item ${i + 1}',
-                        style: const TextStyle(fontWeight: FontWeight.bold),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(
+                            'Item ${i + 1}',
+                            style: const TextStyle(fontWeight: FontWeight.bold),
+                          ),
+                          if (_items.length > 1)
+                            IconButton(
+                              key: Key('gst_item_${i}_remove_btn'),
+                              icon: const Icon(Icons.delete_outline, color: Colors.red, size: 18),
+                              onPressed: () => setState(() {
+                                _items.removeAt(i);
+                                _recalculateBalanceFromInputs();
+                              }),
+                            ),
+                        ],
                       ),
                       const SizedBox(height: 6),
                       TextFormField(
+                        key: Key('gst_item_${i}_desc'),
                         controller: it['desc'],
-                        readOnly: true,
                         decoration: const InputDecoration(
                           labelText: 'Description',
                           border: OutlineInputBorder(),
@@ -1728,14 +1756,15 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                             vertical: 10,
                           ),
                         ),
+                        onChanged: (_) => setState(() {}),
                       ),
                       const SizedBox(height: 6),
                       Row(
                         children: [
                           Expanded(
                             child: TextFormField(
+                              key: Key('gst_item_${i}_hsn'),
                               controller: it['hsn'],
-                              readOnly: true,
                               decoration: const InputDecoration(
                                 labelText: 'HSN/SAC',
                                 border: OutlineInputBorder(),
@@ -1750,9 +1779,9 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                           const SizedBox(width: 6),
                           Expanded(
                             child: TextFormField(
+                              key: Key('gst_item_${i}_qty'),
                               controller: it['qty'],
-                              readOnly: true,
-                              keyboardType: TextInputType.number,
+                              keyboardType: const TextInputType.numberWithOptions(decimal: true),
                               decoration: const InputDecoration(
                                 labelText: 'Qty',
                                 border: OutlineInputBorder(),
@@ -1762,14 +1791,15 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                                   vertical: 10,
                                 ),
                               ),
+                              onChanged: (_) => setState(() => _recalculateBalanceFromInputs()),
                             ),
                           ),
                           const SizedBox(width: 6),
                           Expanded(
                             child: TextFormField(
+                              key: Key('gst_item_${i}_rate'),
                               controller: it['rate'],
-                              readOnly: true,
-                              keyboardType: TextInputType.number,
+                              keyboardType: const TextInputType.numberWithOptions(decimal: true),
                               decoration: const InputDecoration(
                                 labelText: 'Rate ₹',
                                 border: OutlineInputBorder(),
@@ -1779,21 +1809,23 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                                   vertical: 10,
                                 ),
                               ),
+                              onChanged: (_) => setState(() => _recalculateBalanceFromInputs()),
                             ),
                           ),
                           const SizedBox(width: 6),
                           SizedBox(
                             width: 60,
                             child: TextFormField(
+                              key: Key('gst_item_${i}_gst_rate'),
                               controller: it['gst_rate'],
-                              keyboardType: TextInputType.number,
+                              keyboardType: const TextInputType.numberWithOptions(decimal: true),
                               decoration: const InputDecoration(
                                 labelText: 'GST%',
                                 border: OutlineInputBorder(),
                                 isDense: true,
                                 contentPadding: EdgeInsets.all(10),
                               ),
-                              onChanged: (_) => setState(() {}),
+                              onChanged: (_) => setState(() => _recalculateBalanceFromInputs()),
                             ),
                           ),
                           const SizedBox(width: 6),

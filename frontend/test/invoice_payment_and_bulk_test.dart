@@ -666,7 +666,7 @@ void main() {
       expect(find.text('Create Purchase Invoice'), findsNothing);
     });
 
-    testWidgets('BulkPaymentDialog loads oldest-first vendor invoices, auto-allocates, allows manual override & submits', (tester) async {
+    testWidgets('BulkPaymentDialog uses reordered layout, read-only per-invoice Discount/Payment text & auto-allocates oldest-first', (tester) async {
       final api = _PaymentWorkflowFakeApi();
       final cp = CompanyProvider()..isGlobalAdmin = true;
 
@@ -691,6 +691,21 @@ void main() {
       await tester.tap(find.text('Sri Murugan Husk Traders').last);
       await tester.pumpAndSettle();
 
+      // Layout order: Select Vendor -> Overall Payment & fields -> Overall Summary -> Invoice Cards
+      final vendorY = tester.getTopLeft(find.byKey(const Key('bulk_party_dropdown'))).dy;
+      final payFieldY = tester.getTopLeft(find.byKey(const Key('bulk_total_payment_field'))).dy;
+      final summaryY = tester.getTopLeft(find.byKey(const Key('bulk_summary_card'))).dy;
+      final firstCardY = tester.getTopLeft(find.byKey(const Key('bulk_inv_card_0'))).dy;
+      expect(vendorY, lessThan(payFieldY));
+      expect(payFieldY, lessThan(summaryY));
+      expect(summaryY, lessThan(firstCardY));
+
+      // Per-invoice Discount and Payment Amount are non-editable text (no per-invoice TextFormFields)
+      expect(find.byKey(const Key('bulk_inv_0_disc_field')), findsNothing);
+      expect(find.byKey(const Key('bulk_inv_0_pay_field')), findsNothing);
+      expect(find.byKey(const Key('bulk_inv_0_disc_text')), findsOneWidget);
+      expect(find.byKey(const Key('bulk_inv_0_pay_text')), findsOneWidget);
+
       // 3 eligible invoices displayed oldest-first
       expect(find.textContaining('PINV-OLD-01'), findsOneWidget);
       expect(find.textContaining('PINV-MID-02'), findsOneWidget);
@@ -700,6 +715,7 @@ void main() {
       expect(find.byKey(const Key('bulk_inv_2_edit_btn')), findsOneWidget);
 
       // Tapping Edit on an invoice in BulkPaymentDialog opens PurchaseInvoiceFormDialog for that invoice
+      await tester.ensureVisible(find.byKey(const Key('bulk_inv_0_edit_btn')));
       await tester.tap(find.byKey(const Key('bulk_inv_0_edit_btn')));
       await tester.pumpAndSettle();
       expect(find.text('Edit Purchase Invoice'), findsOneWidget);
@@ -713,34 +729,23 @@ void main() {
       await tester.enterText(totalPayField, '19500');
       await tester.pumpAndSettle();
 
-      expect(tester.widget<TextFormField>(find.byKey(const Key('bulk_inv_0_pay_field'))).controller!.text, '9500.00');
-      expect(tester.widget<TextFormField>(find.byKey(const Key('bulk_inv_1_pay_field'))).controller!.text, '10000.00');
-      expect(tester.widget<TextFormField>(find.byKey(const Key('bulk_inv_2_pay_field'))).controller!.text, '0.00');
+      expect(tester.widget<Text>(find.byKey(const Key('bulk_inv_0_pay_text'))).data, 'Payment Amount: ₹9500.00');
+      expect(tester.widget<Text>(find.byKey(const Key('bulk_inv_1_pay_text'))).data, 'Payment Amount: ₹10000.00');
+      expect(tester.widget<Text>(find.byKey(const Key('bulk_inv_2_pay_text'))).data, 'Payment Amount: ₹0.00');
 
-      // Scenario D: Manual override on invoice 2 (newest) -> Rs.3000 -> Total Payment updates to 22500.00
-      final inv2Field = find.byKey(const Key('bulk_inv_2_pay_field'));
-      await tester.ensureVisible(inv2Field);
-      await tester.enterText(inv2Field, '3000');
+      // Enter Total Discount Rs.1,000 -> Discount allocates oldest-first (1000.00 on inv 0),
+      // so inv 0 needs 8500.00 cash and remaining 11000.00 cash flows into inv 1!
+      final totalDiscField = find.byKey(const Key('bulk_total_discount_field'));
+      await tester.ensureVisible(totalDiscField);
+      await tester.enterText(totalDiscField, '1000');
       await tester.pumpAndSettle();
-      expect(tester.widget<TextFormField>(totalPayField).controller!.text, '22500.00');
 
-      // Per-invoice independent Discount on invoice 1 (Rs.1000) keeps invoice 0 & 2 discounts at 0.00,
-      // and does not alter invoice 1 payment (10000 <= 15000 - 1000).
-      // Entering Rs.6000 discount on invoice 1 clamps invoice 1 payment cleanly from 10000 to 9000!
-      final inv1DiscField = find.byKey(const Key('bulk_inv_1_disc_field'));
-      await tester.ensureVisible(inv1DiscField);
-      await tester.enterText(inv1DiscField, '6000');
-      await tester.pumpAndSettle();
-      expect(tester.widget<TextFormField>(find.byKey(const Key('bulk_inv_0_disc_field'))).controller!.text, '0.00');
-      expect(tester.widget<TextFormField>(find.byKey(const Key('bulk_inv_2_disc_field'))).controller!.text, '0.00');
-      expect(tester.widget<TextFormField>(find.byKey(const Key('bulk_inv_1_pay_field'))).controller!.text, '9000.00');
-      expect(find.text('Unallocated Payment Amount'), findsOneWidget);
-
-      // Reset invoice 1 discount to Rs.1000 and restore invoice 1 payment to 10000.00
-      await tester.enterText(inv1DiscField, '1000');
-      await tester.pumpAndSettle();
-      await tester.enterText(find.byKey(const Key('bulk_inv_1_pay_field')), '10000');
-      await tester.pumpAndSettle();
+      expect(tester.widget<Text>(find.byKey(const Key('bulk_inv_0_disc_text'))).data, 'Discount: ₹1000.00');
+      expect(tester.widget<Text>(find.byKey(const Key('bulk_inv_1_disc_text'))).data, 'Discount: ₹0.00');
+      expect(tester.widget<Text>(find.byKey(const Key('bulk_inv_2_disc_text'))).data, 'Discount: ₹0.00');
+      expect(tester.widget<Text>(find.byKey(const Key('bulk_inv_0_pay_text'))).data, 'Payment Amount: ₹8500.00');
+      expect(tester.widget<Text>(find.byKey(const Key('bulk_inv_1_pay_text'))).data, 'Payment Amount: ₹11000.00');
+      expect(tester.widget<Text>(find.byKey(const Key('bulk_inv_2_pay_text'))).data, 'Payment Amount: ₹0.00');
 
       // Overall summary shows separate Existing vs New Discounts & all 7 lines
       expect(find.text('Total Invoice Amount'), findsOneWidget);
@@ -755,9 +760,9 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(api.lastBulkWasPurchase, isTrue);
-      expect(api.lastBulkPaymentPayload!['total_payment_amount'], 22500.0);
+      expect(api.lastBulkPaymentPayload!['total_payment_amount'], 19500.0);
       expect(api.lastBulkPaymentPayload!['total_discount'], 1000.0);
-      expect((api.lastBulkPaymentPayload!['allocations'] as List).length, 3);
+      expect((api.lastBulkPaymentPayload!['allocations'] as List).length, 2);
       expect(find.text('Bulk Payment Recorded'), findsOneWidget);
       expect(find.textContaining('BLK-261211-ABC123'), findsOneWidget);
     });
@@ -856,6 +861,15 @@ void main() {
       expect(tester.widget<TextFormField>(find.byKey(const Key('gst_sale_order_date_field'))).controller!.text, '28/11/2026');
       expect(find.byKey(const Key('gst_payment_history_lock_banner')), findsOneWidget);
       expect(find.text('5.0'), findsOneWidget);
+
+      // GST Item Details fields are editable (not read-only)
+      expect(find.byKey(const Key('gst_add_item_btn')), findsOneWidget);
+      for (final itemKey in ['gst_item_0_desc', 'gst_item_0_hsn', 'gst_item_0_qty', 'gst_item_0_rate']) {
+        expect(
+          tester.widget<TextField>(find.descendant(of: find.byKey(Key(itemKey)), matching: find.byType(TextField))).readOnly,
+          isFalse,
+        );
+      }
 
       // Saving edited GST Invoice updates existing ID 601 (never creates a duplicate invoice)
       final updateGstBtn = find.text('Update Invoice');

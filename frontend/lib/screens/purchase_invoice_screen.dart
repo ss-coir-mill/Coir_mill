@@ -904,7 +904,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
 
   void _recalculateBalanceFromInputs({double fallbackGrandTotal = 0.0}) {
     final summaryGrand = _summary['grand_total'] ?? 0.0;
-    final origGrand = fallbackGrandTotal > 0 ? fallbackGrandTotal : summaryGrand;
+    final origGrand = summaryGrand > 0 ? summaryGrand : fallbackGrandTotal;
     final curPaid = double.tryParse(_paidAmountCtrl.text.trim()) ?? 0.0;
     final curDisc = double.tryParse(_discountCtrl.text.trim()) ?? 0.0;
     final rem = CalculationService.calculatePurchaseInvoiceBalance(
@@ -918,7 +918,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
 
   void _recalculatePaidFromBalance() {
     final summaryGrand = _summary['grand_total'] ?? 0.0;
-    final origGrand = _originalLinkedGrandTotal > 0 ? _originalLinkedGrandTotal : summaryGrand;
+    final origGrand = summaryGrand > 0 ? summaryGrand : _originalLinkedGrandTotal;
     final bal = double.tryParse(_balanceAmountCtrl.text.trim()) ?? 0.0;
     final disc = double.tryParse(_discountCtrl.text.trim()) ?? 0.0;
     final paid = (origGrand - _previousPaid - bal - disc).clamp(0.0, double.infinity);
@@ -977,9 +977,9 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
         });
         return;
       }
-      final grandTotal = _originalLinkedGrandTotal > 0
-          ? _originalLinkedGrandTotal
-          : (summary['grand_total'] ?? 0.0);
+      final grandTotal = (summary['grand_total'] ?? 0.0) > 0
+          ? (summary['grand_total'] ?? 0.0)
+          : _originalLinkedGrandTotal;
       if (widget.editInvoiceId != null && _recordedPaymentTotal > 0) {
         if (paidAmt + 0.01 < _recordedPaymentTotal) {
           setState(() {
@@ -1426,7 +1426,9 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
     }
 
     final summary = _summary;
-    final origGrand = _originalLinkedGrandTotal > 0 ? _originalLinkedGrandTotal : (summary['grand_total'] ?? 0.0);
+    final origGrand = (summary['grand_total'] ?? 0.0) > 0
+        ? (summary['grand_total'] ?? 0.0)
+        : _originalLinkedGrandTotal;
     final curPaid = double.tryParse(_paidAmountCtrl.text.trim()) ?? 0.0;
     final curDisc = double.tryParse(_discountCtrl.text.trim()) ?? 0.0;
     final cumulativePaid = _previousPaid + curPaid;
@@ -1728,21 +1730,18 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
                       Expanded(
-                        child: _sectionTitle(_isPurchaseLinked ? 'C. Item Details (Read-Only)' : 'C. Item Details'),
+                        child: _sectionTitle('C. Item Details'),
                       ),
-                      if (!_isPurchaseLinked)
-                        TextButton.icon(
-                          key: const Key('pinv_add_item_btn'),
-                          onPressed: _addStandaloneItem,
-                          icon: const Icon(Icons.add_circle_outline, size: 18),
-                          label: const Text('Add Item'),
-                        ),
+                      TextButton.icon(
+                        key: const Key('pinv_add_item_btn'),
+                        onPressed: _addStandaloneItem,
+                        icon: const Icon(Icons.add_circle_outline, size: 18),
+                        label: const Text('Add Item'),
+                      ),
                     ],
                   ),
                   Text(
-                    _isPurchaseLinked
-                        ? 'Populated automatically from the linked Purchase record. Edit the source Purchase to modify item details.'
-                        : 'Select materials and enter quantities, prices, and GST rates.',
+                    'Select materials and enter quantities, prices, and GST rates.',
                     style: TextStyle(fontSize: 11, color: Colors.grey.shade700),
                   ),
                   const SizedBox(height: 6),
@@ -1756,11 +1755,9 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                         borderRadius: BorderRadius.circular(8),
                         border: Border.all(color: Colors.amber.shade300),
                       ),
-                      child: Text(
-                        _isPurchaseLinked
-                            ? 'Linked purchase has no items.'
-                            : 'Click "Add Item" above to add materials to this Purchase Invoice.',
-                        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w500),
+                      child: const Text(
+                        'Click "Add Item" above to add materials to this Purchase Invoice.',
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500),
                       ),
                     ),
                   ..._items.asMap().entries.map((entry) {
@@ -1797,8 +1794,8 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                             Row(
                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
-                                Text(_isPurchaseLinked ? 'Item ${i + 1} (Read-Only)' : 'Item ${i + 1}', style: const TextStyle(fontWeight: FontWeight.bold)),
-                                if (!_isPurchaseLinked && _items.length > 1)
+                                Text('Item ${i + 1}', style: const TextStyle(fontWeight: FontWeight.bold)),
+                                if (_items.length > 1)
                                   IconButton(
                                     icon: const Icon(Icons.delete_outline, color: Colors.red, size: 18),
                                     onPressed: () => setState(() {
@@ -1817,39 +1814,35 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                                     key: Key('pinv_item_${i}_product'),
                                     value: productItems.any((d) => d.value == it.productId) ? it.productId : null,
                                     isExpanded: true,
-                                    decoration: InputDecoration(
+                                    decoration: const InputDecoration(
                                       labelText: 'Material / Product',
-                                      border: const OutlineInputBorder(),
+                                      border: OutlineInputBorder(),
                                       isDense: true,
-                                      filled: _isPurchaseLinked,
-                                      fillColor: _isPurchaseLinked ? Colors.grey.shade100 : null,
                                     ),
                                     items: productItems,
-                                    onChanged: _isPurchaseLinked
-                                        ? null
-                                        : (pid) {
-                                            final p = _findProduct(pid);
-                                            setState(() {
-                                              it.productId = pid;
-                                              if (p != null) {
-                                                it.descCtrl.text = (p['name'] ?? '').toString();
-                                                it.hsnCtrl.text = (p['hsn_code'] ?? p['hsn'] ?? '').toString();
-                                                it.primaryUnit = (p['primary_unit'] ?? 'KG').toString();
-                                                it.secondaryUnit = (p['secondary_unit'] ?? '').toString();
-                                                final c = (p['conversion_factor'] as num?)?.toDouble() ?? 1.0;
-                                                it.conversionFactor = c > 0 ? c : 1.0;
-                                                final defPrice = (p['default_purchase_price'] as num?)?.toDouble() ?? 0.0;
-                                                if (defPrice > 0) {
-                                                  it.priPriceCtrl.text = CalculationService.formatStockQuantity(defPrice);
-                                                  _syncItemDualUnit(it, 'pri_price');
-                                                }
-                                                final gRate = (p['gst_rate'] as num?)?.toDouble() ?? 0.0;
-                                                it.gstRateCtrl.text = CalculationService.formatStockQuantity(gRate);
-                                                _syncItemDualUnit(it, 'pri_qty');
-                                              }
-                                              _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal);
-                                            });
-                                          },
+                                    onChanged: (pid) {
+                                      final p = _findProduct(pid);
+                                      setState(() {
+                                        it.productId = pid;
+                                        if (p != null) {
+                                          it.descCtrl.text = (p['name'] ?? '').toString();
+                                          it.hsnCtrl.text = (p['hsn_code'] ?? p['hsn'] ?? '').toString();
+                                          it.primaryUnit = (p['primary_unit'] ?? 'KG').toString();
+                                          it.secondaryUnit = (p['secondary_unit'] ?? '').toString();
+                                          final c = (p['conversion_factor'] as num?)?.toDouble() ?? 1.0;
+                                          it.conversionFactor = c > 0 ? c : 1.0;
+                                          final defPrice = (p['default_purchase_price'] as num?)?.toDouble() ?? 0.0;
+                                          if (defPrice > 0) {
+                                            it.priPriceCtrl.text = CalculationService.formatStockQuantity(defPrice);
+                                            _syncItemDualUnit(it, 'pri_price');
+                                          }
+                                          final gRate = (p['gst_rate'] as num?)?.toDouble() ?? 0.0;
+                                          it.gstRateCtrl.text = CalculationService.formatStockQuantity(gRate);
+                                          _syncItemDualUnit(it, 'pri_qty');
+                                        }
+                                        _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal);
+                                      });
+                                    },
                                   ),
                                 ),
                                 const SizedBox(width: 8),
@@ -1857,13 +1850,10 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                                   flex: 2,
                                   child: TextFormField(
                                     controller: it.hsnCtrl,
-                                    readOnly: _isPurchaseLinked,
-                                    decoration: InputDecoration(
+                                    decoration: const InputDecoration(
                                       labelText: 'HSN/SAC',
-                                      border: const OutlineInputBorder(),
+                                      border: OutlineInputBorder(),
                                       isDense: true,
-                                      filled: _isPurchaseLinked,
-                                      fillColor: _isPurchaseLinked ? Colors.grey.shade100 : null,
                                     ),
                                   ),
                                 ),
@@ -1883,21 +1873,16 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                                   child: TextFormField(
                                     key: Key('pinv_item_${i}_pri_qty'),
                                     controller: it.priQtyCtrl,
-                                    readOnly: _isPurchaseLinked,
                                     keyboardType: const TextInputType.numberWithOptions(decimal: true),
                                     decoration: InputDecoration(
                                       labelText: 'Primary Qty (${it.primaryUnit})',
                                       border: const OutlineInputBorder(),
                                       isDense: true,
-                                      filled: _isPurchaseLinked,
-                                      fillColor: _isPurchaseLinked ? Colors.grey.shade100 : null,
                                     ),
-                                    onChanged: _isPurchaseLinked
-                                        ? null
-                                        : (_) => setState(() {
-                                              _syncItemDualUnit(it, 'pri_qty');
-                                              _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal);
-                                            }),
+                                    onChanged: (_) => setState(() {
+                                      _syncItemDualUnit(it, 'pri_qty');
+                                      _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal);
+                                    }),
                                   ),
                                 ),
                                 const SizedBox(width: 8),
@@ -1905,17 +1890,17 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                                   child: TextFormField(
                                     key: Key('pinv_item_${i}_sec_qty'),
                                     controller: it.secQtyCtrl,
-                                    readOnly: _isPurchaseLinked || !hasSec,
+                                    readOnly: !hasSec,
                                     keyboardType: const TextInputType.numberWithOptions(decimal: true),
                                     decoration: InputDecoration(
                                       labelText: hasSec ? 'Secondary Qty (${it.secondaryUnit})' : 'Secondary Qty',
                                       hintText: hasSec ? '0' : 'N/A',
-                                      filled: _isPurchaseLinked || !hasSec,
-                                      fillColor: (_isPurchaseLinked || !hasSec) ? Colors.grey.shade100 : null,
+                                      filled: !hasSec,
+                                      fillColor: !hasSec ? Colors.grey.shade100 : null,
                                       border: const OutlineInputBorder(),
                                       isDense: true,
                                     ),
-                                    onChanged: (_isPurchaseLinked || !hasSec)
+                                    onChanged: !hasSec
                                         ? null
                                         : (_) => setState(() {
                                               _syncItemDualUnit(it, 'sec_qty');
@@ -1932,21 +1917,16 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                                   child: TextFormField(
                                     key: Key('pinv_item_${i}_pri_price'),
                                     controller: it.priPriceCtrl,
-                                    readOnly: _isPurchaseLinked,
                                     keyboardType: const TextInputType.numberWithOptions(decimal: true),
                                     decoration: InputDecoration(
                                       labelText: 'Price / ${it.primaryUnit} (₹)',
                                       border: const OutlineInputBorder(),
                                       isDense: true,
-                                      filled: _isPurchaseLinked,
-                                      fillColor: _isPurchaseLinked ? Colors.grey.shade100 : null,
                                     ),
-                                    onChanged: _isPurchaseLinked
-                                        ? null
-                                        : (_) => setState(() {
-                                              _syncItemDualUnit(it, 'pri_price');
-                                              _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal);
-                                            }),
+                                    onChanged: (_) => setState(() {
+                                      _syncItemDualUnit(it, 'pri_price');
+                                      _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal);
+                                    }),
                                   ),
                                 ),
                                 const SizedBox(width: 8),
@@ -1954,17 +1934,17 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                                   child: TextFormField(
                                     key: Key('pinv_item_${i}_sec_price'),
                                     controller: it.secPriceCtrl,
-                                    readOnly: _isPurchaseLinked || !hasSec,
+                                    readOnly: !hasSec,
                                     keyboardType: const TextInputType.numberWithOptions(decimal: true),
                                     decoration: InputDecoration(
                                       labelText: hasSec ? 'Price / ${it.secondaryUnit} (₹)' : 'Price / Sec',
                                       hintText: hasSec ? '0' : 'N/A',
-                                      filled: _isPurchaseLinked || !hasSec,
-                                      fillColor: (_isPurchaseLinked || !hasSec) ? Colors.grey.shade100 : null,
+                                      filled: !hasSec,
+                                      fillColor: !hasSec ? Colors.grey.shade100 : null,
                                       border: const OutlineInputBorder(),
                                       isDense: true,
                                     ),
-                                    onChanged: (_isPurchaseLinked || !hasSec)
+                                    onChanged: !hasSec
                                         ? null
                                         : (_) => setState(() {
                                               _syncItemDualUnit(it, 'sec_price');
@@ -1978,18 +1958,13 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                                   child: TextFormField(
                                     key: Key('pinv_item_${i}_gst'),
                                     controller: it.gstRateCtrl,
-                                    readOnly: _isPurchaseLinked,
                                     keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                    decoration: InputDecoration(
+                                    decoration: const InputDecoration(
                                       labelText: 'GST %',
-                                      border: const OutlineInputBorder(),
+                                      border: OutlineInputBorder(),
                                       isDense: true,
-                                      filled: _isPurchaseLinked,
-                                      fillColor: _isPurchaseLinked ? Colors.grey.shade100 : null,
                                     ),
-                                    onChanged: _isPurchaseLinked
-                                        ? null
-                                        : (_) => setState(() => _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal)),
+                                    onChanged: (_) => setState(() => _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal)),
                                   ),
                                 ),
                               ],

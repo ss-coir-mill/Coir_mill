@@ -491,7 +491,7 @@ void main() {
       expect(find.text('Create Purchase Invoice'), findsOneWidget);
     });
 
-    testWidgets('PurchaseInvoiceFormDialog locks Vendor & Item details as read-only and persists created invoice with error handling', (tester) async {
+    testWidgets('PurchaseInvoiceFormDialog locks Vendor details, allows editing Item details, and persists created invoice with error handling', (tester) async {
       final fakeApi = _FakePurchaseApiService();
       final cp = CompanyProvider();
       final products = await fakeApi.getProducts();
@@ -524,8 +524,9 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Vendor and Item fields are auto-populated from linked Purchase and strictly read-only
-      expect(find.byKey(const Key('pinv_add_item_btn')), findsNothing);
+      // Vendor fields are auto-populated from linked Purchase and remain read-only;
+      // Item details are auto-populated AND editable even when linked to a Purchase.
+      expect(find.byKey(const Key('pinv_add_item_btn')), findsOneWidget);
       final vendorNameField = tester.widget<TextFormField>(find.byKey(const Key('pinv_vendor_name_field')));
       expect(vendorNameField.controller!.text, 'Green Husk Suppliers');
       expect(
@@ -536,7 +537,7 @@ void main() {
       expect(priQtyField.controller!.text, '2000');
       expect(
         tester.widget<TextField>(find.descendant(of: find.byKey(const Key('pinv_item_0_pri_qty')), matching: find.byType(TextField))).readOnly,
-        isTrue,
+        isFalse,
       );
       expect(
         tester.widget<DropdownButtonFormField<int?>>(find.byKey(const Key('pinv_vendor_dropdown'))).onChanged,
@@ -544,8 +545,20 @@ void main() {
       );
       expect(
         tester.widget<DropdownButtonFormField<int?>>(find.byKey(const Key('pinv_item_0_product'))).onChanged,
-        isNull,
+        isNotNull,
       );
+      expect(tester.widget<Text>(find.byKey(const Key('pinv_item_0_amount'))).data, '₹12000.00');
+      expect(tester.widget<Text>(find.byKey(const Key('pinv_grand_total_text'))).data, '₹12600.00');
+
+      // Verify Item Details can be edited and recalculate totals live, then restore to 2000
+      await tester.ensureVisible(find.byKey(const Key('pinv_item_0_pri_qty')));
+      await tester.enterText(find.byKey(const Key('pinv_item_0_pri_qty')), '2500');
+      await tester.pump();
+      expect(tester.widget<Text>(find.byKey(const Key('pinv_item_0_amount'))).data, '₹15000.00');
+      expect(tester.widget<Text>(find.byKey(const Key('pinv_grand_total_text'))).data, '₹15750.00');
+
+      await tester.enterText(find.byKey(const Key('pinv_item_0_pri_qty')), '2000');
+      await tester.pump();
       expect(tester.widget<Text>(find.byKey(const Key('pinv_item_0_amount'))).data, '₹12000.00');
       expect(tester.widget<Text>(find.byKey(const Key('pinv_grand_total_text'))).data, '₹12600.00');
 

@@ -62,8 +62,7 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
   Map<String, dynamic> _selectedPartyObj = {};
 
   List<Map<String, dynamic>> _eligibleInvoices = [];
-  final Map<int, TextEditingController> _invPayCtrls = {};
-  final Map<int, TextEditingController> _invDiscCtrls = {};
+  final Map<int, double> _invAllocatedPay = {};
   final Map<int, double> _invAllocatedDisc = {};
 
   List<dynamic> _paymentAccounts = [];
@@ -74,8 +73,6 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
   bool _loadingParties = true;
   bool _loadingInvoices = false;
   bool _saving = false;
-  bool _hasManualOverrides = false;
-  bool _hasManualDiscOverrides = false;
   bool _isInternalSync = false;
   double _globalTargetPay = 0.0;
   String? _errorMessage;
@@ -100,12 +97,6 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
     _bankAcNoCtrl.dispose();
     _bankIfscCtrl.dispose();
     _remarksCtrl.dispose();
-    for (final c in _invPayCtrls.values) {
-      c.dispose();
-    }
-    for (final c in _invDiscCtrls.values) {
-      c.dispose();
-    }
     super.dispose();
   }
 
@@ -229,24 +220,15 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
 
   Future<void> _selectParty(int? partyId) async {
     if (partyId == null) {
-      for (final c in _invPayCtrls.values) {
-        c.dispose();
-      }
-      for (final c in _invDiscCtrls.values) {
-        c.dispose();
-      }
       setState(() {
         _selectedPartyId = null;
         _selectedPartyName = '';
         _eligibleInvoices = [];
-        _invPayCtrls.clear();
-        _invDiscCtrls.clear();
+        _invAllocatedPay.clear();
         _invAllocatedDisc.clear();
         _totalPayCtrl.text = '0';
         _totalDiscCtrl.text = '0';
         _globalTargetPay = 0.0;
-        _hasManualOverrides = false;
-        _hasManualDiscOverrides = false;
         _errorMessage = null;
       });
       return;
@@ -256,8 +238,6 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
       _selectedPartyId = partyId;
       _loadingInvoices = true;
       _errorMessage = null;
-      _hasManualOverrides = false;
-      _hasManualDiscOverrides = false;
       _globalTargetPay = 0.0;
       _idempotencyKey = null;
     });
@@ -300,20 +280,12 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
         return ((a['id'] as num?)?.toInt() ?? 0).compareTo((b['id'] as num?)?.toInt() ?? 0);
       });
 
-      for (final c in _invPayCtrls.values) {
-        c.dispose();
-      }
-      for (final c in _invDiscCtrls.values) {
-        c.dispose();
-      }
-      _invPayCtrls.clear();
-      _invDiscCtrls.clear();
+      _invAllocatedPay.clear();
       _invAllocatedDisc.clear();
 
       for (final inv in rawInvs) {
         final id = (inv['id'] as num).toInt();
-        _invPayCtrls[id] = TextEditingController(text: '0.00');
-        _invDiscCtrls[id] = TextEditingController(text: '0.00');
+        _invAllocatedPay[id] = 0.0;
         _invAllocatedDisc[id] = 0.0;
       }
 
@@ -345,45 +317,22 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
     if (_isInternalSync) return;
     _isInternalSync = true;
     try {
-      final totalPay = double.tryParse(_totalPayCtrl.text.trim()) ?? 0.0;
-      _globalTargetPay = totalPay.clamp(0.0, double.infinity);
+      final totalPay = (double.tryParse(_totalPayCtrl.text.trim()) ?? 0.0).clamp(0.0, double.infinity);
+      final totalDisc = (double.tryParse(_totalDiscCtrl.text.trim()) ?? 0.0).clamp(0.0, double.infinity);
+      _globalTargetPay = totalPay;
       final balances = _eligibleInvoices
           .map((inv) => (inv['outstanding_balance'] as num?)?.toDouble() ?? 0.0)
           .toList();
-      if (_hasManualDiscOverrides) {
-        final postDiscBalances = <double>[];
-        for (int i = 0; i < _eligibleInvoices.length; i++) {
-          final id = (_eligibleInvoices[i]['id'] as num).toInt();
-          final d = _invAllocatedDisc[id] ?? 0.0;
-          postDiscBalances.add((balances[i] - d).clamp(0.0, double.infinity));
-        }
-        final allocs = CalculationService.allocateOldestFirst(
-          outstandingBalances: postDiscBalances,
-          totalPayment: _globalTargetPay,
-          totalDiscount: 0.0,
-        );
-        for (int i = 0; i < _eligibleInvoices.length; i++) {
-          final id = (_eligibleInvoices[i]['id'] as num).toInt();
-          final p = allocs[i]['payment'] ?? 0.0;
-          _invPayCtrls[id]?.text = p.toStringAsFixed(2);
-        }
-      } else {
-        final totalDisc = double.tryParse(_totalDiscCtrl.text.trim()) ?? 0.0;
-        final allocs = CalculationService.allocateOldestFirst(
-          outstandingBalances: balances,
-          totalPayment: _globalTargetPay,
-          totalDiscount: totalDisc,
-        );
-        for (int i = 0; i < _eligibleInvoices.length; i++) {
-          final id = (_eligibleInvoices[i]['id'] as num).toInt();
-          final p = allocs[i]['payment'] ?? 0.0;
-          final d = allocs[i]['discount'] ?? 0.0;
-          _invAllocatedDisc[id] = d;
-          _invDiscCtrls[id]?.text = d.toStringAsFixed(2);
-          _invPayCtrls[id]?.text = p.toStringAsFixed(2);
-        }
+      final allocs = CalculationService.allocateOldestFirst(
+        outstandingBalances: balances,
+        totalPayment: _globalTargetPay,
+        totalDiscount: totalDisc,
+      );
+      for (int i = 0; i < _eligibleInvoices.length; i++) {
+        final id = (_eligibleInvoices[i]['id'] as num).toInt();
+        _invAllocatedPay[id] = allocs[i]['payment'] ?? 0.0;
+        _invAllocatedDisc[id] = allocs[i]['discount'] ?? 0.0;
       }
-      _hasManualOverrides = false;
       _errorMessage = null;
     } finally {
       _isInternalSync = false;
@@ -391,149 +340,7 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
   }
 
   void _onDiscountChanged() {
-    if (_isInternalSync) return;
-    _isInternalSync = true;
-    try {
-      _hasManualDiscOverrides = false;
-      final totalDisc = double.tryParse(_totalDiscCtrl.text.trim()) ?? 0.0;
-      final balances = _eligibleInvoices
-          .map((inv) => (inv['outstanding_balance'] as num?)?.toDouble() ?? 0.0)
-          .toList();
-      if (!_hasManualOverrides) {
-        final totalPay = double.tryParse(_totalPayCtrl.text.trim()) ?? 0.0;
-        _globalTargetPay = totalPay.clamp(0.0, double.infinity);
-        final allocs = CalculationService.allocateOldestFirst(
-          outstandingBalances: balances,
-          totalPayment: _globalTargetPay,
-          totalDiscount: totalDisc,
-        );
-        for (int i = 0; i < _eligibleInvoices.length; i++) {
-          final id = (_eligibleInvoices[i]['id'] as num).toInt();
-          final d = allocs[i]['discount'] ?? 0.0;
-          _invAllocatedDisc[id] = d;
-          _invDiscCtrls[id]?.text = d.toStringAsFixed(2);
-          _invPayCtrls[id]?.text = (allocs[i]['payment'] ?? 0.0).toStringAsFixed(2);
-        }
-      } else {
-        final discOnly = CalculationService.allocateOldestFirst(
-          outstandingBalances: balances,
-          totalPayment: 0.0,
-          totalDiscount: totalDisc,
-        );
-        double newManualSum = 0.0;
-        for (int i = 0; i < _eligibleInvoices.length; i++) {
-          final id = (_eligibleInvoices[i]['id'] as num).toInt();
-          final d = discOnly[i]['discount'] ?? 0.0;
-          final maxCash = (balances[i] - d).clamp(0.0, double.infinity);
-          _invAllocatedDisc[id] = d;
-          _invDiscCtrls[id]?.text = d.toStringAsFixed(2);
-          double curP = double.tryParse(_invPayCtrls[id]?.text.trim() ?? '0') ?? 0.0;
-          if (curP > maxCash) {
-            curP = CalculationService.roundStockQuantity(maxCash, decimals: 2);
-            _invPayCtrls[id]?.text = curP.toStringAsFixed(2);
-          }
-          if (curP < 0) {
-            curP = 0.0;
-            _invPayCtrls[id]?.text = '0.00';
-          }
-          newManualSum += curP;
-        }
-        _totalPayCtrl.text = CalculationService.roundStockQuantity(newManualSum, decimals: 2).toStringAsFixed(2);
-        _globalTargetPay = newManualSum;
-      }
-      _errorMessage = null;
-    } finally {
-      _isInternalSync = false;
-    }
-    setState(() {});
-  }
-
-  void _onManualInvoiceDiscountChanged(int invId, String rawVal) {
-    if (_isInternalSync) return;
-    _isInternalSync = true;
-    try {
-      _hasManualDiscOverrides = true;
-      String? warnMsg;
-      Map<String, dynamic>? targetInv;
-      for (final inv in _eligibleInvoices) {
-        if ((inv['id'] as num).toInt() == invId) {
-          targetInv = inv;
-          break;
-        }
-      }
-      if (targetInv != null) {
-        final outBal = (targetInv['outstanding_balance'] as num?)?.toDouble() ?? 0.0;
-        double discVal = double.tryParse(rawVal.trim()) ?? 0.0;
-        if (discVal < 0) {
-          discVal = 0.0;
-          _invDiscCtrls[invId]?.text = '0.00';
-          warnMsg = 'Discount cannot be negative.';
-        } else if (discVal > outBal + 0.001) {
-          discVal = CalculationService.roundStockQuantity(outBal, decimals: 2);
-          _invDiscCtrls[invId]?.text = discVal.toStringAsFixed(2);
-          warnMsg =
-              'Discount on ${targetInv['invoice_no']} capped at its remaining balance (₹${outBal.toStringAsFixed(2)}).';
-        }
-        _invAllocatedDisc[invId] = CalculationService.roundStockQuantity(discVal, decimals: 2);
-
-        final maxCash = (outBal - (_invAllocatedDisc[invId] ?? 0.0)).clamp(0.0, double.infinity);
-        double curPay = double.tryParse(_invPayCtrls[invId]?.text.trim() ?? '0') ?? 0.0;
-        if (curPay > maxCash + 0.001) {
-          curPay = CalculationService.roundStockQuantity(maxCash, decimals: 2);
-          _invPayCtrls[invId]?.text = curPay.toStringAsFixed(2);
-          warnMsg ??=
-              'Payment on ${targetInv['invoice_no']} adjusted to post-discount balance (₹${maxCash.toStringAsFixed(2)}).';
-        }
-      }
-
-      final sumDisc = _sumAllocatedDiscounts;
-      final sumPay = _sumAllocatedPayments;
-      _totalDiscCtrl.text = sumDisc.toStringAsFixed(2);
-      if (_globalTargetPay <= sumPay + 0.01) {
-        _globalTargetPay = sumPay;
-        _totalPayCtrl.text = sumPay.toStringAsFixed(2);
-      }
-      _errorMessage = warnMsg;
-    } finally {
-      _isInternalSync = false;
-    }
-    setState(() {});
-  }
-
-  void _onManualInvoicePaymentChanged(int invId, String rawVal) {
-    if (_isInternalSync) return;
-    _isInternalSync = true;
-    try {
-      _hasManualOverrides = true;
-      double totalManual = 0.0;
-      String? warnMsg;
-      for (final inv in _eligibleInvoices) {
-        final id = (inv['id'] as num).toInt();
-        final outBal = (inv['outstanding_balance'] as num?)?.toDouble() ?? 0.0;
-        final disc = _invAllocatedDisc[id] ?? 0.0;
-        final maxCash = (outBal - disc).clamp(0.0, double.infinity);
-        double val = double.tryParse(_invPayCtrls[id]?.text.trim() ?? '0') ?? 0.0;
-        if (id == invId) {
-          if (val < 0) {
-            val = 0.0;
-            _invPayCtrls[id]?.text = '0.00';
-            warnMsg = 'Payment amount cannot be negative.';
-          } else if (val > maxCash + 0.001) {
-            val = CalculationService.roundStockQuantity(maxCash, decimals: 2);
-            _invPayCtrls[id]?.text = val.toStringAsFixed(2);
-            warnMsg =
-                'Payment on ${inv['invoice_no']} capped at its post-discount balance (₹${maxCash.toStringAsFixed(2)}).';
-          }
-        }
-        totalManual += val;
-      }
-      final roundedTotal = CalculationService.roundStockQuantity(totalManual, decimals: 2);
-      _globalTargetPay = roundedTotal;
-      _totalPayCtrl.text = roundedTotal.toStringAsFixed(2);
-      _errorMessage = warnMsg;
-    } finally {
-      _isInternalSync = false;
-    }
+    _reallocateOldestFirst();
     setState(() {});
   }
 
@@ -573,7 +380,7 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
     double sum = 0.0;
     for (final inv in _eligibleInvoices) {
       final id = (inv['id'] as num).toInt();
-      sum += double.tryParse(_invPayCtrls[id]?.text.trim() ?? '0') ?? 0.0;
+      sum += _invAllocatedPay[id] ?? 0.0;
     }
     return CalculationService.roundStockQuantity(sum, decimals: 2);
   }
@@ -681,7 +488,7 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
     for (final inv in _eligibleInvoices) {
       final id = (inv['id'] as num).toInt();
       final outBal = (inv['outstanding_balance'] as num?)?.toDouble() ?? 0.0;
-      final p = double.tryParse(_invPayCtrls[id]?.text.trim() ?? '0') ?? 0.0;
+      final p = _invAllocatedPay[id] ?? 0.0;
       final d = _invAllocatedDisc[id] ?? 0.0;
       if (p < 0 || d < 0) {
         setState(() => _errorMessage = 'Payment and discount cannot be negative.');
@@ -1076,246 +883,7 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
                                       ),
                                     )
                                   else if (_eligibleInvoices.isNotEmpty) ...[
-                                    // Party Heading
-                                    Row(
-                                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                      children: [
-                                        Expanded(
-                                          child: Text(
-                                            _selectedPartyName,
-                                            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                                            overflow: TextOverflow.ellipsis,
-                                          ),
-                                        ),
-                                        const SizedBox(width: 8),
-                                        Flexible(
-                                          child: Text(
-                                            '${_eligibleInvoices.length} Eligible Invoices (Oldest First)',
-                                            style: TextStyle(fontSize: 12, color: Colors.blueGrey.shade700),
-                                            overflow: TextOverflow.ellipsis,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                    const SizedBox(height: 8),
-
-                                    // Invoice Cards
-                                    ..._eligibleInvoices.asMap().entries.map((entry) {
-                                      final idx = entry.key;
-                                      final inv = entry.value;
-                                      final int id = (inv['id'] as num).toInt();
-                                      final double total = (inv['grand_total'] as num?)?.toDouble() ?? 0.0;
-                                      final double prevPaid = (inv['previous_paid'] as num?)?.toDouble() ?? 0.0;
-                                      final double existingDisc =
-                                          ((inv['existing_discount'] ?? inv['discount']) as num?)?.toDouble() ?? 0.0;
-                                      final double outBal = (inv['outstanding_balance'] as num?)?.toDouble() ?? 0.0;
-                                      final double newDisc = _invAllocatedDisc[id] ?? 0.0;
-                                      final double newPay =
-                                          double.tryParse(_invPayCtrls[id]?.text.trim() ?? '0') ?? 0.0;
-                                      final double afterDiscBal = CalculationService.roundStockQuantity(
-                                        (outBal - newDisc).clamp(0.0, double.infinity),
-                                        decimals: 2,
-                                      );
-                                      final double finalBal = CalculationService.roundStockQuantity(
-                                        (outBal - newDisc - newPay).clamp(0.0, double.infinity),
-                                        decimals: 2,
-                                      );
-                                      final items = (inv['items'] as List?) ?? [];
-
-                                      return Card(
-                                        key: Key('bulk_inv_card_$idx'),
-                                        margin: const EdgeInsets.only(bottom: 10),
-                                        child: Padding(
-                                          padding: const EdgeInsets.all(12),
-                                          child: Column(
-                                            crossAxisAlignment: CrossAxisAlignment.start,
-                                            children: [
-                                              Row(
-                                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                                children: [
-                                                  Expanded(
-                                                    child: Text(
-                                                      '${inv['invoice_no'] ?? ''}  |  ${inv['invoice_date'] ?? ''}',
-                                                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
-                                                      overflow: TextOverflow.ellipsis,
-                                                    ),
-                                                  ),
-                                                  const SizedBox(width: 8),
-                                                  if (canEditInvoice)
-                                                    TextButton.icon(
-                                                      key: Key('bulk_inv_${idx}_edit_btn'),
-                                                      onPressed: _saving ? null : () => _editInvoice(id),
-                                                      icon: const Icon(Icons.edit_outlined, size: 16),
-                                                      label: const Text('Edit', style: TextStyle(fontSize: 12)),
-                                                      style: TextButton.styleFrom(
-                                                        visualDensity: VisualDensity.compact,
-                                                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                                                      ),
-                                                    ),
-                                                  Chip(
-                                                    label: Text(
-                                                      (inv['status'] ?? 'Unpaid').toString(),
-                                                      style: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold),
-                                                    ),
-                                                    visualDensity: VisualDensity.compact,
-                                                    backgroundColor: (inv['status'] ?? '') == 'Partial'
-                                                        ? Colors.orange.shade100
-                                                        : Colors.red.shade100,
-                                                  ),
-                                                ],
-                                              ),
-                                              if (items.isNotEmpty) ...[
-                                                const SizedBox(height: 4),
-                                                ...items.map((it) => Row(
-                                                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                                      children: [
-                                                        Expanded(
-                                                          child: Text(
-                                                            '• ${it['description'] ?? 'Item'}',
-                                                            style: const TextStyle(fontSize: 12, color: Colors.black87),
-                                                            overflow: TextOverflow.ellipsis,
-                                                          ),
-                                                        ),
-                                                        Text(
-                                                          '₹${((it['amount'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2)}',
-                                                          style: const TextStyle(fontSize: 12),
-                                                        ),
-                                                      ],
-                                                    )),
-                                              ],
-                                              const Divider(height: 12),
-                                              Wrap(
-                                                spacing: 16,
-                                                runSpacing: 4,
-                                                children: [
-                                                  Text('Total Amount: ₹${total.toStringAsFixed(2)}', style: const TextStyle(fontSize: 12)),
-                                                  Text('Previously Paid: ₹${prevPaid.toStringAsFixed(2)}', style: const TextStyle(fontSize: 12)),
-                                                  Text(
-                                                    'Existing Discount: ₹${existingDisc.toStringAsFixed(2)}',
-                                                    style: const TextStyle(fontSize: 12, color: Colors.blueGrey),
-                                                  ),
-                                                  Text(
-                                                    'Outstanding Balance: ₹${outBal.toStringAsFixed(2)}',
-                                                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.red.shade800),
-                                                  ),
-                                                ],
-                                              ),
-                                              const SizedBox(height: 8),
-                                              Row(
-                                                children: [
-                                                  Expanded(
-                                                    child: TextFormField(
-                                                      key: Key('bulk_inv_${idx}_disc_field'),
-                                                      controller: _invDiscCtrls[id],
-                                                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                                      decoration: const InputDecoration(
-                                                        labelText: 'Discount (₹)',
-                                                        border: OutlineInputBorder(),
-                                                        isDense: true,
-                                                        contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                                                      ),
-                                                      onChanged: (v) => _onManualInvoiceDiscountChanged(id, v),
-                                                    ),
-                                                  ),
-                                                  const SizedBox(width: 10),
-                                                  Expanded(
-                                                    child: TextFormField(
-                                                      key: Key('bulk_inv_${idx}_pay_field'),
-                                                      controller: _invPayCtrls[id],
-                                                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                                      decoration: const InputDecoration(
-                                                        labelText: 'Payment Amount (₹)',
-                                                        border: OutlineInputBorder(),
-                                                        isDense: true,
-                                                        contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                                                      ),
-                                                      onChanged: (v) => _onManualInvoicePaymentChanged(id, v),
-                                                    ),
-                                                  ),
-                                                ],
-                                              ),
-                                              const SizedBox(height: 6),
-                                              Wrap(
-                                                spacing: 16,
-                                                runSpacing: 4,
-                                                children: [
-                                                  Text(
-                                                    'After Discount: ₹${afterDiscBal.toStringAsFixed(2)}',
-                                                    style: const TextStyle(fontSize: 11, color: Colors.blueGrey),
-                                                  ),
-                                                  Text(
-                                                    'Final Balance: ₹${finalBal.toStringAsFixed(2)}',
-                                                    key: Key('bulk_inv_${idx}_final_bal_text'),
-                                                    style: TextStyle(
-                                                      fontSize: 11,
-                                                      fontWeight: FontWeight.bold,
-                                                      color: finalBal <= 0.01 ? Colors.green.shade800 : Colors.deepOrange.shade800,
-                                                    ),
-                                                  ),
-                                                ],
-                                              ),
-                                            ],
-                                          ),
-                                        ),
-                                      );
-                                    }),
-
-                                    // Overall Summary + Global Inputs
-                                    Card(
-                                      color: widget.isPurchase ? Colors.teal.shade50 : Colors.green.shade50,
-                                      child: Padding(
-                                        padding: const EdgeInsets.all(12),
-                                        child: Column(
-                                          crossAxisAlignment: CrossAxisAlignment.start,
-                                          children: [
-                                            Row(
-                                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                              children: [
-                                                const Expanded(
-                                                  child: Text('Overall Summary', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-                                                ),
-                                                Wrap(
-                                                  spacing: 8,
-                                                  children: [
-                                                    if (unallocated > 0.01)
-                                                      TextButton(
-                                                        key: const Key('bulk_redistribute_btn'),
-                                                        onPressed: () {
-                                                          _reallocateOldestFirst();
-                                                          setState(() {});
-                                                        },
-                                                        child: const Text('Redistribute Oldest-First'),
-                                                      ),
-                                                    TextButton(
-                                                      key: const Key('bulk_fill_full_btn'),
-                                                      onPressed: () {
-                                                        final remAfterDisc = (_sumOutstanding - allocatedDiscSum).clamp(0.0, double.infinity);
-                                                        _totalPayCtrl.text = remAfterDisc.toStringAsFixed(2);
-                                                        _reallocateOldestFirst();
-                                                        setState(() {});
-                                                      },
-                                                      child: const Text('Pay Full Balance'),
-                                                    ),
-                                                  ],
-                                                ),
-                                              ],
-                                            ),
-                                            _sumRow('Total Invoice Amount', _sumGrandTotal),
-                                            _sumRow('Total Previously Paid Amount', _sumPrevPaid),
-                                            _sumRow('Total Existing Discounts', _sumExistingDisc),
-                                            _sumRow('Total New Discounts', allocatedDiscSum),
-                                            _sumRow('Total Outstanding Before Current Allocation', _sumOutstanding, bold: true),
-                                            _sumRow('Total New Payment Amount', allocatedSum, bold: true),
-                                            _sumRow('Total Remaining Balance', remainingAfterAll, bold: true),
-                                            if (unallocated > 0.01)
-                                              _sumRow('Unallocated Payment Amount', unallocated),
-                                          ],
-                                        ),
-                                      ),
-                                    ),
-                                    const SizedBox(height: 10),
-
-                                    // Payment Amount, Total Discount & Date/Account/Mode
+                                    // 1. Overall Payment Amount, Total Discount & Related Payment Fields
                                     Row(
                                       children: [
                                         Expanded(
@@ -1505,6 +1073,209 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
                                       controller: _remarksCtrl,
                                       decoration: const InputDecoration(labelText: 'Remarks', border: OutlineInputBorder(), isDense: true),
                                     ),
+                                    const SizedBox(height: 10),
+
+                                    // 2. Overall Summary
+                                    Card(
+                                      key: const Key('bulk_summary_card'),
+                                      color: widget.isPurchase ? Colors.teal.shade50 : Colors.green.shade50,
+                                      child: Padding(
+                                        padding: const EdgeInsets.all(12),
+                                        child: Column(
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          children: [
+                                            Row(
+                                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                              children: [
+                                                const Expanded(
+                                                  child: Text('Overall Summary', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                                                ),
+                                                TextButton(
+                                                  key: const Key('bulk_fill_full_btn'),
+                                                  onPressed: () {
+                                                    final remAfterDisc = (_sumOutstanding - allocatedDiscSum).clamp(0.0, double.infinity);
+                                                    _totalPayCtrl.text = remAfterDisc.toStringAsFixed(2);
+                                                    _reallocateOldestFirst();
+                                                    setState(() {});
+                                                  },
+                                                  child: const Text('Pay Full Balance'),
+                                                ),
+                                              ],
+                                            ),
+                                            _sumRow('Total Invoice Amount', _sumGrandTotal),
+                                            _sumRow('Total Previously Paid Amount', _sumPrevPaid),
+                                            _sumRow('Total Existing Discounts', _sumExistingDisc),
+                                            _sumRow('Total New Discounts', allocatedDiscSum),
+                                            _sumRow('Total Outstanding Before Current Allocation', _sumOutstanding, bold: true),
+                                            _sumRow('Total New Payment Amount', allocatedSum, bold: true),
+                                            _sumRow('Total Remaining Balance', remainingAfterAll, bold: true),
+                                            if (unallocated > 0.01)
+                                              _sumRow('Unallocated Payment Amount', unallocated),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(height: 12),
+
+                                    // 3. Party Heading & List of Invoices
+                                    Row(
+                                      key: const Key('bulk_invoice_list_header'),
+                                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                      children: [
+                                        Expanded(
+                                          child: Text(
+                                            _selectedPartyName,
+                                            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Flexible(
+                                          child: Text(
+                                            '${_eligibleInvoices.length} Eligible Invoices (Oldest First)',
+                                            style: TextStyle(fontSize: 12, color: Colors.blueGrey.shade700),
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 8),
+
+                                    // Invoice Cards
+                                    ..._eligibleInvoices.asMap().entries.map((entry) {
+                                      final idx = entry.key;
+                                      final inv = entry.value;
+                                      final int id = (inv['id'] as num).toInt();
+                                      final double total = (inv['grand_total'] as num?)?.toDouble() ?? 0.0;
+                                      final double prevPaid = (inv['previous_paid'] as num?)?.toDouble() ?? 0.0;
+                                      final double existingDisc =
+                                          ((inv['existing_discount'] ?? inv['discount']) as num?)?.toDouble() ?? 0.0;
+                                      final double outBal = (inv['outstanding_balance'] as num?)?.toDouble() ?? 0.0;
+                                      final double newDisc = _invAllocatedDisc[id] ?? 0.0;
+                                      final double newPay = _invAllocatedPay[id] ?? 0.0;
+                                      final double afterDiscBal = CalculationService.roundStockQuantity(
+                                        (outBal - newDisc).clamp(0.0, double.infinity),
+                                        decimals: 2,
+                                      );
+                                      final double finalBal = CalculationService.roundStockQuantity(
+                                        (outBal - newDisc - newPay).clamp(0.0, double.infinity),
+                                        decimals: 2,
+                                      );
+                                      final items = (inv['items'] as List?) ?? [];
+
+                                      return Card(
+                                        key: Key('bulk_inv_card_$idx'),
+                                        margin: const EdgeInsets.only(bottom: 10),
+                                        child: Padding(
+                                          padding: const EdgeInsets.all(12),
+                                          child: Column(
+                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                            children: [
+                                              Row(
+                                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                                children: [
+                                                  Expanded(
+                                                    child: Text(
+                                                      '${inv['invoice_no'] ?? ''}  |  ${inv['invoice_date'] ?? ''}',
+                                                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                                                      overflow: TextOverflow.ellipsis,
+                                                    ),
+                                                  ),
+                                                  const SizedBox(width: 8),
+                                                  if (canEditInvoice)
+                                                    TextButton.icon(
+                                                      key: Key('bulk_inv_${idx}_edit_btn'),
+                                                      onPressed: _saving ? null : () => _editInvoice(id),
+                                                      icon: const Icon(Icons.edit_outlined, size: 16),
+                                                      label: const Text('Edit', style: TextStyle(fontSize: 12)),
+                                                      style: TextButton.styleFrom(
+                                                        visualDensity: VisualDensity.compact,
+                                                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                                      ),
+                                                    ),
+                                                  Chip(
+                                                    label: Text(
+                                                      (inv['status'] ?? 'Unpaid').toString(),
+                                                      style: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold),
+                                                    ),
+                                                    visualDensity: VisualDensity.compact,
+                                                    backgroundColor: (inv['status'] ?? '') == 'Partial'
+                                                        ? Colors.orange.shade100
+                                                        : Colors.red.shade100,
+                                                  ),
+                                                ],
+                                              ),
+                                              if (items.isNotEmpty) ...[
+                                                const SizedBox(height: 4),
+                                                ...items.map((it) => Row(
+                                                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                                      children: [
+                                                        Expanded(
+                                                          child: Text(
+                                                            '• ${it['description'] ?? 'Item'}',
+                                                            style: const TextStyle(fontSize: 12, color: Colors.black87),
+                                                            overflow: TextOverflow.ellipsis,
+                                                          ),
+                                                        ),
+                                                        Text(
+                                                          '₹${((it['amount'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2)}',
+                                                          style: const TextStyle(fontSize: 12),
+                                                        ),
+                                                      ],
+                                                    )),
+                                              ],
+                                              const Divider(height: 12),
+                                              Wrap(
+                                                spacing: 16,
+                                                runSpacing: 4,
+                                                children: [
+                                                  Text('Total Amount: ₹${total.toStringAsFixed(2)}', style: const TextStyle(fontSize: 12)),
+                                                  Text('Previously Paid: ₹${prevPaid.toStringAsFixed(2)}', style: const TextStyle(fontSize: 12)),
+                                                  Text(
+                                                    'Existing Discount: ₹${existingDisc.toStringAsFixed(2)}',
+                                                    style: const TextStyle(fontSize: 12, color: Colors.blueGrey),
+                                                  ),
+                                                  Text(
+                                                    'Outstanding Balance: ₹${outBal.toStringAsFixed(2)}',
+                                                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.red.shade800),
+                                                  ),
+                                                ],
+                                              ),
+                                              const SizedBox(height: 6),
+                                              Wrap(
+                                                spacing: 16,
+                                                runSpacing: 4,
+                                                children: [
+                                                  Text(
+                                                    'Discount: ₹${newDisc.toStringAsFixed(2)}',
+                                                    key: Key('bulk_inv_${idx}_disc_text'),
+                                                    style: const TextStyle(fontSize: 12),
+                                                  ),
+                                                  Text(
+                                                    'Payment Amount: ₹${newPay.toStringAsFixed(2)}',
+                                                    key: Key('bulk_inv_${idx}_pay_text'),
+                                                    style: const TextStyle(fontSize: 12),
+                                                  ),
+                                                  Text(
+                                                    'After Discount: ₹${afterDiscBal.toStringAsFixed(2)}',
+                                                    style: const TextStyle(fontSize: 12, color: Colors.blueGrey),
+                                                  ),
+                                                  Text(
+                                                    'Final Balance: ₹${finalBal.toStringAsFixed(2)}',
+                                                    key: Key('bulk_inv_${idx}_final_bal_text'),
+                                                    style: TextStyle(
+                                                      fontSize: 12,
+                                                      fontWeight: FontWeight.bold,
+                                                      color: finalBal <= 0.01 ? Colors.green.shade800 : Colors.deepOrange.shade800,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      );
+                                    }),
                                   ],
                                 ],
                               ),
