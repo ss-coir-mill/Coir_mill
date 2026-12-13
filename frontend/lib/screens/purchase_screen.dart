@@ -499,52 +499,62 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
         // Filter & Action Row
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12.0, vertical: 8.0),
-          child: Row(
-            children: [
-              ActionChip(
-                avatar: Icon(
-                  Icons.filter_list,
-                  size: 16,
-                  color: (_startDate != null || _selectedVendorId != null)
-                      ? Colors.blue
-                      : null,
+          child: SizedBox(
+            width: double.infinity,
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 8,
+                  runSpacing: 4,
+                  children: [
+                    ActionChip(
+                      avatar: Icon(
+                        Icons.filter_list,
+                        size: 16,
+                        color: (_startDate != null || _selectedVendorId != null)
+                            ? Colors.blue
+                            : null,
+                      ),
+                      label: Text(
+                        (_startDate != null || _selectedVendorId != null)
+                            ? "Filters Active"
+                            : "Filters",
+                      ),
+                      onPressed: () => _showFilterSheet(),
+                    ),
+                    if (_startDate != null || _selectedVendorId != null)
+                      IconButton(
+                        icon: const Icon(Icons.refresh, color: Colors.red),
+                        onPressed: () => setState(() {
+                          _startDate = null;
+                          _endDate = null;
+                          _selectedVendorId = null;
+                        }),
+                        tooltip: "Clear Filters",
+                      ),
+                  ],
                 ),
-                label: Text(
-                  (_startDate != null || _selectedVendorId != null)
-                      ? "Filters Active"
-                      : "Filters",
-                ),
-                onPressed: () => _showFilterSheet(),
-              ),
-              if (_startDate != null || _selectedVendorId != null)
-                Padding(
-                  padding: const EdgeInsets.only(left: 8.0),
-                  child: IconButton(
-                    icon: const Icon(Icons.refresh, color: Colors.red),
-                    onPressed: () => setState(() {
-                      _startDate = null;
-                      _endDate = null;
-                      _selectedVendorId = null;
-                    }),
-                    tooltip: "Clear Filters",
-                  ),
-                ),
-              const Spacer(),
-              if (company.isSuperAdmin || company.hasPermission('purchases', 'create'))
-                ElevatedButton.icon(
-                  onPressed: () => _showAddEditDialog(),
-                  icon: const Icon(Icons.add),
-                  label: const Text("Add Purchase"),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.blue,
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 8,
+                if (company.isSuperAdmin || company.hasPermission('purchases', 'create'))
+                  ElevatedButton.icon(
+                    onPressed: () => _showAddEditDialog(),
+                    icon: const Icon(Icons.add),
+                    label: const Text("Add Purchase"),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.blue,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 8,
+                      ),
                     ),
                   ),
-                ),
-            ],
+              ],
+            ),
           ),
         ),
         const Divider(height: 1),
@@ -2648,54 +2658,61 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
     }
 
     return AlertDialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 20),
       title: Text(_isEdit ? 'Edit Purchase' : 'New Purchase'),
-      content: SizedBox(
-        width: 520,
-        child: SingleChildScrollView(
-          child: Form(
-            key: _formKey,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                if (_errorMessage != null) ...[
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(10),
-                    margin: const EdgeInsets.only(bottom: 12),
-                    decoration: BoxDecoration(
-                      color: Colors.red.shade50,
-                      borderRadius: BorderRadius.circular(6),
-                      border: Border.all(color: Colors.red.shade300),
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 520),
+        child: SizedBox(
+          width: double.maxFinite,
+          child: SingleChildScrollView(
+            child: Form(
+              key: _formKey,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (_errorMessage != null) ...[
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(10),
+                      margin: const EdgeInsets.only(bottom: 12),
+                      decoration: BoxDecoration(
+                        color: Colors.red.shade50,
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(color: Colors.red.shade300),
+                      ),
+                      child: Text(
+                        _errorMessage!,
+                        style: TextStyle(color: Colors.red.shade900, fontSize: 12),
+                      ),
                     ),
-                    child: Text(
-                      _errorMessage!,
-                      style: TextStyle(color: Colors.red.shade900, fontSize: 12),
+                  ],
+                  DropdownButtonFormField<int>(
+                    value: _selectedVendorId,
+                    isExpanded: true,
+                    decoration: const InputDecoration(
+                      labelText: 'Vendor *',
+                      isDense: true,
+                      border: OutlineInputBorder(),
                     ),
+                    items: widget.vendors
+                        .map((v) => DropdownMenuItem<int>(
+                              value: _toInt(v['id']),
+                              child: Text(
+                                v['name']?.toString() ?? 'Vendor #${v['id']}',
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ))
+                        .toList(),
+                    onChanged: _saving ? null : (v) => setState(() => _selectedVendorId = v),
+                    validator: (v) => v == null ? 'Please select a vendor' : null,
                   ),
-                ],
-                DropdownButtonFormField<int>(
-                  value: _selectedVendorId,
-                  decoration: const InputDecoration(
-                    labelText: 'Vendor *',
-                    isDense: true,
-                    border: OutlineInputBorder(),
-                  ),
-                  items: widget.vendors
-                      .map((v) => DropdownMenuItem<int>(
-                            value: _toInt(v['id']),
-                            child: Text(v['name']?.toString() ?? 'Vendor #${v['id']}'),
-                          ))
-                      .toList(),
-                  onChanged: _saving ? null : (v) => setState(() => _selectedVendorId = v),
-                  validator: (v) => v == null ? 'Please select a vendor' : null,
-                ),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Expanded(
-                      child: DropdownButtonFormField<int>(
+                  const SizedBox(height: 10),
+                  LayoutBuilder(
+                    builder: (ctx, box) {
+                      final empDropdown = DropdownButtonFormField<int>(
                         value: _selectedEmpId,
+                        isExpanded: true,
                         decoration: const InputDecoration(
                           labelText: 'Handled By *',
                           isDense: true,
@@ -2704,16 +2721,16 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
                         items: widget.employees
                             .map((e) => DropdownMenuItem<int>(
                                   value: _toInt(e['id']),
-                                  child: Text(e['name']?.toString() ?? 'Employee #${e['id']}'),
+                                  child: Text(
+                                    e['name']?.toString() ?? 'Employee #${e['id']}',
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
                                 ))
                             .toList(),
                         onChanged: _saving ? null : (v) => setState(() => _selectedEmpId = v),
                         validator: (v) => v == null ? 'Please select an employee' : null,
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: InkWell(
+                      );
+                      final dateField = InkWell(
                         onTap: _saving
                             ? null
                             : () async {
@@ -2734,31 +2751,50 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
                           ),
                           child: Text(
                             '${_selectedDateTime.day}/${_selectedDateTime.month}/${_selectedDateTime.year}',
+                            overflow: TextOverflow.ellipsis,
                           ),
                         ),
+                      );
+                      if (box.maxWidth < 360) {
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            empDropdown,
+                            const SizedBox(height: 10),
+                            dateField,
+                          ],
+                        );
+                      }
+                      return Row(
+                        children: [
+                          Expanded(child: empDropdown),
+                          const SizedBox(width: 10),
+                          Expanded(child: dateField),
+                        ],
+                      );
+                    },
+                  ),
+                  const SizedBox(height: 16),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          'Items',
+                          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                        ),
                       ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 16),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    const Text(
-                      'Items',
-                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
-                    ),
-                    if (!_isEdit)
-                      TextButton.icon(
-                        key: const Key('pur_add_item_btn'),
-                        icon: const Icon(Icons.add_circle_outline, size: 18),
-                        label: const Text('Add Item'),
-                        onPressed: _saving
-                            ? null
-                            : () => setState(() => _items.add(_createNewDraft())),
-                      ),
-                  ],
-                ),
+                      if (!_isEdit)
+                        TextButton.icon(
+                          key: const Key('pur_add_item_btn'),
+                          icon: const Icon(Icons.add_circle_outline, size: 18),
+                          label: const Text('Add Item'),
+                          onPressed: _saving
+                              ? null
+                              : () => setState(() => _items.add(_createNewDraft())),
+                        ),
+                    ],
+                  ),
                 ..._items.asMap().entries.map((entry) {
                   final i = entry.key;
                   final it = entry.value;
@@ -2898,118 +2934,142 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
                             ),
                           ],
                           const SizedBox(height: 10),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: TextFormField(
-                                  key: i == 0
-                                      ? const Key('pur_primary_qty_field')
-                                      : Key('pur_item_${i}_pri_qty'),
-                                  enabled: !_saving,
-                                  controller: it.priQtyCtrl,
-                                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                  decoration: InputDecoration(
-                                    labelText: 'Quantity ($pUnit)',
-                                    hintText: '0',
-                                    isDense: true,
-                                    border: const OutlineInputBorder(),
-                                    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                                  ),
-                                  onChanged: (v) => _syncPairedField(
-                                    it,
-                                    v,
-                                    isQuantity: true,
-                                    fromPrimary: true,
-                                  ),
+                          LayoutBuilder(
+                            builder: (ctx, box) {
+                              final priQtyField = TextFormField(
+                                key: i == 0
+                                    ? const Key('pur_primary_qty_field')
+                                    : Key('pur_item_${i}_pri_qty'),
+                                enabled: !_saving,
+                                controller: it.priQtyCtrl,
+                                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                decoration: InputDecoration(
+                                  labelText: 'Quantity ($pUnit)',
+                                  hintText: '0',
+                                  isDense: true,
+                                  border: const OutlineInputBorder(),
+                                  contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
                                 ),
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: TextFormField(
-                                  key: i == 0
-                                      ? const Key('pur_secondary_qty_field')
-                                      : Key('pur_item_${i}_sec_qty'),
-                                  enabled: !_saving && hasSec,
-                                  controller: it.secQtyCtrl,
-                                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                  decoration: InputDecoration(
-                                    labelText: hasSec ? 'Quantity ($sUnitDisplay)' : 'Quantity ($pUnit)',
-                                    hintText: hasSec ? '0' : 'N/A',
-                                    filled: !hasSec,
-                                    fillColor: !hasSec ? Colors.grey.shade100 : null,
-                                    isDense: true,
-                                    border: const OutlineInputBorder(),
-                                    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                                  ),
-                                  onChanged: !hasSec
-                                      ? null
-                                      : (v) => _syncPairedField(
-                                            it,
-                                            v,
-                                            isQuantity: true,
-                                            fromPrimary: false,
-                                          ),
+                                onChanged: (v) => _syncPairedField(
+                                  it,
+                                  v,
+                                  isQuantity: true,
+                                  fromPrimary: true,
                                 ),
-                              ),
-                            ],
+                              );
+                              final secQtyField = TextFormField(
+                                key: i == 0
+                                    ? const Key('pur_secondary_qty_field')
+                                    : Key('pur_item_${i}_sec_qty'),
+                                enabled: !_saving && hasSec,
+                                controller: it.secQtyCtrl,
+                                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                decoration: InputDecoration(
+                                  labelText: hasSec ? 'Quantity ($sUnitDisplay)' : 'Quantity ($pUnit)',
+                                  hintText: hasSec ? '0' : 'N/A',
+                                  filled: !hasSec,
+                                  fillColor: !hasSec ? Colors.grey.shade100 : null,
+                                  isDense: true,
+                                  border: const OutlineInputBorder(),
+                                  contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                                ),
+                                onChanged: !hasSec
+                                    ? null
+                                    : (v) => _syncPairedField(
+                                          it,
+                                          v,
+                                          isQuantity: true,
+                                          fromPrimary: false,
+                                        ),
+                              );
+                              if (box.maxWidth < 300) {
+                                return Column(
+                                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                                  children: [
+                                    priQtyField,
+                                    const SizedBox(height: 8),
+                                    secQtyField,
+                                  ],
+                                );
+                              }
+                              return Row(
+                                children: [
+                                  Expanded(child: priQtyField),
+                                  const SizedBox(width: 8),
+                                  Expanded(child: secQtyField),
+                                ],
+                              );
+                            },
                           ),
                           const SizedBox(height: 10),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: TextFormField(
-                                  key: i == 0
-                                      ? const Key('pur_ppu_field')
-                                      : Key('pur_item_${i}_pri_price'),
-                                  enabled: !_saving,
-                                  controller: it.priPriceCtrl,
-                                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                  decoration: InputDecoration(
-                                    labelText: 'Price / $pUnit',
-                                    prefixText: '₹ ',
-                                    hintText: '0.00',
-                                    isDense: true,
-                                    border: const OutlineInputBorder(),
-                                    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                                  ),
-                                  onChanged: (v) => _syncPairedField(
-                                    it,
-                                    v,
-                                    isQuantity: false,
-                                    fromPrimary: true,
-                                  ),
+                          LayoutBuilder(
+                            builder: (ctx, box) {
+                              final priPriceField = TextFormField(
+                                key: i == 0
+                                    ? const Key('pur_ppu_field')
+                                    : Key('pur_item_${i}_pri_price'),
+                                enabled: !_saving,
+                                controller: it.priPriceCtrl,
+                                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                decoration: InputDecoration(
+                                  labelText: 'Price / $pUnit',
+                                  prefixText: '₹ ',
+                                  hintText: '0.00',
+                                  isDense: true,
+                                  border: const OutlineInputBorder(),
+                                  contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
                                 ),
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: TextFormField(
-                                  key: i == 0
-                                      ? const Key('pur_sec_price_field')
-                                      : Key('pur_item_${i}_sec_price'),
-                                  enabled: !_saving && hasSec,
-                                  controller: it.secPriceCtrl,
-                                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                  decoration: InputDecoration(
-                                    labelText: hasSec ? 'Price / $sUnitDisplay' : 'Price / $pUnit',
-                                    prefixText: hasSec ? '₹ ' : '',
-                                    hintText: hasSec ? '0.00' : 'N/A',
-                                    filled: !hasSec,
-                                    fillColor: !hasSec ? Colors.grey.shade100 : null,
-                                    isDense: true,
-                                    border: const OutlineInputBorder(),
-                                    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                                  ),
-                                  onChanged: !hasSec
-                                      ? null
-                                      : (v) => _syncPairedField(
-                                            it,
-                                            v,
-                                            isQuantity: false,
-                                            fromPrimary: false,
-                                          ),
+                                onChanged: (v) => _syncPairedField(
+                                  it,
+                                  v,
+                                  isQuantity: false,
+                                  fromPrimary: true,
                                 ),
-                              ),
-                            ],
+                              );
+                              final secPriceField = TextFormField(
+                                key: i == 0
+                                    ? const Key('pur_sec_price_field')
+                                    : Key('pur_item_${i}_sec_price'),
+                                enabled: !_saving && hasSec,
+                                controller: it.secPriceCtrl,
+                                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                decoration: InputDecoration(
+                                  labelText: hasSec ? 'Price / $sUnitDisplay' : 'Price / $pUnit',
+                                  prefixText: hasSec ? '₹ ' : '',
+                                  hintText: hasSec ? '0.00' : 'N/A',
+                                  filled: !hasSec,
+                                  fillColor: !hasSec ? Colors.grey.shade100 : null,
+                                  isDense: true,
+                                  border: const OutlineInputBorder(),
+                                  contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                                ),
+                                onChanged: !hasSec
+                                    ? null
+                                    : (v) => _syncPairedField(
+                                          it,
+                                          v,
+                                          isQuantity: false,
+                                          fromPrimary: false,
+                                        ),
+                              );
+                              if (box.maxWidth < 300) {
+                                return Column(
+                                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                                  children: [
+                                    priPriceField,
+                                    const SizedBox(height: 8),
+                                    secPriceField,
+                                  ],
+                                );
+                              }
+                              return Row(
+                                children: [
+                                  Expanded(child: priPriceField),
+                                  const SizedBox(width: 8),
+                                  Expanded(child: secPriceField),
+                                ],
+                              );
+                            },
                           ),
                           const SizedBox(height: 10),
                           Container(
@@ -3065,10 +3125,14 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      const Text(
-                        'Total Purchase Amount',
-                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                      const Expanded(
+                        child: Text(
+                          'Total Purchase Amount',
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                        ),
                       ),
+                      const SizedBox(width: 8),
                       Text(
                         '₹${grandTotal.toStringAsFixed(2)}',
                         key: const Key('pur_total_text'),
@@ -3085,6 +3149,7 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
             ),
           ),
         ),
+      ),
       ),
       actions: [
         TextButton(

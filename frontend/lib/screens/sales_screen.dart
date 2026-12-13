@@ -3045,6 +3045,7 @@ class _SalesOrderDialogState extends State<SalesOrderDialog> {
             children: [
               DropdownButtonFormField<int>(
                 value: _selectedClientId,
+                isExpanded: true,
                 decoration: const InputDecoration(labelText: "Client"),
                 items: clientItems,
                 onChanged: _isSaving

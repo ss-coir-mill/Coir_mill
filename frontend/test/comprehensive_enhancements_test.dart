@@ -5,6 +5,8 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:frontend/providers/company_provider.dart';
+import 'package:frontend/screens/product_screen.dart';
+import 'package:frontend/screens/purchase_screen.dart';
 import 'package:frontend/services/api_service.dart';
 import 'package:frontend/services/calculation_service.dart';
 import 'package:frontend/widgets/bulk_payment_dialog.dart';
@@ -132,6 +134,36 @@ class _EnhancementFakeApi extends ApiService {
       'total_discount': payload['total_discount'],
       'payments': [],
     };
+  }
+
+  final List<Map<String, dynamic>> _subTypes = [];
+
+  @override
+  Future<List<dynamic>> getProducts({int? skip, int? limit}) async => [];
+
+  @override
+  Future<List<dynamic>> getProductTypes() async => [
+        {'id': 1, 'name': 'Raw Material', 'sub_types': _subTypes},
+        {'id': 2, 'name': 'Finished Good', 'sub_types': []},
+        {'id': 3, 'name': 'By-Product', 'sub_types': []},
+      ];
+
+  @override
+  Future<List<Map<String, dynamic>>> getProductSubTypes({int? typeId}) async {
+    if (typeId == null) return List<Map<String, dynamic>>.from(_subTypes);
+    return _subTypes.where((s) => s['product_type_id'] == typeId).toList();
+  }
+
+  @override
+  Future<Map<String, dynamic>?> addProductSubType(int typeId, Map<String, dynamic> data) async {
+    final row = {
+      'id': _subTypes.length + 10,
+      'product_type_id': typeId,
+      'name': (data['name'] ?? '').toString(),
+      'is_active': true,
+    };
+    _subTypes.add(row);
+    return row;
   }
 }
 
@@ -308,6 +340,103 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Urgent delivery'), findsWidgets);
       expect(find.text('Check weight'), findsWidgets);
+    });
+  });
+
+  group('Module 2 & 10 - Inline Sub-Type Management & Mobile Purchase Dialog Overflow', () {
+    testWidgets('ProductScreen Add Product exposes Manage Sub-Types and updates dropdown immediately', (tester) async {
+      tester.view.physicalSize = const Size(400, 860);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final api = _EnhancementFakeApi();
+      final companyProvider = CompanyProvider()..isGlobalAdmin = true;
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            Provider<ApiService>.value(value: api),
+            ChangeNotifierProvider<CompanyProvider>.value(value: companyProvider),
+          ],
+          child: const MaterialApp(home: ProductScreen()),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Open Add Product dialog
+      await tester.tap(find.byIcon(Icons.add));
+      await tester.pumpAndSettle();
+
+      // Inline Add / Manage Sub-Types button must be visible immediately below Product Type
+      expect(find.byKey(const Key('manage_product_subtypes_btn')), findsOneWidget);
+      expect(find.byKey(const Key('product_subtype_dropdown')), findsNothing);
+
+      // Open Sub-Types manager and add "Grade A"
+      await tester.tap(find.byKey(const Key('manage_product_subtypes_btn')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Add Sub-Type'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).last, 'Grade A');
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Done'));
+      await tester.pumpAndSettle();
+
+      // Now Sub-Type dropdown appears inside Add Product dialog with "Grade A"
+      expect(find.byKey(const Key('product_subtype_dropdown')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('PurchaseAddEditDialog renders on 360px mobile viewport without RenderFlex overflow', (tester) async {
+      tester.view.physicalSize = const Size(360, 780);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final api = _EnhancementFakeApi();
+      await api.addProductSubType(1, {'name': 'Brown Husk Extra Long SubType Label'});
+      final companyProvider = CompanyProvider()..isGlobalAdmin = true;
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            Provider<ApiService>.value(value: api),
+            ChangeNotifierProvider<CompanyProvider>.value(value: companyProvider),
+          ],
+          child: MaterialApp(
+            home: Scaffold(
+              body: PurchaseAddEditDialog(
+                vendors: const [
+                  {'id': 1, 'name': 'Sri Vinayaga Long Coir Husk Traders & Exports Pvt Ltd'},
+                ],
+                employees: const [
+                  {'id': 1, 'name': 'Karthik Subramanian Senior Operator'},
+                ],
+                products: [
+                  {
+                    'id': 5,
+                    'name': 'Raw Coconut Husk Moisture Grade A',
+                    'type_id': 1,
+                    'type_name': 'Raw Material',
+                    'primary_unit': 'KG',
+                    'secondary_unit': 'Loads',
+                    'conversion_factor': 500.0,
+                    'auto_convert': false,
+                    'sub_type_id': 10,
+                    'sub_type': {'id': 10, 'name': 'Brown Husk Extra Long SubType Label'},
+                  },
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('New Purchase'), findsOneWidget);
+      expect(find.byKey(const Key('pur_material_dropdown')), findsOneWidget);
+      expect(tester.takeException(), isNull);
     });
   });
 }

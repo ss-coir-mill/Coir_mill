@@ -2255,8 +2255,12 @@ class _ProductTypesTabState extends State<ProductTypesTab> {
     final isSys = company.isSuperAdmin;
     final canManage = isSys ||
         company.hasPermission('inventory.categories', 'manage') ||
+        company.hasPermission('inventory.items', 'manage') ||
+        company.hasPermission('inventory', 'manage') ||
         company.hasPermission('settings.lookups', 'manage') ||
-        company.hasLookupPermission('Product Type', 'manage');
+        company.hasLookupPermission('Product Type', 'manage') ||
+        company.hasLookupPermission('Product Type', 'create') ||
+        company.hasLookupPermission('Product Type', 'edit');
 
     if (_error != null) {
       return Center(
@@ -2325,36 +2329,71 @@ class _ProductTypesTabState extends State<ProductTypesTab> {
               final isDefault = ['raw material', 'finished good', 'finished goods', 'by-product', 'byproduct', 'waste']
                   .contains((t['name'] ?? '').toString().trim().toLowerCase());
               final subCount = (t['sub_types'] is List) ? (t['sub_types'] as List).length : 0;
-              return ListTile(
-                leading: const Icon(Icons.label),
-                title: Text(t['name'] ?? ''),
-                subtitle: Text(
-                  isDefault
-                      ? 'Default System Type${subCount > 0 ? ' • $subCount Sub-Type(s)' : ''}'
-                      : (subCount > 0 ? '$subCount Sub-Type(s)' : 'Custom Product Type'),
-                  style: const TextStyle(fontSize: 12, color: Colors.grey),
-                ),
-                trailing: canManage
-                    ? Row(
-                        mainAxisSize: MainAxisSize.min,
+              return Card(
+                margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
                         children: [
-                          TextButton.icon(
-                            onPressed: () => _showManageSubTypesDialog(t),
-                            icon: const Icon(Icons.account_tree_outlined, size: 16),
-                            label: Text(subCount > 0 ? 'Sub-Types ($subCount)' : 'Sub-Types'),
-                          ),
-                          IconButton(
-                            icon: const Icon(Icons.edit, color: Colors.blue),
-                            onPressed: () => _showAddEditDialog(t),
-                          ),
-                          if (!isDefault)
-                            IconButton(
-                              icon: const Icon(Icons.delete, color: Colors.red),
-                              onPressed: () => _deleteType(t['id']),
+                          const Icon(Icons.label, color: Colors.blueGrey),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  t['name'] ?? '',
+                                  style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  isDefault
+                                      ? 'Default System Type${subCount > 0 ? ' • $subCount Sub-Type(s)' : ''}'
+                                      : (subCount > 0 ? '$subCount Sub-Type(s)' : 'Custom Product Type'),
+                                  style: const TextStyle(fontSize: 12, color: Colors.grey),
+                                ),
+                              ],
                             ),
+                          ),
+                          if (canManage) ...[
+                            IconButton(
+                              tooltip: 'Edit Product Type',
+                              icon: const Icon(Icons.edit, color: Colors.blue),
+                              onPressed: () => _showAddEditDialog(t),
+                            ),
+                            if (!isDefault)
+                              IconButton(
+                                tooltip: 'Delete Product Type',
+                                icon: const Icon(Icons.delete, color: Colors.red),
+                                onPressed: () => _deleteType(t['id']),
+                              ),
+                          ],
                         ],
-                      )
-                    : null,
+                      ),
+                      if (canManage) ...[
+                        const SizedBox(height: 6),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          children: [
+                            OutlinedButton.icon(
+                              onPressed: () => _showManageSubTypesDialog(t),
+                              icon: const Icon(Icons.account_tree_outlined, size: 16),
+                              label: Text(subCount > 0 ? 'Manage Sub-Types ($subCount)' : 'Add / Manage Sub-Types'),
+                              style: OutlinedButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
               );
             },
           ),

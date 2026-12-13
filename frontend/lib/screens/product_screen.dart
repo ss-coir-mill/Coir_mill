@@ -109,6 +109,223 @@ class _ProductScreenState extends State<ProductScreen> {
     });
   }
 
+  Future<List<Map<String, dynamic>>?> _manageSubTypesForType(
+    int typeId,
+    String typeName,
+  ) async {
+    final api = Provider.of<ApiService>(context, listen: false);
+    List<Map<String, dynamic>> subTypes = [];
+    bool loading = true;
+    bool initialized = false;
+    String? err;
+
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) {
+          if (!initialized) {
+            initialized = true;
+            api.getProductSubTypes(typeId: typeId).then((fetched) {
+              if (ctx.mounted) {
+                setDlgState(() {
+                  subTypes = fetched;
+                  loading = false;
+                });
+              }
+            }).catchError((e) {
+              if (ctx.mounted) {
+                setDlgState(() {
+                  err = e.toString().replaceFirst('Exception: ', '');
+                  loading = false;
+                });
+              }
+            });
+          }
+
+          Future<void> openSubForm([Map<String, dynamic>? existing]) async {
+            final isEditSub = existing != null;
+            final ctrl = TextEditingController(
+              text: isEditSub ? (existing['name'] ?? '').toString() : '',
+            );
+            String? formErr;
+            bool saving = false;
+
+            await showDialog<void>(
+              context: ctx,
+              barrierDismissible: false,
+              builder: (fCtx) => StatefulBuilder(
+                builder: (fCtx, setFormState) => AlertDialog(
+                  title: Text(isEditSub ? 'Edit Sub-Type ($typeName)' : 'Add Sub-Type ($typeName)'),
+                  content: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 380),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (formErr != null)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 8),
+                            child: Text(formErr!, style: TextStyle(color: Colors.red.shade800, fontSize: 12)),
+                          ),
+                        TextField(
+                          controller: ctrl,
+                          autofocus: true,
+                          decoration: const InputDecoration(
+                            labelText: 'Sub-Type Name *',
+                            hintText: 'e.g. Grade A / Export Quality',
+                            border: OutlineInputBorder(),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: saving ? null : () => Navigator.pop(fCtx),
+                      child: const Text('Cancel'),
+                    ),
+                    ElevatedButton(
+                      onPressed: saving
+                          ? null
+                          : () async {
+                              final clean = ctrl.text.trim();
+                              if (clean.isEmpty) {
+                                setFormState(() => formErr = 'Sub-Type Name is required.');
+                                return;
+                              }
+                              setFormState(() {
+                                saving = true;
+                                formErr = null;
+                              });
+                              try {
+                                if (isEditSub) {
+                                  final sid = _toInt(existing['id']);
+                                  if (sid != null) {
+                                    await api.updateProductSubType(sid, {'name': clean});
+                                  }
+                                } else {
+                                  await api.addProductSubType(typeId, {'name': clean});
+                                }
+                                final refreshed = await api.getProductSubTypes(typeId: typeId);
+                                if (ctx.mounted) setDlgState(() => subTypes = refreshed);
+                                if (fCtx.mounted) Navigator.pop(fCtx);
+                              } catch (e) {
+                                setFormState(() {
+                                  saving = false;
+                                  formErr = e.toString().replaceFirst('Exception: ', '');
+                                });
+                              }
+                            },
+                      child: Text(saving ? 'Saving...' : 'Save'),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }
+
+          return AlertDialog(
+            title: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                Text('Sub-Types — $typeName', style: const TextStyle(fontSize: 16)),
+                ElevatedButton.icon(
+                  onPressed: () => openSubForm(),
+                  icon: const Icon(Icons.add, size: 16),
+                  label: const Text('Add Sub-Type'),
+                ),
+              ],
+            ),
+            content: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 420),
+              child: SizedBox(
+                width: double.maxFinite,
+                child: loading
+                    ? const Center(child: Padding(padding: EdgeInsets.all(20), child: CircularProgressIndicator()))
+                    : Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (err != null)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 8),
+                              child: Text(err!, style: const TextStyle(color: Colors.red, fontSize: 12)),
+                            ),
+                          if (subTypes.isEmpty)
+                            const Padding(
+                              padding: EdgeInsets.symmetric(vertical: 20),
+                              child: Text(
+                                'No sub-types configured for this product type.\nTap Add Sub-Type to add one.',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(color: Colors.grey),
+                              ),
+                            )
+                          else
+                            Flexible(
+                              child: ListView.separated(
+                                shrinkWrap: true,
+                                itemCount: subTypes.length,
+                                separatorBuilder: (_, __) => const Divider(height: 1),
+                                itemBuilder: (_, idx) {
+                                  final st = subTypes[idx];
+                                  return ListTile(
+                                    dense: true,
+                                    leading: const Icon(Icons.subdirectory_arrow_right, size: 18),
+                                    title: Text((st['name'] ?? '').toString()),
+                                    trailing: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        IconButton(
+                                          icon: const Icon(Icons.edit, size: 18, color: Colors.blue),
+                                          onPressed: () => openSubForm(st),
+                                        ),
+                                        IconButton(
+                                          icon: const Icon(Icons.delete, size: 18, color: Colors.red),
+                                          onPressed: () async {
+                                            final sid = _toInt(st['id']);
+                                            if (sid == null) return;
+                                            try {
+                                              await api.deleteProductSubType(sid);
+                                              final refreshed = await api.getProductSubTypes(typeId: typeId);
+                                              if (ctx.mounted) setDlgState(() => subTypes = refreshed);
+                                            } catch (e) {
+                                              if (ctx.mounted) {
+                                                setDlgState(() => err = e.toString().replaceFirst('Exception: ', ''));
+                                              }
+                                            }
+                                          },
+                                        ),
+                                      ],
+                                    ),
+                                  );
+                                },
+                              ),
+                            ),
+                        ],
+                      ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Done'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+
+    try {
+      return await api.getProductSubTypes();
+    } catch (_) {
+      return null;
+    }
+  }
+
   void _showAddEditDialog([Map<String, dynamic>? product]) {
     final isEdit = product != null;
     final nameCtrl = TextEditingController(text: isEdit ? (product['name']?.toString() ?? '') : '');
@@ -186,6 +403,17 @@ class _ProductScreenState extends State<ProductScreen> {
           final effectiveSubType = typeSubTypes.any((s) => _toInt(s['id']) == selectedSubType)
               ? selectedSubType
               : null;
+          final selectedTypeObj = _findTypeById(selectedType);
+          final selectedTypeName = (selectedTypeObj?['name'] ?? 'Type').toString();
+          final companyProv = Provider.of<CompanyProvider>(context, listen: false);
+          final canManageSubTypes = companyProv.isSuperAdmin ||
+              companyProv.hasPermission('inventory.categories', 'manage') ||
+              companyProv.hasPermission('inventory.items', 'manage') ||
+              companyProv.hasPermission('inventory.products', 'manage') ||
+              companyProv.hasPermission('inventory.products', 'create') ||
+              companyProv.hasPermission('inventory.products', 'edit') ||
+              companyProv.hasPermission('settings.lookups', 'manage') ||
+              companyProv.hasLookupPermission('Product Type', 'manage');
           return AlertDialog(
           title: Text(isEdit ? "Edit Product" : "Add Product"),
           content: ConstrainedBox(
@@ -243,7 +471,9 @@ class _ProductScreenState extends State<ProductScreen> {
                 if (typeSubTypes.isNotEmpty) ...[
                   const SizedBox(height: 12),
                   DropdownButtonFormField<int?>(
+                    key: const Key('product_subtype_dropdown'),
                     initialValue: effectiveSubType,
+                    isExpanded: true,
                     decoration: const InputDecoration(
                       labelText: "Sub-Type",
                       border: OutlineInputBorder(),
@@ -257,13 +487,57 @@ class _ProductScreenState extends State<ProductScreen> {
                         final sid = _toInt(st['id']);
                         return DropdownMenuItem<int?>(
                           value: sid,
-                          child: Text((st['name'] ?? '').toString()),
+                          child: Text(
+                            (st['name'] ?? '').toString(),
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         );
                       }),
                     ],
                     onChanged: (val) {
                       setDialogState(() => selectedSubType = val);
                     },
+                  ),
+                ],
+                if (selectedType != null && canManageSubTypes) ...[
+                  const SizedBox(height: 6),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Wrap(
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 6,
+                      children: [
+                        TextButton.icon(
+                          key: const Key('manage_product_subtypes_btn'),
+                          icon: const Icon(Icons.account_tree_outlined, size: 16),
+                          label: Text(
+                            typeSubTypes.isEmpty
+                                ? '+ Add / Manage Sub-Types ($selectedTypeName)'
+                                : 'Manage Sub-Types ($selectedTypeName: ${typeSubTypes.length})',
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                          ),
+                          onPressed: () async {
+                            final tId = selectedType;
+                            if (tId == null) return;
+                            final updatedAll = await _manageSubTypesForType(tId, selectedTypeName);
+                            if (updatedAll != null && context.mounted) {
+                              setDialogState(() {
+                                allSubTypes = updatedAll;
+                                final freshForType = subTypesFor(selectedType);
+                                if (!freshForType.any((s) => _toInt(s['id']) == selectedSubType)) {
+                                  selectedSubType = null;
+                                }
+                              });
+                              _loadProducts();
+                            }
+                          },
+                        ),
+                      ],
+                    ),
                   ),
                 ],
                 const SizedBox(height: 12),
