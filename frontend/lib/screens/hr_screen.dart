@@ -15,6 +15,7 @@ import '../services/transaction_service.dart';
 import '../widgets/governance_badge.dart';
 import '../services/governance_service.dart';
 import '../widgets/request_edit_delete_dialog.dart';
+import '../widgets/remark_display.dart';
 
 class HrEmployeesScreen extends StatelessWidget {
   final int initialTabIndex;
@@ -904,6 +905,7 @@ class _WagesTabState extends State<WagesTab> {
     DateTime toDate = DateTime.now();
     final fromCtrl = TextEditingController(text: fromDate.toIso8601String().split('T').first);
     final toCtrl = TextEditingController(text: toDate.toIso8601String().split('T').first);
+    final payrollRemarkCtrl = TextEditingController();
 
     Set<String> selectedWageTypes = {'Hourly', 'Daily', 'Weekly', 'Monthly'};
     List<Map<String, dynamic>> filteredEmployees = [];
@@ -983,9 +985,11 @@ class _WagesTabState extends State<WagesTab> {
 
             return AlertDialog(
               title: const Text('Create Payroll'),
-              content: SizedBox(
-                width: 640,
-                child: SingleChildScrollView(
+              content: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 640),
+                child: SizedBox(
+                  width: double.maxFinite,
+                  child: SingleChildScrollView(
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -1117,6 +1121,17 @@ class _WagesTabState extends State<WagesTab> {
                         ],
                       ),
                       const SizedBox(height: 12),
+                      TextField(
+                        controller: payrollRemarkCtrl,
+                        maxLines: 2,
+                        decoration: const InputDecoration(
+                          labelText: 'Payroll Remark (Optional)',
+                          hintText: 'Add note for this payroll batch',
+                          border: OutlineInputBorder(),
+                          isDense: true,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
                       Row(
                         children: [
                           OutlinedButton.icon(
@@ -1238,6 +1253,7 @@ class _WagesTabState extends State<WagesTab> {
                   ),
                 ),
               ),
+              ),
               actions: [
                 TextButton(onPressed: () => Navigator.pop(dialogCtx), child: const Text('Cancel')),
                 FilledButton.icon(
@@ -1256,6 +1272,7 @@ class _WagesTabState extends State<WagesTab> {
                         toCtrl.text,
                         selectedWageTypes.toList(),
                         selectedEmployeeIds.toList(),
+                        remarks: payrollRemarkCtrl.text.trim(),
                       );
                       if (!mounted) return;
                       await _loadPayrollHistory();
@@ -3670,7 +3687,7 @@ class _JobWorkTabState extends State<JobWorkTab> {
     }
 
     String selectedJobType = jobTypes.first['name']?.toString() ?? '';
-    final priceCtrl = TextEditingController(text: '0');
+    final priceCtrl = TextEditingController();
     final qtyCtrl = TextEditingController(text: '1');
     DateTime selectedDate = DateTime.now();
     final dateCtrl = TextEditingController(text: selectedDate.toIso8601String().split('T').first);
@@ -4313,6 +4330,7 @@ class _PayrollBatchScreenState extends State<PayrollBatchScreen> {
                                     Text(emp['employee_name'] ?? '', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 16)),
                                     const SizedBox(height: 4),
                                     Text(emp['designation'] ?? '', style: TextStyle(fontSize: 13, color: Colors.grey[600])),
+                                    RemarkDisplayWidget(remarks: emp['remarks'], dense: true),
                                   ],
                                 ),
                               ),
@@ -4397,6 +4415,7 @@ class _PayslipScreenState extends State<PayslipScreen> {
 
   late TextEditingController _deductionCtrl;
   late TextEditingController _paidCtrl;
+  late TextEditingController _remarkCtrl;
 
   late double attendanceSalary;
   late double jobworkSalary;
@@ -4420,6 +4439,7 @@ class _PayslipScreenState extends State<PayslipScreen> {
     _paidCtrl = TextEditingController(
       text: paid > 0 ? paid.toStringAsFixed(paid == paid.roundToDouble() ? 0 : 2) : '',
     );
+    _remarkCtrl = TextEditingController();
 
     _loadData();
   }
@@ -4428,6 +4448,7 @@ class _PayslipScreenState extends State<PayslipScreen> {
   void dispose() {
     _deductionCtrl.dispose();
     _paidCtrl.dispose();
+    _remarkCtrl.dispose();
     super.dispose();
   }
 
@@ -4602,6 +4623,7 @@ class _PayslipScreenState extends State<PayslipScreen> {
         paymentAccount: _selectedPaymentAccountName,
         accountId: _selectedPaymentAccountId,
         forcePaidWhenZeroBalance: isSettledToZero,
+        remarks: _remarkCtrl.text.trim(),
       );
       widget.onUpdated();
 
@@ -4815,6 +4837,20 @@ class _PayslipScreenState extends State<PayslipScreen> {
                       keyboardType: TextInputType.number,
                       onChanged: (v) => setState(() {}),
                     ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: _remarkCtrl,
+                      maxLines: 2,
+                      decoration: const InputDecoration(
+                        labelText: 'Payment Remark (Optional)',
+                        hintText: 'Add remark for this payroll payment',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                  ],
+                  if ((widget.payroll['remarks'] ?? '').toString().trim().isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    RemarkDisplayWidget(remarks: widget.payroll['remarks'], label: 'Remark'),
                   ],
                   const SizedBox(height: 16),
                   _payslipRow(

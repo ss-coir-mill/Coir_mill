@@ -132,6 +132,22 @@ class _ProductScreenState extends State<ProductScreen> {
     if (selectedType != null && _findTypeById(selectedType) == null) {
       selectedType = _types.isNotEmpty ? _toInt(_types.first['id']) : null;
     }
+    int? selectedSubType = isEdit ? _toInt(product['sub_type_id']) : null;
+
+    List<Map<String, dynamic>> allSubTypes = [];
+    for (final t in _types) {
+      if (t['sub_types'] is List) {
+        for (final st in (t['sub_types'] as List)) {
+          if (st is Map) allSubTypes.add(Map<String, dynamic>.from(st));
+        }
+      }
+    }
+    bool fetchedSubTypes = false;
+
+    List<Map<String, dynamic>> subTypesFor(int? typeId) {
+      if (typeId == null) return [];
+      return allSubTypes.where((st) => _toInt(st['product_type_id']) == typeId).toList();
+    }
 
     final validPrimaryUnits = _unitTypes.where((u) => u != 'None').toList();
     if (validPrimaryUnits.isEmpty) validPrimaryUnits.add('KG');
@@ -149,36 +165,64 @@ class _ProductScreenState extends State<ProductScreen> {
     bool autoConvert = isEdit
         ? (product['auto_convert'] == 1 || product['auto_convert'] == true || product['auto_convert'] == '1')
         : false;
+    final prodFormKey = GlobalKey<FormState>();
+    final nameFocusNode = FocusNode();
 
     showDialog(
       context: context,
       builder: (context) => StatefulBuilder(
-        builder: (context, setDialogState) => AlertDialog(
+        builder: (context, setDialogState) {
+          if (!fetchedSubTypes) {
+            fetchedSubTypes = true;
+            Provider.of<ApiService>(context, listen: false).getProductSubTypes().then((rows) {
+              if (context.mounted && rows.isNotEmpty) {
+                setDialogState(() {
+                  allSubTypes = rows;
+                });
+              }
+            }).catchError((_) {});
+          }
+          final typeSubTypes = subTypesFor(selectedType);
+          final effectiveSubType = typeSubTypes.any((s) => _toInt(s['id']) == selectedSubType)
+              ? selectedSubType
+              : null;
+          return AlertDialog(
           title: Text(isEdit ? "Edit Product" : "Add Product"),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextField(
-                  controller: nameCtrl,
-                  decoration: const InputDecoration(
-                    labelText: "Product Name (e.g. Brown Fiber)",
-                  ),
-                ),
-                const SizedBox(height: 12),
-                ContextualLookupDropdown(
-                  value: _findTypeById(selectedType)?['name']?.toString(),
-                  labelText: "Product Type",
-                  items: _types.map((t) => t['name']?.toString() ?? '').where((n) => n.isNotEmpty).toList(),
-                  lookupCategory: "Product Type",
+          content: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 480),
+            child: SingleChildScrollView(
+              child: Form(
+                key: prodFormKey,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TextFormField(
+                      controller: nameCtrl,
+                      focusNode: nameFocusNode,
+                      decoration: const InputDecoration(
+                        labelText: "Product Name * (e.g. Brown Fiber)",
+                        border: OutlineInputBorder(),
+                      ),
+                      validator: (v) => (v == null || v.trim().isEmpty) ? 'Product Name is required' : null,
+                    ),
+                    const SizedBox(height: 12),
+                    ContextualLookupDropdown(
+                      value: _findTypeById(selectedType)?['name']?.toString(),
+                      labelText: "Product Type *",
+                      items: _types.map((t) => t['name']?.toString() ?? '').where((n) => n.isNotEmpty).toList(),
+                      lookupCategory: "Product Type",
+                      validator: (v) => (v == null || v.trim().isEmpty || selectedType == null) ? 'Product Type is required' : null,
                   onRefreshRequested: () async {
-                    final rawNewTypes = await Provider.of<ApiService>(context, listen: false).getProductTypes();
+                    final api = Provider.of<ApiService>(context, listen: false);
+                    final rawNewTypes = await api.getProductTypes();
+                    final freshSubs = await api.getProductSubTypes();
                     final newTypes = rawNewTypes
                         .whereType<Map>()
                         .map((e) => Map<String, dynamic>.from(e))
                         .toList();
                     setDialogState(() {
                       _types = newTypes;
+                      if (freshSubs.isNotEmpty) allSubTypes = freshSubs;
                     });
                   },
                   onChanged: (v) {
@@ -187,11 +231,41 @@ class _ProductScreenState extends State<ProductScreen> {
                         final match = _findTypeByName(v);
                         if (match != null) {
                           selectedType = _toInt(match['id']);
+                          final nextSubs = subTypesFor(selectedType);
+                          if (!nextSubs.any((s) => _toInt(s['id']) == selectedSubType)) {
+                            selectedSubType = null;
+                          }
                         }
                       });
                     }
                   },
                 ),
+                if (typeSubTypes.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<int?>(
+                    initialValue: effectiveSubType,
+                    decoration: const InputDecoration(
+                      labelText: "Sub-Type",
+                      border: OutlineInputBorder(),
+                    ),
+                    items: [
+                      const DropdownMenuItem<int?>(
+                        value: null,
+                        child: Text("None"),
+                      ),
+                      ...typeSubTypes.map((st) {
+                        final sid = _toInt(st['id']);
+                        return DropdownMenuItem<int?>(
+                          value: sid,
+                          child: Text((st['name'] ?? '').toString()),
+                        );
+                      }),
+                    ],
+                    onChanged: (val) {
+                      setDialogState(() => selectedSubType = val);
+                    },
+                  ),
+                ],
                 const SizedBox(height: 12),
                 ContextualLookupDropdown(
                   value: selectedPrimary,
@@ -305,6 +379,8 @@ class _ProductScreenState extends State<ProductScreen> {
                 ),
               ],
             ),
+            ),
+          ),
           ),
           actions: [
             TextButton(
@@ -314,26 +390,21 @@ class _ProductScreenState extends State<ProductScreen> {
             ElevatedButton(
               onPressed: () async {
                 final trimmedName = nameCtrl.text.trim();
-                if (trimmedName.isEmpty) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text("Please enter a Product Name"),
-                    ),
-                  );
+                final validForm = prodFormKey.currentState?.validate() ?? false;
+                if (!validForm || trimmedName.isEmpty || selectedType == null) {
+                  if (trimmedName.isEmpty) {
+                    nameFocusNode.requestFocus();
+                  }
                   return;
                 }
-                if (selectedType == null) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text("Please select a Product Type"),
-                    ),
-                  );
-                  return;
-                }
+                final validSubTypeId = subTypesFor(selectedType).any((s) => _toInt(s['id']) == selectedSubType)
+                    ? selectedSubType
+                    : null;
                 final api = Provider.of<ApiService>(context, listen: false);
                 final data = {
                   'name': trimmedName,
                   'type_id': selectedType,
+                  'sub_type_id': validSubTypeId,
                   'primary_unit': selectedPrimary,
                   'secondary_unit': selectedSecondary == 'None'
                       ? null
@@ -389,7 +460,8 @@ class _ProductScreenState extends State<ProductScreen> {
               child: Text(isEdit ? "Update" : "Add"),
             ),
           ],
-        ),
+        );
+        },
       ),
     );
   }
@@ -496,7 +568,7 @@ class _ProductScreenState extends State<ProductScreen> {
                             children: [
                               if (p['product_type'] is Map && p['product_type']['name'] != null)
                                 Text(
-                                  "Type: ${p['product_type']['name']}",
+                                  "Type: ${p['product_type']['name']}${(p['sub_type'] is Map && p['sub_type']['name'] != null) ? ' • Sub-Type: ${p['sub_type']['name']}' : ((p['sub_type_name'] ?? '').toString().isNotEmpty ? ' • Sub-Type: ${p['sub_type_name']}' : '')}",
                                   style: const TextStyle(
                                     color: Colors.orange,
                                     fontWeight: FontWeight.bold,

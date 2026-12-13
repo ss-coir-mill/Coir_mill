@@ -126,12 +126,20 @@ class AssetService {
         }
         return assetData;
       } else {
-        debugPrint('[AssetService] createAsset failed: ${res.statusCode} ${res.body}');
+        String detail = 'Create failed (${res.statusCode})';
+        try {
+          final err = jsonDecode(res.body);
+          if (err is Map && err['detail'] != null) {
+            detail = err['detail'].toString();
+          }
+        } catch (_) {}
+        debugPrint('[AssetService] createAsset failed: ${res.statusCode} $detail');
+        throw Exception(detail);
       }
     } catch (e) {
       debugPrint('[AssetService] createAsset error: $e');
+      rethrow;
     }
-    return null;
   }
 
   // ── Update Physical Asset ──────────────────────────────────────────────────
@@ -328,8 +336,11 @@ class AssetService {
   // ── Maintenance Operations ─────────────────────────────────────────────────
   Future<List<Map<String, dynamic>>> listMaintenanceRecords({
     int? assetId,
+    int? assetTypeId,
     String? statusFilter,
     String? paymentStatus,
+    DateTime? fromDate,
+    DateTime? toDate,
     String? search,
   }) async {
     try {
@@ -337,11 +348,18 @@ class AssetService {
       final headers = await _getHeaders();
       final params = <String, String>{};
       if (assetId != null) params['asset_id'] = assetId.toString();
+      if (assetTypeId != null) params['asset_type_id'] = assetTypeId.toString();
       if (statusFilter != null && statusFilter.isNotEmpty && statusFilter != 'All') {
         params['status_filter'] = statusFilter;
       }
       if (paymentStatus != null && paymentStatus.isNotEmpty && paymentStatus != 'All') {
         params['payment_status'] = paymentStatus;
+      }
+      if (fromDate != null) {
+        params['from_date'] = '${fromDate.year}-${fromDate.month.toString().padLeft(2, '0')}-${fromDate.day.toString().padLeft(2, '0')}';
+      }
+      if (toDate != null) {
+        params['to_date'] = '${toDate.year}-${toDate.month.toString().padLeft(2, '0')}-${toDate.day.toString().padLeft(2, '0')}';
       }
       if (search != null && search.trim().isNotEmpty) params['search'] = search.trim();
 

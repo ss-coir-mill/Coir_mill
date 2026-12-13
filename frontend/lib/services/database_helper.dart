@@ -53,7 +53,7 @@ class DatabaseHelper {
     'factory_maintenance_records', 'gst_customers', 'gst_invoice_items', 'gst_invoices',
     'inventory_ledger', 'invoice_items', 'invoice_payments', 'invoices', 'job_types', 'job_work_entries',
     'organizations',
-    'payrolls', 'permissions', 'product_entries', 'product_types', 'products', 'ratio_configs',
+    'payrolls', 'permissions', 'product_entries', 'product_sub_types', 'product_types', 'products', 'ratio_configs',
     'raw_material_purchases', 'purchase_invoices', 'purchase_invoice_items',
     'role_permissions', 'roles',
     'spare_part_categories', 'spare_parts', 'transactions',

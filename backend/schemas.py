@@ -104,6 +104,21 @@ class UnitConfig(UnitConfigBase):
     class Config:
         from_attributes = True
 
+class ProductSubTypeBase(BaseModel):
+    name: str
+    product_type_id: int
+    is_active: bool = True
+
+class ProductSubTypeCreate(BaseModel):
+    name: str
+    product_type_id: Optional[int] = None
+
+class ProductSubType(ProductSubTypeBase):
+    id: int
+
+    class Config:
+        from_attributes = True
+
 class ProductTypeBase(BaseModel):
     name: str
 
@@ -113,6 +128,7 @@ class ProductTypeCreate(ProductTypeBase):
 class ProductType(ProductTypeBase):
     id: int
     products: List['Product'] = []
+    sub_types: List[ProductSubType] = []
 
     class Config:
         from_attributes = True
@@ -136,6 +152,8 @@ class RatioConfig(RatioConfigBase):
 
 class RawMaterialPurchaseBase(BaseModel):
     product_id: Optional[int] = None
+    sub_type_id: Optional[int] = None
+    sub_type_name: Optional[str] = None
     quantity_primary: float
     quantity_secondary: Optional[float] = None
     unit_type: Optional[str] = "Numbers" # Numbers, Load, KG, Bundle, etc.
@@ -155,6 +173,8 @@ class RawMaterialPurchaseCreate(RawMaterialPurchaseBase):
 
 class RawMaterialPurchaseUpdate(BaseModel):
     product_id: Optional[int] = None
+    sub_type_id: Optional[int] = None
+    sub_type_name: Optional[str] = None
     quantity_primary: Optional[float] = None
     quantity_secondary: Optional[float] = None
     unit_type: Optional[str] = None
@@ -202,6 +222,7 @@ class RawMaterialPurchase(RawMaterialPurchaseBase):
 class ProductBase(BaseModel):
     name: str
     type_id: Optional[int] = None
+    sub_type_id: Optional[int] = None
     primary_unit: str
     secondary_unit: Optional[str] = None
     conversion_factor: float = 1.0
@@ -215,6 +236,7 @@ class ProductBase(BaseModel):
 class Product(ProductBase):
     id: int
     product_type: Optional[ProductType] = None
+    sub_type: Optional[ProductSubType] = None
 
     class Config:
         from_attributes = True
@@ -271,6 +293,8 @@ class Client(ClientBase):
 
 class InvoiceItemBase(BaseModel):
     product_id: int
+    sub_type_id: Optional[int] = None
+    sub_type_name: Optional[str] = None
     quantity: float
     unit_type: Optional[str] = "Primary"
     price_per_unit: float
@@ -315,6 +339,7 @@ class WageRecordBase(BaseModel):
     description: str
     amount: float
     is_paid: bool = False
+    remarks: Optional[str] = None
 
 class WageRecordCreate(WageRecordBase):
     pass
@@ -441,6 +466,7 @@ class PayrollBase(BaseModel):
     calculation_breakdown: Optional[str] = None
     payment_account_id: Optional[int] = None
     payment_account: Optional[str] = None
+    remarks: Optional[str] = None
 
 class PayrollCreate(BaseModel):
     from_date: str
@@ -448,6 +474,7 @@ class PayrollCreate(BaseModel):
     wage_types: Optional[List[str]] = None
     employee_ids: Optional[List[int]] = None
     allow_duplicate_period: Optional[bool] = False
+    remarks: Optional[str] = None
 
 class PayrollPaymentRequest(BaseModel):
     advance_deduction: float = 0.0
@@ -455,6 +482,7 @@ class PayrollPaymentRequest(BaseModel):
     payment_date: Optional[str] = None
     payment_account_id: Optional[int] = None
     payment_account: Optional[str] = None
+    remarks: Optional[str] = None
 
 class Payroll(PayrollBase):
     id: int
@@ -496,6 +524,7 @@ class TransactionBase(BaseModel):
     related_record_id: Optional[int] = None
     reference: Optional[str] = None
     description: Optional[str] = None
+    remarks: Optional[str] = None
     attachment_path: Optional[str] = None
     source_module: Optional[str] = None
     source_section: Optional[str] = None

@@ -45,6 +45,17 @@ def _require_product_permission(db: Session, reg_db: Session, user: models.User,
     raise HTTPException(status_code=403, detail=f"Access Denied: Requires product {action} permission.")
 
 # --- Products Lookup ---
+def _validate_product_subtype(db: Session, type_id: Optional[int], sub_type_id: Optional[int]) -> Optional[models.ProductSubType]:
+    if sub_type_id is None:
+        return None
+    sub = db.query(models.ProductSubType).filter(models.ProductSubType.id == sub_type_id).first()
+    if not sub:
+        raise HTTPException(status_code=400, detail="Selected Product Sub-Type not found.")
+    if type_id is not None and int(sub.product_type_id) != int(type_id):
+        raise HTTPException(status_code=400, detail="Selected Sub-Type does not belong to the chosen Product Type.")
+    return sub
+
+
 @router.post("/products", response_model=schemas.Product)
 def create_product(
     product: schemas.ProductCreate,
@@ -54,6 +65,7 @@ def create_product(
     db: Session = Depends(get_tenant_db)
 ):
     _require_product_permission(db, reg_db, current_user, company_id, "create")
+    _validate_product_subtype(db, product.type_id, getattr(product, "sub_type_id", None))
     db_product = models.Product(company_id=company_id, **product.dict())
     db.add(db_product)
     try:
@@ -65,7 +77,10 @@ def create_product(
     # Re-fetch with relationships
     return db.query(models.Product).filter(
         (models.Product.company_id == company_id) | (models.Product.company_id.is_(None))
-    ).options(joinedload(models.Product.product_type)).filter(models.Product.id == db_product.id).first()
+    ).options(
+        joinedload(models.Product.product_type),
+        joinedload(models.Product.sub_type),
+    ).filter(models.Product.id == db_product.id).first()
 
 @router.get("/products", response_model=list[schemas.Product])
 def get_products(
@@ -77,7 +92,10 @@ def get_products(
     _require_product_permission(db, reg_db, current_user, company_id, "read")
     return db.query(models.Product).filter(
         (models.Product.company_id == company_id) | (models.Product.company_id.is_(None))
-    ).options(joinedload(models.Product.product_type)).all()
+    ).options(
+        joinedload(models.Product.product_type),
+        joinedload(models.Product.sub_type),
+    ).all()
 
 @router.get("/stock_at_date", response_model=list[schemas.Product])
 def get_stock_at_date(
@@ -569,6 +587,15 @@ def update_product(
         raise HTTPException(status_code=404, detail="Product not found.")
     
     update_data = product_update.dict(exclude_unset=True)
+    eff_type_id = update_data.get("type_id", db_product.type_id)
+    eff_sub_type_id = update_data.get("sub_type_id", db_product.sub_type_id)
+    if "type_id" in update_data and "sub_type_id" not in update_data and eff_sub_type_id is not None:
+        # Clear incompatible sub-type when product type changes unless explicitly provided
+        old_sub = db.query(models.ProductSubType).filter(models.ProductSubType.id == eff_sub_type_id).first()
+        if old_sub and eff_type_id is not None and int(old_sub.product_type_id) != int(eff_type_id):
+            update_data["sub_type_id"] = None
+            eff_sub_type_id = None
+    _validate_product_subtype(db, eff_type_id, eff_sub_type_id)
     for key, value in update_data.items():
         setattr(db_product, key, value)
     
@@ -578,7 +605,10 @@ def update_product(
         db.rollback()
         raise HTTPException(status_code=400, detail=f"Product '{product_update.name}' already exists for this company.")
     db.refresh(db_product)
-    return db.query(models.Product).options(joinedload(models.Product.product_type)).filter(models.Product.id == db_product.id).first()
+    return db.query(models.Product).options(
+        joinedload(models.Product.product_type),
+        joinedload(models.Product.sub_type),
+    ).filter(models.Product.id == db_product.id).first()
 
 @router.delete("/products/{product_id}")
 def delete_product(
@@ -617,14 +647,22 @@ def buy_raw_material(
     if cached:
         return cached[1]
 
+    # Resolve Product & Sub-Type safely
+    product = None
+    if data.get("product_id"):
+        product = db.query(models.Product).filter(
+            (models.Product.company_id == company_id) | (models.Product.company_id.is_(None)),
+            models.Product.id == data["product_id"]
+        ).first()
+    if data.get("sub_type_id") is not None:
+        sub_obj = _validate_product_subtype(db, product.type_id if product else None, data["sub_type_id"])
+        if sub_obj and not data.get("sub_type_name"):
+            data["sub_type_name"] = sub_obj.name
+
     db_purchase = models.RawMaterialPurchase(company_id=company_id, **data)
     db.add(db_purchase)
     
     # Update Product Stock
-    product = db.query(models.Product).filter(
-        (models.Product.company_id == company_id) | (models.Product.company_id.is_(None)),
-        models.Product.id == db_purchase.product_id
-    ).first()
     if product:
         product.stock_primary += db_purchase.quantity_primary
     
@@ -644,6 +682,7 @@ def buy_raw_material(
     # Re-fetch with relationships
     result = db.query(models.RawMaterialPurchase).options(
         joinedload(models.RawMaterialPurchase.product),
+        joinedload(models.RawMaterialPurchase.sub_type),
         joinedload(models.RawMaterialPurchase.employee),
         joinedload(models.RawMaterialPurchase.vendor)
     ).filter(models.RawMaterialPurchase.id == db_purchase.id).first()
@@ -663,6 +702,7 @@ def get_raw_materials(
         (models.RawMaterialPurchase.company_id == company_id) | (models.RawMaterialPurchase.company_id.is_(None))
     ).options(
         joinedload(models.RawMaterialPurchase.product),
+        joinedload(models.RawMaterialPurchase.sub_type),
         joinedload(models.RawMaterialPurchase.employee),
         joinedload(models.RawMaterialPurchase.vendor)
     ).all()
@@ -707,6 +747,11 @@ def update_raw_material(
     if product and 'quantity_primary' in update_data:
         diff = update_data['quantity_primary'] - db_purchase.quantity_primary
         product.stock_primary += diff
+
+    if update_data.get("sub_type_id") is not None:
+        sub_obj = _validate_product_subtype(db, product.type_id if product else None, update_data["sub_type_id"])
+        if sub_obj and not update_data.get("sub_type_name"):
+            update_data["sub_type_name"] = sub_obj.name
     
     for key, value in update_data.items():
         setattr(db_purchase, key, value)
@@ -927,12 +972,10 @@ def _sync_purchase_payment_summary_backend(db: Session, purchase_id: Optional[in
         if str(inv.status or "").strip().lower() not in ("cancelled", "void", "reversed", "deleted")
     ]
     cumulative_paid = sum(float(inv.paid_amount or 0.0) for inv in active if float(inv.paid_amount or 0.0) > 0)
-    fixed_disc = 0.0
+    fixed_disc = sum(float(inv.discount or 0.0) for inv in active if float(inv.discount or 0.0) > 0)
     max_grand = 0.0
     last_inv = None
     for inv in active:
-        if float(inv.discount or 0.0) > 0:
-            fixed_disc = float(inv.discount or 0.0)
         if float(inv.grand_total or 0.0) > max_grand:
             max_grand = float(inv.grand_total or 0.0)
         last_inv = inv
@@ -1252,8 +1295,10 @@ def _sync_purchase_invoice_ledger_backend(
     pur_note = f" | Purchase #{inv.purchase_id}" if inv.purchase_id else ""
     mode_note = f" | Mode: {pay_mode}" if pay_mode else ""
     disc_note = f" | Discount: ₹{disc_amt:.2f}" if disc_amt > 0 else ""
-    desc = f"Payment for Purchase Invoice {inv.invoice_no or ''} ({status_label}){disc_note}".strip()
-    detail = f"Account: {pay_acc}{mode_note}{pur_note} | Status: {status_label}{disc_note}"
+    rem_clean = (getattr(inv, "remarks", None) or "").strip()
+    rem_note = f" | Remark: {rem_clean}" if rem_clean else ""
+    desc = f"Payment for Purchase Invoice {inv.invoice_no or ''} ({status_label}){disc_note}{rem_note}".strip()
+    detail = f"Account: {pay_acc}{mode_note}{pur_note} | Status: {status_label}{disc_note}{rem_note}"
     txn_date = _parse_ledger_date_str(inv.payment_date or inv.invoice_date)
     now_str = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
 
@@ -1270,6 +1315,7 @@ def _sync_purchase_invoice_ledger_backend(
         existing.reference = inv.invoice_no
         existing.description = desc
         existing.detail = detail
+        existing.remarks = rem_clean or None
         existing.updated_at = now_str
         db.flush()
         VerificationLockGuard.apply_post_mutation_transition("transactions", existing.id)
@@ -1307,6 +1353,7 @@ def _sync_purchase_invoice_ledger_backend(
             reference=inv.invoice_no,
             description=desc,
             detail=detail,
+            remarks=rem_clean or None,
             source_module="PURCHASE_INVOICE",
             source_section="PURCHASE_INVOICE",
             source_record_id=inv.id,
@@ -1430,6 +1477,8 @@ def _serialize_purchase_invoice(
                 "purchase_invoice_id": it.purchase_invoice_id,
                 "s_no": it.s_no,
                 "product_id": it.product_id,
+                "sub_type_id": getattr(it, "sub_type_id", None),
+                "sub_type_name": getattr(it, "sub_type_name", None),
                 "description": it.description,
                 "hsn": it.hsn,
                 "primary_qty": it.primary_qty,
@@ -1515,6 +1564,46 @@ def list_purchase_invoices(
         )
         out.append(_serialize_purchase_invoice(inv, items, vendors_by_id.get(inv.vendor_id)))
     return out
+
+
+@router.get("/purchase-invoices/bulk-payments")
+def list_purchase_bulk_payments(
+    vendor_id: Optional[int] = None,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db),
+    db: Session = Depends(get_tenant_db),
+):
+    _require_purchase_invoice_perm(reg_db, current_user, company_id, "read")
+    from services.invoice_payment_service import list_bulk_payments
+    return list_bulk_payments(
+        db,
+        is_purchase=True,
+        company_id=company_id,
+        party_id=vendor_id,
+    )
+
+
+@router.post("/purchase-invoices/bulk-payment")
+def create_purchase_bulk_payment(
+    payload: dict = Body(...),
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db),
+    db: Session = Depends(get_tenant_db),
+    x_idempotency_key: Optional[str] = Header(None),
+):
+    _require_purchase_payment_perm(reg_db, current_user, company_id, "disburse")
+    from services.invoice_payment_service import process_bulk_payment
+    return process_bulk_payment(
+        db,
+        is_purchase=True,
+        payload=payload,
+        company_id=company_id,
+        current_user=current_user,
+        reg_db=reg_db,
+        idempotency_key=x_idempotency_key,
+    )
 
 
 @router.get("/purchase-invoices/{invoice_id}")
@@ -1694,6 +1783,12 @@ def create_purchase_invoice(
                 k: v for k, v in it.items()
                 if k not in ("id", "company_id", "purchase_invoice_id") and hasattr(models.PurchaseInvoiceItem, k)
             }
+            if item_fields.get("sub_type_id") is not None:
+                sub_obj = db.query(models.ProductSubType).filter(
+                    models.ProductSubType.id == item_fields["sub_type_id"]
+                ).first()
+                if sub_obj and not item_fields.get("sub_type_name"):
+                    item_fields["sub_type_name"] = sub_obj.name
             item_fields["company_id"] = company_id
             item_fields["purchase_invoice_id"] = db_inv.id
             item_fields.setdefault("s_no", idx)
@@ -1862,6 +1957,12 @@ def update_purchase_invoice(
                     k: v for k, v in it.items()
                     if k not in ("id", "company_id", "purchase_invoice_id") and hasattr(models.PurchaseInvoiceItem, k)
                 }
+                if item_fields.get("sub_type_id") is not None:
+                    sub_obj = db.query(models.ProductSubType).filter(
+                        models.ProductSubType.id == item_fields["sub_type_id"]
+                    ).first()
+                    if sub_obj and not item_fields.get("sub_type_name"):
+                        item_fields["sub_type_name"] = sub_obj.name
                 item_fields["company_id"] = db_inv.company_id
                 item_fields["purchase_invoice_id"] = db_inv.id
                 item_fields.setdefault("s_no", idx)
@@ -2042,26 +2143,7 @@ def get_purchase_invoice_payments(
     return list_invoice_payments(db, is_purchase=True, invoice_id=invoice_id, company_id=company_id)
 
 
-@router.post("/purchase-invoices/bulk-payment")
-def create_purchase_bulk_payment(
-    payload: dict = Body(...),
-    company_id: int = Depends(auth.get_current_company_id),
-    current_user: models.User = Depends(auth.get_current_user),
-    reg_db: Session = Depends(get_registry_db),
-    db: Session = Depends(get_tenant_db),
-    x_idempotency_key: Optional[str] = Header(None),
-):
-    _require_purchase_payment_perm(reg_db, current_user, company_id, "disburse")
-    from services.invoice_payment_service import process_bulk_payment
-    return process_bulk_payment(
-        db,
-        is_purchase=True,
-        payload=payload,
-        company_id=company_id,
-        current_user=current_user,
-        reg_db=reg_db,
-        idempotency_key=x_idempotency_key,
-    )
+
 
 
 @router.post("/purchase-invoices/{invoice_id}/payments")

@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 
 import '../services/api_service.dart';
 import '../services/sync_service.dart';
+import '../widgets/remark_display.dart';
 
 class EmployeeReportTab extends StatefulWidget {
   final Map<String, dynamic> employee;
@@ -276,13 +277,14 @@ class _EmployeeReportTabState extends State<EmployeeReportTab> {
               pw.TableHelper.fromTextArray(
                 headerStyle: pw.TextStyle(fontSize: 8.5, fontWeight: pw.FontWeight.bold),
                 cellStyle: const pw.TextStyle(fontSize: 8.5),
-                headers: const ['Date', 'Type', 'Account / Source', 'Payroll #', 'Amount'],
+                headers: const ['Date', 'Type', 'Account / Source', 'Payroll #', 'Remark', 'Amount'],
                 data: advances
                     .map((a) => [
                           '${a['date'] ?? ''}',
                           '${a['type'] ?? ''}',
                           '${a['payment_account'] ?? ''}',
                           a['payroll_id'] != null ? '#${a['payroll_id']}' : '-',
+                          splitRemarks(a['remarks']).join('; '),
                           _pdfRs(a['amount']),
                         ])
                     .toList(),
@@ -624,9 +626,16 @@ class _EmployeeReportTabState extends State<EmployeeReportTab> {
                                 size: 18,
                               ),
                               title: Text('${adv['type']}  •  ${adv['date']}', style: const TextStyle(fontWeight: FontWeight.w600)),
-                              subtitle: Text(
-                                '${adv['payment_account'] ?? ''}'
-                                '${adv['payroll_id'] != null ? ' • Payroll #${adv['payroll_id']}' : ''}',
+                              subtitle: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    '${adv['payment_account'] ?? ''}'
+                                    '${adv['payroll_id'] != null ? ' • Payroll #${adv['payroll_id']}' : ''}',
+                                  ),
+                                  RemarkDisplayWidget(remarks: adv['remarks'], dense: true),
+                                ],
                               ),
                               trailing: Text(
                                 _rs(adv['amount']),
@@ -673,10 +682,17 @@ class _EmployeeReportTabState extends State<EmployeeReportTab> {
                             return ListTile(
                               dense: true,
                               title: Text('${w['description']}', style: const TextStyle(fontWeight: FontWeight.w500)),
-                              subtitle: Text(
-                                '${w['date']}'
-                                '${w['is_paid'] == true ? ' • Settled' : ' • Open'}'
-                                '${w['payroll_id'] != null ? ' (Payroll #${w['payroll_id']})' : ''}',
+                              subtitle: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    '${w['date']}'
+                                    '${w['is_paid'] == true ? ' • Settled' : ' • Open'}'
+                                    '${w['payroll_id'] != null ? ' (Payroll #${w['payroll_id']})' : ''}',
+                                  ),
+                                  RemarkDisplayWidget(remarks: w['remarks'], dense: true),
+                                ],
                               ),
                               trailing: Text(_rs(w['amount']), style: const TextStyle(fontWeight: FontWeight.bold)),
                             );
@@ -699,8 +715,15 @@ class _EmployeeReportTabState extends State<EmployeeReportTab> {
                                 'Payroll #${p['id']} (${p['from_date']} to ${p['to_date']})',
                                 style: const TextStyle(fontWeight: FontWeight.w600),
                               ),
-                              subtitle: Text(
-                                'Gross: ${_rs(p['gross_salary'])} • AdvDed: ${_rs(p['advance_deduction'])} • Net: ${_rs(p['net_salary'])} • Paid: ${_rs(p['paid_amount'])} (${p['status']})',
+                              subtitle: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    'Gross: ${_rs(p['gross_salary'])} • AdvDed: ${_rs(p['advance_deduction'])} • Net: ${_rs(p['net_salary'])} • Paid: ${_rs(p['paid_amount'])} (${p['status']})',
+                                  ),
+                                  RemarkDisplayWidget(remarks: p['remarks'], dense: true),
+                                ],
                               ),
                               trailing: Column(
                                 mainAxisAlignment: MainAxisAlignment.center,

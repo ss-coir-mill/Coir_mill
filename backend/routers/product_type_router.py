@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.orm import Session
-from sqlalchemy import func
+from sqlalchemy.orm import Session, joinedload
+from sqlalchemy import func, inspect, text
 from datetime import datetime
 import models, schemas, auth
 from tenant_db_manager import get_tenant_db
@@ -105,6 +105,45 @@ def create_product_type(
     db.refresh(db_type)
     return db_type
 
+def _ensure_product_subtype_schema(db: Session):
+    """Idempotently ensure product_sub_types table and additive sub_type columns exist."""
+    try:
+        bind = db.get_bind()
+        models.ProductSubType.__table__.create(bind=bind, checkfirst=True)
+        inspector = inspect(bind)
+        col_targets = [
+            ("products", "sub_type_id", "INTEGER"),
+            ("raw_material_purchases", "sub_type_id", "INTEGER"),
+            ("raw_material_purchases", "sub_type_name", "VARCHAR(120)"),
+            ("invoice_items", "sub_type_id", "INTEGER"),
+            ("invoice_items", "sub_type_name", "VARCHAR(120)"),
+            ("gst_invoice_items", "sub_type_id", "INTEGER"),
+            ("gst_invoice_items", "sub_type_name", "VARCHAR(120)"),
+            ("purchase_invoice_items", "sub_type_id", "INTEGER"),
+            ("purchase_invoice_items", "sub_type_name", "VARCHAR(120)"),
+        ]
+        existing_tables = set(inspector.get_table_names())
+        is_sqlite = bind.dialect.name == "sqlite"
+        for tbl, col_name, col_type in col_targets:
+            if tbl not in existing_tables:
+                continue
+            cols = {c["name"] for c in inspector.get_columns(tbl)}
+            if col_name not in cols:
+                try:
+                    if is_sqlite:
+                        db.execute(text(f'ALTER TABLE "{tbl}" ADD COLUMN "{col_name}" {col_type}'))
+                    else:
+                        db.execute(text(f'ALTER TABLE `{tbl}` ADD COLUMN `{col_name}` {col_type} NULL'))
+                    db.commit()
+                except Exception:
+                    db.rollback()
+    except Exception:
+        try:
+            db.rollback()
+        except Exception:
+            pass
+
+
 @router.get("/", response_model=list[schemas.ProductType])
 def get_product_types(
     company_id: int = Depends(auth.get_current_company_id),
@@ -112,7 +151,8 @@ def get_product_types(
     db: Session = Depends(get_tenant_db)
 ):
     _check_product_type_perm(db, current_user, company_id, "read")
-    all_types = db.query(models.ProductType).filter(
+    _ensure_product_subtype_schema(db)
+    all_types = db.query(models.ProductType).options(joinedload(models.ProductType.sub_types)).filter(
         (models.ProductType.company_id == company_id) | (models.ProductType.company_id.is_(None))
     ).all()
 
@@ -148,7 +188,7 @@ def get_product_types(
     if seeded_new:
         try:
             db.commit()
-            all_types = db.query(models.ProductType).filter(
+            all_types = db.query(models.ProductType).options(joinedload(models.ProductType.sub_types)).filter(
                 (models.ProductType.company_id == company_id) | (models.ProductType.company_id.is_(None))
             ).all()
         except Exception:
@@ -163,6 +203,151 @@ def get_product_types(
         elif pt.company_id is not None and seen[name_key].company_id is None:
             seen[name_key] = pt
     return list(seen.values())
+
+
+# ---- Product Sub-Type Management ----
+
+@router.get("/subtypes/all", response_model=list[schemas.ProductSubType])
+def get_all_product_subtypes(
+    type_id: int | None = None,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(get_tenant_db),
+):
+    _check_product_type_perm(db, current_user, company_id, "read")
+    _ensure_product_subtype_schema(db)
+    q = db.query(models.ProductSubType).filter(
+        (models.ProductSubType.company_id == company_id) | (models.ProductSubType.company_id.is_(None))
+    )
+    if type_id is not None:
+        q = q.filter(models.ProductSubType.product_type_id == type_id)
+    return q.order_by(models.ProductSubType.product_type_id.asc(), models.ProductSubType.name.asc()).all()
+
+
+@router.get("/{type_id}/subtypes", response_model=list[schemas.ProductSubType])
+def get_product_subtypes_for_type(
+    type_id: int,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(get_tenant_db),
+):
+    _check_product_type_perm(db, current_user, company_id, "read")
+    _ensure_product_subtype_schema(db)
+    return (
+        db.query(models.ProductSubType)
+        .filter(
+            models.ProductSubType.product_type_id == type_id,
+            (models.ProductSubType.company_id == company_id) | (models.ProductSubType.company_id.is_(None)),
+        )
+        .order_by(models.ProductSubType.name.asc())
+        .all()
+    )
+
+
+@router.post("/{type_id}/subtypes", response_model=schemas.ProductSubType)
+def create_product_subtype(
+    type_id: int,
+    payload: schemas.ProductSubTypeCreate,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(get_tenant_db),
+):
+    _check_product_type_perm(db, current_user, company_id, "create")
+    _ensure_product_subtype_schema(db)
+    db_type = db.query(models.ProductType).filter(
+        models.ProductType.id == type_id,
+        (models.ProductType.company_id == company_id) | (models.ProductType.company_id.is_(None)),
+    ).first()
+    if not db_type:
+        raise HTTPException(status_code=404, detail="Product type not found")
+
+    clean_name = (payload.name or "").strip()
+    if not clean_name:
+        raise HTTPException(status_code=400, detail="Sub-Type name is required")
+
+    dup = db.query(models.ProductSubType).filter(
+        models.ProductSubType.product_type_id == type_id,
+        (models.ProductSubType.company_id == company_id) | (models.ProductSubType.company_id.is_(None)),
+        func.lower(models.ProductSubType.name) == clean_name.lower(),
+    ).first()
+    if dup:
+        raise HTTPException(status_code=400, detail=f"Sub-Type '{clean_name}' already exists under {db_type.name}")
+
+    db_sub = models.ProductSubType(
+        company_id=company_id,
+        product_type_id=type_id,
+        name=clean_name,
+    )
+    db.add(db_sub)
+    db.commit()
+    db.refresh(db_sub)
+    return db_sub
+
+
+@router.put("/subtypes/{subtype_id}", response_model=schemas.ProductSubType)
+def update_product_subtype(
+    subtype_id: int,
+    payload: schemas.ProductSubTypeCreate,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(get_tenant_db),
+):
+    _check_product_type_perm(db, current_user, company_id, "update")
+    _ensure_product_subtype_schema(db)
+    db_sub = db.query(models.ProductSubType).filter(
+        models.ProductSubType.id == subtype_id,
+        (models.ProductSubType.company_id == company_id) | (models.ProductSubType.company_id.is_(None)),
+    ).first()
+    if not db_sub:
+        raise HTTPException(status_code=404, detail="Product sub-type not found")
+
+    clean_name = (payload.name or "").strip()
+    if not clean_name:
+        raise HTTPException(status_code=400, detail="Sub-Type name is required")
+
+    target_type_id = payload.product_type_id or db_sub.product_type_id
+    dup = db.query(models.ProductSubType).filter(
+        models.ProductSubType.id != subtype_id,
+        models.ProductSubType.product_type_id == target_type_id,
+        (models.ProductSubType.company_id == company_id) | (models.ProductSubType.company_id.is_(None)),
+        func.lower(models.ProductSubType.name) == clean_name.lower(),
+    ).first()
+    if dup:
+        raise HTTPException(status_code=400, detail=f"Sub-Type '{clean_name}' already exists for this Product Type")
+
+    db_sub.name = clean_name
+    db_sub.product_type_id = target_type_id
+    db.commit()
+    db.refresh(db_sub)
+    return db_sub
+
+
+@router.delete("/subtypes/{subtype_id}")
+def delete_product_subtype(
+    subtype_id: int,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(get_tenant_db),
+):
+    _check_product_type_perm(db, current_user, company_id, "delete")
+    _ensure_product_subtype_schema(db)
+    db_sub = db.query(models.ProductSubType).filter(
+        models.ProductSubType.id == subtype_id,
+        (models.ProductSubType.company_id == company_id) | (models.ProductSubType.company_id.is_(None)),
+    ).first()
+    if not db_sub:
+        raise HTTPException(status_code=404, detail="Product sub-type not found")
+
+    linked_prod = db.query(models.Product).filter(
+        (models.Product.company_id == company_id) | (models.Product.company_id.is_(None)),
+        models.Product.sub_type_id == subtype_id,
+    ).first()
+    if linked_prod:
+        raise HTTPException(status_code=400, detail="Cannot delete sub-type that is linked to existing products")
+
+    db.delete(db_sub)
+    db.commit()
+    return {"status": "deleted"}
 
 @router.put("/{type_id}", response_model=schemas.ProductType)
 def update_product_type(

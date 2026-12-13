@@ -484,29 +484,8 @@ def get_user_scope_and_admin_capability(
                 if r_scope == "system":
                     has_active_system_role = True
 
-    # 3. Explicit Company or Organisation Scope check:
-    # If the active operation is scoped to a company, the user is operating at company level.
-    if company_id is not None and company_id > 0:
-        return ("company", False)
-
-    # Detect if user is bounded to company or organization
-    is_company_user = bool(
-        getattr(user, "company_id", None) is not None or
-        any(s == "company" for s in assigned_scopes) or
-        getattr(user, "role", "") in ("CompanyAdmin", "CompanyUser", "Manager", "Accountant", "Staff", "User")
-    )
-
-    is_org_user = bool(
-        getattr(user, "organization_id", None) is not None or
-        any(s in ("organisation", "organization") for s in assigned_scopes) or
-        getattr(user, "role", "") in ("OrgAdmin", "OrganizationAdmin")
-    )
-
-    # 4. Determine if user has System-Level Scope
-    # A user has System-Level Scope ONLY IF:
-    #   - is_global_admin column is explicitly True
-    #   - OR role is SuperAdmin
-    #   - OR has an active Role whose scope is 'system'
+    # 3. Determine if user has System-Level Scope BEFORE company selection masking.
+    # A genuine System Admin / SuperAdmin retains system scope even when viewing a company context.
     has_system_role = bool(
         getattr(user, "is_global_admin", False) is True or
         getattr(user, "role", "") == "SuperAdmin" or
@@ -515,6 +494,16 @@ def get_user_scope_and_admin_capability(
 
     if has_system_role:
         return ("system", True)
+
+    # 4. Non-system users bounded to Company or Organisation scope
+    if company_id is not None and company_id > 0:
+        return ("company", False)
+
+    is_org_user = bool(
+        getattr(user, "organization_id", None) is not None or
+        any(s in ("organisation", "organization") for s in assigned_scopes) or
+        getattr(user, "role", "") in ("OrgAdmin", "OrganizationAdmin")
+    )
 
     if is_org_user:
         return ("organisation", False)
@@ -531,6 +520,118 @@ def _is_system_level_admin(db: Session, user: models.User, company_id: Optional[
 def _is_admin_user(db: Session, user: models.User, company_id: Optional[int] = None) -> bool:
     """Compatibility alias for System-Level Admin verification."""
     return _is_system_level_admin(db, user, company_id)
+
+
+def _propagate_admin_protected_defaults(db: Session, protected_codes: List[str]) -> List[str]:
+    """
+    Persist Admin-Protected Default Core Field codes to ALL matching AppConfiguration rows
+    and propagate lock/unprotected updates across all companies, AssetFieldDefinitions,
+    and active AssetTypeVersion snapshots.
+    """
+    clean_codes = []
+    seen = set()
+    for c in protected_codes:
+        cc = str(c or "").strip().lower()
+        if cc and cc not in seen:
+            seen.add(cc)
+            clean_codes.append(cc)
+    protected_set = set(clean_codes)
+
+    configs = db.query(models.AppConfiguration).filter(
+        models.AppConfiguration.category == "Asset Core Field Defaults"
+    ).all()
+    if not configs:
+        cfg = models.AppConfiguration(
+            category="Asset Core Field Defaults",
+            name="default_locked_fields",
+            status="Active",
+            scope="system",
+            extra_data=json.dumps(clean_codes),
+            description="Admin-Protected Default Core Configuration Field Codes",
+            created_at=datetime.utcnow(),
+            updated_at=datetime.utcnow(),
+        )
+        db.add(cfg)
+    else:
+        for cfg in configs:
+            cfg.extra_data = json.dumps(clean_codes)
+            cfg.status = "Active"
+            cfg.scope = "system"
+            cfg.updated_at = datetime.utcnow()
+
+    # Sync existing core field definitions across ALL companies & categories
+    std_core_codes = {f["field_code"].lower() for f in DEFAULT_CORE_FIELDS}
+    field_defs = db.query(AssetFieldDefinition).filter(
+        or_(
+            AssetFieldDefinition.target == "core",
+            AssetFieldDefinition.field_code.in_(list(std_core_codes | protected_set))
+        )
+    ).all()
+    for fd in field_defs:
+        code_l = (fd.field_code or "").strip().lower()
+        is_prot = code_l in protected_set
+        vr: Dict[str, Any] = {}
+        if fd.validation_rules:
+            try:
+                parsed = json.loads(fd.validation_rules)
+                if isinstance(parsed, dict):
+                    vr = parsed
+            except Exception:
+                vr = {}
+        if is_prot:
+            vr["is_locked"] = True
+            vr["is_admin_protected"] = True
+            vr["locked_by"] = "admin"
+            fd.is_required = True
+        else:
+            vr.pop("is_locked", None)
+            vr.pop("is_admin_protected", None)
+            vr.pop("locked_by", None)
+        fd.validation_rules = json.dumps(vr) if vr else None
+        fd.updated_at = datetime.utcnow()
+
+    # Sync frozen AssetTypeVersion snapshots across all categories/companies so removal applies everywhere
+    versions = db.query(AssetTypeVersion).all()
+    for ver in versions:
+        if not ver.schema_snapshot_json:
+            continue
+        try:
+            snap = json.loads(ver.schema_snapshot_json)
+            if not isinstance(snap, dict):
+                continue
+            changed = False
+            for key_list in (
+                snap.get("core_fields") if isinstance(snap.get("core_fields"), list) else None,
+                snap.get("asset_type", {}).get("core_fields") if isinstance(snap.get("asset_type"), dict) and isinstance(snap["asset_type"].get("core_fields"), list) else None,
+            ):
+                if key_list is not None:
+                    for cf in key_list:
+                        if isinstance(cf, dict):
+                            cc = (cf.get("field_code") or "").strip().lower()
+                            new_prot = cc in protected_set
+                            if cf.get("is_locked") != new_prot or cf.get("is_admin_protected") != new_prot:
+                                cf["is_locked"] = new_prot
+                                cf["is_admin_protected"] = new_prot
+                                if new_prot:
+                                    cf["is_required"] = True
+                                changed = True
+            if isinstance(snap.get("fields"), list):
+                for sf in snap["fields"]:
+                    if isinstance(sf, dict) and sf.get("target") == "core":
+                        cc = (sf.get("field_code") or "").strip().lower()
+                        new_prot = cc in protected_set
+                        if sf.get("is_locked") != new_prot or sf.get("is_admin_protected") != new_prot:
+                            sf["is_locked"] = new_prot
+                            sf["is_admin_protected"] = new_prot
+                            if new_prot:
+                                sf["is_required"] = True
+                            changed = True
+            if changed:
+                ver.schema_snapshot_json = json.dumps(snap)
+        except Exception:
+            pass
+
+    return clean_codes
 
 
 def get_admin_protected_default_core_field_codes(db: Session, company_id: Optional[int] = None) -> List[str]:
@@ -2181,23 +2282,7 @@ def create_lookup_field(
             )
         protected_codes = set(get_admin_protected_default_core_field_codes(db, company_id))
         protected_codes.add(code)
-        cfg = db.query(models.AppConfiguration).filter(
-            models.AppConfiguration.category == "Asset Core Field Defaults",
-            models.AppConfiguration.status == "Active"
-        ).first()
-        if not cfg:
-            cfg = models.AppConfiguration(
-                category="Asset Core Field Defaults",
-                key="protected_field_codes",
-                value=json.dumps(list(protected_codes)),
-                extra_data=json.dumps(list(protected_codes)),
-                status="Active"
-            )
-            db.add(cfg)
-        else:
-            cfg.value = json.dumps(list(protected_codes))
-            cfg.extra_data = json.dumps(list(protected_codes))
-            cfg.updated_at = datetime.utcnow()
+        _propagate_admin_protected_defaults(db, list(protected_codes))
 
     new_field = AssetLookupField(
         organization_id=f_org_id,
@@ -2274,24 +2359,8 @@ def update_lookup_field(
         else:
             protected_codes.discard(code_lower)
 
-        # Persist updated protected field codes
-        cfg = db.query(models.AppConfiguration).filter(
-            models.AppConfiguration.category == "Asset Core Field Defaults",
-            models.AppConfiguration.status == "Active"
-        ).first()
-        if not cfg:
-            cfg = models.AppConfiguration(
-                category="Asset Core Field Defaults",
-                key="protected_field_codes",
-                value=json.dumps(list(protected_codes)),
-                extra_data=json.dumps(list(protected_codes)),
-                status="Active"
-            )
-            db.add(cfg)
-        else:
-            cfg.value = json.dumps(list(protected_codes))
-            cfg.extra_data = json.dumps(list(protected_codes))
-            cfg.updated_at = datetime.utcnow()
+        # Persist updated protected field codes & propagate across all companies/categories
+        _propagate_admin_protected_defaults(db, list(protected_codes))
 
     # Core field safety rules:
     if is_core:
@@ -2822,7 +2891,7 @@ def get_form_schema(
             and_(AssetFieldDefinition.scope == "company", AssetFieldDefinition.company_id == company_id)
         ),
         AssetFieldDefinition.is_active == True,
-        AssetFieldDefinition.target == "asset"
+        or_(AssetFieldDefinition.target == "asset", AssetFieldDefinition.target.is_(None))
     ).order_by(AssetFieldDefinition.sort_order.asc()).all()
 
     doc_requirements = db.query(AssetDocumentRequirement).filter(
@@ -3011,32 +3080,11 @@ def update_default_core_fields(
             detail="Permission denied: Only authorized System Level Administrators can designate or modify Admin-Protected default core fields."
         )
 
-    clean_codes = [c.strip().lower() for c in payload.protected_field_codes if c and c.strip()]
-    config = db.query(models.AppConfiguration).filter(
-        models.AppConfiguration.category == "Asset Core Field Defaults"
-    ).first()
-
-    if not config:
-        config = models.AppConfiguration(
-            category="Asset Core Field Defaults",
-            name="default_locked_fields",
-            status="Active",
-            scope="system",
-            extra_data=json.dumps(clean_codes),
-            description="Admin-Protected Default Core Configuration Field Codes",
-            created_at=datetime.utcnow(),
-            updated_at=datetime.utcnow()
-        )
-        db.add(config)
-    else:
-        config.extra_data = json.dumps(clean_codes)
-        config.status = "Active"
-        config.updated_at = datetime.utcnow()
-
+    clean_codes = _propagate_admin_protected_defaults(db, payload.protected_field_codes)
     db.commit()
     return {
         "status": "success",
-        "message": "Admin-Protected Default Core Configuration Fields updated successfully.",
+        "message": "Admin-Protected Default Core Configuration Fields updated and applied across all companies.",
         "protected_field_codes": clean_codes,
         "user_scope": user_scope,
         "can_manage_protected_fields": True

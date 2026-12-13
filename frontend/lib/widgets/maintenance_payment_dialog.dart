@@ -441,7 +441,7 @@ class _MaintenancePaymentDialogState extends State<MaintenancePaymentDialog> {
                                         );
                                       }).toList(),
                                       onChanged: (v) => setState(() => _selectedPaymentAccount = v),
-                                      validator: (v) => (v == null || v.isEmpty) ? 'Required' : null,
+                                      validator: (v) => (v == null || v.isEmpty) ? 'Paid From Account is required' : null,
                                     );
                                   },
                                 ),
@@ -456,7 +456,7 @@ class _MaintenancePaymentDialogState extends State<MaintenancePaymentDialog> {
                                     border: OutlineInputBorder(),
                                     prefixText: '₹ ',
                                   ),
-                                  validator: (v) => v == null || v.trim().isEmpty ? 'Required' : null,
+                                  validator: (v) => v == null || v.trim().isEmpty ? 'Amount is required' : null,
                                 ),
                               ),
                             ],

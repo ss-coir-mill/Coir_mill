@@ -160,40 +160,46 @@ class _ProductionTabState extends State<ProductionTab> {
   Future<int?> _showQuickAddRawMaterialDialog() async {
     final nameCtrl = TextEditingController();
     final unitCtrl = TextEditingController(text: 'KG');
-    final stockCtrl = TextEditingController(text: '0');
+    final stockCtrl = TextEditingController();
+    final dlgFormKey = GlobalKey<FormState>();
 
     final result = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text("New Raw Material Product"),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: nameCtrl,
-              decoration: const InputDecoration(
-                labelText: "Raw Material Name *",
-                hintText: "e.g., Coconut Husk, Coir Fiber",
+        content: Form(
+          key: dlgFormKey,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextFormField(
+                controller: nameCtrl,
+                decoration: const InputDecoration(
+                  labelText: "Raw Material Name *",
+                  hintText: "e.g., Coconut Husk, Coir Fiber",
+                ),
+                validator: (v) => (v == null || v.trim().isEmpty) ? 'Raw Material Name is required' : null,
               ),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: unitCtrl,
-              decoration: const InputDecoration(
-                labelText: "Primary Unit *",
-                hintText: "e.g., KG, Bale, Bundle",
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: unitCtrl,
+                decoration: const InputDecoration(
+                  labelText: "Primary Unit *",
+                  hintText: "e.g., KG, Bale, Bundle",
+                ),
+                validator: (v) => (v == null || v.trim().isEmpty) ? 'Primary Unit is required' : null,
               ),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: stockCtrl,
-              keyboardType: const TextInputType.numberWithOptions(decimal: true),
-              decoration: const InputDecoration(
-                labelText: "Initial Stock",
-                hintText: "0",
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: stockCtrl,
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                decoration: const InputDecoration(
+                  labelText: "Initial Stock",
+                  hintText: "0",
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
         actions: [
           TextButton(
@@ -202,7 +208,7 @@ class _ProductionTabState extends State<ProductionTab> {
           ),
           ElevatedButton(
             onPressed: () {
-              if (nameCtrl.text.trim().isEmpty) return;
+              if (!(dlgFormKey.currentState?.validate() ?? false)) return;
               Navigator.pop(ctx, true);
             },
             child: const Text("Create"),

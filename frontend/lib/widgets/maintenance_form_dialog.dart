@@ -92,7 +92,7 @@ class _MaintenanceFormDialogState extends State<MaintenanceFormDialog> {
   // Payment voucher & Settlement
   List<Map<String, dynamic>> _existingPayments = [];
   double _existingTotalPaid = 0.0;
-  final _payAmountController = TextEditingController(text: '0.00');
+  final _payAmountController = TextEditingController();
   final _payRefController = TextEditingController();
   final _payNotesController = TextEditingController();
   DateTime _payDate = DateTime.now();
@@ -728,7 +728,7 @@ class _MaintenanceFormDialogState extends State<MaintenanceFormDialog> {
         'descCtrl': TextEditingController(),
         'qtyCtrl': TextEditingController(text: '1'),
         'unitCtrl': TextEditingController(text: 'Nos'),
-        'priceCtrl': TextEditingController(text: '0'),
+        'priceCtrl': TextEditingController(),
       });
     });
   }
@@ -748,7 +748,7 @@ class _MaintenanceFormDialogState extends State<MaintenanceFormDialog> {
       _particulars.add({
         'type': 'Transport',
         'descCtrl': TextEditingController(),
-        'amountCtrl': TextEditingController(text: '0'),
+        'amountCtrl': TextEditingController(),
         'notesCtrl': TextEditingController(),
       });
     });
@@ -1075,7 +1075,7 @@ class _MaintenanceFormDialogState extends State<MaintenanceFormDialog> {
             border: const OutlineInputBorder(),
           ),
           items: opts.map((o) => DropdownMenuItem<String>(value: o, child: Text(o))).toList(),
-          validator: isReq ? (v) => v == null || v.isEmpty ? 'Required' : null : null,
+          validator: isReq ? (v) => v == null || v.isEmpty ? '$fName is required' : null : null,
           onChanged: (val) {
             setState(() {
               _dynamicFieldValues[fCode] = val;
@@ -1096,7 +1096,7 @@ class _MaintenanceFormDialogState extends State<MaintenanceFormDialog> {
         child: FormField<String>(
           key: ValueKey('maint_date_${_selectedAssetId}_$fCode'),
           initialValue: curStr,
-          validator: isReq ? (v) => (v == null || v.trim().isEmpty) ? 'Required' : null : null,
+          validator: isReq ? (v) => (v == null || v.trim().isEmpty) ? '$fName is required' : null : null,
           builder: (state) {
             return InkWell(
               onTap: () async {
@@ -1190,7 +1190,7 @@ class _MaintenanceFormDialogState extends State<MaintenanceFormDialog> {
           isDense: true,
           border: const OutlineInputBorder(),
         ),
-        validator: isReq ? (v) => v == null || v.trim().isEmpty ? 'Required' : null : null,
+        validator: isReq ? (v) => v == null || v.trim().isEmpty ? '$fName is required' : null : null,
         onChanged: (val) => _dynamicFieldValues[fCode] = val.trim(),
       ),
     );
@@ -1422,7 +1422,7 @@ class _MaintenanceFormDialogState extends State<MaintenanceFormDialog> {
                                   final codeField = TextFormField(
                                     controller: _codeController,
                                     decoration: const InputDecoration(labelText: 'Maintenance Code *', isDense: true, border: OutlineInputBorder()),
-                                    validator: (v) => v == null || v.trim().isEmpty ? 'Required' : null,
+                                    validator: (v) => v == null || v.trim().isEmpty ? 'Maintenance Code is required' : null,
                                   );
                                   final statusField = DropdownButtonFormField<String>(
                                     value: _status,
@@ -2099,7 +2099,7 @@ class _MaintenanceFormDialogState extends State<MaintenanceFormDialog> {
                                           });
                                         },
                                         validator: (v) {
-                                          if (v == null || v.trim().isEmpty) return 'Required';
+                                          if (v == null || v.trim().isEmpty) return 'Payment Amount is required (enter 0 if unpaid)';
                                           final val = double.tryParse(v.trim());
                                           if (val == null) return 'Invalid number';
                                           if (val < 0) return 'Cannot be negative';

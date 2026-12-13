@@ -2510,9 +2510,12 @@ class _ClientsTabState extends State<ClientsTab> {
 
 class _SalesOrderItemDraft {
   int? productId;
+  int? subTypeId;
+  String? subTypeName;
   String primaryUnit;
   String secondaryUnit;
   double conversionFactor;
+  bool autoConvert;
   String qtySource;
   String priceSource;
   bool isUpdating = false;
@@ -2524,9 +2527,12 @@ class _SalesOrderItemDraft {
 
   _SalesOrderItemDraft({
     this.productId,
+    this.subTypeId,
+    this.subTypeName,
     this.primaryUnit = 'KG',
     this.secondaryUnit = '',
     this.conversionFactor = 1.0,
+    this.autoConvert = false,
     String initialQty = '1',
     String initialSecQty = '',
     String initialPrice = '0',
@@ -2587,14 +2593,41 @@ class _SalesOrderDialogState extends State<SalesOrderDialog> {
   late final TextEditingController _freightGstCtrl;
   late final TextEditingController _bankDetailsCtrl;
   final List<_SalesOrderItemDraft> _items = [];
+  List<Map<String, dynamic>> _allSubTypes = [];
   bool _isSaving = false;
   String? _errorMessage;
 
   bool get _isEdit => widget.invoice != null;
 
+  int? _toIntVal(dynamic val) {
+    if (val == null) return null;
+    if (val is int) return val;
+    if (val is num) return val.toInt();
+    return int.tryParse(val.toString());
+  }
+
+  bool _isProductAutoConvert(Map<String, dynamic>? prod) {
+    final ac = prod?['auto_convert'];
+    return ac == true || ac == 1 || ac == '1';
+  }
+
+  List<Map<String, dynamic>> _subTypesForProduct(int? productId) {
+    final prod = _findProduct(productId);
+    final typeId = _toIntVal(prod?['type_id'] ?? prod?['product_type']?['id']);
+    if (typeId == null) return [];
+    return _allSubTypes.where((st) => _toIntVal(st['product_type_id']) == typeId).toList();
+  }
+
   @override
   void initState() {
     super.initState();
+    try {
+      Provider.of<ApiService>(context, listen: false).getProductSubTypes().then((rows) {
+        if (mounted && rows.isNotEmpty) {
+          setState(() => _allSubTypes = rows);
+        }
+      }).catchError((_) {});
+    } catch (_) {}
     final inv = widget.invoice;
     _selectedClientId = _isEdit
         ? inv!['client_id'] as int?
@@ -2643,9 +2676,12 @@ class _SalesOrderDialogState extends State<SalesOrderDialog> {
 
         final draft = _SalesOrderItemDraft(
           productId: pid,
+          subTypeId: _toIntVal(it['sub_type_id']) ?? _toIntVal(prod?['sub_type_id']),
+          subTypeName: it['sub_type_name']?.toString() ?? prod?['sub_type']?['name']?.toString(),
           primaryUnit: pUnit,
           secondaryUnit: sUnit,
           conversionFactor: conv,
+          autoConvert: _isProductAutoConvert(prod),
           initialQty: rawQ,
           initialSecQty: rawSQ,
           initialPrice: rawP,
@@ -2712,17 +2748,19 @@ class _SalesOrderDialogState extends State<SalesOrderDialog> {
         !CalculationService.isValidConversionFactor(draft.conversionFactor)) {
       return;
     }
-    final priQ = double.tryParse(draft.qtyCtrl.text.trim());
-    final secQ = double.tryParse(draft.secQtyCtrl.text.trim());
-    if (priQ != null && priQ > 0 && draft.secQtyCtrl.text.trim().isEmpty) {
-      draft.secQtyCtrl.text = CalculationService.formatStockQuantity(
-        CalculationService.convertPrimaryToSecondary(priQ, draft.conversionFactor),
-      );
-    } else if (secQ != null && secQ > 0 && (priQ == null || priQ == 0)) {
-      draft.qtySource = 'secondary';
-      draft.qtyCtrl.text = CalculationService.formatStockQuantity(
-        CalculationService.convertSecondaryToPrimary(secQ, draft.conversionFactor),
-      );
+    if (draft.autoConvert) {
+      final priQ = double.tryParse(draft.qtyCtrl.text.trim());
+      final secQ = double.tryParse(draft.secQtyCtrl.text.trim());
+      if (priQ != null && priQ > 0 && draft.secQtyCtrl.text.trim().isEmpty) {
+        draft.secQtyCtrl.text = CalculationService.formatStockQuantity(
+          CalculationService.convertPrimaryToSecondary(priQ, draft.conversionFactor),
+        );
+      } else if (secQ != null && secQ > 0 && (priQ == null || priQ == 0)) {
+        draft.qtySource = 'secondary';
+        draft.qtyCtrl.text = CalculationService.formatStockQuantity(
+          CalculationService.convertSecondaryToPrimary(secQ, draft.conversionFactor),
+        );
+      }
     }
 
     final priP = double.tryParse(draft.priceCtrl.text.trim());
@@ -2749,6 +2787,9 @@ class _SalesOrderDialogState extends State<SalesOrderDialog> {
       item.primaryUnit = _resolvePrimaryUnit(prod, item.primaryUnit);
       item.secondaryUnit = _resolveSecondaryUnit(prod, null);
       item.conversionFactor = _resolveConversionFactor(prod);
+      item.autoConvert = _isProductAutoConvert(prod);
+      item.subTypeId = _toIntVal(prod['sub_type_id']);
+      item.subTypeName = prod['sub_type']?['name']?.toString() ?? prod['sub_type_name']?.toString();
 
       final defPrice = double.tryParse(prod['default_selling_price']?.toString() ?? '');
       if (defPrice != null && defPrice > 0) {
@@ -2764,19 +2805,21 @@ class _SalesOrderDialogState extends State<SalesOrderDialog> {
         return;
       }
 
-      // Always recalculate paired unit quantities & prices when secondary unit is configured
+      // Recalculate paired unit quantities ONLY when product auto_convert is ON
       item.isUpdating = true;
       try {
-        final q = double.tryParse(item.qtyCtrl.text.trim());
-        final sq = double.tryParse(item.secQtyCtrl.text.trim());
-        if (item.qtySource == 'secondary' && sq != null && sq >= 0) {
-          item.qtyCtrl.text = CalculationService.formatStockQuantity(
-            CalculationService.convertSecondaryToPrimary(sq, item.conversionFactor),
-          );
-        } else if (q != null && q >= 0) {
-          item.secQtyCtrl.text = CalculationService.formatStockQuantity(
-            CalculationService.convertPrimaryToSecondary(q, item.conversionFactor),
-          );
+        if (item.autoConvert) {
+          final q = double.tryParse(item.qtyCtrl.text.trim());
+          final sq = double.tryParse(item.secQtyCtrl.text.trim());
+          if (item.qtySource == 'secondary' && sq != null && sq >= 0) {
+            item.qtyCtrl.text = CalculationService.formatStockQuantity(
+              CalculationService.convertSecondaryToPrimary(sq, item.conversionFactor),
+            );
+          } else if (q != null && q >= 0) {
+            item.secQtyCtrl.text = CalculationService.formatStockQuantity(
+              CalculationService.convertPrimaryToSecondary(q, item.conversionFactor),
+            );
+          }
         }
 
         final p = double.tryParse(item.priceCtrl.text.trim());
@@ -2807,6 +2850,7 @@ class _SalesOrderDialogState extends State<SalesOrderDialog> {
       _errorMessage = null;
       if (isQuantity) {
         item.qtySource = fromPrimary ? 'primary' : 'secondary';
+        if (!item.autoConvert) return;
       } else {
         item.priceSource = fromPrimary ? 'primary' : 'secondary';
       }
@@ -2882,10 +2926,12 @@ class _SalesOrderDialogState extends State<SalesOrderDialog> {
 
       if (it.hasSecondaryUnit &&
           CalculationService.isValidConversionFactor(it.conversionFactor)) {
-        if (it.qtySource == 'secondary' && sq != null && sq >= 0) {
-          q = CalculationService.convertSecondaryToPrimary(sq, it.conversionFactor);
-        } else if (q != null && q >= 0) {
-          sq ??= CalculationService.convertPrimaryToSecondary(q, it.conversionFactor);
+        if (it.autoConvert) {
+          if (it.qtySource == 'secondary' && sq != null && sq >= 0) {
+            q = CalculationService.convertSecondaryToPrimary(sq, it.conversionFactor);
+          } else if (q != null && q >= 0) {
+            sq ??= CalculationService.convertPrimaryToSecondary(q, it.conversionFactor);
+          }
         }
 
         if (it.priceSource == 'secondary' && sp != null && sp >= 0) {
@@ -2911,6 +2957,8 @@ class _SalesOrderDialogState extends State<SalesOrderDialog> {
 
       itemData.add({
         'product_id': it.productId,
+        'sub_type_id': it.subTypeId,
+        'sub_type_name': it.subTypeName,
         'quantity': finalQty,
         'unit_type': it.primaryUnit.isNotEmpty ? it.primaryUnit : 'Primary',
         'price_per_unit': finalPrice,
@@ -3148,13 +3196,53 @@ class _SalesOrderDialogState extends State<SalesOrderDialog> {
                               ? null
                               : (v) => _onProductSelected(it, v),
                         ),
+                        Builder(
+                          builder: (_) {
+                            final subTypes = _subTypesForProduct(it.productId);
+                            if (subTypes.isEmpty) return const SizedBox.shrink();
+                            final validSub = subTypes.any((s) => _toIntVal(s['id']) == it.subTypeId)
+                                ? it.subTypeId
+                                : null;
+                            return Padding(
+                              padding: const EdgeInsets.only(top: 10),
+                              child: DropdownButtonFormField<int?>(
+                                key: Key('so_item_${i}_subtype'),
+                                initialValue: validSub,
+                                isExpanded: true,
+                                decoration: const InputDecoration(
+                                  labelText: "Sub-Type",
+                                  isDense: true,
+                                  border: OutlineInputBorder(),
+                                  contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                                ),
+                                items: [
+                                  const DropdownMenuItem<int?>(value: null, child: Text("None")),
+                                  ...subTypes.map((st) => DropdownMenuItem<int?>(
+                                        value: _toIntVal(st['id']),
+                                        child: Text((st['name'] ?? '').toString(), overflow: TextOverflow.ellipsis),
+                                      )),
+                                ],
+                                onChanged: _isSaving
+                                    ? null
+                                    : (val) => setState(() {
+                                          it.subTypeId = val;
+                                          final m = subTypes.firstWhere(
+                                            (s) => _toIntVal(s['id']) == val,
+                                            orElse: () => <String, dynamic>{},
+                                          );
+                                          it.subTypeName = val != null ? m['name']?.toString() : null;
+                                        }),
+                              ),
+                            );
+                          },
+                        ),
                         if (hasSec) ...[
                           const SizedBox(height: 6),
                           Text(
-                            "1 $sUnitDisplay = ${CalculationService.formatStockQuantity(it.conversionFactor)} $pUnit",
+                            "1 $sUnitDisplay = ${CalculationService.formatStockQuantity(it.conversionFactor)} $pUnit${it.autoConvert ? ' • Auto Convert ON' : ' • Manual Qty (Auto Convert OFF)'}",
                             style: TextStyle(
                               fontSize: 11,
-                              color: Colors.blueGrey.shade700,
+                              color: it.autoConvert ? Colors.blueGrey.shade700 : Colors.deepOrange.shade700,
                               fontWeight: FontWeight.w500,
                             ),
                           ),

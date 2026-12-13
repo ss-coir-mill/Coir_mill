@@ -161,6 +161,9 @@ class MaintenanceSummaryOut(BaseModel):
     total_outstanding: float
     payment_status: str
     next_service_date: Optional[datetime] = None
+    notes: Optional[str] = None
+    asset_type_id: Optional[int] = None
+    asset_category_name: Optional[str] = None
     documents_count: int = 0
     payments_count: int = 0
     created_at: Optional[datetime] = None
@@ -365,6 +368,8 @@ def _sync_voucher_to_ledger(
 
     desc = f"Asset Maintenance - {asset_display} - {maint_type} ({pay_type})"
     detail = f"Voucher: {voucher.voucher_number} | Asset: {asset.asset_code if asset else maint.asset_id}"
+    from services.remark_utils import append_remark
+    merged_remark = append_remark(getattr(maint, "notes", None), getattr(voucher, "notes", None))
     old_account = None
 
     if existing_tx:
@@ -380,6 +385,7 @@ def _sync_voucher_to_ledger(
         existing_tx.related_record_id = maint.id
         existing_tx.reference = voucher.reference_number or voucher.voucher_number
         existing_tx.description = desc
+        existing_tx.remarks = merged_remark
         existing_tx.updated_at = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
         db.flush()
         voucher.financial_transaction_id = existing_tx.id
@@ -403,6 +409,7 @@ def _sync_voucher_to_ledger(
             related_record_id=maint.id,
             reference=voucher.reference_number or voucher.voucher_number,
             description=desc,
+            remarks=merged_remark,
             source_module="ASSET_MAINTENANCE",
             source_section="MAINTENANCE_VOUCHER",
             source_record_id=voucher.id,
@@ -424,25 +431,52 @@ def _sync_voucher_to_ledger(
 @router.get("", response_model=List[MaintenanceSummaryOut])
 def list_maintenance_records(
     asset_id: Optional[int] = Query(None),
+    asset_type_id: Optional[int] = Query(None),
     status_filter: Optional[str] = Query(None),
     payment_status: Optional[str] = Query(None),
+    from_date: Optional[str] = Query(None),
+    to_date: Optional[str] = Query(None),
     search: Optional[str] = Query(None),
     company_id: int = Depends(auth.get_current_company_id),
     current_user: models.User = Depends(auth.get_current_user),
     db: Session = Depends(database.get_db)
 ):
-    """Query company maintenance records with filters."""
+    """Query company maintenance records with category, date-range, asset, status, payment, and search filters."""
     _verify_maintenance_access(db, current_user, company_id, "view")
 
-    query = db.query(AssetMaintenanceRecord).filter(AssetMaintenanceRecord.company_id == company_id)
+    query = db.query(AssetMaintenanceRecord).join(
+        UniversalAsset, UniversalAsset.id == AssetMaintenanceRecord.asset_id
+    ).filter(AssetMaintenanceRecord.company_id == company_id)
 
     asset_id_val = asset_id if isinstance(asset_id, int) else None
     if asset_id_val is not None:
         query = query.filter(AssetMaintenanceRecord.asset_id == asset_id_val)
 
+    asset_type_id_val = asset_type_id if isinstance(asset_type_id, int) else None
+    if asset_type_id_val is not None:
+        query = query.filter(UniversalAsset.asset_type_id == asset_type_id_val)
+
+    from_date_val = from_date if isinstance(from_date, str) else None
+    if from_date_val and from_date_val.strip():
+        try:
+            dt_from = datetime.strptime(from_date_val.strip()[:10], "%Y-%m-%d")
+            query = query.filter(AssetMaintenanceRecord.maintenance_date >= dt_from)
+        except ValueError:
+            pass
+
+    to_date_val = to_date if isinstance(to_date, str) else None
+    if to_date_val and to_date_val.strip():
+        try:
+            dt_to = datetime.strptime(to_date_val.strip()[:10], "%Y-%m-%d").replace(
+                hour=23, minute=59, second=59, microsecond=999999
+            )
+            query = query.filter(AssetMaintenanceRecord.maintenance_date <= dt_to)
+        except ValueError:
+            pass
+
     status_filter_val = status_filter if isinstance(status_filter, str) else None
-    if status_filter_val:
-        query = query.filter(AssetMaintenanceRecord.status == status_filter_val)
+    if status_filter_val and status_filter_val.strip() and status_filter_val.strip().upper() != "ALL":
+        query = query.filter(AssetMaintenanceRecord.status == status_filter_val.strip())
 
     payment_status_val = payment_status if isinstance(payment_status, str) else None
     if payment_status_val and payment_status_val.strip() and payment_status_val.strip().upper() != "ALL":
@@ -454,21 +488,28 @@ def list_maintenance_records(
         query = query.filter(
             or_(
                 AssetMaintenanceRecord.maintenance_code.ilike(term),
+                AssetMaintenanceRecord.maintenance_type.ilike(term),
+                AssetMaintenanceRecord.technician_name.ilike(term),
                 AssetMaintenanceRecord.service_center.ilike(term),
                 AssetMaintenanceRecord.invoice_number.ilike(term),
-                AssetMaintenanceRecord.work_order_number.ilike(term)
+                AssetMaintenanceRecord.work_order_number.ilike(term),
+                UniversalAsset.name.ilike(term),
+                UniversalAsset.asset_code.ilike(term),
             )
         )
 
     records = query.order_by(desc(AssetMaintenanceRecord.maintenance_date)).all()
 
-    # Preload asset names
+    # Preload asset names & categories
     asset_ids = {r.asset_id for r in records}
     assets_map = {a.id: a for a in db.query(UniversalAsset).filter(UniversalAsset.id.in_(asset_ids)).all()} if asset_ids else {}
+    type_ids = {a.asset_type_id for a in assets_map.values() if a.asset_type_id is not None}
+    types_map = {t.id: t for t in db.query(AssetType).filter(AssetType.id.in_(type_ids)).all()} if type_ids else {}
 
     results = []
     for r in records:
         a = assets_map.get(r.asset_id)
+        t = types_map.get(a.asset_type_id) if a else None
         doc_count = db.query(UniversalAssetDocument).filter(UniversalAssetDocument.maintenance_id == r.id).count()
         pay_count = db.query(AssetMaintenancePayment).filter(AssetMaintenancePayment.maintenance_id == r.id).count()
 
@@ -494,6 +535,9 @@ def list_maintenance_records(
                 total_outstanding=r.total_outstanding or 0.0,
                 payment_status=r.payment_status,
                 next_service_date=r.next_service_date,
+                notes=r.notes,
+                asset_type_id=a.asset_type_id if a else None,
+                asset_category_name=t.name if t else None,
                 documents_count=doc_count,
                 payments_count=pay_count,
                 created_at=r.created_at

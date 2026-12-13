@@ -12,6 +12,7 @@ import '../widgets/employee_report_tab.dart';
 import '../widgets/governance_badge.dart';
 import '../services/governance_service.dart';
 import '../widgets/request_edit_delete_dialog.dart';
+import '../widgets/remark_display.dart';
 
 String getWageRateUnit(String wageType) {
   switch (wageType) {
@@ -354,6 +355,8 @@ class _EmployeesTabState extends State<EmployeesTab> {
     String conversionMode = 'auto';
     double autoConversionRate = 0.0;
     String? errorMessage;
+    final addEmpFormKey = GlobalKey<FormState>();
+    final empNameFocus = FocusNode();
 
     if (!mounted) return;
     final cp = Provider.of<CompanyProvider>(context, listen: false);
@@ -389,36 +392,42 @@ class _EmployeesTabState extends State<EmployeesTab> {
 
             return AlertDialog(
               title: const Text('Add Employee'),
-              content: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (errorMessage != null)
-                      Container(
-                        padding: const EdgeInsets.all(8),
-                        margin: const EdgeInsets.only(bottom: 12),
-                        decoration: BoxDecoration(
-                          color: Colors.red.shade50,
-                          borderRadius: BorderRadius.circular(6),
-                          border: Border.all(color: Colors.red.shade200),
-                        ),
-                        child: Text(
-                          errorMessage!,
-                          style: TextStyle(
-                            color: Colors.red.shade800,
-                            fontSize: 13,
+              content: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 500),
+                child: SingleChildScrollView(
+                  child: Form(
+                    key: addEmpFormKey,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (errorMessage != null)
+                          Container(
+                            padding: const EdgeInsets.all(8),
+                            margin: const EdgeInsets.only(bottom: 12),
+                            decoration: BoxDecoration(
+                              color: Colors.red.shade50,
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(color: Colors.red.shade200),
+                            ),
+                            child: Text(
+                              errorMessage!,
+                              style: TextStyle(
+                                color: Colors.red.shade800,
+                                fontSize: 13,
+                              ),
+                            ),
                           ),
+                        TextFormField(
+                          controller: nameCtrl,
+                          focusNode: empNameFocus,
+                          decoration: const InputDecoration(
+                            labelText: 'Name *',
+                            border: OutlineInputBorder(),
+                            isDense: true,
+                          ),
+                          validator: (v) => (v == null || v.trim().isEmpty) ? 'Employee Name is required' : null,
                         ),
-                      ),
-                    TextField(
-                      controller: nameCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Name *',
-                        border: OutlineInputBorder(),
-                        isDense: true,
-                      ),
-                    ),
                     const SizedBox(height: 12),
                     TextField(
                       controller: desigCtrl,
@@ -448,15 +457,7 @@ class _EmployeesTabState extends State<EmployeesTab> {
                       ),
                     ),
                     const SizedBox(height: 12),
-                    TextField(
-                      controller: joiningDateCtrl,
-                      readOnly: true,
-                      decoration: const InputDecoration(
-                        labelText: 'Joining Date',
-                        border: OutlineInputBorder(),
-                        isDense: true,
-                        suffixIcon: Icon(Icons.calendar_today),
-                      ),
+                    InkWell(
                       onTap: () async {
                         DateTime? pickedDate = await showDatePicker(
                           context: context,
@@ -470,6 +471,17 @@ class _EmployeesTabState extends State<EmployeesTab> {
                           });
                         }
                       },
+                      child: InputDecorator(
+                        decoration: const InputDecoration(
+                          labelText: 'Joining Date',
+                          border: OutlineInputBorder(),
+                          isDense: true,
+                          suffixIcon: Icon(Icons.calendar_today),
+                        ),
+                        child: Text(
+                          joiningDateCtrl.text.trim().isEmpty ? 'Select Date' : joiningDateCtrl.text.trim(),
+                        ),
+                      ),
                     ),
                     const SizedBox(height: 12),
                     TextField(
@@ -560,14 +572,18 @@ class _EmployeesTabState extends State<EmployeesTab> {
                       ),
                     ),
                     const SizedBox(height: 12),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    Wrap(
+                      alignment: WrapAlignment.spaceBetween,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 8,
+                      runSpacing: 4,
                       children: [
                         Text(
                           'Conversion Rate Mode:',
                           style: TextStyle(fontSize: 12, color: Colors.grey.shade700, fontWeight: FontWeight.w500),
                         ),
                         Row(
+                          mainAxisSize: MainAxisSize.min,
                           children: [
                             Container(
                               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
@@ -656,6 +672,8 @@ class _EmployeesTabState extends State<EmployeesTab> {
                     ),
                   ],
                 ),
+                ),
+              ),
               ),
               actions: [
                 TextButton(
@@ -665,7 +683,9 @@ class _EmployeesTabState extends State<EmployeesTab> {
                 FilledButton(
                   onPressed: () async {
                     final name = nameCtrl.text.trim();
-                    if (name.isEmpty) {
+                    final validForm = addEmpFormKey.currentState?.validate() ?? false;
+                    if (!validForm || name.isEmpty) {
+                      if (name.isEmpty) empNameFocus.requestFocus();
                       setDialogState(
                         () => errorMessage = 'Employee name is required',
                       );
@@ -1074,6 +1094,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
   double _advanceBalance = 0.0;
   double _payrollBalanceDue = 0.0;
   final TextEditingController _advanceAmountCtrl = TextEditingController();
+  final TextEditingController _advanceRemarksCtrl = TextEditingController();
   DateTime _selectedAdvanceDate = DateTime.now();
   String _selectedPaymentAccountType = 'Cash';
   List<Map<String, dynamic>> _paymentAccounts = [];
@@ -1111,6 +1132,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
     _emergencyContactCtrl.dispose();
     _aadhaarCtrl.dispose();
     _advanceAmountCtrl.dispose();
+    _advanceRemarksCtrl.dispose();
     super.dispose();
   }
 
@@ -1421,8 +1443,10 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
         date, 
         paymentAccount: _selectedRealPaymentAccount ?? 'Cash',
         paymentAccountType: _selectedPaymentAccountType,
+        remarks: _advanceRemarksCtrl.text.trim(),
       );
       _advanceAmountCtrl.clear();
+      _advanceRemarksCtrl.clear();
       setState(() {
         _selectedAdvanceDate = DateTime.now();
       });
@@ -1449,7 +1473,9 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
       ..._paymentAccounts.map((a) => a['name'].toString()),
       if (selectedAccount.isNotEmpty) selectedAccount,
     }.toList();
-    final remarksCtrl = TextEditingController();
+    final remarksCtrl = TextEditingController(
+      text: (item['remarks'] ?? '').toString(),
+    );
 
     final confirmed = await showDialog<bool>(
       context: context,
@@ -1536,7 +1562,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
         'amount': parsedAmt,
         'date': pickedDate.toIso8601String().split('T').first,
         'payment_account': selectedAccount,
-        if (remarksCtrl.text.trim().isNotEmpty) 'remarks': remarksCtrl.text.trim(),
+        'remarks': remarksCtrl.text.trim(),
       });
       await _loadAccountData();
       if (mounted) {
@@ -1686,14 +1712,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                 ),
               ),
               const SizedBox(height: 12),
-              TextField(
-                controller: _joiningDateCtrl,
-                readOnly: true,
-                decoration: const InputDecoration(
-                  labelText: 'Joining Date',
-                  border: OutlineInputBorder(),
-                  suffixIcon: Icon(Icons.calendar_today),
-                ),
+              InkWell(
                 onTap: () async {
                   DateTime? pickedDate = await showDatePicker(
                     context: context,
@@ -1707,6 +1726,16 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                     });
                   }
                 },
+                child: InputDecorator(
+                  decoration: const InputDecoration(
+                    labelText: 'Joining Date',
+                    border: OutlineInputBorder(),
+                    suffixIcon: Icon(Icons.calendar_today),
+                  ),
+                  child: Text(
+                    _joiningDateCtrl.text.trim().isEmpty ? 'Select Date' : _joiningDateCtrl.text.trim(),
+                  ),
+                ),
               ),
               const SizedBox(height: 12),
               TextField(
@@ -2015,6 +2044,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
       final amount = (acc['amount'] as num?)?.toDouble() ?? 0.0;
       final date = _cleanLedgerDate(acc['date']);
       final accountName = (acc['payment_account'] ?? acc['payroll_payment_account'] ?? 'Company').toString();
+      final itemRemarks = (acc['remarks'] ?? acc['txn_remarks'] ?? '').toString().trim();
       advanceHistory.add({
         'date': date,
         'sort_id': (acc['id'] as num?)?.toInt() ?? 0,
@@ -2024,6 +2054,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
         'payment_account': accountName.isNotEmpty ? accountName : 'Cash',
         'can_delete': desc == 'Advance' && pid == 0,
         'description': desc,
+        'remarks': itemRemarks,
         'advance_delta': desc == 'Advance' ? amount : (desc == 'Advance Deduction' ? -amount : 0.0),
         'balance': 0.0,
         'sub_rows': [
@@ -2043,6 +2074,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
       double advDedAmt = 0.0;
       String date = '';
       String accountName = '';
+      String? batchRemarks;
       int sortId = 0;
 
       for (final r in rows) {
@@ -2050,6 +2082,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
         final amt = (r['amount'] as num?)?.toDouble() ?? 0.0;
         final rid = (r['id'] as num?)?.toInt() ?? 0;
         if (rid > sortId) sortId = rid;
+        batchRemarks = appendRemarkText(batchRemarks, r['remarks'] ?? r['payroll_remarks']);
         if (desc == 'Payment') {
           payAmt += amt;
         } else if (desc == 'Advance Deduction') {
@@ -2097,6 +2130,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
         'date': date,
         'sort_id': sortId,
         'description': purpose,
+        'remarks': batchRemarks ?? '',
         'advance_delta': -advDedAmt,
         'balance': 0.0,
         'sub_rows': subRows,
@@ -2296,6 +2330,17 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                       }
                     ),
                     const SizedBox(height: 12),
+                    TextField(
+                      controller: _advanceRemarksCtrl,
+                      maxLines: 2,
+                      decoration: const InputDecoration(
+                        labelText: 'Remark (Optional)',
+                        hintText: 'Add remark for this advance',
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
                     SizedBox(
                       width: double.infinity,
                       child: ElevatedButton(
@@ -2434,6 +2479,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                                   ],
                                 ),
                               ],
+                              RemarkDisplayWidget(remarks: item['remarks'], dense: true),
                             ],
                           ),
                         ),
@@ -2478,7 +2524,14 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
             child: Icon(Icons.receipt_long, color: Colors.indigo.shade700),
           ),
           title: Text('Payroll #$id  •  $createDate'),
-          subtitle: Text('Period: $fromDate to $toDate'),
+          subtitle: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text('Period: $fromDate to $toDate'),
+              RemarkDisplayWidget(remarks: payroll['remarks'], dense: true),
+            ],
+          ),
           trailing: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -3087,6 +3140,10 @@ class _EmployeePayrollDetailScreenState
                       textAlign: TextAlign.center,
                     ),
                   ),
+                  if ((widget.payroll['remarks'] ?? '').toString().trim().isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    RemarkDisplayWidget(remarks: widget.payroll['remarks'], label: 'Remark'),
+                  ],
                   const SizedBox(height: 24),
 
                   const Text(

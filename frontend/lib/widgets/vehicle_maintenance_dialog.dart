@@ -317,7 +317,7 @@ class _VehicleMaintenanceDialogState extends State<VehicleMaintenanceDialog> {
                                     .toList(),
                                 onChanged: (val) =>
                                     setState(() => _vehicleId = val),
-                                validator: (v) => v == null ? 'Required' : null,
+                                validator: (v) => v == null ? 'Vehicle is required' : null,
                               ),
                             ),
                             const SizedBox(width: 12),
@@ -697,7 +697,7 @@ class _ParticularDialogState extends State<ParticularDialog> {
                   labelText: 'Particular *',
                   isDense: true,
                   onChanged: (val) => setState(() => _particular = val),
-                  validator: (v) => v == null ? 'Required' : null,
+                  validator: (v) => v == null ? 'Particular is required' : null,
                 ),
               if (_type != 'Other') const SizedBox(height: 12),
               TextFormField(
@@ -711,7 +711,7 @@ class _ParticularDialogState extends State<ParticularDialog> {
                 ),
                 validator: (v) =>
                     _type == 'Other' && (v == null || v.trim().isEmpty)
-                    ? 'Required for Other'
+                    ? 'Description is required for Other'
                     : null,
               ),
               const SizedBox(height: 12),

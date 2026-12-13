@@ -10,6 +10,7 @@ import 'package:frontend/screens/payment_account_screen.dart';
 import 'package:frontend/screens/purchase_invoice_screen.dart';
 import 'package:frontend/services/api_service.dart';
 import 'package:frontend/services/calculation_service.dart';
+import 'package:frontend/widgets/read_only_field_display.dart';
 import 'package:frontend/services/invoice_service.dart';
 import 'package:frontend/services/pdf_invoice_service.dart';
 import 'package:frontend/templates/gst_invoice_template.dart';
@@ -420,10 +421,10 @@ void main() {
       // 1. Delivery Details MUST represent Buyer Company, NOT Vendor!
       final delName = tester.widget<TextFormField>(find.byKey(const Key('pinv_delivery_name_field')));
       final delAddr = tester.widget<TextFormField>(find.byKey(const Key('pinv_delivery_addr_field')));
-      final delGstin = tester.widget<TextFormField>(find.byKey(const Key('pinv_delivery_gstin_field')));
+      final delGstin = tester.widget<ReadOnlyFieldDisplay>(find.byKey(const Key('pinv_delivery_gstin_field')));
       expect(delName.controller!.text, 'Sri Murugan Coir Buyers Pvt Ltd');
       expect(delAddr.controller!.text, '88 Industrial Estate, Pollachi');
-      expect(delGstin.controller!.text, '33BUYER9999K1Z1');
+      expect(delGstin.value, '33BUYER9999K1Z1');
       expect(delAddr.controller!.text, isNot(contains('Palakkad')));
 
       // Vendor details stay separate
@@ -455,12 +456,12 @@ void main() {
       expect(find.byKey(const Key('pinv_freight_field')), findsNothing);
       expect(find.text('₹1000.00'), findsWidgets);
 
-      // Switch back to Buyer => fields reappear at 0 and allow fresh entry
+      // Switch back to Buyer => fields reappear reset to empty placeholder and allow fresh entry
       await tester.tap(find.byKey(const Key('pinv_freight_buyer')));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('pinv_loading_field')), findsOneWidget);
       final resetLoading = tester.widget<TextFormField>(find.byKey(const Key('pinv_loading_field')));
-      expect(resetLoading.controller!.text, '0');
+      expect(resetLoading.controller!.text, isEmpty);
     });
   });
 
@@ -523,12 +524,12 @@ void main() {
       expect(loadingInput, findsNothing);
       expect(find.text('₹1000'), findsWidgets);
 
-      // Switch back to Seller: fields reappear at 0
+      // Switch back to Seller: fields reappear reset to empty placeholder (not hidden stale values)
       await tester.tap(find.byKey(const Key('gst_freight_seller')));
       await tester.pumpAndSettle();
       expect(loadingInput, findsOneWidget);
       final loadingWidget = tester.widget<TextFormField>(loadingInput);
-      expect(loadingWidget.controller!.text, '0');
+      expect(loadingWidget.controller!.text, isEmpty);
     });
   });
 

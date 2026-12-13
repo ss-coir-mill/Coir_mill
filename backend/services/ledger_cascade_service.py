@@ -236,19 +236,37 @@ def upsert_linked_ledger_transaction(
     description: str = "",
     detail: Optional[str] = None,
     offline_id: Optional[str] = None,
+    remarks: Optional[str] = None,
 ) -> Optional[models.Transaction]:
     """Creates, updates, or removes the Daily Ledger transaction linked to an originating module record."""
     rel_id = related_record_id if related_record_id is not None else source_record_id
-    match_clauses = [
-        and_(
-            models.Transaction.source_module == source_module,
-            models.Transaction.source_record_id == source_record_id,
-        ),
-        and_(
-            models.Transaction.module == module,
-            models.Transaction.related_record_id == rel_id,
-        ),
-    ]
+    if source_txn_type:
+        match_clauses = [
+            and_(
+                models.Transaction.source_module == source_module,
+                models.Transaction.source_record_id == source_record_id,
+                models.Transaction.source_transaction_type == source_txn_type,
+            ),
+            and_(
+                models.Transaction.module == module,
+                models.Transaction.related_record_id == rel_id,
+                or_(
+                    models.Transaction.source_transaction_type.is_(None),
+                    models.Transaction.source_transaction_type == source_txn_type,
+                ),
+            ),
+        ]
+    else:
+        match_clauses = [
+            and_(
+                models.Transaction.source_module == source_module,
+                models.Transaction.source_record_id == source_record_id,
+            ),
+            and_(
+                models.Transaction.module == module,
+                models.Transaction.related_record_id == rel_id,
+            ),
+        ]
     if offline_id:
         match_clauses.insert(0, models.Transaction.offline_id == offline_id)
 
@@ -293,6 +311,8 @@ def upsert_linked_ledger_transaction(
             existing.reference = reference
         if description:
             existing.description = description
+        if remarks is not None:
+            existing.remarks = remarks.strip() or None
         existing.source_module = source_module
         if source_section is not None:
             existing.source_section = source_section
@@ -317,6 +337,7 @@ def upsert_linked_ledger_transaction(
             related_record_id=rel_id,
             reference=reference,
             description=description,
+            remarks=(remarks.strip() or None) if isinstance(remarks, str) else None,
             source_module=source_module,
             source_section=source_section,
             source_record_id=source_record_id,
@@ -618,6 +639,8 @@ def cascade_update_from_transaction(
                         )
                 adv_row.amount = new_amt
                 adv_row.date = pay_dt
+                if getattr(txn, "remarks", None) is not None:
+                    adv_row.remarks = (txn.remarks or "").strip() or None
                 result["cascaded_module"] = "HR_ADVANCE"
             return result
 
@@ -638,6 +661,9 @@ def cascade_update_from_transaction(
                 bal = round(net_sal - new_amt, 2)
                 payroll.paid_amount = new_amt
                 payroll.balance = bal
+                if getattr(txn, "remarks", None) is not None and (txn.remarks or "").strip():
+                    from services.remark_utils import append_remark
+                    payroll.remarks = append_remark(getattr(payroll, "remarks", None), txn.remarks)
                 if new_acc_name:
                     acc_row = _resolve_account_row(db, eff_cid, account_name=new_acc_name)
                     payroll.payment_account = acc_row.name if acc_row else new_acc_name

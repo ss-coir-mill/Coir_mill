@@ -91,11 +91,57 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
   void initState() {
     super.initState();
     _values.addAll(widget.initialValues);
+    _applySchemaDefaults();
+  }
+
+  void _applySchemaDefaults() {
+    final sections = (widget.schema['sections'] as List<dynamic>?) ?? [];
+    final unsectioned = (widget.schema['unsectioned_fields'] as List<dynamic>?) ?? [];
+    final List<dynamic> allFields = [];
+    for (final s in sections) {
+      final sec = s['section'];
+      if (sec is Map<String, dynamic> && !_isAssetOnlySection(sec)) continue;
+      final fields = (s['fields'] as List<dynamic>?) ?? [];
+      allFields.addAll(fields.where(_isAssetOnlyField));
+    }
+    allFields.addAll(unsectioned.where(_isAssetOnlyField));
+
+    for (final f in allFields) {
+      if (f is! Map) continue;
+      final int fieldId = f['id'];
+      if (_values.containsKey(fieldId) && _values[fieldId] != null && _values[fieldId].toString().trim().isNotEmpty) {
+        continue;
+      }
+      final rawDef = f['default_value'];
+      if (rawDef != null && rawDef.toString().trim().isNotEmpty) {
+        final String defStr = rawDef.toString().trim();
+        final String type = (f['field_type'] ?? 'text').toString().toLowerCase();
+        if (type == 'number' || type == 'integer') {
+          _values[fieldId] = int.tryParse(defStr) ?? double.tryParse(defStr);
+        } else if (type == 'decimal' || type == 'duration' || type == 'currency' || type == 'percentage') {
+          _values[fieldId] = double.tryParse(defStr);
+        } else if (type == 'checkbox' || type == 'yes_no') {
+          _values[fieldId] = (defStr.toLowerCase() == 'true' || defStr == '1' || defStr.toLowerCase() == 'yes');
+        } else {
+          _values[fieldId] = defStr;
+        }
+        if (_controllers.containsKey(fieldId) && _controllers[fieldId]!.text.isEmpty) {
+          _controllers[fieldId]!.text = _values[fieldId]?.toString() ?? '';
+        }
+      }
+    }
   }
 
   @override
   void didUpdateWidget(covariant DynamicFormRenderer oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final schemaChanged = widget.schema != oldWidget.schema;
+    if (schemaChanged && widget.initialValues.isEmpty) {
+      _values.clear();
+      for (final c in _controllers.values) {
+        c.clear();
+      }
+    }
     if (widget.initialValues.isNotEmpty && (widget.initialValues != oldWidget.initialValues || _values.isEmpty)) {
       _values.addAll(widget.initialValues);
       for (final entry in widget.initialValues.entries) {
@@ -109,6 +155,9 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
           }
         }
       }
+    }
+    if (schemaChanged || widget.initialValues != oldWidget.initialValues) {
+      _applySchemaDefaults();
     }
   }
 
@@ -356,7 +405,7 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
               suffixIcon: protectionSuffix,
               border: const OutlineInputBorder(),
             ),
-            validator: mandatory ? (v) => (v == null || v.trim().isEmpty) ? 'Required' : null : null,
+            validator: mandatory ? (v) => (v == null || v.trim().isEmpty) ? '$name is required' : null : null,
             onChanged: (v) => _updateValue(fieldId, int.tryParse(v.trim()), triggerRebuild: false),
           ),
         );
@@ -377,7 +426,7 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
               suffixIcon: protectionSuffix,
               border: const OutlineInputBorder(),
             ),
-            validator: mandatory ? (v) => (v == null || v.trim().isEmpty) ? 'Required' : null : null,
+            validator: mandatory ? (v) => (v == null || v.trim().isEmpty) ? '$name is required' : null : null,
             onChanged: (v) => _updateValue(fieldId, double.tryParse(v.trim()), triggerRebuild: false),
           ),
         );
@@ -396,7 +445,7 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
               helperText: help,
               border: const OutlineInputBorder(),
             ),
-            validator: mandatory ? (v) => (v == null || v.trim().isEmpty) ? 'Required' : null : null,
+            validator: mandatory ? (v) => (v == null || v.trim().isEmpty) ? '$name is required' : null : null,
             onChanged: (v) => _updateValue(fieldId, double.tryParse(v.trim()), triggerRebuild: false),
           ),
         );
@@ -415,7 +464,7 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
               helperText: help,
               border: const OutlineInputBorder(),
             ),
-            validator: mandatory ? (v) => (v == null || v.trim().isEmpty) ? 'Required' : null : null,
+            validator: mandatory ? (v) => (v == null || v.trim().isEmpty) ? '$name is required' : null : null,
             onChanged: (v) => _updateValue(fieldId, double.tryParse(v.trim()), triggerRebuild: false),
           ),
         );
@@ -433,7 +482,7 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
               helperText: help,
               border: const OutlineInputBorder(),
             ),
-            validator: mandatory ? (v) => (v == null || v.trim().isEmpty) ? 'Required' : null : null,
+            validator: mandatory ? (v) => (v == null || v.trim().isEmpty) ? '$name is required' : null : null,
             onChanged: (v) => _updateValue(fieldId, v.trim(), triggerRebuild: false),
           ),
         );
@@ -448,56 +497,63 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
 
         return Padding(
           padding: const EdgeInsets.only(bottom: 12),
-          child: InkWell(
-            onTap: () async {
-              final picked = await showDatePicker(
-                context: context,
-                initialDate: parsedDate ?? DateTime.now(),
-                firstDate: DateTime(1990),
-                lastDate: DateTime(2045),
-              );
-              if (picked != null) {
-                _updateValue(fieldId, picked);
-              }
-            },
-            child: InputDecorator(
-              decoration: InputDecoration(
-                labelText: label,
-                helperText: help,
-                border: OutlineInputBorder(
-                  borderSide: isFieldExpiry ? BorderSide(color: Colors.deepOrange.shade300) : const BorderSide(),
-                ),
-                suffixIcon: Icon(
-                  isFieldExpiry ? Icons.event_available : Icons.calendar_today,
-                  color: isFieldExpiry ? Colors.deepOrange.shade700 : null,
-                ),
-              ),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      parsedDate != null ? _dateFormat.format(parsedDate) : 'Select Date',
-                      style: TextStyle(color: parsedDate != null ? Colors.black87 : Colors.grey.shade600),
-                    ),
+          child: FormField<DateTime?>(
+            key: ValueKey('date_field_${fieldId}_${parsedDate?.toIso8601String()}'),
+            initialValue: parsedDate,
+            validator: mandatory ? (v) => v == null ? '$name is required' : null : null,
+            builder: (fieldState) => InkWell(
+              onTap: () async {
+                final picked = await showDatePicker(
+                  context: context,
+                  initialDate: parsedDate ?? DateTime.now(),
+                  firstDate: DateTime(1990),
+                  lastDate: DateTime(2045),
+                );
+                if (picked != null) {
+                  fieldState.didChange(picked);
+                  _updateValue(fieldId, picked);
+                }
+              },
+              child: InputDecorator(
+                decoration: InputDecoration(
+                  labelText: label,
+                  helperText: help,
+                  errorText: fieldState.errorText,
+                  border: OutlineInputBorder(
+                    borderSide: isFieldExpiry ? BorderSide(color: Colors.deepOrange.shade300) : const BorderSide(),
                   ),
-                  if (isFieldExpiry)
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                      decoration: BoxDecoration(
-                        color: Colors.deepOrange.shade50,
-                        borderRadius: BorderRadius.circular(4),
-                        border: Border.all(color: Colors.deepOrange.shade300),
-                      ),
+                  suffixIcon: Icon(
+                    isFieldExpiry ? Icons.event_available : Icons.calendar_today,
+                    color: isFieldExpiry ? Colors.deepOrange.shade700 : null,
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
                       child: Text(
-                        'Expiry Date',
-                        style: TextStyle(
-                          fontSize: 10,
-                          fontWeight: FontWeight.bold,
-                          color: Colors.deepOrange.shade800,
+                        parsedDate != null ? _dateFormat.format(parsedDate) : 'Select Date',
+                        style: TextStyle(color: parsedDate != null ? Colors.black87 : Colors.grey.shade600),
+                      ),
+                    ),
+                    if (isFieldExpiry)
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: Colors.deepOrange.shade50,
+                          borderRadius: BorderRadius.circular(4),
+                          border: Border.all(color: Colors.deepOrange.shade300),
+                        ),
+                        child: Text(
+                          'Expiry Date',
+                          style: TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.deepOrange.shade800,
+                          ),
                         ),
                       ),
-                    ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
@@ -600,7 +656,7 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
             ),
             items: options.map((opt) => DropdownMenuItem(value: opt, child: Text(opt))).toList(),
             onChanged: (val) => _updateValue(fieldId, val),
-            validator: mandatory ? (v) => (v == null || v.isEmpty) ? 'Required' : null : null,
+            validator: mandatory ? (v) => (v == null || v.isEmpty) ? '$name is required' : null : null,
           ),
         );
 
@@ -621,36 +677,46 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
 
         return Padding(
           padding: const EdgeInsets.only(bottom: 12),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(label, style: const TextStyle(fontWeight: FontWeight.w500, fontSize: 14)),
-              const SizedBox(height: 6),
-              Wrap(
-                spacing: 8,
-                runSpacing: 4,
-                children: options.map((opt) {
-                  final isSelected = selectedList.contains(opt);
-                  return FilterChip(
-                    label: Text(opt),
-                    selected: isSelected,
-                    onSelected: (selected) {
-                      final updated = List<String>.from(selectedList);
-                      if (selected) {
-                        updated.add(opt);
-                      } else {
-                        updated.remove(opt);
-                      }
-                      _updateValue(fieldId, updated);
-                    },
-                  );
-                }).toList(),
-              ),
-              if (help != null) ...[
-                const SizedBox(height: 4),
-                Text(help, style: TextStyle(color: Colors.grey.shade600, fontSize: 12)),
+          child: FormField<List<String>>(
+            key: ValueKey('ms_field_${fieldId}_${selectedList.join(",")}'),
+            initialValue: selectedList,
+            validator: mandatory ? (v) => (v == null || v.isEmpty) ? '$name is required' : null : null,
+            builder: (fieldState) => Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(label, style: const TextStyle(fontWeight: FontWeight.w500, fontSize: 14)),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  children: options.map((opt) {
+                    final isSelected = selectedList.contains(opt);
+                    return FilterChip(
+                      label: Text(opt),
+                      selected: isSelected,
+                      onSelected: (selected) {
+                        final updated = List<String>.from(selectedList);
+                        if (selected) {
+                          updated.add(opt);
+                        } else {
+                          updated.remove(opt);
+                        }
+                        fieldState.didChange(updated);
+                        _updateValue(fieldId, updated);
+                      },
+                    );
+                  }).toList(),
+                ),
+                if (fieldState.hasError) ...[
+                  const SizedBox(height: 4),
+                  Text(fieldState.errorText!, style: const TextStyle(color: Colors.red, fontSize: 12)),
+                ],
+                if (help != null) ...[
+                  const SizedBox(height: 4),
+                  Text(help, style: TextStyle(color: Colors.grey.shade600, fontSize: 12)),
+                ],
               ],
-            ],
+            ),
           ),
         );
 
@@ -699,7 +765,7 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
               helperText: help,
               border: const OutlineInputBorder(),
             ),
-            validator: mandatory ? (v) => (v == null || v.trim().isEmpty) ? 'Required' : null : null,
+            validator: mandatory ? (v) => (v == null || v.trim().isEmpty) ? '$name is required' : null : null,
             onChanged: (v) => _updateValue(fieldId, v.trim(), triggerRebuild: false),
           ),
         );
@@ -718,7 +784,7 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
               helperText: help,
               border: const OutlineInputBorder(),
             ),
-            validator: mandatory ? (v) => (v == null || v.trim().isEmpty) ? 'Required' : null : null,
+            validator: mandatory ? (v) => (v == null || v.trim().isEmpty) ? '$name is required' : null : null,
             onChanged: (v) => _updateValue(fieldId, v.trim(), triggerRebuild: false),
           ),
         );
@@ -737,7 +803,7 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
               helperText: help,
               border: const OutlineInputBorder(),
             ),
-            validator: mandatory ? (v) => (v == null || v.trim().isEmpty) ? 'Required' : null : null,
+            validator: mandatory ? (v) => (v == null || v.trim().isEmpty) ? '$name is required' : null : null,
             onChanged: (v) => _updateValue(fieldId, v.trim(), triggerRebuild: false),
           ),
         );
@@ -756,7 +822,7 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
               helperText: help,
               border: const OutlineInputBorder(),
             ),
-            validator: mandatory ? (v) => (v == null || v.trim().isEmpty) ? 'Required' : null : null,
+            validator: mandatory ? (v) => (v == null || v.trim().isEmpty) ? '$name is required' : null : null,
             onChanged: (v) => _updateValue(fieldId, v.trim(), triggerRebuild: false),
           ),
         );
@@ -776,7 +842,7 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
               suffixIcon: protectionSuffix,
               border: const OutlineInputBorder(),
             ),
-            validator: mandatory ? (v) => (v == null || v.trim().isEmpty) ? 'Required' : null : null,
+            validator: mandatory ? (v) => (v == null || v.trim().isEmpty) ? '$name is required' : null : null,
             onChanged: (v) => _updateValue(fieldId, v.trim(), triggerRebuild: false),
           ),
         );
@@ -796,7 +862,7 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
               suffixIcon: protectionSuffix,
               border: const OutlineInputBorder(),
             ),
-            validator: mandatory ? (v) => (v == null || v.trim().isEmpty) ? 'Required' : null : null,
+            validator: mandatory ? (v) => (v == null || v.trim().isEmpty) ? '$name is required' : null : null,
             onChanged: (v) => _updateValue(fieldId, v.trim(), triggerRebuild: false),
           ),
         );

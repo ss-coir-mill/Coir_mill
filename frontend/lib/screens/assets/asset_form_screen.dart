@@ -40,6 +40,7 @@ class _AssetFormScreenState extends State<AssetFormScreen> {
   late TextEditingController _serialCtrl;
   late TextEditingController _locationCtrl;
   late TextEditingController _costCtrl;
+  late TextEditingController _salvageCtrl;
   late TextEditingController _notesCtrl;
 
   DateTime? _purchaseDate;
@@ -115,6 +116,9 @@ class _AssetFormScreenState extends State<AssetFormScreen> {
     _costCtrl = TextEditingController(
       text: widget.asset?['purchase_cost'] != null ? widget.asset!['purchase_cost'].toString() : '',
     );
+    _salvageCtrl = TextEditingController(
+      text: widget.asset?['salvage_value'] != null ? widget.asset!['salvage_value'].toString() : '',
+    );
     _notesCtrl = TextEditingController(text: widget.asset?['notes'] ?? '');
 
     if (widget.asset?['purchase_date'] != null) {
@@ -152,8 +156,41 @@ class _AssetFormScreenState extends State<AssetFormScreen> {
     _serialCtrl.dispose();
     _locationCtrl.dispose();
     _costCtrl.dispose();
+    _salvageCtrl.dispose();
     _notesCtrl.dispose();
     super.dispose();
+  }
+
+  void _autoPopulateGeneralSpecsFromCategory(
+    Map<String, dynamic>? typeObj,
+    Map<String, dynamic>? schema,
+  ) {
+    if (_isEdit || schema == null || typeObj == null) return;
+    _initialDynamicValues.clear();
+    final sections = (schema['sections'] as List?) ?? [];
+    final unsectioned = (schema['unsectioned_fields'] as List?) ?? [];
+    final allFields = <dynamic>[
+      ...sections.expand((s) => (s['fields'] as List?) ?? []),
+      ...unsectioned,
+    ];
+    for (final rawF in allFields) {
+      if (rawF is! Map) continue;
+      final fid = rawF['id'] as int?;
+      if (fid == null) continue;
+      final rawDef = rawF['default_value'];
+      if (rawDef != null && rawDef.toString().trim().isNotEmpty) {
+        _initialDynamicValues[fid] = rawDef.toString().trim();
+        continue;
+      }
+      final code = (rawF['field_code'] ?? '').toString().trim().toLowerCase();
+      if (code == 'asset_category' || code == 'category') {
+        final cat = (typeObj['category'] ?? '').toString().trim();
+        if (cat.isNotEmpty) _initialDynamicValues[fid] = cat;
+      } else if (code == 'asset_type' || code == 'type_name' || code == 'category_name') {
+        final nm = (typeObj['name'] ?? '').toString().trim();
+        if (nm.isNotEmpty) _initialDynamicValues[fid] = nm;
+      }
+    }
   }
 
   Future<void> _loadTypesAndSchema() async {
@@ -236,6 +273,7 @@ class _AssetFormScreenState extends State<AssetFormScreen> {
       final int? versionId = assetData?['category_version_id'] as int?;
       schema = await _configService.getFormSchema(selected['id'], versionId: versionId);
     }
+    _autoPopulateGeneralSpecsFromCategory(selected, schema);
 
     // If edit mode, load existing asset documents
     if (_isEdit && widget.asset?['id'] != null) {
@@ -276,6 +314,7 @@ class _AssetFormScreenState extends State<AssetFormScreen> {
       _stagedDocuments.clear();
     });
     final schema = await _configService.getFormSchema(newType['id']);
+    _autoPopulateGeneralSpecsFromCategory(newType, schema);
     if (!mounted) return;
     setState(() {
       _formSchema = schema;
@@ -515,8 +554,14 @@ class _AssetFormScreenState extends State<AssetFormScreen> {
   }
 
   Future<void> _handleSave() async {
-    if (_hasAnyCoreFieldEnabled) {
-      if (!_formKey.currentState!.validate()) return;
+    if (!(_formKey.currentState?.validate() ?? true)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Please complete all highlighted required fields before saving.'),
+          backgroundColor: Colors.red,
+        ),
+      );
+      return;
     }
     if (_selectedType == null) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Please select an Asset Type.')));
@@ -565,6 +610,7 @@ class _AssetFormScreenState extends State<AssetFormScreen> {
       'serial_number': _serialCtrl.text.trim().isNotEmpty ? _serialCtrl.text.trim() : null,
       'location': _locationCtrl.text.trim().isNotEmpty ? _locationCtrl.text.trim() : null,
       'purchase_cost': double.tryParse(_costCtrl.text.trim()) ?? 0.0,
+      'salvage_value': double.tryParse(_salvageCtrl.text.trim()) ?? 0.0,
       'purchase_date': _purchaseDate?.toIso8601String(),
       'status': _status,
       'notes': _notesCtrl.text.trim().isNotEmpty ? _notesCtrl.text.trim() : null,
@@ -1050,6 +1096,21 @@ class _AssetFormScreenState extends State<AssetFormScreen> {
                                           prefixText: '₹ ',
                                           border: const OutlineInputBorder(),
                                           suffixIcon: (_isSystemAdmin && _isCoreFieldProtected('purchase_cost'))
+                                              ? const Tooltip(message: 'Admin Protected Core Field', child: Icon(Icons.lock, size: 16, color: Colors.amber))
+                                              : null,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 12),
+                                    ],
+                                    if (_isCoreFieldEnabled('salvage_value')) ...[
+                                      TextFormField(
+                                        controller: _salvageCtrl,
+                                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                        decoration: InputDecoration(
+                                          labelText: 'Salvage / Residual Value (₹) [Core]',
+                                          prefixText: '₹ ',
+                                          border: const OutlineInputBorder(),
+                                          suffixIcon: (_isSystemAdmin && _isCoreFieldProtected('salvage_value'))
                                               ? const Tooltip(message: 'Admin Protected Core Field', child: Icon(Icons.lock, size: 16, color: Colors.amber))
                                               : null,
                                         ),

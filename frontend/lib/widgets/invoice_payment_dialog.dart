@@ -5,6 +5,7 @@ import '../services/api_service.dart';
 import '../services/calculation_service.dart';
 import '../services/transaction_service.dart';
 import 'contextual_lookup_dropdown.dart';
+import 'remark_display.dart';
 
 /// Shared Individual Invoice Payment dialog for:
 /// - Purchase Invoices (Purchases -> Add Payment, Purchase Invoice -> Payment)
@@ -35,7 +36,7 @@ class InvoicePaymentDialog extends StatefulWidget {
 class _InvoicePaymentDialogState extends State<InvoicePaymentDialog> {
   final _formKey = GlobalKey<FormState>();
   final _amountCtrl = TextEditingController();
-  final _discountCtrl = TextEditingController(text: '0');
+  final _discountCtrl = TextEditingController();
   final _refNoCtrl = TextEditingController();
   final _upiIdCtrl = TextEditingController();
   final _chequeNoCtrl = TextEditingController();
@@ -88,7 +89,7 @@ class _InvoicePaymentDialogState extends State<InvoicePaymentDialog> {
   void initState() {
     super.initState();
     _amountCtrl.text = _outstanding.toStringAsFixed(2);
-    _remarksCtrl.text = (widget.invoice['remarks'] ?? '').toString();
+    // Keep payment remark field clean so new remarks append without duplicating old lines
     _initData();
   }
 
@@ -630,6 +631,7 @@ class _InvoicePaymentDialogState extends State<InvoicePaymentDialog> {
                                     keyboardType: const TextInputType.numberWithOptions(decimal: true),
                                     decoration: const InputDecoration(
                                       labelText: 'Discount (₹)',
+                                      hintText: '0.00',
                                       border: OutlineInputBorder(),
                                       isDense: true,
                                     ),
@@ -835,11 +837,30 @@ class _InvoicePaymentDialogState extends State<InvoicePaymentDialog> {
                               ),
                             ],
                             const SizedBox(height: 10),
+                            if ((widget.invoice['remarks'] ?? '').toString().trim().isNotEmpty) ...[
+                              Container(
+                                width: double.infinity,
+                                padding: const EdgeInsets.all(10),
+                                decoration: BoxDecoration(
+                                  color: Colors.grey.shade50,
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(color: Colors.grey.shade300),
+                                ),
+                                child: RemarkDisplayWidget(
+                                  remarks: widget.invoice['remarks'],
+                                  label: 'Existing Invoice Remark',
+                                  dense: true,
+                                ),
+                              ),
+                              const SizedBox(height: 8),
+                            ],
                             TextFormField(
                               key: const Key('inv_pay_remarks_field'),
                               controller: _remarksCtrl,
+                              maxLines: 2,
                               decoration: const InputDecoration(
-                                labelText: 'Remarks',
+                                labelText: 'New Payment Remark (Optional)',
+                                hintText: 'Add remark for this payment (appended point-wise)',
                                 border: OutlineInputBorder(),
                                 isDense: true,
                               ),
@@ -864,9 +885,16 @@ class _InvoicePaymentDialogState extends State<InvoicePaymentDialog> {
                                       '₹${pAmt.toStringAsFixed(2)}${pDisc > 0 ? ' + Disc ₹${pDisc.toStringAsFixed(2)}' : ''} • ${p['payment_mode'] ?? ''} (${p['payment_account'] ?? 'N/A'})',
                                       style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12),
                                     ),
-                                    subtitle: Text(
-                                      'Date: ${p['payment_date'] ?? ''}${bulk.isNotEmpty ? ' • Bulk Ref: $bulk' : ''}',
-                                      style: const TextStyle(fontSize: 11),
+                                    subtitle: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Text(
+                                          'Date: ${p['payment_date'] ?? ''}${bulk.isNotEmpty ? ' • Bulk Ref: $bulk' : ''}',
+                                          style: const TextStyle(fontSize: 11),
+                                        ),
+                                        RemarkDisplayWidget(remarks: p['remarks'], dense: true),
+                                      ],
                                     ),
                                   ),
                                 );

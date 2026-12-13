@@ -2019,6 +2019,223 @@ class _ProductTypesTabState extends State<ProductTypesTab> {
     return null;
   }
 
+  Future<void> _showManageSubTypesDialog(Map<String, dynamic> type) async {
+    final int? typeId = int.tryParse(type['id']?.toString() ?? '');
+    if (typeId == null) return;
+    final String typeName = (type['name'] ?? '').toString();
+    final api = Provider.of<ApiService>(context, listen: false);
+    List<Map<String, dynamic>> subTypes = [];
+    if (type['sub_types'] is List) {
+      subTypes = (type['sub_types'] as List)
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
+    }
+    bool loading = true;
+    String? errorMsg;
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) {
+          if (loading) {
+            loading = false;
+            api.getProductSubTypes(typeId: typeId).then((fetched) {
+              if (ctx.mounted) {
+                setDlgState(() => subTypes = fetched);
+              }
+            }).catchError((e) {
+              if (ctx.mounted) {
+                setDlgState(() => errorMsg = e.toString().replaceFirst('Exception: ', ''));
+              }
+            });
+          }
+
+          Future<void> openSubForm([Map<String, dynamic>? existing]) async {
+            final isEdit = existing != null;
+            final nameCtrl = TextEditingController(text: isEdit ? (existing['name']?.toString() ?? '') : '');
+            final descCtrl = TextEditingController(text: isEdit ? (existing['description']?.toString() ?? '') : '');
+            String? formErr;
+            bool saving = false;
+            await showDialog<void>(
+              context: ctx,
+              barrierDismissible: false,
+              builder: (fCtx) => StatefulBuilder(
+                builder: (fCtx, setFormState) => AlertDialog(
+                  title: Text(isEdit ? 'Edit Sub-Type ($typeName)' : 'Add Sub-Type ($typeName)'),
+                  content: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (formErr != null)
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(8),
+                          margin: const EdgeInsets.only(bottom: 10),
+                          decoration: BoxDecoration(
+                            color: Colors.red.shade50,
+                            border: Border.all(color: Colors.red.shade300),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Text(formErr!, style: const TextStyle(color: Colors.red, fontSize: 12)),
+                        ),
+                      TextField(
+                        controller: nameCtrl,
+                        autofocus: true,
+                        enabled: !saving,
+                        decoration: const InputDecoration(
+                          labelText: 'Sub-Type Name *',
+                          hintText: 'e.g. Grade A / Export Quality',
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: descCtrl,
+                        enabled: !saving,
+                        decoration: const InputDecoration(
+                          labelText: 'Description (Optional)',
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                    ],
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: saving ? null : () => Navigator.pop(fCtx),
+                      child: const Text('Cancel'),
+                    ),
+                    ElevatedButton(
+                      onPressed: saving
+                          ? null
+                          : () async {
+                              final cleanName = nameCtrl.text.trim();
+                              if (cleanName.isEmpty) {
+                                setFormState(() => formErr = 'Sub-Type name is required.');
+                                return;
+                              }
+                              setFormState(() {
+                                saving = true;
+                                formErr = null;
+                              });
+                              try {
+                                if (isEdit) {
+                                  await api.updateProductSubType(
+                                    int.parse(existing['id'].toString()),
+                                    {'name': cleanName, 'description': descCtrl.text.trim()},
+                                  );
+                                } else {
+                                  await api.addProductSubType(typeId, {
+                                    'name': cleanName,
+                                    'description': descCtrl.text.trim(),
+                                  });
+                                }
+                                final refreshed = await api.getProductSubTypes(typeId: typeId);
+                                if (ctx.mounted) setDlgState(() => subTypes = refreshed);
+                                if (fCtx.mounted) Navigator.pop(fCtx);
+                              } catch (e) {
+                                setFormState(() {
+                                  saving = false;
+                                  formErr = e.toString().replaceFirst('Exception: ', '');
+                                });
+                              }
+                            },
+                      child: Text(isEdit ? 'Update' : 'Add'),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }
+
+          return AlertDialog(
+            title: Row(
+              children: [
+                Expanded(child: Text('Sub-Types — $typeName')),
+                ElevatedButton.icon(
+                  onPressed: () => openSubForm(),
+                  icon: const Icon(Icons.add, size: 16),
+                  label: const Text('Add'),
+                ),
+              ],
+            ),
+            content: SizedBox(
+              width: 460,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (errorMsg != null)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Text(errorMsg!, style: const TextStyle(color: Colors.red, fontSize: 12)),
+                    ),
+                  if (subTypes.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 20),
+                      child: Text(
+                        'No sub-types configured for this product type.\nAdd sub-types only if needed.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(color: Colors.grey),
+                      ),
+                    )
+                  else
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 320),
+                      child: ListView.separated(
+                        shrinkWrap: true,
+                        itemCount: subTypes.length,
+                        separatorBuilder: (_, __) => const Divider(height: 1),
+                        itemBuilder: (_, idx) {
+                          final st = subTypes[idx];
+                          return ListTile(
+                            dense: true,
+                            leading: const Icon(Icons.subdirectory_arrow_right, size: 18, color: Colors.teal),
+                            title: Text((st['name'] ?? '').toString(), style: const TextStyle(fontWeight: FontWeight.w600)),
+                            subtitle: (st['description'] ?? '').toString().isNotEmpty
+                                ? Text(st['description'].toString(), style: const TextStyle(fontSize: 12))
+                                : null,
+                            trailing: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                IconButton(
+                                  icon: const Icon(Icons.edit, size: 18, color: Colors.blue),
+                                  onPressed: () => openSubForm(st),
+                                ),
+                                IconButton(
+                                  icon: const Icon(Icons.delete, size: 18, color: Colors.red),
+                                  onPressed: () async {
+                                    try {
+                                      await api.deleteProductSubType(int.parse(st['id'].toString()));
+                                      final refreshed = await api.getProductSubTypes(typeId: typeId);
+                                      if (ctx.mounted) setDlgState(() => subTypes = refreshed);
+                                    } catch (e) {
+                                      if (ctx.mounted) {
+                                        setDlgState(() => errorMsg = e.toString().replaceFirst('Exception: ', ''));
+                                      }
+                                    }
+                                  },
+                                ),
+                              ],
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Close'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    _loadTypes();
+  }
+
   Future<void> _deleteType(int id) async {
     final api = Provider.of<ApiService>(context, listen: false);
     setState(() => _isLoading = true);
@@ -2104,17 +2321,28 @@ class _ProductTypesTabState extends State<ProductTypesTab> {
             child: ListView.builder(
             itemCount: _types.length,
             itemBuilder: (context, index) {
-              final t = _types[index];
+              final t = Map<String, dynamic>.from(_types[index] as Map);
               final isDefault = ['raw material', 'finished good', 'finished goods', 'by-product', 'byproduct', 'waste']
                   .contains((t['name'] ?? '').toString().trim().toLowerCase());
+              final subCount = (t['sub_types'] is List) ? (t['sub_types'] as List).length : 0;
               return ListTile(
                 leading: const Icon(Icons.label),
                 title: Text(t['name'] ?? ''),
-                subtitle: isDefault ? const Text('Default System Type', style: TextStyle(fontSize: 12, color: Colors.grey)) : null,
+                subtitle: Text(
+                  isDefault
+                      ? 'Default System Type${subCount > 0 ? ' • $subCount Sub-Type(s)' : ''}'
+                      : (subCount > 0 ? '$subCount Sub-Type(s)' : 'Custom Product Type'),
+                  style: const TextStyle(fontSize: 12, color: Colors.grey),
+                ),
                 trailing: canManage
                     ? Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
+                          TextButton.icon(
+                            onPressed: () => _showManageSubTypesDialog(t),
+                            icon: const Icon(Icons.account_tree_outlined, size: 16),
+                            label: Text(subCount > 0 ? 'Sub-Types ($subCount)' : 'Sub-Types'),
+                          ),
                           IconButton(
                             icon: const Icon(Icons.edit, color: Colors.blue),
                             onPressed: () => _showAddEditDialog(t),

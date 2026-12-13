@@ -499,7 +499,7 @@ class InvoiceService {
       final p = (gi['paid_amount'] as num?)?.toDouble() ?? 0.0;
       if (p > 0) cumulativePaid += p;
       final d = (gi['discount'] as num?)?.toDouble() ?? 0.0;
-      if (d > 0) fixedDiscount = d;
+      if (d > 0) fixedDiscount += d;
       final g = (gi['grand_total'] as num?)?.toDouble() ?? 0.0;
       if (g > maxGrandTotal) maxGrandTotal = g;
     }
@@ -577,7 +577,7 @@ class InvoiceService {
       final p = (row['paid_amount'] as num?)?.toDouble() ?? 0.0;
       if (p > 0) sumPaid += p;
       final d = (row['discount'] as num?)?.toDouble() ?? 0.0;
-      if (d > 0) fixedDisc = d;
+      if (d > 0) fixedDisc += d;
       final g = (row['grand_total'] as num?)?.toDouble() ?? 0.0;
       if (g > maxGrandTotal) maxGrandTotal = g;
     }

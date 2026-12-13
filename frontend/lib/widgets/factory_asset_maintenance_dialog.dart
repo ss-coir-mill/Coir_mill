@@ -289,7 +289,7 @@ class _FactoryAssetMaintenanceDialogState
                                         setState(() => _factoryAssetId = val);
                                     },
                               validator: (val) =>
-                                  val == null ? 'Required' : null,
+                                  val == null ? 'Factory Asset is required' : null,
                             ),
                           ),
                           const SizedBox(width: 16),
@@ -625,7 +625,7 @@ class _FactoryParticularDialogState extends State<FactoryParticularDialog> {
                   lookupCategory: 'Factory Asset Particular $_type',
                   labelText: 'Particular',
                   onChanged: (val) => setState(() => _particular = val),
-                  validator: (val) => val == null ? 'Required' : null,
+                  validator: (val) => val == null ? 'Particular is required' : null,
                 )
               else
                 TextFormField(
@@ -633,7 +633,7 @@ class _FactoryParticularDialogState extends State<FactoryParticularDialog> {
                   initialValue: _particular,
                   onChanged: (val) => _particular = val,
                   validator: (val) =>
-                      (val == null || val.isEmpty) ? 'Required' : null,
+                      (val == null || val.isEmpty) ? 'Particular is required' : null,
                 ),
               const SizedBox(height: 16),
               Row(
@@ -644,7 +644,7 @@ class _FactoryParticularDialogState extends State<FactoryParticularDialog> {
                       decoration: const InputDecoration(labelText: 'Count'),
                       keyboardType: TextInputType.number,
                       validator: (val) =>
-                          (val == null || val.isEmpty) ? 'Required' : null,
+                          (val == null || val.isEmpty) ? 'Count is required' : null,
                     ),
                   ),
                   const SizedBox(width: 16),
@@ -655,7 +655,7 @@ class _FactoryParticularDialogState extends State<FactoryParticularDialog> {
                         labelText: 'Unit (e.g. Nos, Kg)',
                       ),
                       validator: (val) =>
-                          (val == null || val.isEmpty) ? 'Required' : null,
+                          (val == null || val.isEmpty) ? 'Unit is required' : null,
                     ),
                   ),
                 ],
@@ -668,7 +668,7 @@ class _FactoryParticularDialogState extends State<FactoryParticularDialog> {
                 ),
                 keyboardType: TextInputType.number,
                 validator: (val) =>
-                    (val == null || val.isEmpty) ? 'Required' : null,
+                    (val == null || val.isEmpty) ? 'Balance Due is required' : null,
               ),
             ],
           ),

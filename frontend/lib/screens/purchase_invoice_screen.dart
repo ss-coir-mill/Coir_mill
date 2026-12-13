@@ -11,12 +11,16 @@ import '../services/purchase_invoice_service.dart';
 import '../services/transaction_service.dart';
 import '../widgets/contextual_lookup_dropdown.dart';
 import '../widgets/invoice_payment_dialog.dart';
+import '../widgets/read_only_field_display.dart';
 
 class _PurchaseInvoiceItemDraft {
   int? productId;
+  int? subTypeId;
+  String? subTypeName;
   String primaryUnit;
   String secondaryUnit;
   double conversionFactor;
+  bool autoConvert;
   String qtySource = 'primary';
   String priceSource = 'primary';
   bool isUpdating = false;
@@ -31,11 +35,14 @@ class _PurchaseInvoiceItemDraft {
 
   _PurchaseInvoiceItemDraft({
     this.productId,
+    this.subTypeId,
+    this.subTypeName,
     String description = '',
     String hsn = '',
     this.primaryUnit = 'KG',
     this.secondaryUnit = '',
     this.conversionFactor = 1.0,
+    this.autoConvert = false,
     String initialPriQty = '1',
     String initialSecQty = '',
     String initialPriPrice = '0',
@@ -135,6 +142,19 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
 
   // C. Items
   final List<_PurchaseInvoiceItemDraft> _items = [];
+  List<Map<String, dynamic>> _allSubTypes = [];
+
+  bool _isProductAutoConvert(Map<String, dynamic>? prod) {
+    final ac = prod?['auto_convert'];
+    return ac == true || ac == 1 || ac == '1';
+  }
+
+  List<Map<String, dynamic>> _subTypesForProduct(int? productId) {
+    final prod = _findProduct(productId);
+    final typeId = _toInt(prod?['type_id'] ?? prod?['product_type']?['id']);
+    if (typeId == null) return [];
+    return _allSubTypes.where((st) => _toInt(st['product_type_id']) == typeId).toList();
+  }
 
   // D. Delivery Details (Buyer Company)
   bool _sameAsBuyer = true;
@@ -146,10 +166,10 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
   final _deliveryPhoneCtrl = TextEditingController();
 
   // E. Transport & Charges
-  final _weightCtrl = TextEditingController(text: '0');
-  final _weightAdjCtrl = TextEditingController(text: '0');
-  final _loadingCtrl = TextEditingController(text: '0');
-  final _freightCtrl = TextEditingController(text: '0');
+  final _weightCtrl = TextEditingController();
+  final _weightAdjCtrl = TextEditingController();
+  final _loadingCtrl = TextEditingController();
+  final _freightCtrl = TextEditingController();
   String _freightPaidBy = 'Buyer';
   final _vehicleCtrl = TextEditingController();
   final _lrCtrl = TextEditingController();
@@ -159,8 +179,8 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
   double _previousPaid = 0.0;
   double _previousDiscount = 0.0;
   double _originalLinkedGrandTotal = 0.0;
-  final _paidAmountCtrl = TextEditingController(text: '0');
-  final _discountCtrl = TextEditingController(text: '0');
+  final _paidAmountCtrl = TextEditingController();
+  final _discountCtrl = TextEditingController();
   final _balanceAmountCtrl = TextEditingController(text: '0');
   DateTime _paymentDate = DateTime.now();
   List<dynamic> _paymentAccounts = [];
@@ -343,6 +363,9 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
         }
       } catch (_) {}
       _paymentModes = await api.getAppConfigurations(category: 'Payment Mode', status: 'Active');
+      try {
+        _allSubTypes = await api.getProductSubTypes();
+      } catch (_) {}
     } catch (_) {}
 
     if (widget.editInvoiceId != null) {
@@ -446,21 +469,26 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
     if (it.isUpdating) return;
     it.isUpdating = true;
     try {
+      if (changedField == 'pri_qty') {
+        it.qtySource = 'primary';
+      } else if (changedField == 'sec_qty') {
+        it.qtySource = 'secondary';
+      } else if (changedField == 'pri_price') {
+        it.priceSource = 'primary';
+      } else if (changedField == 'sec_price') {
+        it.priceSource = 'secondary';
+      }
       if (it.hasSecondaryUnit && it.conversionFactor > 0) {
-        if (changedField == 'pri_qty') {
-          it.qtySource = 'primary';
+        if (changedField == 'pri_qty' && it.autoConvert) {
           final pq = double.tryParse(it.priQtyCtrl.text.trim()) ?? 0.0;
           it.secQtyCtrl.text = CalculationService.formatStockQuantity(pq / it.conversionFactor);
-        } else if (changedField == 'sec_qty') {
-          it.qtySource = 'secondary';
+        } else if (changedField == 'sec_qty' && it.autoConvert) {
           final sq = double.tryParse(it.secQtyCtrl.text.trim()) ?? 0.0;
           it.priQtyCtrl.text = CalculationService.formatStockQuantity(sq * it.conversionFactor);
         } else if (changedField == 'pri_price') {
-          it.priceSource = 'primary';
           final pp = double.tryParse(it.priPriceCtrl.text.trim()) ?? 0.0;
           it.secPriceCtrl.text = CalculationService.formatStockQuantity(pp * it.conversionFactor);
         } else if (changedField == 'sec_price') {
-          it.priceSource = 'secondary';
           final sp = double.tryParse(it.secPriceCtrl.text.trim()) ?? 0.0;
           it.priPriceCtrl.text = CalculationService.formatStockQuantity(sp / it.conversionFactor);
         }
@@ -614,11 +642,14 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
 
     final draft = _PurchaseInvoiceItemDraft(
       productId: prodId,
+      subTypeId: _toInt(pur['sub_type_id']) ?? _toInt(prod?['sub_type_id']),
+      subTypeName: pur['sub_type_name']?.toString() ?? prod?['sub_type']?['name']?.toString(),
       description: (prod?['name'] ?? 'Raw Material').toString(),
       hsn: (prod?['hsn_code'] ?? prod?['hsn'] ?? '').toString(),
       primaryUnit: pUnit,
       secondaryUnit: sUnit,
       conversionFactor: conv,
+      autoConvert: _isProductAutoConvert(prod),
       initialPriQty: CalculationService.formatStockQuantity(pq),
       initialSecQty: sq != null ? CalculationService.formatStockQuantity(sq) : '',
       initialPriPrice: CalculationService.formatStockQuantity(priPrice),
@@ -650,11 +681,13 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
         isSales: false,
       );
       if (_freightPaidBy == 'None') {
-        _loadingCtrl.text = '0';
-        _freightCtrl.text = '0';
+        _loadingCtrl.text = '';
+        _freightCtrl.text = '';
       } else {
-        _loadingCtrl.text = ((lastPrev['loading_charges'] as num?)?.toDouble() ?? 0.0).toString();
-        _freightCtrl.text = ((lastPrev['freight_charges'] as num?)?.toDouble() ?? 0.0).toString();
+        final lVal = (lastPrev['loading_charges'] as num?)?.toDouble() ?? 0.0;
+        final fVal = (lastPrev['freight_charges'] as num?)?.toDouble() ?? 0.0;
+        _loadingCtrl.text = lVal > 0 ? lVal.toString() : '';
+        _freightCtrl.text = fVal > 0 ? fVal.toString() : '';
       }
       if (_previousDiscount > 0) {
         _discountCtrl.text = _previousDiscount.toStringAsFixed(2);
@@ -681,19 +714,23 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
       isSales: false,
     );
     if (_freightPaidBy == 'None') {
-      _loadingCtrl.text = '0';
-      _freightCtrl.text = '0';
+      _loadingCtrl.text = '';
+      _freightCtrl.text = '';
     } else {
-      _loadingCtrl.text = (inv['loading_charges'] ?? 0).toString();
-      _freightCtrl.text = (inv['freight_charges'] ?? 0).toString();
+      final lVal = (inv['loading_charges'] as num?)?.toDouble() ?? 0.0;
+      final fVal = (inv['freight_charges'] as num?)?.toDouble() ?? 0.0;
+      _loadingCtrl.text = lVal > 0 ? lVal.toString() : '';
+      _freightCtrl.text = fVal > 0 ? fVal.toString() : '';
     }
     _vehicleCtrl.text = (inv['vehicle_no'] ?? '').toString();
     _lrCtrl.text = (inv['lr_no'] ?? '').toString();
     _transporterCtrl.text = (inv['transporter'] ?? '').toString();
 
     _previousPaid = (inv['previous_paid'] as num?)?.toDouble() ?? 0.0;
-    _paidAmountCtrl.text = (inv['paid_amount'] ?? 0).toString();
-    _discountCtrl.text = (inv['discount'] ?? 0).toString();
+    final pVal = (inv['paid_amount'] as num?)?.toDouble() ?? 0.0;
+    final dVal = (inv['discount'] as num?)?.toDouble() ?? 0.0;
+    _paidAmountCtrl.text = pVal > 0 ? pVal.toString() : '';
+    _discountCtrl.text = dVal > 0 ? dVal.toString() : '';
     final rawAcc = (inv['payment_account'] ?? '').toString().trim();
     _selectedPaymentAccount = rawAcc.isNotEmpty ? rawAcc : _defaultPaymentAccount();
     final rawMode = (inv['payment_account_type'] ?? inv['payment_method'] ?? '').toString().trim();
@@ -769,15 +806,20 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
       _items.clear();
       for (final raw in rawItems) {
         final it = Map<String, dynamic>.from(raw as Map);
+        final pid = _toInt(it['product_id']);
+        final prod = _findProduct(pid);
         final conv = (it['conversion_factor'] as num?)?.toDouble() ?? 1.0;
         _items.add(
           _PurchaseInvoiceItemDraft(
-            productId: _toInt(it['product_id']),
+            productId: pid,
+            subTypeId: _toInt(it['sub_type_id']) ?? _toInt(prod?['sub_type_id']),
+            subTypeName: it['sub_type_name']?.toString() ?? prod?['sub_type']?['name']?.toString(),
             description: (it['description'] ?? '').toString(),
             hsn: (it['hsn'] ?? '').toString(),
             primaryUnit: (it['primary_unit'] ?? 'KG').toString(),
             secondaryUnit: (it['secondary_unit'] ?? '').toString(),
             conversionFactor: conv > 0 ? conv : 1.0,
+            autoConvert: _isProductAutoConvert(prod),
             initialPriQty: CalculationService.formatStockQuantity((it['primary_qty'] as num?)?.toDouble() ?? 0.0),
             initialSecQty: it['secondary_qty'] != null
                 ? CalculationService.formatStockQuantity((it['secondary_qty'] as num).toDouble())
@@ -1137,6 +1179,8 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
         );
         return {
           'product_id': it.productId,
+          'sub_type_id': it.subTypeId,
+          'sub_type_name': it.subTypeName,
           'description': it.descCtrl.text.trim().isEmpty ? 'Raw Material' : it.descCtrl.text.trim(),
           'hsn': it.hsnCtrl.text.trim(),
           'primary_qty': pq,
@@ -1542,7 +1586,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                                     },
                             ),
                           ),
-                          validator: (v) => (v == null || v.trim().isEmpty) ? 'Required' : null,
+                          validator: (v) => (v == null || v.trim().isEmpty) ? 'Invoice Number is required' : null,
                         ),
                       ),
                       const SizedBox(width: 10),
@@ -1641,7 +1685,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                             filled: _isPurchaseLinked,
                             fillColor: _isPurchaseLinked ? Colors.grey.shade100 : null,
                           ),
-                          validator: (v) => (v == null || v.trim().isEmpty) ? 'Required' : null,
+                          validator: (v) => (v == null || v.trim().isEmpty) ? 'Vendor Name is required' : null,
                         ),
                       ),
                       const SizedBox(width: 8),
@@ -1831,6 +1875,9 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                                           it.secondaryUnit = (p['secondary_unit'] ?? '').toString();
                                           final c = (p['conversion_factor'] as num?)?.toDouble() ?? 1.0;
                                           it.conversionFactor = c > 0 ? c : 1.0;
+                                          it.autoConvert = _isProductAutoConvert(p);
+                                          it.subTypeId = _toInt(p['sub_type_id']);
+                                          it.subTypeName = p['sub_type']?['name']?.toString() ?? p['sub_type_name']?.toString();
                                           final defPrice = (p['default_purchase_price'] as num?)?.toDouble() ?? 0.0;
                                           if (defPrice > 0) {
                                             it.priPriceCtrl.text = CalculationService.formatStockQuantity(defPrice);
@@ -1838,7 +1885,9 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                                           }
                                           final gRate = (p['gst_rate'] as num?)?.toDouble() ?? 0.0;
                                           it.gstRateCtrl.text = CalculationService.formatStockQuantity(gRate);
-                                          _syncItemDualUnit(it, 'pri_qty');
+                                          if (it.autoConvert) {
+                                            _syncItemDualUnit(it, 'pri_qty');
+                                          }
                                         }
                                         _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal);
                                       });
@@ -1859,11 +1908,46 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                                 ),
                               ],
                             ),
+                            Builder(
+                              builder: (_) {
+                                final subs = _subTypesForProduct(it.productId);
+                                if (subs.isEmpty) return const SizedBox.shrink();
+                                final validSub = subs.any((s) => _toInt(s['id']) == it.subTypeId) ? it.subTypeId : null;
+                                return Padding(
+                                  padding: const EdgeInsets.only(top: 8),
+                                  child: DropdownButtonFormField<int?>(
+                                    key: Key('pinv_item_${i}_subtype'),
+                                    initialValue: validSub,
+                                    isExpanded: true,
+                                    decoration: const InputDecoration(
+                                      labelText: 'Sub-Type',
+                                      border: OutlineInputBorder(),
+                                      isDense: true,
+                                    ),
+                                    items: [
+                                      const DropdownMenuItem<int?>(value: null, child: Text('None')),
+                                      ...subs.map((st) => DropdownMenuItem<int?>(
+                                            value: _toInt(st['id']),
+                                            child: Text((st['name'] ?? '').toString()),
+                                          )),
+                                    ],
+                                    onChanged: (val) => setState(() {
+                                      it.subTypeId = val;
+                                      final m = subs.firstWhere(
+                                        (s) => _toInt(s['id']) == val,
+                                        orElse: () => <String, dynamic>{},
+                                      );
+                                      it.subTypeName = val != null ? m['name']?.toString() : null;
+                                    }),
+                                  ),
+                                );
+                              },
+                            ),
                             if (hasSec) ...[
                               const SizedBox(height: 4),
                               Text(
-                                'Conversion: 1 ${it.secondaryUnit} = ${CalculationService.formatStockQuantity(it.conversionFactor)} ${it.primaryUnit}',
-                                style: TextStyle(fontSize: 11, color: Colors.teal.shade800),
+                                'Conversion: 1 ${it.secondaryUnit} = ${CalculationService.formatStockQuantity(it.conversionFactor)} ${it.primaryUnit}${it.autoConvert ? ' • Auto Convert ON' : ' • Manual Qty (Auto Convert OFF)'}',
+                                style: TextStyle(fontSize: 11, color: it.autoConvert ? Colors.teal.shade800 : Colors.deepOrange.shade700),
                               ),
                             ],
                             const SizedBox(height: 8),
@@ -2047,11 +2131,10 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                       ),
                       const SizedBox(width: 8),
                       Expanded(
-                        child: TextFormField(
+                        child: ReadOnlyFieldDisplay(
                           key: const Key('pinv_delivery_gstin_field'),
-                          controller: _deliveryGstinCtrl,
-                          readOnly: true,
-                          decoration: const InputDecoration(labelText: 'Buyer GSTIN', border: OutlineInputBorder(), isDense: true),
+                          label: 'Buyer GSTIN',
+                          value: _deliveryGstinCtrl.text,
                         ),
                       ),
                     ],
@@ -2126,8 +2209,8 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                           onChanged: (v) => setState(() {
                             _freightPaidBy = v!;
                             if (_freightPaidBy == 'None') {
-                              _loadingCtrl.text = '0';
-                              _freightCtrl.text = '0';
+                              _loadingCtrl.text = '';
+                              _freightCtrl.text = '';
                             }
                             _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal);
                           }),
@@ -2146,7 +2229,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                             key: const Key('pinv_loading_field'),
                             controller: _loadingCtrl,
                             keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                            decoration: const InputDecoration(labelText: 'Loading Charges (₹)', border: OutlineInputBorder(), isDense: true),
+                            decoration: const InputDecoration(labelText: 'Loading Charges (₹)', hintText: '0', border: OutlineInputBorder(), isDense: true),
                             onChanged: (_) => setState(() => _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal)),
                           ),
                         ),
@@ -2156,7 +2239,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                             key: const Key('pinv_freight_field'),
                             controller: _freightCtrl,
                             keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                            decoration: const InputDecoration(labelText: 'Freight Charges (₹)', border: OutlineInputBorder(), isDense: true),
+                            decoration: const InputDecoration(labelText: 'Freight Charges (₹)', hintText: '0', border: OutlineInputBorder(), isDense: true),
                             onChanged: (_) => setState(() => _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal)),
                           ),
                         ),
@@ -2170,7 +2253,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                         child: TextFormField(
                           controller: _weightCtrl,
                           keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                          decoration: const InputDecoration(labelText: 'Weight (kg)', border: OutlineInputBorder(), isDense: true),
+                          decoration: const InputDecoration(labelText: 'Weight (kg)', hintText: '0', border: OutlineInputBorder(), isDense: true),
                           onChanged: (_) => setState(() {}),
                         ),
                       ),
@@ -2329,7 +2412,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                           key: const Key('pinv_discount_field'),
                           controller: _discountCtrl,
                           keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                          decoration: const InputDecoration(labelText: 'Discount (₹)', border: OutlineInputBorder(), isDense: true),
+                          decoration: const InputDecoration(labelText: 'Discount (₹)', hintText: '0', border: OutlineInputBorder(), isDense: true),
                           onChanged: (_) {
                             _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal);
                             setState(() {});

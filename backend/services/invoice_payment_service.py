@@ -28,6 +28,7 @@ from services.governance_guard import (
     VerificationLockGuard,
 )
 from services.lock_manager import LockManager
+from services.remark_utils import append_remark
 from services.tenant_guard import TenantGuard
 
 
@@ -245,6 +246,36 @@ def ensure_payment_management_schema(db: Session) -> None:
                 if col_name not in existing_pinv_cols:
                     db.execute(text(f"ALTER TABLE purchase_invoices ADD COLUMN {col_name} {col_ddl}"))
             db.flush()
+
+        if "product_sub_types" not in tables:
+            models.ProductSubType.__table__.create(bind=bind, checkfirst=True)
+        for tbl_name, cols_to_add in (
+            ("products", (("sub_type_id", "INTEGER"),)),
+            ("raw_material_purchases", (("sub_type_id", "INTEGER"), ("sub_type_name", "VARCHAR(120)"))),
+            ("invoice_items", (("sub_type_id", "INTEGER"), ("sub_type_name", "VARCHAR(120)"))),
+            ("purchase_invoice_items", (("sub_type_id", "INTEGER"), ("sub_type_name", "VARCHAR(120)"))),
+            ("gst_invoice_items", (("sub_type_id", "INTEGER"), ("sub_type_name", "VARCHAR(120)"))),
+            ("payrolls", (("remarks", "TEXT"),)),
+            ("wage_records", (("remarks", "TEXT"),)),
+            ("transactions", (("remarks", "TEXT"),)),
+            ("gst_invoices", (("remarks", "TEXT"),)),
+            ("purchase_invoices", (("remarks", "TEXT"),)),
+        ):
+            if tbl_name in tables:
+                existing_cols = {c["name"] for c in insp.get_columns(tbl_name)}
+                for col_name, col_ddl in cols_to_add:
+                    if col_name not in existing_cols:
+                        db.execute(text(f"ALTER TABLE {tbl_name} ADD COLUMN {col_name} {col_ddl}"))
+                db.flush()
+        if bind.dialect.name == "mysql" and "gst_invoices" in tables:
+            try:
+                col_meta = {c["name"]: c for c in insp.get_columns("gst_invoices")}
+                rem_type = str(col_meta.get("remarks", {}).get("type", "")).lower()
+                if "varchar" in rem_type:
+                    db.execute(text("ALTER TABLE gst_invoices MODIFY COLUMN remarks TEXT NULL"))
+                    db.flush()
+            except Exception:
+                pass
     except Exception:
         # Never block a caller if dialect / permissions disallow DDL after already migrated
         pass
@@ -822,6 +853,8 @@ def _create_ledger_txn_for_payment(
     )
     ref_note = f" | Ref: {inv_pay.reference_no}" if inv_pay.reference_no else ""
     bulk_note = f" | Bulk: {inv_pay.bulk_payment_ref}" if inv_pay.bulk_payment_ref else ""
+    rem_clean = str(getattr(inv_pay, "remarks", None) or "").strip()
+    rem_note = f" | Remark: {rem_clean}" if rem_clean else ""
 
     if is_purchase:
         source_mod = "PURCHASE_INVOICE"
@@ -831,7 +864,7 @@ def _create_ledger_txn_for_payment(
         module = "Purchase"
         category = "Raw Material"
         subcat = inv_pay.payment_mode or "Purchase Invoice Payment"
-        desc = f"Payment for Purchase Invoice {inv_pay.invoice_no or ''} - {inv_pay.party_name or ''}{disc_note}{bulk_note}".strip()
+        desc = f"Payment for Purchase Invoice {inv_pay.invoice_no or ''} - {inv_pay.party_name or ''}{disc_note}{bulk_note}{rem_note}".strip()
     else:
         source_mod = "GST_INVOICE"
         source_sec = "GST_INVOICE"
@@ -840,12 +873,12 @@ def _create_ledger_txn_for_payment(
         module = "Sales"
         category = "Sale Payment" if inv_pay.source_order_id else "Invoice Payment"
         subcat = inv_pay.payment_mode or "Sales Invoice Payment"
-        desc = f"Receipt for Sales Invoice {inv_pay.invoice_no or ''} - {inv_pay.party_name or ''}{disc_note}{bulk_note}".strip()
+        desc = f"Receipt for Sales Invoice {inv_pay.invoice_no or ''} - {inv_pay.party_name or ''}{disc_note}{bulk_note}{rem_note}".strip()
 
     detail = (
         f"Account: {pay_acc.name}"
         f"{f' ({inv_pay.payment_mode})' if inv_pay.payment_mode else ''}"
-        f"{ref_note}{disc_note}{bulk_note}"
+        f"{ref_note}{disc_note}{bulk_note}{rem_note}"
     ).strip()
 
     txn = models.Transaction(
@@ -862,6 +895,7 @@ def _create_ledger_txn_for_payment(
         reference=inv_pay.reference_no or inv_pay.invoice_no,
         description=desc,
         detail=detail,
+        remarks=rem_clean or None,
         source_module=source_mod,
         source_section=source_sec,
         source_record_id=inv_pay.invoice_id,
@@ -1051,6 +1085,8 @@ def _apply_payment_to_invoice_record(
         inv.reference_no = reference_no
     if bank_details:
         inv.bank_details = bank_details
+    if remarks and str(remarks).strip():
+        inv.remarks = append_remark(getattr(inv, "remarks", None), remarks)
 
     new_fin = (
         compute_purchase_invoice_financials(inv)
@@ -1336,6 +1372,14 @@ def process_bulk_payment(
             VerificationLockGuard.check_mutation_allowed(
                 db=db, current_user=current_user, entity_type=entity_type, entity_id=inv_id
             )
+            before_paid_val = round(
+                float(getattr(inv, "previous_paid", 0.0) or 0.0) + float(inv.paid_amount or 0.0)
+                if is_purchase
+                else float(inv.paid_amount or 0.0),
+                2,
+            )
+            inv_date_val = (inv.invoice_date if is_purchase else inv.date) or ""
+            inv_remark_val = getattr(inv, "remarks", None) or ""
             inv_pay, _txn = _apply_payment_to_invoice_record(
                 db,
                 is_purchase=is_purchase,
@@ -1364,11 +1408,16 @@ def process_bulk_payment(
                 {
                     "id": inv.id,
                     "invoice_no": inv.invoice_no,
+                    "invoice_date": inv_date_val,
                     "grand_total": inv.grand_total,
+                    "previous_payment": before_paid_val,
+                    "current_payment_deducted": from_paise(p_amt),
+                    "discount_applied": from_paise(d_amt),
                     "paid_amount": inv.paid_amount,
                     "discount": inv.discount,
                     "balance_amount": inv.balance_amount,
                     "status": inv.status,
+                    "invoice_remark": inv_remark_val,
                 }
             )
         db.commit()
@@ -1424,3 +1473,135 @@ def list_invoice_payments(
         .all()
     )
     return [serialize_invoice_payment(r) for r in rows]
+
+
+def list_bulk_payments(
+    db: Session,
+    *,
+    is_purchase: bool,
+    company_id: int,
+    party_id: Optional[int] = None,
+) -> List[dict]:
+    """
+    Returns grouped Bulk Payment history with per-invoice details:
+    Invoice Number, Invoice Date, Original Invoice Amount, Previous Payment,
+    Current Payment Deducted, Discount Applied, Remaining Balance, Invoice Remark.
+    """
+    ensure_payment_management_schema(db)
+    inv_type = "purchase_invoice" if is_purchase else "gst_invoice"
+    q = db.query(models.InvoicePayment).filter(
+        models.InvoicePayment.invoice_type == inv_type,
+        models.InvoicePayment.bulk_payment_ref.isnot(None),
+        (models.InvoicePayment.company_id == company_id) | (models.InvoicePayment.company_id.is_(None)),
+    )
+    if party_id is not None:
+        q = q.filter(models.InvoicePayment.party_id == party_id)
+
+    bulk_rows = q.order_by(models.InvoicePayment.id.desc()).all()
+    if not bulk_rows:
+        return []
+
+    inv_ids = list({r.invoice_id for r in bulk_rows if r.invoice_id is not None})
+    model_cls = models.PurchaseInvoice if is_purchase else models.GstInvoice
+    inv_map = {}
+    if inv_ids:
+        for inv in db.query(model_cls).filter(model_cls.id.in_(inv_ids)).all():
+            inv_map[inv.id] = inv
+
+    all_inv_payments: Dict[int, List[models.InvoicePayment]] = {}
+    if inv_ids:
+        hist_rows = (
+            db.query(models.InvoicePayment)
+            .filter(
+                models.InvoicePayment.invoice_type == inv_type,
+                models.InvoicePayment.invoice_id.in_(inv_ids),
+            )
+            .order_by(models.InvoicePayment.id.asc())
+            .all()
+        )
+        for hr in hist_rows:
+            all_inv_payments.setdefault(hr.invoice_id, []).append(hr)
+
+    grouped: Dict[str, Dict[str, Any]] = {}
+    order_refs: List[str] = []
+    for pay in bulk_rows:
+        ref = str(pay.bulk_payment_ref or "").strip()
+        if not ref:
+            continue
+        inv = inv_map.get(pay.invoice_id)
+        grand_tot = round(float(inv.grand_total or 0.0), 2) if inv else 0.0
+        inv_date = ((inv.invoice_date if is_purchase else inv.date) or "") if inv else ""
+        inv_remark = str(getattr(inv, "remarks", None) or "").strip() if inv else ""
+        pay_remark = str(pay.remarks or "").strip()
+        combined_remark = (
+            f"{inv_remark} | Pay: {pay_remark}"
+            if (inv_remark and pay_remark and inv_remark != pay_remark)
+            else (inv_remark or pay_remark)
+        )
+
+        # Calculate exact previous payment before THIS payment row and running remaining balance after it
+        hist = all_inv_payments.get(pay.invoice_id, [])
+        prior_paid_p = 0
+        prior_disc_p = 0
+        total_recorded_paid_p = sum(to_paise(h.amount) for h in hist)
+        total_recorded_disc_p = sum(to_paise(h.discount_amount) for h in hist)
+        base_prev_p = max(
+            0,
+            (to_paise(getattr(inv, "previous_paid", 0.0)) if (is_purchase and inv) else 0)
+            + (to_paise(inv.paid_amount) - total_recorded_paid_p if inv else 0),
+        )
+        base_disc_p = max(0, (to_paise(inv.discount) - total_recorded_disc_p) if inv else 0)
+        for h in hist:
+            if h.id < pay.id:
+                prior_paid_p += to_paise(h.amount)
+                prior_disc_p += to_paise(h.discount_amount)
+
+        prev_payment_val = from_paise(base_prev_p + prior_paid_p)
+        curr_pay_p = to_paise(pay.amount)
+        curr_disc_p = to_paise(pay.discount_amount)
+        rem_bal_p = max(
+            0,
+            to_paise(grand_tot) - (base_prev_p + prior_paid_p + curr_pay_p) - (base_disc_p + prior_disc_p + curr_disc_p),
+        )
+
+        if ref not in grouped:
+            order_refs.append(ref)
+            grouped[ref] = {
+                "bulk_payment_ref": ref,
+                "payment_date": pay.payment_date or "",
+                "party_id": pay.party_id,
+                "party_name": pay.party_name or "",
+                "payment_account": pay.payment_account,
+                "payment_mode": pay.payment_mode,
+                "remarks": pay_remark,
+                "total_paid": 0.0,
+                "total_discount": 0.0,
+                "invoice_count": 0,
+                "entries": [],
+            }
+
+        entry = {
+            "payment_id": pay.id,
+            "invoice_id": pay.invoice_id,
+            "invoice_number": pay.invoice_no or (inv.invoice_no if inv else f"#{pay.invoice_id}"),
+            "invoice_date": inv_date,
+            "original_invoice_amount": grand_tot,
+            "previous_payment": prev_payment_val,
+            "current_payment_deducted": from_paise(curr_pay_p),
+            "discount_applied": from_paise(curr_disc_p),
+            "remaining_balance": from_paise(rem_bal_p),
+            "invoice_remark": combined_remark,
+            "raw_invoice_remark": inv_remark,
+            "payment_remark": pay_remark,
+            "status": inv.status if inv else "",
+        }
+        grp = grouped[ref]
+        grp["entries"].append(entry)
+        grp["total_paid"] = round(grp["total_paid"] + entry["current_payment_deducted"], 2)
+        grp["total_discount"] = round(grp["total_discount"] + entry["discount_applied"], 2)
+        grp["invoice_count"] = len(grp["entries"])
+
+    out = [grouped[r] for r in order_refs]
+    for grp in out:
+        grp["entries"].sort(key=lambda e: (parse_date_sort_key(e["invoice_date"]), e["payment_id"]))
+    return out

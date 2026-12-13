@@ -125,10 +125,14 @@ def delete_product_entry(db: Session, entry_id: int):
 
 # --- Invoices ---
 def _resolve_invoice_item_values(item, product):
-    """Resolves primary/secondary quantities, unit prices, and line amount consistently."""
+    """Resolves primary/secondary quantities, unit prices, and line amount consistently.
+    When product.auto_convert is False (OFF), preserves manually entered Primary and Secondary
+    quantities independently without auto-calculating or overwriting one from the other.
+    """
     conv = float(getattr(product, "conversion_factor", 1.0) or 1.0) if product else 1.0
     if conv <= 0:
         conv = 1.0
+    auto_convert = bool(getattr(product, "auto_convert", False)) if product else True
     sec_unit_prod = str(getattr(product, "secondary_unit", "") or "").strip() if product else ""
     sec_unit = str(getattr(item, "secondary_unit", None) or sec_unit_prod or "").strip() or None
     if sec_unit and sec_unit.lower() == "none":
@@ -138,33 +142,39 @@ def _resolve_invoice_item_values(item, product):
     sec_qty = getattr(item, "secondary_quantity", None)
     sec_qty_f = float(sec_qty) if sec_qty is not None else None
 
-    if qty == 0.0 and sec_qty_f is not None and sec_qty_f > 0:
-        qty = round(sec_qty_f * conv, 4)
-    elif product and getattr(item, "unit_type", None) and product.secondary_unit and item.unit_type == product.secondary_unit:
-        if sec_qty_f is None:
-            sec_qty_f = round(qty, 4)
-        qty = round(qty * conv, 4)
-    elif sec_unit and sec_qty_f is None and conv > 0:
-        sec_qty_f = round(qty / conv, 4)
+    if auto_convert:
+        if qty == 0.0 and sec_qty_f is not None and sec_qty_f > 0:
+            qty = round(sec_qty_f * conv, 4)
+        elif product and getattr(item, "unit_type", None) and product.secondary_unit and item.unit_type == product.secondary_unit:
+            if sec_qty_f is None:
+                sec_qty_f = round(qty, 4)
+            qty = round(qty * conv, 4)
+        elif sec_unit and sec_qty_f is None and conv > 0:
+            sec_qty_f = round(qty / conv, 4)
+    else:
+        qty = round(qty, 4)
+        if sec_qty_f is not None:
+            sec_qty_f = round(sec_qty_f, 4)
 
     pri_price = float(getattr(item, "price_per_unit", 0.0) or 0.0)
     sec_price = getattr(item, "secondary_price_per_unit", None)
     sec_price_f = float(sec_price) if sec_price is not None else None
 
-    if pri_price == 0.0 and sec_price_f is not None and sec_price_f > 0 and conv > 0:
-        pri_price = round(sec_price_f / conv, 4)
-    elif sec_unit and sec_price_f is None and conv > 0:
-        sec_price_f = round(pri_price * conv, 4)
+    if auto_convert:
+        if pri_price == 0.0 and sec_price_f is not None and sec_price_f > 0 and conv > 0:
+            pri_price = round(sec_price_f / conv, 4)
+        elif sec_unit and sec_price_f is None and conv > 0:
+            sec_price_f = round(pri_price * conv, 4)
 
     amount = float(getattr(item, "amount", 0.0) or 0.0)
     if amount <= 0.0:
-        if sec_qty_f is not None and sec_price_f is not None and sec_qty_f > 0 and sec_price_f > 0:
-            amount = round(sec_qty_f * sec_price_f, 2)
-        else:
+        if pri_price > 0 and qty > 0:
             amount = round(qty * pri_price, 2)
+        elif sec_qty_f is not None and sec_price_f is not None and sec_qty_f > 0 and sec_price_f > 0:
+            amount = round(sec_qty_f * sec_price_f, 2)
 
     unit_type = getattr(item, "unit_type", None)
-    if product and product.primary_unit and (not unit_type or unit_type == product.secondary_unit):
+    if product and product.primary_unit and (not unit_type or (auto_convert and unit_type == product.secondary_unit)):
         unit_type = product.primary_unit
 
     return {
@@ -187,6 +197,8 @@ def _calc_invoice_item_primary_qty(item, product) -> float:
         conv = 1.0
     qty = float(getattr(item, "quantity", 0.0) or 0.0)
     sec_qty = float(getattr(item, "secondary_quantity", 0.0) or 0.0)
+    if not getattr(product, "auto_convert", False):
+        return qty
     if qty == 0.0 and sec_qty > 0.0:
         return sec_qty * conv
     if getattr(item, "unit_type", None) == getattr(product, "secondary_unit", None) and product.secondary_unit:
@@ -210,10 +222,18 @@ def create_invoice(db: Session, invoice: schemas.InvoiceCreate, company_id: int 
         product = get_product(db, item.product_id)
         resolved = _resolve_invoice_item_values(item, product)
         computed_total += resolved["amount"]
+        sub_id = getattr(item, "sub_type_id", None)
+        sub_name = getattr(item, "sub_type_name", None)
+        if sub_id and not sub_name:
+            sub_obj = db.query(models.ProductSubType).filter(models.ProductSubType.id == sub_id).first()
+            if sub_obj:
+                sub_name = sub_obj.name
         db_item = models.InvoiceItem(
             company_id=company_id,
             invoice_id=db_invoice.id,
             product_id=item.product_id,
+            sub_type_id=sub_id,
+            sub_type_name=sub_name,
             quantity=resolved["quantity"],
             unit_type=resolved["unit_type"],
             price_per_unit=resolved["price_per_unit"],
@@ -269,10 +289,18 @@ def update_invoice(db: Session, invoice_id: int, invoice_update: schemas.Invoice
         product = get_product(db, item.product_id)
         resolved = _resolve_invoice_item_values(item, product)
         computed_total += resolved["amount"]
+        sub_id = getattr(item, "sub_type_id", None)
+        sub_name = getattr(item, "sub_type_name", None)
+        if sub_id and not sub_name:
+            sub_obj = db.query(models.ProductSubType).filter(models.ProductSubType.id == sub_id).first()
+            if sub_obj:
+                sub_name = sub_obj.name
         db_item = models.InvoiceItem(
             company_id=db_invoice.company_id,
             invoice_id=db_invoice.id,
             product_id=item.product_id,
+            sub_type_id=sub_id,
+            sub_type_name=sub_name,
             quantity=resolved["quantity"],
             unit_type=resolved["unit_type"],
             price_per_unit=resolved["price_per_unit"],

@@ -15,6 +15,8 @@ import '../services/transaction_service.dart';
 import '../providers/company_provider.dart';
 import '../widgets/bulk_payment_dialog.dart';
 import '../widgets/invoice_payment_dialog.dart';
+import '../widgets/read_only_field_display.dart';
+import '../widgets/remark_display.dart';
 import 'package:path/path.dart' as p;
 
 class InvoicesTab extends StatelessWidget {
@@ -235,22 +237,43 @@ class _GstInvoiceListTabState extends State<GstInvoiceListTab> {
                           inv['invoice_no'] ?? '',
                           style: const TextStyle(fontWeight: FontWeight.bold),
                         ),
-                        subtitle: Text(
-                          '${inv['customer_name'] ?? 'Unknown'} • ${inv['date'] ?? ''}${inv['payment_account'] != null && inv['payment_account'].toString().isNotEmpty ? '\nA/C: ${inv['payment_account']}' : ''} • $invStatus${bAmt > 0.01 ? ' (Bal: ₹${bAmt.toStringAsFixed(2)})' : ''}',
-                        ),
-                        isThreeLine: true,
-                        trailing: Row(
+                        subtitle: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             Text(
-                              invStatus == 'Partial' && pAmt > 0
-                                  ? '₹${pAmt.toStringAsFixed(0)}'
-                                  : '₹${(inv['grand_total'] ?? 0).toStringAsFixed(0)}',
-                              style: const TextStyle(
-                                fontWeight: FontWeight.bold,
-                                color: Colors.green,
-                                fontSize: 15,
-                              ),
+                              '${inv['customer_name'] ?? 'Unknown'} • ${inv['date'] ?? ''}${inv['payment_account'] != null && inv['payment_account'].toString().isNotEmpty ? ' • A/C: ${inv['payment_account']}' : ''}\n'
+                              '$invStatus • Paid: ₹${pAmt.toStringAsFixed(2)}${dAmt > 0 ? ' • Disc: ₹${dAmt.toStringAsFixed(2)}' : ''}${bAmt > 0.01 ? ' • Bal: ₹${bAmt.toStringAsFixed(2)}' : ''}',
+                            ),
+                            RemarkDisplayWidget(remarks: inv['remarks'], dense: true),
+                          ],
+                        ),
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              crossAxisAlignment: CrossAxisAlignment.end,
+                              children: [
+                                Text(
+                                  '₹${grandTot.toStringAsFixed(2).replaceAll(RegExp(r'\.00$'), '')}',
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    color: Colors.green,
+                                    fontSize: 14,
+                                  ),
+                                ),
+                                if (pAmt > 0)
+                                  Text(
+                                    'Paid: ₹${pAmt.toStringAsFixed(0)}',
+                                    style: const TextStyle(fontSize: 10, color: Colors.blueGrey),
+                                  ),
+                                if (dAmt > 0)
+                                  Text(
+                                    'Disc: ₹${dAmt.toStringAsFixed(0)}',
+                                    style: const TextStyle(fontSize: 10, color: Colors.deepPurple),
+                                  ),
+                              ],
                             ),
                             PopupMenuButton<String>(
                               onSelected: (v) {
@@ -404,12 +427,44 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
 
   // Items
   final List<Map<String, dynamic>> _items = [];
+  List<Map<String, dynamic>> _products = [];
+  List<Map<String, dynamic>> _allSubTypes = [];
+
+  int? _itemProductTypeId(Map<String, dynamic> it) {
+    final pid = _toIntVal(it['product_id']);
+    if (pid == null) return null;
+    for (final p in _products) {
+      if (_toIntVal(p['id']) == pid) {
+        return _toIntVal(p['type_id'] ?? p['product_type']?['id']);
+      }
+    }
+    return null;
+  }
+
+  List<Map<String, dynamic>> _subTypesForGstItem(Map<String, dynamic> it) {
+    final tid = _itemProductTypeId(it);
+    if (tid == null) return [];
+    return _allSubTypes.where((st) => _toIntVal(st['product_type_id']) == tid).toList();
+  }
+
+  Map<String, dynamic>? _findProductById(int? pid) {
+    if (pid == null) return null;
+    for (final p in _products) {
+      if (_toIntVal(p['id']) == pid) return p;
+    }
+    return null;
+  }
+
+  bool _isProdAutoConvert(Map<String, dynamic>? p) {
+    final ac = p?['auto_convert'];
+    return ac == true || ac == 1 || ac == '1';
+  }
 
   // Transport
-  final _weightCtrl = TextEditingController(text: '0');
-  final _weightAdjCtrl = TextEditingController(text: '0');
-  final _loadingCtrl = TextEditingController(text: '0');
-  final _freightCtrl = TextEditingController(text: '0');
+  final _weightCtrl = TextEditingController();
+  final _weightAdjCtrl = TextEditingController();
+  final _loadingCtrl = TextEditingController();
+  final _freightCtrl = TextEditingController();
   String _freightPaidBy = 'Buyer';
   final _vehicleCtrl = TextEditingController();
   final _lrCtrl = TextEditingController();
@@ -430,8 +485,8 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
   final _chequeDateCtrl = TextEditingController();
   final _refNoCtrl = TextEditingController();
   String _companyBankDetailsFallback = '';
-  final _paidAmountCtrl = TextEditingController(text: '0');
-  final _discountCtrl = TextEditingController(text: '0');
+  final _paidAmountCtrl = TextEditingController();
+  final _discountCtrl = TextEditingController();
   final _balanceAmountCtrl = TextEditingController(text: '0');
   List<Map<String, dynamic>> _paymentAccounts = [];
   List<Map<String, dynamic>> _paymentAccountTypes = [];
@@ -514,6 +569,13 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
     } catch (_) {}
     try {
       pModes = await api.getAppConfigurations(category: 'Payment Mode', status: 'Active');
+    } catch (_) {}
+    try {
+      final rawProds = await api.getProducts();
+      _products = rawProds.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+    } catch (_) {}
+    try {
+      _allSubTypes = await api.getProductSubTypes();
     } catch (_) {}
     if (mounted) {
       setState(() {
@@ -625,9 +687,9 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
         }
       }
       final pAmt = (inv['paid_amount'] as num?)?.toDouble() ?? 0.0;
-      _paidAmountCtrl.text = pAmt > 0 ? pAmt.toString() : '0';
+      _paidAmountCtrl.text = pAmt > 0 ? pAmt.toString() : '';
       final dAmt = (inv['discount'] as num?)?.toDouble() ?? 0.0;
-      _discountCtrl.text = dAmt > 0 ? dAmt.toStringAsFixed(2) : '0';
+      _discountCtrl.text = dAmt > 0 ? dAmt.toStringAsFixed(2) : '';
       final grandTotVal = (inv['grand_total'] as num?)?.toDouble() ?? 0.0;
       final bAmt = (inv['balance_amount'] as num?)?.toDouble() ?? (grandTotVal - pAmt - dAmt).clamp(0.0, double.infinity);
       _balanceAmountCtrl.text = bAmt > 0 ? bAmt.toStringAsFixed(2) : '0';
@@ -654,35 +716,50 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
               itemGst = _gstRate;
             }
           }
+          final matchedProd = _products.cast<Map<String, dynamic>?>().firstWhere(
+            (p) => (p?['name'] ?? '').toString().trim().toLowerCase() == (it['description'] ?? '').toString().trim().toLowerCase(),
+            orElse: () => null,
+          );
+          final prodConv = double.tryParse(matchedProd?['conversion_factor']?.toString() ?? '') ?? 1.0;
           _items.add({
+            'product_id': _toIntVal(it['product_id']) ?? _toIntVal(matchedProd?['id']),
+            'sub_type_id': _toIntVal(it['sub_type_id']) ?? _toIntVal(matchedProd?['sub_type_id']),
+            'sub_type_name': it['sub_type_name']?.toString() ?? matchedProd?['sub_type']?['name']?.toString(),
             'desc': TextEditingController(text: (it['description'] ?? '').toString()),
             'hsn': TextEditingController(text: (it['hsn'] ?? '').toString()),
             'qty': TextEditingController(text: (it['qty'] ?? 1).toString()),
+            'sec_qty': TextEditingController(text: (it['secondary_quantity'] ?? '').toString()),
             'rate': TextEditingController(text: (it['rate'] ?? 0).toString()),
             'gst_rate': TextEditingController(text: itemGst.toString()),
             'discount': TextEditingController(text: (it['discount'] ?? 0.0).toString()),
             'unit': TextEditingController(text: (it['unit'] ?? '').toString()),
             'unit_type': (it['unit_type'] ?? '').toString(),
             'secondary_quantity': (it['secondary_quantity'] ?? '').toString(),
-            'secondary_unit': (it['secondary_unit'] ?? '').toString(),
+            'secondary_unit': (it['secondary_unit'] ?? matchedProd?['secondary_unit'] ?? '').toString(),
+            'conversion_factor': prodConv > 0 ? prodConv : 1.0,
+            'auto_convert': _isProdAutoConvert(matchedProd),
           });
         }
       } else {
         _addItem();
       }
 
-      _weightCtrl.text = (inv['weight'] ?? 0).toString();
-      _weightAdjCtrl.text = (inv['weight_adj'] ?? 0).toString();
+      final wVal = (inv['weight'] as num?)?.toDouble() ?? 0.0;
+      final wAdjVal = (inv['weight_adj'] as num?)?.toDouble() ?? 0.0;
+      _weightCtrl.text = wVal > 0 ? wVal.toString() : '';
+      _weightAdjCtrl.text = wAdjVal != 0 ? wAdjVal.toString() : '';
       _freightPaidBy = CalculationService.normalizeFreightPaidBy(
         inv['freight_paid_by']?.toString(),
         isSales: true,
       );
       if (_freightPaidBy == 'None') {
-        _loadingCtrl.text = '0';
-        _freightCtrl.text = '0';
+        _loadingCtrl.text = '';
+        _freightCtrl.text = '';
       } else {
-        _loadingCtrl.text = (inv['loading_charges'] ?? 0).toString();
-        _freightCtrl.text = (inv['freight_charges'] ?? 0).toString();
+        final lVal = (inv['loading_charges'] as num?)?.toDouble() ?? 0.0;
+        final fVal = (inv['freight_charges'] as num?)?.toDouble() ?? 0.0;
+        _loadingCtrl.text = lVal > 0 ? lVal.toString() : '';
+        _freightCtrl.text = fVal > 0 ? fVal.toString() : '';
       }
       _vehicleCtrl.text = (inv['vehicle_no'] ?? '').toString();
       _lrCtrl.text = (inv['lr_no'] ?? '').toString();
@@ -769,13 +846,13 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
         isSales: true,
       );
       if (_freightPaidBy == 'None') {
-        _loadingCtrl.text = '0';
-        _freightCtrl.text = '0';
+        _loadingCtrl.text = '';
+        _freightCtrl.text = '';
       } else {
-        _freightCtrl.text =
-            ((lastPrev['freight_charges'] as num?)?.toDouble() ?? 0.0).toString();
-        _loadingCtrl.text =
-            ((lastPrev['loading_charges'] as num?)?.toDouble() ?? 0.0).toString();
+        final fVal = (lastPrev['freight_charges'] as num?)?.toDouble() ?? 0.0;
+        final lVal = (lastPrev['loading_charges'] as num?)?.toDouble() ?? 0.0;
+        _freightCtrl.text = fVal > 0 ? fVal.toString() : '';
+        _loadingCtrl.text = lVal > 0 ? lVal.toString() : '';
       }
       if (_previousDiscount > 0) {
         _discountCtrl.text = _previousDiscount.toStringAsFixed(2);
@@ -890,8 +967,8 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
     _freightCtrl.text = (data['freight_charges'] ?? 0.0).toString();
     _previousPaid = 0.0;
     _previousDiscount = 0.0;
-    _paidAmountCtrl.text = '0';
-    _discountCtrl.text = '0';
+    _paidAmountCtrl.text = '';
+    _discountCtrl.text = '';
     _balanceAmountCtrl.text = '0';
     if (data['payment_account'] != null && data['payment_account'].toString().isNotEmpty) {
       _selectedPaymentAccount = data['payment_account'].toString();
@@ -911,11 +988,23 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
       for (var item in data['items']) {
         final itemGst = double.tryParse(item['gst_rate']?.toString() ?? '0') ?? 0.0;
         if (itemGst > maxGstRate) maxGstRate = itemGst;
+        final matchedProd = _findProductById(_toIntVal(item['product_id'])) ??
+            _products.cast<Map<String, dynamic>?>().firstWhere(
+              (p) => (p?['name'] ?? '').toString().trim().toLowerCase() == (item['name'] ?? '').toString().trim().toLowerCase(),
+              orElse: () => null,
+            );
+        final prodConv = double.tryParse(matchedProd?['conversion_factor']?.toString() ?? '') ?? 1.0;
         _items.add({
+          'product_id': _toIntVal(item['product_id']) ?? _toIntVal(matchedProd?['id']),
+          'sub_type_id': _toIntVal(item['sub_type_id']) ?? _toIntVal(matchedProd?['sub_type_id']),
+          'sub_type_name': item['sub_type_name']?.toString() ?? matchedProd?['sub_type']?['name']?.toString(),
           'desc': TextEditingController(text: item['name'] ?? ''),
           'hsn': TextEditingController(text: item['hsn'] ?? ''),
           'qty': TextEditingController(
             text: (item['quantity'] ?? '1').toString(),
+          ),
+          'sec_qty': TextEditingController(
+            text: (item['secondary_quantity'] ?? '').toString(),
           ),
           'rate': TextEditingController(
             text: (item['price_per_unit'] ?? '0').toString(),
@@ -931,7 +1020,9 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
           ),
           'unit_type': item['unit_type']?.toString() ?? '',
           'secondary_quantity': item['secondary_quantity']?.toString() ?? '',
-          'secondary_unit': item['secondary_unit']?.toString() ?? '',
+          'secondary_unit': (item['secondary_unit'] ?? matchedProd?['secondary_unit'] ?? '').toString(),
+          'conversion_factor': prodConv > 0 ? prodConv : 1.0,
+          'auto_convert': _isProdAutoConvert(matchedProd),
         });
       }
       
@@ -1050,17 +1141,22 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
   void _addItem() {
     setState(() {
       _items.add({
+        'product_id': null,
+        'sub_type_id': null,
+        'sub_type_name': null,
         'desc': TextEditingController(),
         'hsn': TextEditingController(),
         'qty': TextEditingController(text: '1'),
-        'rate': TextEditingController(text: '0'),
-                                'gst_rate': TextEditingController(text: '0.0'),
-        'discount': TextEditingController(text: '0.0'),
+        'sec_qty': TextEditingController(),
+        'rate': TextEditingController(),
+        'gst_rate': TextEditingController(),
+        'discount': TextEditingController(),
         'unit': TextEditingController(text: ''),
-
         'unit_type': '',
         'secondary_quantity': '',
         'secondary_unit': '',
+        'conversion_factor': 1.0,
+        'auto_convert': false,
       });
     });
   }
@@ -1307,6 +1403,8 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
           'description': (it['desc'] as TextEditingController).text.trim().isNotEmpty
               ? (it['desc'] as TextEditingController).text.trim()
               : 'Item',
+          'sub_type_id': it['sub_type_id'],
+          'sub_type_name': it['sub_type_name'],
           'hsn': (it['hsn'] as TextEditingController).text.trim(),
           'qty': q,
           'rate': r,
@@ -1323,7 +1421,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
           'unit': (it['unit'] as TextEditingController?)?.text.trim() ?? '',
           'amount': q * r,
           'unit_type': it['unit_type'] ?? '',
-          'secondary_quantity': it['secondary_quantity'] ?? '',
+          'secondary_quantity': (it['sec_qty'] as TextEditingController?)?.text.trim() ?? (it['secondary_quantity'] ?? ''),
           'secondary_unit': it['secondary_unit'] ?? '',
         };
       }).toList();
@@ -1399,15 +1497,42 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
     bool readOnly = false,
     ValueChanged<String>? onChanged,
   }) {
+    if (readOnly) {
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 10),
+        child: FormField<String>(
+          initialValue: ctrl.text,
+          validator: required
+              ? (_) => ctrl.text.trim().isEmpty ? '$label is required' : null
+              : null,
+          builder: (state) => Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              ReadOnlyFieldDisplay(
+                label: label,
+                value: ctrl.text,
+              ),
+              if (state.hasError)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4, left: 8),
+                  child: Text(
+                    state.errorText!,
+                    style: TextStyle(fontSize: 11.5, color: Colors.red.shade700),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      );
+    }
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
       child: TextFormField(
         controller: ctrl,
-        readOnly: readOnly,
         keyboardType: keyboard,
         decoration: InputDecoration(
           labelText: label,
-          hintText: hint,
+          hintText: hint ?? (keyboard == TextInputType.number ? '0' : null),
           border: const OutlineInputBorder(),
           isDense: true,
           contentPadding: const EdgeInsets.symmetric(
@@ -1416,7 +1541,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
           ),
         ),
         validator: required
-            ? (v) => v == null || v.isEmpty ? 'Required' : null
+            ? (v) => v == null || v.trim().isEmpty ? '$label is required' : null
             : null,
         onChanged: (v) {
           if (onChanged != null) onChanged(v);
@@ -1601,7 +1726,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                       ),
                     ),
                     style: const TextStyle(fontWeight: FontWeight.bold),
-                    validator: (v) => (v == null || v.trim().isEmpty) ? 'Required' : null,
+                    validator: (v) => (v == null || v.trim().isEmpty) ? 'Invoice Number is required' : null,
                     onChanged: (v) => _invoiceNo = v.trim(),
                   ),
                 ),
@@ -1637,20 +1762,11 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
             if (_saleOrderDateStr.isNotEmpty || _saleId != null)
               Padding(
                 padding: const EdgeInsets.only(bottom: 8),
-                child: TextFormField(
+                child: ReadOnlyFieldDisplay(
                   key: const Key('gst_sale_order_date_field'),
-                  controller: _saleOrderDateCtrl,
-                  readOnly: true,
-                  enabled: false,
-                  decoration: InputDecoration(
-                    labelText: 'Sales Order Date (Original Order Date)',
-                    border: const OutlineInputBorder(),
-                    isDense: true,
-                    contentPadding: const EdgeInsets.all(10),
-                    filled: true,
-                    fillColor: Colors.grey.shade100,
-                    prefixIcon: const Icon(Icons.event_note, size: 18),
-                  ),
+                  icon: Icons.event_note,
+                  label: 'Sales Order Date (Original Order Date)',
+                  value: _saleOrderDateCtrl.text.trim(),
                 ),
               ),
 
@@ -1743,6 +1859,98 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                             ),
                         ],
                       ),
+                      if (_products.isNotEmpty) ...[
+                        const SizedBox(height: 6),
+                        DropdownButtonFormField<int?>(
+                          key: Key('gst_item_${i}_product'),
+                          initialValue: _products.any((p) => _toIntVal(p['id']) == _toIntVal(it['product_id']))
+                              ? _toIntVal(it['product_id'])
+                              : null,
+                          isExpanded: true,
+                          decoration: const InputDecoration(
+                            labelText: 'Product (Optional Lookup)',
+                            border: OutlineInputBorder(),
+                            isDense: true,
+                            contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                          ),
+                          items: [
+                            const DropdownMenuItem<int?>(value: null, child: Text('Custom / Manual Item')),
+                            ..._products.map((p) => DropdownMenuItem<int?>(
+                                  value: _toIntVal(p['id']),
+                                  child: Text((p['name'] ?? '').toString(), overflow: TextOverflow.ellipsis),
+                                )),
+                          ],
+                          onChanged: (pid) {
+                            final p = _findProductById(pid);
+                            setState(() {
+                              it['product_id'] = pid;
+                              if (p != null) {
+                                (it['desc'] as TextEditingController).text = (p['name'] ?? '').toString();
+                                (it['hsn'] as TextEditingController).text = (p['hsn_code'] ?? '').toString();
+                                (it['unit'] as TextEditingController).text = (p['primary_unit'] ?? '').toString();
+                                it['unit_type'] = (p['primary_unit'] ?? '').toString();
+                                final defPrice = (p['default_selling_price'] as num?)?.toDouble() ?? 0.0;
+                                if (defPrice > 0) {
+                                  (it['rate'] as TextEditingController).text = CalculationService.formatStockQuantity(defPrice);
+                                }
+                                final gRate = (p['gst_rate'] as num?)?.toDouble() ?? 0.0;
+                                (it['gst_rate'] as TextEditingController).text = CalculationService.formatStockQuantity(gRate);
+                                it['secondary_unit'] = (p['secondary_unit'] ?? '').toString();
+                                final c = (p['conversion_factor'] as num?)?.toDouble() ?? 1.0;
+                                it['conversion_factor'] = c > 0 ? c : 1.0;
+                                final isAuto = _isProdAutoConvert(p);
+                                it['auto_convert'] = isAuto;
+                                it['sub_type_id'] = _toIntVal(p['sub_type_id']);
+                                it['sub_type_name'] = p['sub_type']?['name']?.toString() ?? p['sub_type_name']?.toString();
+                                if (isAuto && (it['secondary_unit'] ?? '').toString().trim().isNotEmpty && c > 0) {
+                                  final pq = double.tryParse((it['qty'] as TextEditingController).text.trim()) ?? 0.0;
+                                  (it['sec_qty'] as TextEditingController).text =
+                                      CalculationService.formatStockQuantity(pq / c);
+                                }
+                              }
+                              _recalculateBalanceFromInputs();
+                            });
+                          },
+                        ),
+                      ],
+                      Builder(
+                        builder: (_) {
+                          final subs = _subTypesForGstItem(it);
+                          if (subs.isEmpty) return const SizedBox.shrink();
+                          final validSub = subs.any((s) => _toIntVal(s['id']) == _toIntVal(it['sub_type_id']))
+                              ? _toIntVal(it['sub_type_id'])
+                              : null;
+                          return Padding(
+                            padding: const EdgeInsets.only(top: 6),
+                            child: DropdownButtonFormField<int?>(
+                              key: Key('gst_item_${i}_subtype'),
+                              initialValue: validSub,
+                              isExpanded: true,
+                              decoration: const InputDecoration(
+                                labelText: 'Sub-Type',
+                                border: OutlineInputBorder(),
+                                isDense: true,
+                                contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                              ),
+                              items: [
+                                const DropdownMenuItem<int?>(value: null, child: Text('None')),
+                                ...subs.map((st) => DropdownMenuItem<int?>(
+                                      value: _toIntVal(st['id']),
+                                      child: Text((st['name'] ?? '').toString(), overflow: TextOverflow.ellipsis),
+                                    )),
+                              ],
+                              onChanged: (val) => setState(() {
+                                it['sub_type_id'] = val;
+                                final m = subs.firstWhere(
+                                  (s) => _toIntVal(s['id']) == val,
+                                  orElse: () => <String, dynamic>{},
+                                );
+                                it['sub_type_name'] = val != null ? m['name']?.toString() : null;
+                              }),
+                            ),
+                          );
+                        },
+                      ),
                       const SizedBox(height: 6),
                       TextFormField(
                         key: Key('gst_item_${i}_desc'),
@@ -1782,18 +1990,63 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                               key: Key('gst_item_${i}_qty'),
                               controller: it['qty'],
                               keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                              decoration: const InputDecoration(
-                                labelText: 'Qty',
-                                border: OutlineInputBorder(),
+                              decoration: InputDecoration(
+                                labelText: (it['unit'] as TextEditingController).text.trim().isNotEmpty
+                                    ? 'Qty (${(it['unit'] as TextEditingController).text.trim()})'
+                                    : 'Qty',
+                                border: const OutlineInputBorder(),
                                 isDense: true,
-                                contentPadding: EdgeInsets.symmetric(
+                                contentPadding: const EdgeInsets.symmetric(
                                   horizontal: 10,
                                   vertical: 10,
                                 ),
                               ),
-                              onChanged: (_) => setState(() => _recalculateBalanceFromInputs()),
+                              onChanged: (val) => setState(() {
+                                final isAuto = it['auto_convert'] == true;
+                                final secU = (it['secondary_unit'] ?? '').toString().trim();
+                                final conv = (it['conversion_factor'] as num?)?.toDouble() ?? 1.0;
+                                if (isAuto && secU.isNotEmpty && conv > 0) {
+                                  final pq = double.tryParse(val.trim());
+                                  if (pq != null && pq >= 0) {
+                                    final secCtrl = it['sec_qty'] as TextEditingController?;
+                                    secCtrl?.text = CalculationService.formatStockQuantity(pq / conv);
+                                  }
+                                }
+                                _recalculateBalanceFromInputs();
+                              }),
                             ),
                           ),
+                          if ((it['secondary_unit'] ?? '').toString().trim().isNotEmpty) ...[
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: TextFormField(
+                                key: Key('gst_item_${i}_sec_qty'),
+                                controller: it['sec_qty'],
+                                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                decoration: InputDecoration(
+                                  labelText: 'Sec Qty (${it['secondary_unit']})',
+                                  border: const OutlineInputBorder(),
+                                  isDense: true,
+                                  contentPadding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 10,
+                                  ),
+                                ),
+                                onChanged: (val) => setState(() {
+                                  final isAuto = it['auto_convert'] == true;
+                                  final conv = (it['conversion_factor'] as num?)?.toDouble() ?? 1.0;
+                                  if (isAuto && conv > 0) {
+                                    final sq = double.tryParse(val.trim());
+                                    if (sq != null && sq >= 0) {
+                                      (it['qty'] as TextEditingController).text =
+                                          CalculationService.formatStockQuantity(sq * conv);
+                                    }
+                                  }
+                                  _recalculateBalanceFromInputs();
+                                }),
+                              ),
+                            ),
+                          ],
                           const SizedBox(width: 6),
                           Expanded(
                             child: TextFormField(
@@ -1987,8 +2240,8 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                     onChanged: (v) => setState(() {
                       _freightPaidBy = v!;
                       if (_freightPaidBy == 'None') {
-                        _loadingCtrl.text = '0';
-                        _freightCtrl.text = '0';
+                        _loadingCtrl.text = '';
+                        _freightCtrl.text = '';
                       }
                       _recalculateBalanceFromInputs();
                     }),

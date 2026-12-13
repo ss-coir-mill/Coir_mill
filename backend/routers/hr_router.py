@@ -432,6 +432,7 @@ def get_employee_full_report(
         if (w.description or "").strip() == "Advance"
     ]
     tx_acc_by_wage_id: dict[int, str] = {}
+    tx_rem_by_wage_id: dict[int, str] = {}
     if adv_wage_ids:
         linked_txs = db.query(models.Transaction).filter(
             or_(models.Transaction.company_id == company_id, models.Transaction.company_id.is_(None)),
@@ -439,8 +440,17 @@ def get_employee_full_report(
             models.Transaction.source_record_id.in_(adv_wage_ids),
         ).all()
         for t in linked_txs:
-            if t.source_record_id and (t.payment_account or "").strip():
-                tx_acc_by_wage_id[int(t.source_record_id)] = t.payment_account.strip()
+            if t.source_record_id:
+                sid = int(t.source_record_id)
+                if (t.payment_account or "").strip():
+                    tx_acc_by_wage_id[sid] = t.payment_account.strip()
+                tx_rem = (getattr(t, "remarks", None) or "").strip()
+                if tx_rem:
+                    tx_rem_by_wage_id[sid] = tx_rem
+                elif (t.description or "").strip():
+                    desc_s = t.description.strip()
+                    if desc_s.startswith("Employee Advance -") and ": " in desc_s:
+                        tx_rem_by_wage_id[sid] = desc_s.split(": ", 1)[1].strip()
 
     all_time_adv_taken = 0.0
     all_time_adv_ded = 0.0
@@ -469,6 +479,7 @@ def get_employee_full_report(
                     "payroll_id": pid if pid > 0 else None,
                     "payment_account": tx_acc_by_wage_id.get(int(w.id), "Cash"),
                     "is_paid": bool(w.is_paid),
+                    "remarks": (getattr(w, "remarks", None) or tx_rem_by_wage_id.get(int(w.id)) or "").strip() or None,
                 })
         elif desc == "Advance Deduction":
             all_time_adv_ded += amt
@@ -483,6 +494,7 @@ def get_employee_full_report(
                     "payroll_id": pid if pid > 0 else None,
                     "payment_account": "Payroll Settlement",
                     "is_paid": bool(w.is_paid),
+                    "remarks": (getattr(w, "remarks", None) or "").strip() or None,
                 })
         elif desc == "Payment":
             # Payroll disbursement mirror inside account ledger; covered under payrolls
@@ -497,6 +509,7 @@ def get_employee_full_report(
                     "amount": amt,
                     "is_paid": bool(w.is_paid),
                     "payroll_id": pid if pid > 0 else None,
+                    "remarks": (getattr(w, "remarks", None) or "").strip() or None,
                 })
 
     advances.sort(key=lambda r: (r["date"], r["id"]), reverse=True)
@@ -594,6 +607,7 @@ def get_employee_full_report(
             "balance": bal,
             "status": p.status or "Unpaid",
             "payment_account": getattr(p, "payment_account", None),
+            "remarks": (getattr(p, "remarks", None) or "").strip() or None,
         })
 
     return {
@@ -1216,10 +1230,11 @@ def _compute_standard_hourly_rate(
 
 
 def _ensure_payroll_payment_columns(db: Session):
-    """Non-destructively ensures payment_account_id and payment_account exist on payrolls."""
+    """Non-destructively ensures payment_account_id, payment_account, and remarks exist on HR/ledger tables."""
     try:
         insp = inspect(db.bind)
-        if "payrolls" not in insp.get_table_names():
+        tables = set(insp.get_table_names())
+        if "payrolls" not in tables:
             return
         cols = {c["name"] for c in insp.get_columns("payrolls")}
         if "payment_account_id" not in cols:
@@ -1228,6 +1243,12 @@ def _ensure_payroll_payment_columns(db: Session):
         if "payment_account" not in cols:
             db.execute(text("ALTER TABLE payrolls ADD COLUMN payment_account VARCHAR(255)"))
             db.commit()
+        for tbl_name in ("payrolls", "wage_records", "transactions"):
+            if tbl_name in tables:
+                tcols = {c["name"] for c in insp.get_columns(tbl_name)}
+                if "remarks" not in tcols:
+                    db.execute(text(f"ALTER TABLE {tbl_name} ADD COLUMN remarks TEXT"))
+                    db.commit()
     except Exception:
         db.rollback()
 
@@ -1504,6 +1525,7 @@ def calculate_payroll(
             holiday_additional_pay=p["holiday_additional_pay"],
             daily_salary_adjustments=p["daily_salary_adjustments"],
             calculation_breakdown=p["calculation_breakdown"],
+            remarks=(getattr(req, "remarks", None) or "").strip() or None,
         )
         db.add(payroll)
         db.flush()
@@ -1671,6 +1693,74 @@ def get_payroll(payroll_id: int, company_id: int = Depends(auth.get_current_comp
     return p
 
 
+@router.put("/payroll/{payroll_id}/remarks", response_model=schemas.Payroll)
+def update_payroll_remarks(
+    payroll_id: int,
+    payload: dict = Body(...),
+    company: models.Company = Depends(get_current_company),
+    current_user: models.User = Depends(require_permission("hr.payroll", "update", fallback="hr.payroll.disburse")),
+    db: Session = Depends(get_tenant_db),
+):
+    """Updates or appends remarks on a Payroll record and mirrors them to its linked Daily Ledger entry."""
+    _ensure_payroll_payment_columns(db)
+    p = db.query(models.Payroll).filter(
+        models.Payroll.company_id == company.id,
+        models.Payroll.id == payroll_id,
+    ).first()
+    if not p:
+        raise HTTPException(status_code=404, detail="Payroll not found")
+
+    VerificationLockGuard.check_mutation_allowed(
+        db=db,
+        current_user=current_user,
+        entity_type="payrolls",
+        entity_id=payroll_id,
+    )
+    from services.remark_utils import append_remark
+    raw_rem = (payload.get("remarks") or "").strip()
+    append_mode = bool(payload.get("append", False))
+    old_rem = getattr(p, "remarks", None)
+    new_rem = append_remark(old_rem, raw_rem) if append_mode else (raw_rem or None)
+    p.remarks = new_rem
+
+    linked_txn = db.query(models.Transaction).filter(
+        models.Transaction.company_id == company.id,
+        or_(
+            and_(
+                models.Transaction.source_module == "HR_PAYROLL",
+                models.Transaction.source_record_id == payroll_id,
+                models.Transaction.source_transaction_type == "PAYROLL_PAYMENT",
+            ),
+            and_(
+                models.Transaction.module == "HR",
+                models.Transaction.related_record_id == payroll_id,
+                or_(
+                    models.Transaction.source_transaction_type.is_(None),
+                    models.Transaction.source_transaction_type != "EMPLOYEE_ADVANCE",
+                ),
+            ),
+        ),
+    ).first()
+    if linked_txn is not None:
+        linked_txn.remarks = new_rem
+        linked_txn.updated_at = datetime.utcnow().isoformat()
+
+    GovernanceAuditHook.record_audit(
+        db=db,
+        actor=current_user,
+        action="PAYROLL_REMARKS_UPDATED",
+        entity_type="payrolls",
+        entity_id=payroll_id,
+        company_id=company.id,
+        organisation_id=getattr(current_user, "organization_id", None),
+        before_state={"remarks": old_rem},
+        after_state={"remarks": new_rem},
+    )
+    db.commit()
+    db.refresh(p)
+    return p
+
+
 @router.post("/payroll/{payroll_id}/payment", response_model=schemas.Payroll)
 def record_payroll_payment(
     payroll_id: int,
@@ -1757,6 +1847,12 @@ def record_payroll_payment(
         p.payment_account_id = None
         p.payment_account = None
 
+    from services.remark_utils import append_remark
+    req_remark = (getattr(req, "remarks", None) or "").strip()
+    if req_remark:
+        p.remarks = append_remark(getattr(p, "remarks", None), req_remark)
+    effective_rem = req_remark or (getattr(p, "remarks", None) or "").strip() or None
+
     # Update or insert/remove Advance Deduction and Payment wage records
     existing_ded = db.query(models.WageRecord).filter(
         models.WageRecord.company_id == company.id,
@@ -1767,6 +1863,8 @@ def record_payroll_payment(
         if existing_ded:
             existing_ded[0].amount = adv_ded
             existing_ded[0].date = pay_dt
+            if effective_rem:
+                existing_ded[0].remarks = effective_rem
         else:
             db.add(models.WageRecord(
                 company_id=company.id,
@@ -1776,6 +1874,7 @@ def record_payroll_payment(
                 amount=adv_ded,
                 is_paid=False,
                 payroll_id=payroll_id,
+                remarks=effective_rem,
             ))
     else:
         for d_row in existing_ded:
@@ -1790,6 +1889,8 @@ def record_payroll_payment(
         if existing_pay_wr:
             existing_pay_wr[0].amount = paid_amt
             existing_pay_wr[0].date = pay_dt
+            if effective_rem:
+                existing_pay_wr[0].remarks = effective_rem
         else:
             db.add(models.WageRecord(
                 company_id=company.id,
@@ -1799,6 +1900,7 @@ def record_payroll_payment(
                 amount=paid_amt,
                 is_paid=False,
                 payroll_id=payroll_id,
+                remarks=effective_rem,
             ))
     else:
         for pr_row in existing_pay_wr:
@@ -1816,6 +1918,10 @@ def record_payroll_payment(
             and_(
                 models.Transaction.module == "HR",
                 models.Transaction.related_record_id == payroll_id,
+                or_(
+                    models.Transaction.source_transaction_type.is_(None),
+                    models.Transaction.source_transaction_type != "EMPLOYEE_ADVANCE",
+                ),
             ),
         ),
     ).first()
@@ -1854,6 +1960,7 @@ def record_payroll_payment(
             existing_txn.payment_account = acc_label
             existing_txn.detail = detail_json
             existing_txn.description = desc
+            existing_txn.remarks = p.remarks
             existing_txn.updated_at = datetime.utcnow().isoformat()
         else:
             db.add(models.Transaction(
@@ -1871,6 +1978,7 @@ def record_payroll_payment(
                 source_record_id=payroll_id,
                 source_transaction_type="PAYROLL_PAYMENT",
                 description=desc,
+                remarks=p.remarks,
                 created_at=datetime.utcnow().isoformat(),
                 updated_at=datetime.utcnow().isoformat(),
             ))
@@ -2387,6 +2495,8 @@ def update_employee_advance(
 
     adv.amount = new_amount
     adv.date = adv_dt
+    if "remarks" in payload:
+        adv.remarks = (payload.get("remarks") or "").strip() or None
 
     payment_account = (payload.get("payment_account") or "").strip()
     if not payment_account:
@@ -2399,7 +2509,7 @@ def update_employee_advance(
 
     emp_obj = db.query(models.Employee).filter(models.Employee.id == adv.employee_id).first()
     emp_name = emp_obj.name if emp_obj else f"Emp ID: {adv.employee_id}"
-    remarks = (payload.get("remarks") or "").strip()
+    remarks = (adv.remarks or "").strip()
     desc = f"Employee Advance - {emp_name}: {remarks}" if remarks else f"Employee Advance - {emp_name} (Emp ID: {adv.employee_id})"
 
     upsert_linked_ledger_transaction(
@@ -2419,6 +2529,7 @@ def update_employee_advance(
         payment_account=payment_account,
         reference=(payload.get("reference") or None),
         description=desc,
+        remarks=remarks or None,
     )
 
     GovernanceAuditHook.record_audit(
@@ -2430,7 +2541,7 @@ def update_employee_advance(
         company_id=company.id,
         organisation_id=getattr(current_user, "organization_id", None),
         before_state=old_state,
-        after_state={"amount": new_amount, "date": date_str, "payment_account": payment_account},
+        after_state={"amount": new_amount, "date": date_str, "payment_account": payment_account, "remarks": remarks},
     )
     db.commit()
     db.refresh(adv)
@@ -2440,6 +2551,7 @@ def update_employee_advance(
         "amount": adv.amount,
         "date": date_str,
         "payment_account": payment_account,
+        "remarks": adv.remarks,
     }
 
 

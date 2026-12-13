@@ -17,6 +17,7 @@ import '../widgets/governance_badge.dart';
 import '../services/governance_service.dart';
 import '../widgets/contextual_lookup_dropdown.dart';
 import '../widgets/request_edit_delete_dialog.dart';
+import '../widgets/remark_display.dart';
 
 class DailyLedgerScreen extends StatefulWidget {
   final TransactionService? txnService;
@@ -1869,6 +1870,7 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                     ),
                   ],
                 ),
+              RemarkDisplayWidget(remarks: txn['remarks'], dense: true),
             ],
           ),
         ),
@@ -2020,6 +2022,11 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                   ],
                   if (txn['description'] != null && txn['description'].toString().isNotEmpty)
                     _buildDetailRow('Description', txn['description'].toString()),
+                  if ((txn['remarks'] ?? '').toString().trim().isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: RemarkDisplayWidget(remarks: txn['remarks'], label: 'Remark'),
+                    ),
 
                   const SizedBox(height: 16),
 
@@ -2463,6 +2470,7 @@ class _TransactionDialogState extends State<TransactionDialog> {
   final _foodHeadcountCtrl = TextEditingController(text: '1');
   final _foodRateCtrl = TextEditingController();
   final _descCtrl = TextEditingController();
+  final _remarksCtrl = TextEditingController();
   
   // Dynamic relation lists
   List<dynamic> _employees = [];
@@ -2532,6 +2540,7 @@ class _TransactionDialogState extends State<TransactionDialog> {
       _amountCtrl.text = txn['amount']?.toString() ?? '';
       _paidAmountCtrl.text = txn['paid_amount']?.toString() ?? txn['amount']?.toString() ?? '';
       _descCtrl.text = txn['description'] ?? '';
+      _remarksCtrl.text = txn['remarks']?.toString() ?? '';
 
       // Preserve payment mode from transaction or reference
       final mode = txn['payment_mode']?.toString() ?? txn['payment_method']?.toString();
@@ -2563,6 +2572,7 @@ class _TransactionDialogState extends State<TransactionDialog> {
     _foodHeadcountCtrl.dispose();
     _foodRateCtrl.dispose();
     _descCtrl.dispose();
+    _remarksCtrl.dispose();
     _qtyCtrl.dispose();
     super.dispose();
   }
@@ -2771,6 +2781,7 @@ class _TransactionDialogState extends State<TransactionDialog> {
               : int.tryParse(widget.editTxn!['related_record_id']?.toString() ?? ''),
           reference: ref.isNotEmpty ? ref : _selectedPaymentMode,
           description: _descCtrl.text.trim(),
+          remarks: _remarksCtrl.text.trim(),
           sourceModule: widget.editTxn!['source_module']?.toString(),
           sourceSection: widget.editTxn!['source_section']?.toString(),
           sourceRecordId: widget.editTxn!['source_record_id'] is int
@@ -2822,7 +2833,14 @@ class _TransactionDialogState extends State<TransactionDialog> {
           return;
         }
         if (_selectedEmployeeId != null) {
-          await _apiService.addEmployeeAdvance(_selectedEmployeeId!, paidAmount, "${dateStr}T00:00:00.000", paymentAccount: _account ?? 'Cash', paymentAccountType: _type);
+          await _apiService.addEmployeeAdvance(
+            _selectedEmployeeId!,
+            paidAmount,
+            "${dateStr}T00:00:00.000",
+            paymentAccount: _account ?? 'Cash',
+            paymentAccountType: _type,
+            remarks: _remarksCtrl.text.trim(),
+          );
           if (mounted) Navigator.pop(context, true);
           return;
         }
@@ -2959,6 +2977,7 @@ class _TransactionDialogState extends State<TransactionDialog> {
         paymentAccount: _account ?? 'Cash',
         reference: _selectedPaymentMode,
         description: _descCtrl.text.trim(),
+        remarks: _remarksCtrl.text.trim(),
       );
       
       if (mounted) Navigator.pop(context, true);
@@ -3388,6 +3407,16 @@ class _TransactionDialogState extends State<TransactionDialog> {
               TextFormField(
                 controller: _descCtrl,
                 decoration: const InputDecoration(labelText: 'Description / Particulars', border: OutlineInputBorder()),
+                maxLines: 2,
+              ),
+              const SizedBox(height: 10),
+              TextFormField(
+                controller: _remarksCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Remark (Optional)',
+                  hintText: 'Add remark(s) — one per line for multiple remarks',
+                  border: OutlineInputBorder(),
+                ),
                 maxLines: 2,
               ),
             ],

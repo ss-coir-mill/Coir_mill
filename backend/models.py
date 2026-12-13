@@ -381,6 +381,24 @@ class ProductType(Base):
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String(255), index=True)
 
+    sub_types = relationship("ProductSubType", back_populates="product_type")
+
+
+class ProductSubType(Base):
+    __tablename__ = "product_sub_types"
+    __table_args__ = (
+        UniqueConstraint('company_id', 'product_type_id', 'name', name='uq_product_subtype_company_type_name'),
+    )
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
+    offline_id = Column(String(255), nullable=True, index=True)
+    id = Column(Integer, primary_key=True, index=True)
+    product_type_id = Column(Integer, ForeignKey("product_types.id"), nullable=False, index=True)
+    name = Column(String(255), nullable=False, index=True)
+    is_active = Column(Boolean, default=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+
+    product_type = relationship("ProductType", back_populates="sub_types")
+
 class RatioConfig(Base):
     __tablename__ = "ratio_configs"
     company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
@@ -421,6 +439,8 @@ class RawMaterialPurchase(Base):
     offline_id = Column(String(255), nullable=True, index=True)
     id = Column(Integer, primary_key=True, index=True)
     product_id = Column(Integer, ForeignKey("products.id"), nullable=True) # Linked to product master
+    sub_type_id = Column(Integer, ForeignKey("product_sub_types.id"), nullable=True)
+    sub_type_name = Column(String(255), nullable=True)
     quantity_primary = Column(Float) # numbers
     quantity_secondary = Column(Float, nullable=True) # load
     unit_type = Column(String(255), nullable=True) # Numbers, Load, KG, Bundle, etc.
@@ -439,6 +459,7 @@ class RawMaterialPurchase(Base):
     employee = relationship("Employee")
     vendor = relationship("Vendor")
     product = relationship("Product")
+    sub_type = relationship("ProductSubType")
 
 class Product(Base):
     __tablename__ = "products"
@@ -448,6 +469,7 @@ class Product(Base):
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String(255), index=True)
     type_id = Column(Integer, ForeignKey("product_types.id"), nullable=True)
+    sub_type_id = Column(Integer, ForeignKey("product_sub_types.id"), nullable=True)
     primary_unit = Column(String(255))
     secondary_unit = Column(String(255), nullable=True)
     conversion_factor = Column(Float, default=1.0) # 1 Secondary = X Primary
@@ -459,6 +481,7 @@ class Product(Base):
     auto_convert = Column(Boolean, default=False)
 
     product_type = relationship("ProductType")
+    sub_type = relationship("ProductSubType")
 
 class ProductEntry(Base):
     __tablename__ = "product_entries"
@@ -515,6 +538,8 @@ class InvoiceItem(Base):
     id = Column(Integer, primary_key=True, index=True)
     invoice_id = Column(Integer, ForeignKey("invoices.id"))
     product_id = Column(Integer, ForeignKey("products.id"))
+    sub_type_id = Column(Integer, ForeignKey("product_sub_types.id"), nullable=True)
+    sub_type_name = Column(String(255), nullable=True)
     quantity = Column(Float)
     unit_type = Column(String(255), default="Primary")
     price_per_unit = Column(Float)
@@ -525,6 +550,7 @@ class InvoiceItem(Base):
 
     invoice = relationship("Invoice", back_populates="items")
     product = relationship("Product")
+    sub_type = relationship("ProductSubType")
 
 class WageRecord(Base):
     __tablename__ = "wage_records"
@@ -537,6 +563,7 @@ class WageRecord(Base):
     amount = Column(Float)
     is_paid = Column(Boolean, default=False)
     payroll_id = Column(Integer, default=0, nullable=True)
+    remarks = Column(Text, nullable=True)
 
     employee = relationship("Employee")
 
@@ -635,6 +662,7 @@ class Payroll(Base):
     calculation_breakdown = Column(Text, nullable=True)
     payment_account_id = Column(Integer, nullable=True)
     payment_account = Column(String(255), nullable=True)
+    remarks = Column(Text, nullable=True)
 
     employee = relationship("Employee")
 
@@ -672,6 +700,7 @@ class Transaction(Base):
     related_record_id = Column(Integer, nullable=True)
     reference = Column(String(255), nullable=True)
     description = Column(String(255), nullable=True)
+    remarks = Column(Text, nullable=True)
     attachment_path = Column(String(255), nullable=True)
     source_module = Column(String(255), nullable=True)
     source_section = Column(String(255), nullable=True)
@@ -757,7 +786,7 @@ class GstInvoice(Base):
     igst_amount = Column(Float)
     round_off = Column(Float)
     grand_total = Column(Float)
-    remarks = Column(String(255))
+    remarks = Column(Text, nullable=True)
     bank_details = Column(String(255))
     payment_account = Column(String(255))
     payment_account_type = Column(String(100))
@@ -818,6 +847,8 @@ class GstInvoiceItem(Base):
     unit_type = Column(String(50))
     secondary_quantity = Column(String(50))
     secondary_unit = Column(String(50))
+    sub_type_id = Column(Integer, nullable=True)
+    sub_type_name = Column(String(255), nullable=True)
 
 class PurchaseInvoice(Base):
     __tablename__ = 'purchase_invoices'
@@ -885,6 +916,8 @@ class PurchaseInvoiceItem(Base):
     purchase_invoice_id = Column(Integer, ForeignKey('purchase_invoices.id'))
     s_no = Column(Integer)
     product_id = Column(Integer, nullable=True)
+    sub_type_id = Column(Integer, nullable=True)
+    sub_type_name = Column(String(255), nullable=True)
     description = Column(String(255))
     hsn = Column(String(100))
     primary_qty = Column(Float, default=0.0)

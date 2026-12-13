@@ -334,27 +334,32 @@ def create_asset(
     """
     _verify_asset_access(db, current_user, company_id, "create")
 
-    # 1. Resolve Organization ID
+    # 1. Resolve Organization ID (falling back to company's org or default org 1 for system admins)
     org_id = getattr(current_user, "organization_id", None)
     if not org_id:
         comp = db.query(models.Company).filter(models.Company.id == company_id).first()
         if comp:
             org_id = comp.organization_id or getattr(comp, "organisation_id", None)
 
-    # 2. Verify Asset Type (accessible to this company / organization)
+    # 2. Verify Asset Type (accessible to this company / organization / global admin)
     conditions = [
         AssetType.scope == "system",
         and_(AssetType.scope == "company", AssetType.company_id == company_id)
     ]
     if org_id:
         conditions.append(and_(AssetType.scope == "organization", AssetType.organization_id == org_id))
+    elif getattr(current_user, "is_global_admin", False) or getattr(current_user, "role", "") in ("SuperAdmin", "OrgAdmin"):
+        conditions.append(AssetType.scope == "organization")
 
     asset_type = db.query(AssetType).filter(
         AssetType.id == payload.asset_type_id,
         or_(*conditions)
     ).first()
     if not asset_type:
-        raise HTTPException(status_code=400, detail="Invalid asset type ID for this company.")
+        raise HTTPException(status_code=400, detail=f"Asset category #{payload.asset_type_id} is not active or accessible for company #{company_id}.")
+
+    if not org_id:
+        org_id = asset_type.organization_id or 1
 
     # 3. Handle optional Asset Code and Name (e.g. when core specs are hidden)
     import uuid
@@ -372,7 +377,12 @@ def create_asset(
         UniversalAsset.asset_code == clean_code
     ).first()
     if existing_code:
-        raise HTTPException(status_code=400, detail=f"Asset with code '{clean_code}' already exists in this company.")
+        if getattr(existing_code, "is_active", True) is False:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Asset code '{clean_code}' already exists in archived/decommissioned assets for this company. Please use a different Asset Code."
+            )
+        raise HTTPException(status_code=400, detail=f"Asset code '{clean_code}' already exists in this company.")
 
     # 4. Resolve Active Version Snapshot
     latest_ver = db.query(AssetTypeVersion).filter(
@@ -636,7 +646,12 @@ def delete_asset(
     and asset status is safely transitioned to 'Decommissioned'.
     """
     _verify_asset_access(db, current_user, company_id, "delete")
-    VerificationLockGuard.check_mutation_allowed("universal_assets", asset_id)
+    VerificationLockGuard.check_mutation_allowed(
+        db=db,
+        current_user=current_user,
+        entity_type="universal_assets",
+        entity_id=asset_id,
+    )
 
     asset = db.query(UniversalAsset).filter(
         UniversalAsset.id == asset_id,

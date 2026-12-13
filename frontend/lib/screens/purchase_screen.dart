@@ -7,6 +7,7 @@ import '../services/purchase_invoice_service.dart';
 import '../services/pdf_invoice_service.dart';
 import '../widgets/bulk_payment_dialog.dart';
 import '../widgets/invoice_payment_dialog.dart';
+import '../widgets/remark_display.dart';
 import 'purchase_invoice_screen.dart';
 
 import 'dart:convert';
@@ -1206,7 +1207,7 @@ class _PurchaseInvoicesTabState extends State<PurchaseInvoicesTab> {
                 ],
                 if ((inv['remarks'] ?? '').toString().isNotEmpty) ...[
                   const SizedBox(height: 6),
-                  _detailRow('Remarks', inv['remarks'].toString()),
+                  RemarkDisplayWidget(remarks: inv['remarks'], label: 'Remark'),
                 ],
                 const SizedBox(height: 12),
                 Wrap(
@@ -1323,7 +1324,10 @@ class _PurchaseInvoicesTabState extends State<PurchaseInvoicesTab> {
                     final invNo = (inv['invoice_no'] ?? 'PINV-$invId').toString();
                     final dateStr = (inv['invoice_date'] ?? '').toString();
                     final double grandTot = (inv['grand_total'] as num?)?.toDouble() ?? 0.0;
+                    final double prevPaid = (inv['previous_paid'] as num?)?.toDouble() ?? 0.0;
                     final double paid = (inv['paid_amount'] as num?)?.toDouble() ?? 0.0;
+                    final double totalPaid = prevPaid + paid;
+                    final double disc = (inv['discount'] as num?)?.toDouble() ?? 0.0;
                     final double bal = (inv['balance_amount'] as num?)?.toDouble() ?? 0.0;
                     final status = (inv['status'] ?? 'Unpaid').toString();
                     final purRef = inv['purchase_id'] != null ? 'PUR-${inv['purchase_id']}' : 'Standalone';
@@ -1336,13 +1340,19 @@ class _PurchaseInvoicesTabState extends State<PurchaseInvoicesTab> {
                           child: const Icon(Icons.receipt_long, color: Colors.white, size: 20),
                         ),
                         title: Text('$invNo • $vendorName', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-                        subtitle: Text(
-                          '$purRef • $dateStr • $status'
-                          '${inv['payment_account'] != null && inv['payment_account'].toString().isNotEmpty ? '\nA/C: ${inv['payment_account']}' : ''}'
-                          '${bal > 0.01 ? ' • Bal: ₹${bal.toStringAsFixed(2)}' : ''}',
-                          style: const TextStyle(fontSize: 12),
+                        subtitle: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              '$purRef • $dateStr • $status'
+                              '${inv['payment_account'] != null && inv['payment_account'].toString().isNotEmpty ? ' • A/C: ${inv['payment_account']}' : ''}\n'
+                              'Paid: ₹${totalPaid.toStringAsFixed(2)}${disc > 0 ? ' • Disc: ₹${disc.toStringAsFixed(2)}' : ''}${bal > 0.01 ? ' • Bal: ₹${bal.toStringAsFixed(2)}' : ''}',
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                            RemarkDisplayWidget(remarks: inv['remarks'], dense: true),
+                          ],
                         ),
-                        isThreeLine: true,
                         onTap: () => _showInvoiceDetails(invId),
                         trailing: Row(
                           mainAxisSize: MainAxisSize.min,
@@ -1355,8 +1365,10 @@ class _PurchaseInvoicesTabState extends State<PurchaseInvoicesTab> {
                                   '₹${grandTot.toStringAsFixed(2).replaceAll(RegExp(r'\.00$'), '')}',
                                   style: TextStyle(fontWeight: FontWeight.bold, color: Colors.teal.shade800, fontSize: 14),
                                 ),
-                                if (paid > 0)
-                                  Text('Paid: ₹${paid.toStringAsFixed(0)}', style: const TextStyle(fontSize: 10, color: Colors.blueGrey)),
+                                if (totalPaid > 0)
+                                  Text('Paid: ₹${totalPaid.toStringAsFixed(0)}', style: const TextStyle(fontSize: 10, color: Colors.blueGrey)),
+                                if (disc > 0)
+                                  Text('Disc: ₹${disc.toStringAsFixed(0)}', style: const TextStyle(fontSize: 10, color: Colors.deepPurple)),
                               ],
                             ),
                             PopupMenuButton<String>(
@@ -2100,9 +2112,12 @@ typedef PurchaseSaveCallback = Future<void> Function(Map<String, dynamic> data, 
 
 class _PurchaseItemDraft {
   int? productId;
+  int? subTypeId;
+  String? subTypeName;
   String primaryUnit;
   String secondaryUnit;
   double conversionFactor;
+  bool autoConvert;
   String qtySource;
   String priceSource;
   bool isUpdating = false;
@@ -2114,19 +2129,22 @@ class _PurchaseItemDraft {
 
   _PurchaseItemDraft({
     this.productId,
+    this.subTypeId,
+    this.subTypeName,
     this.primaryUnit = 'KG',
     this.secondaryUnit = '',
     this.conversionFactor = 1.0,
+    this.autoConvert = false,
     this.qtySource = 'primary',
     this.priceSource = 'primary',
     String initialPriQty = '',
     String initialSecQty = '',
     String initialPriPrice = '',
     String initialSecPrice = '',
-  })  : priQtyCtrl = TextEditingController(text: initialPriQty),
-        secQtyCtrl = TextEditingController(text: initialSecQty),
-        priPriceCtrl = TextEditingController(text: initialPriPrice),
-        secPriceCtrl = TextEditingController(text: initialSecPrice);
+  }) : priQtyCtrl = TextEditingController(text: initialPriQty),
+       secQtyCtrl = TextEditingController(text: initialSecQty),
+       priPriceCtrl = TextEditingController(text: initialPriPrice),
+       secPriceCtrl = TextEditingController(text: initialSecPrice);
 
   bool get hasSecondaryUnit {
     final s = secondaryUnit.trim();
@@ -2169,6 +2187,7 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
 
   late final List<dynamic> _candidateMaterials;
   final List<_PurchaseItemDraft> _items = [];
+  List<Map<String, dynamic>> _allSubTypes = [];
   int? _selectedEmpId;
   int? _selectedVendorId;
   late DateTime _selectedDateTime;
@@ -2177,9 +2196,28 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
 
   bool get _isEdit => widget.item != null;
 
+  bool _isProductAutoConvert(Map<String, dynamic>? prod) {
+    final ac = prod?['auto_convert'];
+    return ac == true || ac == 1 || ac == '1';
+  }
+
+  List<Map<String, dynamic>> _subTypesForProduct(int? productId) {
+    final prod = _findProduct(productId);
+    final typeId = _toInt(prod?['type_id'] ?? prod?['product_type']?['id']);
+    if (typeId == null) return [];
+    return _allSubTypes.where((st) => _toInt(st['product_type_id']) == typeId).toList();
+  }
+
   @override
   void initState() {
     super.initState();
+    try {
+      Provider.of<ApiService>(context, listen: false).getProductSubTypes().then((rows) {
+        if (mounted && rows.isNotEmpty) {
+          setState(() => _allSubTypes = rows);
+        }
+      }).catchError((_) {});
+    } catch (_) {}
     final item = widget.item;
     final int? editProdId = _isEdit ? _toInt(item!['product_id']) : null;
     _selectedEmpId = _isEdit
@@ -2206,6 +2244,7 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
       final pUnit = _resolvePrimaryUnit(prod, item['unit_type']);
       final sUnit = _resolveSecondaryUnit(prod, null);
       final conv = _resolveConversionFactor(prod);
+      final isAutoConvert = _isProductAutoConvert(prod);
       final hasSec = CalculationService.hasSecondaryUnit(sUnit) &&
           pUnit.trim().toLowerCase() != sUnit.trim().toLowerCase();
 
@@ -2221,7 +2260,7 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
       if (hasSec) {
         if (sq != null) {
           initSecQty = CalculationService.formatStockQuantity(sq);
-        } else if (pq != null) {
+        } else if (pq != null && isAutoConvert) {
           initSecQty = CalculationService.formatStockQuantity(
             CalculationService.convertPrimaryToSecondary(pq, conv),
           );
@@ -2257,9 +2296,14 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
       _items.add(
         _PurchaseItemDraft(
           productId: editProdId,
+          subTypeId: _toInt(item['sub_type_id']) ?? _toInt(prod?['sub_type_id']),
+          subTypeName: item['sub_type_name']?.toString() ??
+              item['sub_type']?['name']?.toString() ??
+              prod?['sub_type']?['name']?.toString(),
           primaryUnit: pUnit,
           secondaryUnit: sUnit,
           conversionFactor: conv,
+          autoConvert: isAutoConvert,
           qtySource: usedSec ? 'secondary' : 'primary',
           priceSource: usedSec ? 'secondary' : 'primary',
           initialPriQty: initPriQty,
@@ -2281,6 +2325,7 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
     final pUnit = _resolvePrimaryUnit(prod, null);
     final sUnit = _resolveSecondaryUnit(prod, null);
     final conv = _resolveConversionFactor(prod);
+    final isAutoConvert = _isProductAutoConvert(prod);
     final hasSec = CalculationService.hasSecondaryUnit(sUnit) &&
         pUnit.trim().toLowerCase() != sUnit.trim().toLowerCase();
     final defPrice = double.tryParse(prod?['default_purchase_price']?.toString() ?? '');
@@ -2293,9 +2338,12 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
         : '';
     return _PurchaseItemDraft(
       productId: firstPid,
+      subTypeId: _toInt(prod?['sub_type_id']),
+      subTypeName: prod?['sub_type']?['name']?.toString() ?? prod?['sub_type_name']?.toString(),
       primaryUnit: pUnit,
       secondaryUnit: sUnit,
       conversionFactor: conv,
+      autoConvert: isAutoConvert,
       initialPriPrice: initPriPrice,
       initialSecPrice: initSecPrice,
     );
@@ -2355,6 +2403,9 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
       item.primaryUnit = _resolvePrimaryUnit(prod, item.primaryUnit);
       item.secondaryUnit = _resolveSecondaryUnit(prod, null);
       item.conversionFactor = _resolveConversionFactor(prod);
+      item.autoConvert = _isProductAutoConvert(prod);
+      item.subTypeId = _toInt(prod['sub_type_id']);
+      item.subTypeName = prod['sub_type']?['name']?.toString() ?? prod['sub_type_name']?.toString();
 
       final defPrice = double.tryParse(prod['default_purchase_price']?.toString() ?? '');
       if (defPrice != null && defPrice > 0) {
@@ -2372,16 +2423,18 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
 
       item.isUpdating = true;
       try {
-        final pq = double.tryParse(item.priQtyCtrl.text.replaceAll(',', '').trim());
-        final sq = double.tryParse(item.secQtyCtrl.text.replaceAll(',', '').trim());
-        if (item.qtySource == 'secondary' && sq != null && sq >= 0) {
-          item.priQtyCtrl.text = CalculationService.formatStockQuantity(
-            CalculationService.convertSecondaryToPrimary(sq, item.conversionFactor),
-          );
-        } else if (pq != null && pq >= 0) {
-          item.secQtyCtrl.text = CalculationService.formatStockQuantity(
-            CalculationService.convertPrimaryToSecondary(pq, item.conversionFactor),
-          );
+        if (item.autoConvert) {
+          final pq = double.tryParse(item.priQtyCtrl.text.replaceAll(',', '').trim());
+          final sq = double.tryParse(item.secQtyCtrl.text.replaceAll(',', '').trim());
+          if (item.qtySource == 'secondary' && sq != null && sq >= 0) {
+            item.priQtyCtrl.text = CalculationService.formatStockQuantity(
+              CalculationService.convertSecondaryToPrimary(sq, item.conversionFactor),
+            );
+          } else if (pq != null && pq >= 0) {
+            item.secQtyCtrl.text = CalculationService.formatStockQuantity(
+              CalculationService.convertPrimaryToSecondary(pq, item.conversionFactor),
+            );
+          }
         }
 
         final pp = double.tryParse(item.priPriceCtrl.text.replaceAll(',', '').trim());
@@ -2412,6 +2465,7 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
       _errorMessage = null;
       if (isQuantity) {
         item.qtySource = fromPrimary ? 'primary' : 'secondary';
+        if (!item.autoConvert) return;
       } else {
         item.priceSource = fromPrimary ? 'primary' : 'secondary';
       }
@@ -2495,10 +2549,12 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
 
       if (it.hasSecondaryUnit &&
           CalculationService.isValidConversionFactor(it.conversionFactor)) {
-        if (it.qtySource == 'secondary' && sq != null && sq >= 0) {
-          pq = CalculationService.convertSecondaryToPrimary(sq, it.conversionFactor);
-        } else if (pq != null && pq >= 0) {
-          sq ??= CalculationService.convertPrimaryToSecondary(pq, it.conversionFactor);
+        if (it.autoConvert) {
+          if (it.qtySource == 'secondary' && sq != null && sq >= 0) {
+            pq = CalculationService.convertSecondaryToPrimary(sq, it.conversionFactor);
+          } else if (pq != null && pq >= 0) {
+            sq ??= CalculationService.convertPrimaryToSecondary(pq, it.conversionFactor);
+          }
         }
 
         if (it.priceSource == 'secondary' && sp != null && sp >= 0) {
@@ -2527,6 +2583,8 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
 
       payloads.add({
         'product_id': it.productId,
+        'sub_type_id': it.subTypeId,
+        'sub_type_name': it.subTypeName,
         'quantity_primary': CalculationService.roundStockQuantity(finalPriQty),
         'quantity_secondary': it.hasSecondaryUnit && sq != null
             ? CalculationService.roundStockQuantity(sq)
@@ -2788,13 +2846,53 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
                             onChanged: _saving ? null : (v) => _onProductSelected(it, v),
                             validator: (v) => v == null ? 'Please select a material' : null,
                           ),
+                          Builder(
+                            builder: (_) {
+                              final subTypes = _subTypesForProduct(it.productId);
+                              if (subTypes.isEmpty) return const SizedBox.shrink();
+                              final validSub = subTypes.any((s) => _toInt(s['id']) == it.subTypeId)
+                                  ? it.subTypeId
+                                  : null;
+                              return Padding(
+                                padding: const EdgeInsets.only(top: 10),
+                                child: DropdownButtonFormField<int?>(
+                                  key: Key('pur_item_${i}_subtype'),
+                                  initialValue: validSub,
+                                  isExpanded: true,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Sub-Type',
+                                    isDense: true,
+                                    border: OutlineInputBorder(),
+                                    contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                                  ),
+                                  items: [
+                                    const DropdownMenuItem<int?>(value: null, child: Text('None')),
+                                    ...subTypes.map((st) => DropdownMenuItem<int?>(
+                                          value: _toInt(st['id']),
+                                          child: Text((st['name'] ?? '').toString(), overflow: TextOverflow.ellipsis),
+                                        )),
+                                  ],
+                                  onChanged: _saving
+                                      ? null
+                                      : (val) => setState(() {
+                                            it.subTypeId = val;
+                                            final m = subTypes.firstWhere(
+                                              (s) => _toInt(s['id']) == val,
+                                              orElse: () => <String, dynamic>{},
+                                            );
+                                            it.subTypeName = val != null ? m['name']?.toString() : null;
+                                          }),
+                                ),
+                              );
+                            },
+                          ),
                           if (hasSec) ...[
                             const SizedBox(height: 6),
                             Text(
-                              '1 $sUnitDisplay = ${CalculationService.formatStockQuantity(it.conversionFactor)} $pUnit',
+                              '1 $sUnitDisplay = ${CalculationService.formatStockQuantity(it.conversionFactor)} $pUnit${it.autoConvert ? ' • Auto Convert ON' : ' • Manual Qty (Auto Convert OFF)'}',
                               style: TextStyle(
                                 fontSize: 11,
-                                color: Colors.blueGrey.shade700,
+                                color: it.autoConvert ? Colors.blueGrey.shade700 : Colors.deepOrange.shade700,
                                 fontWeight: FontWeight.w500,
                               ),
                             ),

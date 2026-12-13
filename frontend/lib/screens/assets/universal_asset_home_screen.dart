@@ -1,6 +1,7 @@
 import '../../widgets/maintenance_form_dialog.dart';
 import '../../widgets/maintenance_payment_dialog.dart';
 import '../../widgets/expiry_notifications_panel.dart';
+import '../../widgets/remark_display.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../services/asset_service.dart';
@@ -49,8 +50,11 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
 
   // Filter States - Tab 2 (Maintenance)
   int? _maintSelectedAssetId;
+  int? _maintSelectedTypeId;
   String _maintStatusFilter = 'All';
   String _maintPaymentStatusFilter = 'All';
+  DateTime? _maintFromDate;
+  DateTime? _maintToDate;
   final TextEditingController _maintSearchCtrl = TextEditingController();
   VoidCallback? _dataChangeListener;
 
@@ -95,8 +99,11 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
       );
       final maintRecords = await _assetService.listMaintenanceRecords(
         assetId: _maintSelectedAssetId,
+        assetTypeId: _maintSelectedTypeId,
         statusFilter: _maintStatusFilter == 'All' ? null : _maintStatusFilter,
         paymentStatus: _maintPaymentStatusFilter == 'All' ? null : _maintPaymentStatusFilter,
+        fromDate: _maintFromDate,
+        toDate: _maintToDate,
         search: _maintSearchCtrl.text.trim().isNotEmpty ? _maintSearchCtrl.text.trim() : null,
       );
       final reminders = await _reportService.getReminders(daysAhead: 90);
@@ -728,31 +735,6 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
                     );
                   },
                 ),
-                const SizedBox(height: 8),
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: [
-                      const Text('Payment: ', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.black54)),
-                      const SizedBox(width: 4),
-                      ...['All', 'UNPAID', 'PARTIALLY PAID', 'FULLY PAID'].map((pStatus) {
-                        final isSelected = _maintPaymentStatusFilter == pStatus;
-                        return Padding(
-                          padding: const EdgeInsets.only(right: 6),
-                          child: FilterChip(
-                            label: Text(pStatus, style: TextStyle(fontSize: 11, fontWeight: isSelected ? FontWeight.bold : FontWeight.normal)),
-                            selected: isSelected,
-                            onSelected: (sel) {
-                              setState(() => _maintPaymentStatusFilter = pStatus);
-                              _loadAllData();
-                            },
-                            visualDensity: VisualDensity.compact,
-                          ),
-                        );
-                      }),
-                    ],
-                  ),
-                ),
               ],
             ),
           ),
@@ -761,22 +743,20 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
           Expanded(
             child: _assets.isEmpty
                 ? Center(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(Icons.inventory_2_outlined, size: 64, color: Colors.grey.shade400),
-                        const SizedBox(height: 12),
-                        const Text('No assets found matching filters', style: TextStyle(fontSize: 16, color: Colors.grey)),
-                        const SizedBox(height: 16),
-                        FilledButton.icon(
-                          onPressed: () async {
-                            final res = await Navigator.push(context, MaterialPageRoute(builder: (_) => const AssetFormScreen()));
-                            if (res == true) _loadAllData();
-                          },
-                          icon: const Icon(Icons.add),
-                          label: const Text('Register New Asset'),
-                        ),
-                      ],
+                    child: Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(Icons.inventory_2_outlined, size: 64, color: Colors.grey.shade400),
+                          const SizedBox(height: 12),
+                          const Text(
+                            'No assets found matching filters',
+                            style: TextStyle(fontSize: 16, color: Colors.grey),
+                            textAlign: TextAlign.center,
+                          ),
+                        ],
+                      ),
                     ),
                   )
                 : RefreshIndicator(
@@ -983,68 +963,199 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
                 const SizedBox(height: 8),
                 LayoutBuilder(
                   builder: (context, constraints) {
-                    final isNarrow = constraints.maxWidth < 500;
+                    final isNarrow = constraints.maxWidth < 600;
+                    final categoryDropdown = DropdownButtonFormField<int?>(
+                      key: const Key('maint_category_filter'),
+                      initialValue: _maintSelectedTypeId,
+                      isExpanded: true,
+                      decoration: const InputDecoration(labelText: 'Category', isDense: true, border: OutlineInputBorder()),
+                      items: [
+                        const DropdownMenuItem<int?>(value: null, child: Text('All Categories')),
+                        ..._assetTypes.map((t) => DropdownMenuItem<int?>(
+                              value: t['id'] as int,
+                              child: Text((t['name'] ?? '').toString(), overflow: TextOverflow.ellipsis),
+                            )),
+                      ],
+                      onChanged: (v) {
+                        setState(() {
+                          _maintSelectedTypeId = v;
+                          _maintSelectedAssetId = null;
+                        });
+                        _loadAllData();
+                      },
+                    );
+                    final filteredAssetsForMaint = _maintSelectedTypeId == null
+                        ? _assets
+                        : _assets.where((a) => a['asset_type_id'] == _maintSelectedTypeId).toList();
+                    final assetDropdown = DropdownButtonFormField<int?>(
+                      key: const Key('maint_asset_filter'),
+                      initialValue: filteredAssetsForMaint.any((a) => a['id'] == _maintSelectedAssetId) ? _maintSelectedAssetId : null,
+                      isExpanded: true,
+                      decoration: const InputDecoration(labelText: 'Filter Asset', isDense: true, border: OutlineInputBorder()),
+                      items: [
+                        const DropdownMenuItem<int?>(value: null, child: Text('All Assets')),
+                        ...filteredAssetsForMaint.map((a) => DropdownMenuItem<int?>(
+                              value: a['id'] as int,
+                              child: Text('${a['name']} (${a['asset_code']})', overflow: TextOverflow.ellipsis),
+                            )),
+                      ],
+                      onChanged: (v) {
+                        setState(() => _maintSelectedAssetId = v);
+                        _loadAllData();
+                      },
+                    );
+                    final statusDropdown = DropdownButtonFormField<String>(
+                      key: const Key('maint_status_filter'),
+                      initialValue: _maintStatusFilter,
+                      isExpanded: true,
+                      decoration: const InputDecoration(labelText: 'Status', isDense: true, border: OutlineInputBorder()),
+                      items: ['All', 'Scheduled', 'In Progress', 'Completed', 'Cancelled']
+                          .map((s) => DropdownMenuItem(value: s, child: Text(s, overflow: TextOverflow.ellipsis)))
+                          .toList(),
+                      onChanged: (v) {
+                        setState(() => _maintStatusFilter = v ?? 'All');
+                        _loadAllData();
+                      },
+                    );
+                    final fromDatePicker = InkWell(
+                      key: const Key('maint_from_date_filter'),
+                      onTap: () async {
+                        final picked = await showDatePicker(
+                          context: context,
+                          initialDate: _maintFromDate ?? DateTime.now(),
+                          firstDate: DateTime(2000),
+                          lastDate: _maintToDate ?? DateTime(2100),
+                        );
+                        if (picked != null && mounted) {
+                          setState(() => _maintFromDate = picked);
+                          _loadAllData();
+                        }
+                      },
+                      child: InputDecorator(
+                        decoration: InputDecoration(
+                          labelText: 'From Date',
+                          isDense: true,
+                          border: const OutlineInputBorder(),
+                          suffixIcon: _maintFromDate != null
+                              ? IconButton(
+                                  icon: const Icon(Icons.clear, size: 16),
+                                  onPressed: () {
+                                    setState(() => _maintFromDate = null);
+                                    _loadAllData();
+                                  },
+                                )
+                              : const Icon(Icons.calendar_today, size: 16),
+                        ),
+                        child: Text(
+                          _maintFromDate != null ? DateFormat('dd MMM yyyy').format(_maintFromDate!) : 'Any',
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 13, color: _maintFromDate != null ? Colors.black87 : Colors.grey.shade600),
+                        ),
+                      ),
+                    );
+                    final toDatePicker = InkWell(
+                      key: const Key('maint_to_date_filter'),
+                      onTap: () async {
+                        final picked = await showDatePicker(
+                          context: context,
+                          initialDate: _maintToDate ?? (_maintFromDate ?? DateTime.now()),
+                          firstDate: _maintFromDate ?? DateTime(2000),
+                          lastDate: DateTime(2100),
+                        );
+                        if (picked != null && mounted) {
+                          setState(() => _maintToDate = picked);
+                          _loadAllData();
+                        }
+                      },
+                      child: InputDecorator(
+                        decoration: InputDecoration(
+                          labelText: 'To Date',
+                          isDense: true,
+                          border: const OutlineInputBorder(),
+                          suffixIcon: _maintToDate != null
+                              ? IconButton(
+                                  icon: const Icon(Icons.clear, size: 16),
+                                  onPressed: () {
+                                    setState(() => _maintToDate = null);
+                                    _loadAllData();
+                                  },
+                                )
+                              : const Icon(Icons.calendar_today, size: 16),
+                        ),
+                        child: Text(
+                          _maintToDate != null ? DateFormat('dd MMM yyyy').format(_maintToDate!) : 'Any',
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 13, color: _maintToDate != null ? Colors.black87 : Colors.grey.shade600),
+                        ),
+                      ),
+                    );
+
                     if (isNarrow) {
                       return Column(
                         children: [
-                          DropdownButtonFormField<int?>(
-                            initialValue: _maintSelectedAssetId,
-                            isExpanded: true,
-                            decoration: const InputDecoration(labelText: 'Filter Asset', isDense: true, border: OutlineInputBorder()),
-                            items: [
-                              const DropdownMenuItem<int?>(value: null, child: Text('All Assets')),
-                              ..._assets.map((a) => DropdownMenuItem<int?>(value: a['id'] as int, child: Text('${a['name']} (${a['asset_code']})', overflow: TextOverflow.ellipsis))),
-                            ],
-                            onChanged: (v) {
-                              setState(() => _maintSelectedAssetId = v);
-                              _loadAllData();
-                            },
-                          ),
+                          categoryDropdown,
                           const SizedBox(height: 8),
-                          DropdownButtonFormField<String>(
-                            value: _maintStatusFilter,
-                            decoration: const InputDecoration(labelText: 'Status', isDense: true, border: OutlineInputBorder()),
-                            items: ['All', 'Scheduled', 'In Progress', 'Completed', 'Cancelled'].map((s) => DropdownMenuItem(value: s, child: Text(s))).toList(),
-                            onChanged: (v) {
-                              setState(() => _maintStatusFilter = v ?? 'All');
-                              _loadAllData();
-                            },
+                          assetDropdown,
+                          const SizedBox(height: 8),
+                          statusDropdown,
+                          const SizedBox(height: 8),
+                          Row(
+                            children: [
+                              Expanded(child: fromDatePicker),
+                              const SizedBox(width: 8),
+                              Expanded(child: toDatePicker),
+                            ],
                           ),
                         ],
                       );
                     }
-                    return Row(
+                    return Column(
                       children: [
-                        Expanded(
-                          child: DropdownButtonFormField<int?>(
-                            initialValue: _maintSelectedAssetId,
-                            isExpanded: true,
-                            decoration: const InputDecoration(labelText: 'Filter Asset', isDense: true, border: OutlineInputBorder()),
-                            items: [
-                              const DropdownMenuItem<int?>(value: null, child: Text('All Assets')),
-                              ..._assets.map((a) => DropdownMenuItem<int?>(value: a['id'] as int, child: Text('${a['name']} (${a['asset_code']})', overflow: TextOverflow.ellipsis))),
-                            ],
-                            onChanged: (v) {
-                              setState(() => _maintSelectedAssetId = v);
-                              _loadAllData();
-                            },
-                          ),
+                        Row(
+                          children: [
+                            Expanded(child: categoryDropdown),
+                            const SizedBox(width: 8),
+                            Expanded(child: assetDropdown),
+                            const SizedBox(width: 8),
+                            Expanded(child: statusDropdown),
+                          ],
                         ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: DropdownButtonFormField<String>(
-                            value: _maintStatusFilter,
-                            decoration: const InputDecoration(labelText: 'Status', isDense: true, border: OutlineInputBorder()),
-                            items: ['All', 'Scheduled', 'In Progress', 'Completed', 'Cancelled'].map((s) => DropdownMenuItem(value: s, child: Text(s))).toList(),
-                            onChanged: (v) {
-                              setState(() => _maintStatusFilter = v ?? 'All');
-                              _loadAllData();
-                            },
-                          ),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            Expanded(child: fromDatePicker),
+                            const SizedBox(width: 8),
+                            Expanded(child: toDatePicker),
+                          ],
                         ),
                       ],
                     );
                   },
+                ),
+                const SizedBox(height: 8),
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      const Text('Payment: ', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.black54)),
+                      const SizedBox(width: 4),
+                      ...['All', 'UNPAID', 'PARTIALLY PAID', 'FULLY PAID'].map((pStatus) {
+                        final isSelected = _maintPaymentStatusFilter == pStatus;
+                        return Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: FilterChip(
+                            label: Text(pStatus, style: TextStyle(fontSize: 11, fontWeight: isSelected ? FontWeight.bold : FontWeight.normal)),
+                            selected: isSelected,
+                            onSelected: (sel) {
+                              setState(() => _maintPaymentStatusFilter = pStatus);
+                              _loadAllData();
+                            },
+                            visualDensity: VisualDensity.compact,
+                          ),
+                        );
+                      }),
+                    ],
+                  ),
                 ),
               ],
             ),
@@ -1054,19 +1165,20 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
           Expanded(
             child: _maintenanceRecords.isEmpty
                 ? Center(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(Icons.build_circle_outlined, size: 64, color: Colors.grey.shade400),
-                        const SizedBox(height: 12),
-                        const Text('No maintenance records found', style: TextStyle(fontSize: 16, color: Colors.grey)),
-                        const SizedBox(height: 16),
-                        FilledButton.icon(
-                          onPressed: () => _showCreateMaintenanceDialog(),
-                          icon: const Icon(Icons.add),
-                          label: const Text('Log Maintenance Event'),
-                        ),
-                      ],
+                    child: Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(Icons.build_circle_outlined, size: 64, color: Colors.grey.shade400),
+                          const SizedBox(height: 12),
+                          const Text(
+                            'No maintenance records found',
+                            style: TextStyle(fontSize: 16, color: Colors.grey),
+                            textAlign: TextAlign.center,
+                          ),
+                        ],
+                      ),
                     ),
                   )
                 : RefreshIndicator(
@@ -1096,21 +1208,26 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Row(
+                                  Wrap(
+                                    crossAxisAlignment: WrapCrossAlignment.center,
+                                    spacing: 8,
+                                    runSpacing: 6,
                                     children: [
                                       CircleAvatar(
                                         backgroundColor: Colors.teal.shade50,
                                         child: Icon(Icons.build, color: Colors.teal.shade700, size: 20),
                                       ),
-                                      const SizedBox(width: 10),
-                                      Expanded(
+                                      ConstrainedBox(
+                                        constraints: const BoxConstraints(minWidth: 140, maxWidth: 280),
                                         child: Column(
                                           crossAxisAlignment: CrossAxisAlignment.start,
                                           children: [
                                             Text(maint['maintenance_code'] ?? 'MNT', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
                                             Text(
-                                              '${maint['asset_name']} (${maint['asset_code']})',
+                                              '${maint['asset_name']} (${maint['asset_code']})'
+                                              '${(maint['asset_category_name'] ?? '').toString().isNotEmpty ? ' • ${maint['asset_category_name']}' : ''}',
                                               style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
+                                              overflow: TextOverflow.ellipsis,
                                             ),
                                           ],
                                         ),
@@ -1120,31 +1237,32 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
                                         decoration: BoxDecoration(color: statusColor.withValues(alpha: 0.15), borderRadius: BorderRadius.circular(6)),
                                         child: Text(status, style: TextStyle(color: statusColor, fontWeight: FontWeight.bold, fontSize: 11)),
                                       ),
-                                      const SizedBox(width: 6),
                                       _buildPaymentStatusBadge(maint['payment_status']),
-                                      const SizedBox(width: 4),
-                                      IconButton(
-                                        padding: EdgeInsets.zero,
-                                        constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                                        icon: const Icon(Icons.payments_outlined, color: Colors.indigo, size: 18),
-                                        tooltip: 'Record Payment Voucher',
-                                        onPressed: () => _showPaymentDialog(maint),
-                                      ),
-                                      const SizedBox(width: 2),
-                                      IconButton(
-                                        padding: EdgeInsets.zero,
-                                        constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                                        icon: const Icon(Icons.edit_outlined, color: Colors.teal, size: 18),
-                                        tooltip: 'Edit Maintenance',
-                                        onPressed: () => _showEditMaintenanceDialog(maint),
-                                      ),
-                                      const SizedBox(width: 2),
-                                      IconButton(
-                                        padding: EdgeInsets.zero,
-                                        constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                                        icon: const Icon(Icons.delete_outline, color: Colors.redAccent, size: 18),
-                                        tooltip: 'Delete / Cancel Record',
-                                        onPressed: () => _confirmDeleteMaintenance(maint),
+                                      Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          IconButton(
+                                            padding: EdgeInsets.zero,
+                                            constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                                            icon: const Icon(Icons.payments_outlined, color: Colors.indigo, size: 18),
+                                            tooltip: 'Record Payment Voucher',
+                                            onPressed: () => _showPaymentDialog(maint),
+                                          ),
+                                          IconButton(
+                                            padding: EdgeInsets.zero,
+                                            constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                                            icon: const Icon(Icons.edit_outlined, color: Colors.teal, size: 18),
+                                            tooltip: 'Edit Maintenance',
+                                            onPressed: () => _showEditMaintenanceDialog(maint),
+                                          ),
+                                          IconButton(
+                                            padding: EdgeInsets.zero,
+                                            constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                                            icon: const Icon(Icons.delete_outline, color: Colors.redAccent, size: 18),
+                                            tooltip: 'Delete / Cancel Record',
+                                            onPressed: () => _confirmDeleteMaintenance(maint),
+                                          ),
+                                        ],
                                       ),
                                     ],
                                   ),
@@ -1181,6 +1299,7 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
                                         ),
                                     ],
                                   ),
+                                  RemarkDisplayWidget(remarks: maint['notes'], dense: true),
                                 ],
                               ),
                             ),

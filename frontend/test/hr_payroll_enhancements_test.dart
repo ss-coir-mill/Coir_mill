@@ -101,6 +101,7 @@ class _FakeHrEnhApiService extends ApiService {
     String? paymentAccount,
     int? accountId,
     bool forcePaidWhenZeroBalance = false,
+    String? remarks,
   }) async {
     lastPayrollPaymentCall = {
       'payroll_id': payrollId,
@@ -109,6 +110,7 @@ class _FakeHrEnhApiService extends ApiService {
       'payment_date': date,
       'payment_account': paymentAccount,
       'account_id': accountId,
+      if (remarks != null) 'remarks': remarks,
     };
     return true;
   }
@@ -120,6 +122,7 @@ class _FakeHrEnhApiService extends ApiService {
     List<String> targetWageTypes,
     List<int> selectedEmployeeIds, {
     bool allowDuplicatePeriod = false,
+    String? remarks,
   }) async {
     lastCreateEmployeeIds = List<int>.from(selectedEmployeeIds);
     return selectedEmployeeIds.length;

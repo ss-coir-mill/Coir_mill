@@ -247,7 +247,7 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
                     const SizedBox(width: 6),
                     const Expanded(
                       child: Text(
-                        'This update will take effect for future category updates.',
+                        'This update applies immediately across all companies and asset categories.',
                         style: TextStyle(fontSize: 11, color: Colors.brown, fontWeight: FontWeight.w500),
                       ),
                     ),
@@ -355,6 +355,7 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
           );
         }
         await _loadCoreFields();
+        await _loadCategories();
       } else {
         throw Exception('Server returned error while updating defaults.');
       }

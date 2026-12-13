@@ -6752,6 +6752,7 @@ class ApiService {
     List<String> targetWageTypes,
     List<int> selectedEmployeeIds, {
     bool allowDuplicatePeriod = false,
+    String? remarks,
   }) async {
     await initBaseUrl();
     final headers = await _getHeaders();
@@ -6765,6 +6766,7 @@ class ApiService {
             'wage_types': targetWageTypes,
             'employee_ids': selectedEmployeeIds,
             'allow_duplicate_period': allowDuplicatePeriod,
+            if (remarks != null && remarks.trim().isNotEmpty) 'remarks': remarks.trim(),
           }),
         )
         .timeout(const Duration(seconds: 30));
@@ -7020,19 +7022,13 @@ class ApiService {
     final db = await _db.database;
 
     final wageId = await db.insert('wage_records', {
-
       'employee_id': employeeId,
-
       'description': 'Advance',
-
       'amount': amount,
-
       'date': date,
-
       'is_paid': 0,
-
       'payroll_id': 0,
-
+      if (remarks != null && remarks.trim().isNotEmpty) 'remarks': remarks.trim(),
     });
 
     
@@ -7099,6 +7095,8 @@ class ApiService {
 
           description: desc,
 
+          remarks: remarks,
+
           sourceModule: 'HR_PAYROLL',
 
           sourceSection: 'EMPLOYEE_ACCOUNT_LEDGER',
@@ -7133,6 +7131,7 @@ class ApiService {
     String? paymentAccount,
     int? accountId,
     bool forcePaidWhenZeroBalance = false,
+    String? remarks,
   }) async {
     await initBaseUrl();
     final headers = await _getHeaders();
@@ -7147,6 +7146,7 @@ class ApiService {
             if (accountId != null) 'payment_account_id': accountId,
             if (paymentAccount != null && paymentAccount.trim().isNotEmpty)
               'payment_account': paymentAccount.trim(),
+            if (remarks != null && remarks.trim().isNotEmpty) 'remarks': remarks.trim(),
           }),
         )
         .timeout(const Duration(seconds: 25));
@@ -7555,49 +7555,33 @@ class ApiService {
     final List<Map<String, dynamic>> list;
 
     if (compId != null) {
-
       list = await db.rawQuery('''
-
-        SELECT products.*, product_types.name as type_name
-
+        SELECT products.*, product_types.name as type_name, product_sub_types.name as sub_type_name
         FROM products
-
         LEFT JOIN product_types ON products.type_id = product_types.id
-
+        LEFT JOIN product_sub_types ON products.sub_type_id = product_sub_types.id
         WHERE products.company_id = ? OR products.company_id IS NULL
-
         ORDER BY products.name ASC
-
       ''', [compId]);
-
     } else {
-
       list = await db.rawQuery('''
-
-        SELECT products.*, product_types.name as type_name
-
+        SELECT products.*, product_types.name as type_name, product_sub_types.name as sub_type_name
         FROM products
-
         LEFT JOIN product_types ON products.type_id = product_types.id
-
+        LEFT JOIN product_sub_types ON products.sub_type_id = product_sub_types.id
         ORDER BY products.name ASC
-
       ''');
-
     }
 
     return list.map((item) {
-
       final m = Map<String, dynamic>.from(item);
-
       if (m['type_name'] != null) {
-
         m['product_type'] = {'id': m['type_id'], 'name': m['type_name']};
-
       }
-
+      if (m['sub_type_name'] != null) {
+        m['sub_type'] = {'id': m['sub_type_id'], 'product_type_id': m['type_id'], 'name': m['sub_type_name']};
+      }
       return m;
-
     }).toList();
 
   }
@@ -7888,6 +7872,42 @@ class ApiService {
       }
     }
     throw Exception(_extractApiError(res, 'Failed to process vendor bulk payment', uri: uri));
+  }
+
+  Future<List<Map<String, dynamic>>> getPurchaseBulkPayments({int? vendorId}) async {
+    var headers = await _getAuthHeadersWithCompany();
+    final q = vendorId != null ? '?vendor_id=$vendorId' : '';
+    final uri = Uri.parse('$_baseUrl/inventory/purchase-invoices/bulk-payments$q');
+    var res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
+    if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+      headers = await _getAuthHeadersWithCompany();
+      res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
+    }
+    if (res.statusCode == 200) {
+      final decoded = jsonDecode(res.body);
+      if (decoded is List) {
+        return decoded.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      }
+    }
+    throw Exception(_extractApiError(res, 'Failed to load purchase bulk payment history', uri: uri));
+  }
+
+  Future<List<Map<String, dynamic>>> getGstBulkPayments({int? clientId}) async {
+    var headers = await _getAuthHeadersWithCompany();
+    final q = clientId != null ? '?client_id=$clientId' : '';
+    final uri = Uri.parse('$_baseUrl/sales/gst-invoices/bulk-payments$q');
+    var res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
+    if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+      headers = await _getAuthHeadersWithCompany();
+      res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
+    }
+    if (res.statusCode == 200) {
+      final decoded = jsonDecode(res.body);
+      if (decoded is List) {
+        return decoded.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      }
+    }
+    throw Exception(_extractApiError(res, 'Failed to load sales bulk payment history', uri: uri));
   }
 
   Future<Map<String, dynamic>> getClientEligibleGstInvoices(int clientId) async {
@@ -11234,6 +11254,93 @@ class ApiService {
   }
 
 
+
+  // --- Product Sub-Types ---
+
+  Future<List<Map<String, dynamic>>> getProductSubTypes({int? typeId}) async {
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final url = typeId != null
+          ? '$_baseUrl/config/product_types/$typeId/subtypes'
+          : '$_baseUrl/config/product_types/subtypes/all';
+      final res = await http.get(Uri.parse(url), headers: headers).timeout(const Duration(seconds: 10));
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is List) {
+          return decoded.map((e) => Map<String, dynamic>.from(e)).toList();
+        }
+      }
+    } catch (e) {
+      debugPrint('[ApiService] getProductSubTypes HTTP error: $e');
+    }
+    try {
+      final rows = typeId != null
+          ? await _db.query('product_sub_types', where: 'product_type_id = ?', whereArgs: [typeId])
+          : await _db.queryAll('product_sub_types');
+      return rows.map((e) => Map<String, dynamic>.from(e)).toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<Map<String, dynamic>?> addProductSubType(int typeId, Map<String, dynamic> data) async {
+    await initBaseUrl();
+    final headers = await _getHeaders();
+    final uri = Uri.parse('$_baseUrl/config/product_types/$typeId/subtypes');
+    final res = await http.post(
+      uri,
+      headers: headers,
+      body: jsonEncode({
+        'name': (data['name'] ?? '').toString().trim(),
+        'product_type_id': typeId,
+        if (data['description'] != null) 'description': data['description'],
+      }),
+    ).timeout(const Duration(seconds: 15));
+    if (res.statusCode == 200 || res.statusCode == 201) {
+      return Map<String, dynamic>.from(jsonDecode(res.body));
+    }
+    String msg = 'Failed to add sub-type';
+    try {
+      final err = jsonDecode(res.body);
+      if (err is Map && err['detail'] != null) msg = err['detail'].toString();
+    } catch (_) {}
+    throw Exception(msg);
+  }
+
+  Future<Map<String, dynamic>?> updateProductSubType(int subtypeId, Map<String, dynamic> data) async {
+    await initBaseUrl();
+    final headers = await _getHeaders();
+    final uri = Uri.parse('$_baseUrl/config/product_types/subtypes/$subtypeId');
+    final res = await http.put(
+      uri,
+      headers: headers,
+      body: jsonEncode(data),
+    ).timeout(const Duration(seconds: 15));
+    if (res.statusCode == 200) {
+      return Map<String, dynamic>.from(jsonDecode(res.body));
+    }
+    String msg = 'Failed to update sub-type';
+    try {
+      final err = jsonDecode(res.body);
+      if (err is Map && err['detail'] != null) msg = err['detail'].toString();
+    } catch (_) {}
+    throw Exception(msg);
+  }
+
+  Future<bool> deleteProductSubType(int subtypeId) async {
+    await initBaseUrl();
+    final headers = await _getHeaders();
+    final uri = Uri.parse('$_baseUrl/config/product_types/subtypes/$subtypeId');
+    final res = await http.delete(uri, headers: headers).timeout(const Duration(seconds: 15));
+    if (res.statusCode == 200) return true;
+    String msg = 'Failed to delete sub-type';
+    try {
+      final err = jsonDecode(res.body);
+      if (err is Map && err['detail'] != null) msg = err['detail'].toString();
+    } catch (_) {}
+    throw Exception(msg);
+  }
 
   // --- Product Types ---
 

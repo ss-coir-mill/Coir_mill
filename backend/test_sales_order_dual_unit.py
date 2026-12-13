@@ -147,7 +147,7 @@ def sales_dual_env():
         db.refresh(customer)
         db.refresh(ptype)
 
-        # Product with auto_convert=False: 1 Bag = 50 KG
+        # Product with auto_convert=True: 1 Bag = 50 KG
         prod = models.Product(
             company_id=9901,
             name="Coir Peat 50KG Bag",
@@ -156,7 +156,7 @@ def sales_dual_env():
             secondary_unit="Bag",
             conversion_factor=50.0,
             stock_primary=500.0,
-            auto_convert=False,
+            auto_convert=True,
         )
         db.add(prod)
         db.commit()

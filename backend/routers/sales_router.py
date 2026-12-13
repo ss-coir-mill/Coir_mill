@@ -316,6 +316,24 @@ def get_gst_invoice_payments(
     return list_invoice_payments(db, is_purchase=False, invoice_id=invoice_id, company_id=company_id)
 
 
+@router.get("/gst-invoices/bulk-payments")
+def list_sales_bulk_payments(
+    client_id: Optional[int] = None,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db),
+    db: Session = Depends(get_tenant_db),
+):
+    _require_gst_invoice_perm(reg_db, current_user, company_id, "read")
+    from services.invoice_payment_service import list_bulk_payments
+    return list_bulk_payments(
+        db,
+        is_purchase=False,
+        company_id=company_id,
+        party_id=client_id,
+    )
+
+
 @router.post("/gst-invoices/bulk-payment")
 def create_sales_bulk_payment(
     payload: dict = Body(...),
@@ -505,6 +523,8 @@ def _serialize_gst_invoice(
                 "invoice_id": it.invoice_id,
                 "s_no": it.s_no,
                 "description": it.description,
+                "sub_type_id": getattr(it, "sub_type_id", None),
+                "sub_type_name": getattr(it, "sub_type_name", None),
                 "hsn": it.hsn,
                 "qty": it.qty,
                 "rate": it.rate,
@@ -723,6 +743,12 @@ def update_gst_invoice_detail(
                     k: v for k, v in it.items()
                     if k not in ("id", "company_id", "invoice_id") and hasattr(models.GstInvoiceItem, k)
                 }
+                if item_fields.get("sub_type_id") is not None:
+                    sub_obj = db.query(models.ProductSubType).filter(
+                        models.ProductSubType.id == item_fields["sub_type_id"]
+                    ).first()
+                    if sub_obj and not item_fields.get("sub_type_name"):
+                        item_fields["sub_type_name"] = sub_obj.name
                 item_fields["company_id"] = gi.company_id or company_id
                 item_fields["invoice_id"] = gi.id
                 item_fields.setdefault("s_no", idx)

@@ -14,6 +14,7 @@ import 'package:frontend/services/pdf_invoice_service.dart';
 import 'package:frontend/templates/gst_invoice_template.dart';
 import 'package:frontend/widgets/bulk_payment_dialog.dart';
 import 'package:frontend/widgets/invoice_payment_dialog.dart';
+import 'package:frontend/widgets/read_only_field_display.dart';
 
 class _PaymentWorkflowFakeApi extends ApiService {
   List<Map<String, dynamic>> storedPurchaseInvoices = [];
@@ -578,12 +579,12 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Sales Order Date is displayed separately & read-only
+      // Sales Order Date is displayed separately & read-only label
       final soDateFinder = find.byKey(const Key('gst_sale_order_date_field'));
       expect(soDateFinder, findsOneWidget);
-      final soDateField = tester.widget<TextFormField>(soDateFinder);
-      expect(soDateField.controller!.text, '28/11/2026');
-      expect(soDateField.enabled, isFalse);
+      final soDateField = tester.widget<ReadOnlyFieldDisplay>(soDateFinder);
+      expect(soDateField.value, '28/11/2026');
+      expect(find.descendant(of: soDateFinder, matching: find.byType(TextField)), findsNothing);
 
       // Select Payment Mode -> Cash hides Bank details
       final modeDropdown = find.byKey(const Key('gst_payment_mode_dropdown'));
@@ -858,7 +859,7 @@ void main() {
 
       expect(find.text('Edit GST Invoice'), findsOneWidget);
       expect(tester.widget<TextFormField>(find.byKey(const Key('gst_inv_no_field'))).controller!.text, 'INV/2612/0601');
-      expect(tester.widget<TextFormField>(find.byKey(const Key('gst_sale_order_date_field'))).controller!.text, '28/11/2026');
+      expect(tester.widget<ReadOnlyFieldDisplay>(find.byKey(const Key('gst_sale_order_date_field'))).value, '28/11/2026');
       expect(find.byKey(const Key('gst_payment_history_lock_banner')), findsOneWidget);
       expect(find.text('5.0'), findsOneWidget);
 

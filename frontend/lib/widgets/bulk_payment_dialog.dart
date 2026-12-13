@@ -11,6 +11,7 @@ import '../services/api_service.dart';
 import '../services/calculation_service.dart';
 import '../services/transaction_service.dart';
 import 'contextual_lookup_dropdown.dart';
+import 'remark_display.dart';
 
 /// Dedicated Bulk Payment dialog for:
 /// - Billing & Operations -> Purchases -> Purchase Invoices -> Bulk Payment (by Vendor)
@@ -41,8 +42,8 @@ class BulkPaymentDialog extends StatefulWidget {
 
 class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
   final _formKey = GlobalKey<FormState>();
-  final _totalPayCtrl = TextEditingController(text: '0');
-  final _totalDiscCtrl = TextEditingController(text: '0');
+  final _totalPayCtrl = TextEditingController();
+  final _totalDiscCtrl = TextEditingController();
   final _refNoCtrl = TextEditingController();
   final _upiIdCtrl = TextEditingController();
   final _chequeNoCtrl = TextEditingController();
@@ -62,6 +63,7 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
   Map<String, dynamic> _selectedPartyObj = {};
 
   List<Map<String, dynamic>> _eligibleInvoices = [];
+  Set<int> _selectedInvoiceIds = {};
   final Map<int, double> _invAllocatedPay = {};
   final Map<int, double> _invAllocatedDisc = {};
 
@@ -72,6 +74,9 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
 
   bool _loadingParties = true;
   bool _loadingInvoices = false;
+  bool _showHistory = false;
+  bool _loadingHistory = false;
+  List<Map<String, dynamic>> _bulkHistory = [];
   bool _saving = false;
   bool _isInternalSync = false;
   double _globalTargetPay = 0.0;
@@ -226,8 +231,8 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
         _eligibleInvoices = [];
         _invAllocatedPay.clear();
         _invAllocatedDisc.clear();
-        _totalPayCtrl.text = '0';
-        _totalDiscCtrl.text = '0';
+        _totalPayCtrl.text = '';
+        _totalDiscCtrl.text = '';
         _globalTargetPay = 0.0;
         _errorMessage = null;
       });
@@ -282,9 +287,11 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
 
       _invAllocatedPay.clear();
       _invAllocatedDisc.clear();
+      _selectedInvoiceIds.clear();
 
       for (final inv in rawInvs) {
         final id = (inv['id'] as num).toInt();
+        _selectedInvoiceIds.add(id); // Select all eligible invoices by default
         _invAllocatedPay[id] = 0.0;
         _invAllocatedDisc[id] = 0.0;
       }
@@ -298,11 +305,14 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
         _eligibleInvoices = rawInvs;
         _selectedPartyName = (res['party_name'] ?? '').toString();
         _selectedPartyObj = partyObj;
-        _totalPayCtrl.text = '0';
-        _totalDiscCtrl.text = '0';
+        _totalPayCtrl.text = '';
+        _totalDiscCtrl.text = '';
         _loadingInvoices = false;
       });
       _extractPartyBankAndUpi(_selectedPartyObj);
+      if (_showHistory) {
+        await _loadBulkHistory();
+      }
     } catch (e) {
       if (mounted) {
         setState(() {
@@ -320,7 +330,20 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
       final totalPay = (double.tryParse(_totalPayCtrl.text.trim()) ?? 0.0).clamp(0.0, double.infinity);
       final totalDisc = (double.tryParse(_totalDiscCtrl.text.trim()) ?? 0.0).clamp(0.0, double.infinity);
       _globalTargetPay = totalPay;
-      final balances = _eligibleInvoices
+
+      final selectedInvoices = <Map<String, dynamic>>[];
+      for (final inv in _eligibleInvoices) {
+        final id = (inv['id'] as num).toInt();
+        if (_selectedInvoiceIds.contains(id)) {
+          selectedInvoices.add(inv);
+        } else {
+          // Deselected invoices must never receive payment or discount allocation
+          _invAllocatedPay[id] = 0.0;
+          _invAllocatedDisc[id] = 0.0;
+        }
+      }
+
+      final balances = selectedInvoices
           .map((inv) => (inv['outstanding_balance'] as num?)?.toDouble() ?? 0.0)
           .toList();
       final allocs = CalculationService.allocateOldestFirst(
@@ -328,8 +351,8 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
         totalPayment: _globalTargetPay,
         totalDiscount: totalDisc,
       );
-      for (int i = 0; i < _eligibleInvoices.length; i++) {
-        final id = (_eligibleInvoices[i]['id'] as num).toInt();
+      for (int i = 0; i < selectedInvoices.length; i++) {
+        final id = (selectedInvoices[i]['id'] as num).toInt();
         _invAllocatedPay[id] = allocs[i]['payment'] ?? 0.0;
         _invAllocatedDisc[id] = allocs[i]['discount'] ?? 0.0;
       }
@@ -339,23 +362,74 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
     }
   }
 
+  void _toggleInvoiceSelection(int invId, bool selected) {
+    setState(() {
+      if (selected) {
+        _selectedInvoiceIds.add(invId);
+      } else {
+        _selectedInvoiceIds.remove(invId);
+        _invAllocatedPay[invId] = 0.0;
+        _invAllocatedDisc[invId] = 0.0;
+      }
+      _reallocateOldestFirst();
+    });
+  }
+
+  void _selectAllInvoices(bool selectAll) {
+    setState(() {
+      _selectedInvoiceIds.clear();
+      for (final inv in _eligibleInvoices) {
+        final id = (inv['id'] as num).toInt();
+        if (selectAll) {
+          _selectedInvoiceIds.add(id);
+        } else {
+          _invAllocatedPay[id] = 0.0;
+          _invAllocatedDisc[id] = 0.0;
+        }
+      }
+      _reallocateOldestFirst();
+    });
+  }
+
+  Future<void> _loadBulkHistory() async {
+    if (!mounted) return;
+    setState(() => _loadingHistory = true);
+    try {
+      final api = Provider.of<ApiService>(context, listen: false);
+      final rows = widget.isPurchase
+          ? await api.getPurchaseBulkPayments(vendorId: _selectedPartyId)
+          : await api.getGstBulkPayments(clientId: _selectedPartyId);
+      if (mounted) {
+        setState(() {
+          _bulkHistory = rows;
+          _loadingHistory = false;
+        });
+      }
+    } catch (_) {
+      if (mounted) setState(() => _loadingHistory = false);
+    }
+  }
+
   void _onDiscountChanged() {
     _reallocateOldestFirst();
     setState(() {});
   }
 
+  Iterable<Map<String, dynamic>> get _selectedInvoices =>
+      _eligibleInvoices.where((inv) => _selectedInvoiceIds.contains((inv['id'] as num).toInt()));
+
   double get _sumGrandTotal => CalculationService.roundStockQuantity(
-      _eligibleInvoices.fold(
+      _selectedInvoices.fold(
           0.0, (s, inv) => s + ((inv['grand_total'] as num?)?.toDouble() ?? 0.0)),
       decimals: 2);
 
   double get _sumPrevPaid => CalculationService.roundStockQuantity(
-      _eligibleInvoices.fold(
+      _selectedInvoices.fold(
           0.0, (s, inv) => s + ((inv['previous_paid'] as num?)?.toDouble() ?? 0.0)),
       decimals: 2);
 
   double get _sumExistingDisc => CalculationService.roundStockQuantity(
-      _eligibleInvoices.fold(
+      _selectedInvoices.fold(
           0.0,
           (s, inv) =>
               s +
@@ -363,13 +437,13 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
       decimals: 2);
 
   double get _sumOutstanding => CalculationService.roundStockQuantity(
-      _eligibleInvoices.fold(
+      _selectedInvoices.fold(
           0.0, (s, inv) => s + ((inv['outstanding_balance'] as num?)?.toDouble() ?? 0.0)),
       decimals: 2);
 
   double get _sumAllocatedDiscounts {
     double sum = 0.0;
-    for (final inv in _eligibleInvoices) {
+    for (final inv in _selectedInvoices) {
       final id = (inv['id'] as num).toInt();
       sum += _invAllocatedDisc[id] ?? 0.0;
     }
@@ -378,7 +452,7 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
 
   double get _sumAllocatedPayments {
     double sum = 0.0;
-    for (final inv in _eligibleInvoices) {
+    for (final inv in _selectedInvoices) {
       final id = (inv['id'] as num).toInt();
       sum += _invAllocatedPay[id] ?? 0.0;
     }
@@ -480,12 +554,16 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
 
   Future<void> _submitBulkPayment() async {
     if (_saving || _selectedPartyId == null || _eligibleInvoices.isEmpty) return;
+    if (_selectedInvoiceIds.isEmpty) {
+      setState(() => _errorMessage = 'Please select at least one invoice to include in this Bulk Payment.');
+      return;
+    }
     if (!(_formKey.currentState?.validate() ?? false)) return;
 
     final allocations = <Map<String, dynamic>>[];
     double allocatedCashSum = 0.0;
     double allocatedDiscSum = 0.0;
-    for (final inv in _eligibleInvoices) {
+    for (final inv in _selectedInvoices) {
       final id = (inv['id'] as num).toInt();
       final outBal = (inv['outstanding_balance'] as num?)?.toDouble() ?? 0.0;
       final p = _invAllocatedPay[id] ?? 0.0;
@@ -626,14 +704,31 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
             pw.Text('Date: ${receipt['payment_date'] ?? ''} | Account: ${receipt['payment_account'] ?? '-'} (${receipt['payment_mode'] ?? '-'})'),
             pw.SizedBox(height: 12),
             pw.Table.fromTextArray(
-              headers: ['Invoice No', 'Payment (Rs)', 'Discount (Rs)', 'Invoice Status'],
+              headers: [
+                'Invoice No',
+                'Inv Date',
+                'Orig Amt',
+                'Prev Paid',
+                'Paid Now',
+                'Discount',
+                'Rem Bal',
+                'Remark',
+              ],
               data: payments.map((p) {
                 final invId = p['invoice_id'];
+                final invObj = invoices.firstWhere(
+                  (i) => i['id'] == invId,
+                  orElse: () => <dynamic, dynamic>{},
+                );
                 return [
                   (p['invoice_no'] ?? '#$invId').toString(),
+                  (invObj['invoice_date'] ?? '-').toString(),
+                  ((invObj['grand_total'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2),
+                  ((invObj['previous_payment'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2),
                   ((p['amount'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2),
                   ((p['discount_amount'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2),
-                  (invStatusById[invId] ?? '').toString(),
+                  ((invObj['balance_amount'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2),
+                  (invObj['invoice_remark'] ?? p['remarks'] ?? '').toString(),
                 ];
               }).toList(),
             ),
@@ -697,12 +792,48 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
                 final inv = invMap[p['invoice_id']] ?? <String, dynamic>{};
                 final amt = (p['amount'] as num?)?.toDouble() ?? 0.0;
                 final disc = (p['discount_amount'] as num?)?.toDouble() ?? 0.0;
+                final origAmt = (inv['grand_total'] as num?)?.toDouble() ?? 0.0;
+                final prevPay = (inv['previous_payment'] as num?)?.toDouble() ?? 0.0;
+                final remBal = (inv['balance_amount'] as num?)?.toDouble() ?? 0.0;
+                final invDate = (inv['invoice_date'] ?? '-').toString();
+                final remark = (inv['invoice_remark'] ?? p['remarks'] ?? '').toString().trim();
                 return Card(
-                  child: ListTile(
-                    dense: true,
-                    title: Text('${p['invoice_no'] ?? ''} — Paid ₹${amt.toStringAsFixed(2)}${disc > 0 ? ' + Disc ₹${disc.toStringAsFixed(2)}' : ''}',
-                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                    subtitle: Text('New Status: ${inv['status'] ?? ''} • Remaining Balance: ₹${((inv['balance_amount'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2)}'),
+                  child: Padding(
+                    padding: const EdgeInsets.all(10),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(
+                              '${p['invoice_no'] ?? ''}  |  $invDate',
+                              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                            ),
+                            Chip(
+                              label: Text('${inv['status'] ?? ''}', style: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold)),
+                              visualDensity: VisualDensity.compact,
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        Wrap(
+                          spacing: 14,
+                          runSpacing: 4,
+                          children: [
+                            Text('Original: ₹${origAmt.toStringAsFixed(2)}', style: const TextStyle(fontSize: 12)),
+                            Text('Previous Paid: ₹${prevPay.toStringAsFixed(2)}', style: const TextStyle(fontSize: 12)),
+                            Text('Current Paid: ₹${amt.toStringAsFixed(2)}', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.teal.shade800)),
+                            Text('Discount Applied: ₹${disc.toStringAsFixed(2)}', style: const TextStyle(fontSize: 12, color: Colors.deepPurple)),
+                            Text('Remaining Balance: ₹${remBal.toStringAsFixed(2)}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                          ],
+                        ),
+                        if (remark.isNotEmpty) ...[
+                          const SizedBox(height: 4),
+                          RemarkDisplayWidget(remarks: remark, dense: true),
+                        ],
+                      ],
+                    ),
                   ),
                 );
               },
@@ -742,6 +873,106 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
 
   @override
   Widget build(BuildContext context) {
+    return Dialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 18),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 920, maxHeight: 800),
+        child: _receiptResult != null
+            ? _buildReceiptView(_receiptResult!)
+            : Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 8, 8),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.account_balance_wallet_outlined,
+                          color: widget.isPurchase ? Colors.teal.shade700 : Colors.green.shade700,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            widget.isPurchase
+                                ? 'Purchase Bulk Payment (Vendor)'
+                                : 'Sales Bulk Payment (Client)',
+                            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                          ),
+                        ),
+                        SegmentedButton<bool>(
+                          segments: const [
+                            ButtonSegment<bool>(
+                              value: false,
+                              icon: Icon(Icons.payments_outlined, size: 16),
+                              label: Text('Pay', style: TextStyle(fontSize: 12)),
+                            ),
+                            ButtonSegment<bool>(
+                              value: true,
+                              icon: Icon(Icons.history, size: 16),
+                              label: Text('History', style: TextStyle(fontSize: 12)),
+                            ),
+                          ],
+                          selected: {_showHistory},
+                          onSelectionChanged: (sel) {
+                            final next = sel.first;
+                            setState(() => _showHistory = next);
+                            if (next) _loadBulkHistory();
+                          },
+                        ),
+                        const SizedBox(width: 4),
+                        IconButton(
+                          icon: const Icon(Icons.close),
+                          onPressed: _saving ? null : () => Navigator.pop(context, false),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Divider(height: 1),
+                  Expanded(
+                    child: _showHistory
+                        ? _buildBulkHistoryTab()
+                        : _buildPayTabBody(),
+                  ),
+                  if (!_showHistory) ...[
+                  const Divider(height: 1),
+                  Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: [
+                        TextButton(
+                          onPressed: _saving ? null : () => Navigator.pop(context, false),
+                          child: const Text('Cancel'),
+                        ),
+                        const SizedBox(width: 8),
+                        ElevatedButton.icon(
+                          key: const Key('bulk_submit_btn'),
+                          onPressed: (_saving || _selectedPartyId == null || _eligibleInvoices.isEmpty || _selectedInvoiceIds.isEmpty)
+                              ? null
+                              : _submitBulkPayment,
+                          icon: _saving
+                              ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                              : const Icon(Icons.check_circle_outline),
+                          label: const Text('Submit Bulk Payment'),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: widget.isPurchase ? Colors.teal.shade700 : Colors.green.shade700,
+                            foregroundColor: Colors.white,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  ],
+                ],
+              ),
+      ),
+    );
+  }
+
+  Widget _buildPayTabBody() {
+    if (_loadingParties) {
+      return const Center(child: CircularProgressIndicator());
+    }
     final accNames = _paymentAccounts
         .map((a) => a['name']?.toString().trim() ?? '')
         .where((n) => n.isNotEmpty)
@@ -787,50 +1018,13 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
             .clamp(0.0, double.infinity),
         decimals: 2);
 
-    return Dialog(
-      insetPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 18),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 920, maxHeight: 800),
-        child: _receiptResult != null
-            ? _buildReceiptView(_receiptResult!)
-            : Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 12, 8, 8),
-                    child: Row(
-                      children: [
-                        Icon(
-                          Icons.account_balance_wallet_outlined,
-                          color: widget.isPurchase ? Colors.teal.shade700 : Colors.green.shade700,
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            widget.isPurchase
-                                ? 'Purchase Bulk Payment (Vendor)'
-                                : 'Sales Bulk Payment (Client)',
-                            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-                          ),
-                        ),
-                        IconButton(
-                          icon: const Icon(Icons.close),
-                          onPressed: _saving ? null : () => Navigator.pop(context, false),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const Divider(height: 1),
-                  Expanded(
-                    child: _loadingParties
-                        ? const Center(child: CircularProgressIndicator())
-                        : SingleChildScrollView(
-                            padding: const EdgeInsets.all(14),
-                            child: Form(
-                              key: _formKey,
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(14),
+      child: Form(
+        key: _formKey,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
                                   if (_errorMessage != null) ...[
                                     Container(
                                       width: double.infinity,
@@ -893,6 +1087,7 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
                                             keyboardType: const TextInputType.numberWithOptions(decimal: true),
                                             decoration: const InputDecoration(
                                               labelText: 'Overall Payment Amount (₹) *',
+                                              hintText: '0.00',
                                               border: OutlineInputBorder(),
                                               isDense: true,
                                             ),
@@ -910,6 +1105,7 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
                                             keyboardType: const TextInputType.numberWithOptions(decimal: true),
                                             decoration: const InputDecoration(
                                               labelText: 'Total Discount (₹)',
+                                              hintText: '0.00',
                                               border: OutlineInputBorder(),
                                               isDense: true,
                                             ),
@@ -1046,7 +1242,7 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
                                                     key: const Key('bulk_cheque_no_field'),
                                                     controller: _chequeNoCtrl,
                                                     decoration: const InputDecoration(labelText: 'Cheque Number *', border: OutlineInputBorder(), isDense: true),
-                                                    validator: (v) => (modeClass == 'cheque' && (v == null || v.trim().isEmpty)) ? 'Required' : null,
+                                                    validator: (v) => (modeClass == 'cheque' && (v == null || v.trim().isEmpty)) ? 'Cheque Number is required' : null,
                                                   ),
                                                 ),
                                                 const SizedBox(width: 8),
@@ -1117,25 +1313,34 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
                                     ),
                                     const SizedBox(height: 12),
 
-                                    // 3. Party Heading & List of Invoices
-                                    Row(
+                                    // 3. Party Heading, Select All / Deselect All & List of Invoices
+                                    Wrap(
                                       key: const Key('bulk_invoice_list_header'),
-                                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                      alignment: WrapAlignment.spaceBetween,
+                                      crossAxisAlignment: WrapCrossAlignment.center,
+                                      spacing: 8,
+                                      runSpacing: 6,
                                       children: [
-                                        Expanded(
-                                          child: Text(
-                                            _selectedPartyName,
-                                            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                                            overflow: TextOverflow.ellipsis,
-                                          ),
+                                        Text(
+                                          '$_selectedPartyName (${_selectedInvoiceIds.length}/${_eligibleInvoices.length} Selected)',
+                                          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
                                         ),
-                                        const SizedBox(width: 8),
-                                        Flexible(
-                                          child: Text(
-                                            '${_eligibleInvoices.length} Eligible Invoices (Oldest First)',
-                                            style: TextStyle(fontSize: 12, color: Colors.blueGrey.shade700),
-                                            overflow: TextOverflow.ellipsis,
-                                          ),
+                                        Wrap(
+                                          spacing: 6,
+                                          children: [
+                                            OutlinedButton.icon(
+                                              key: const Key('bulk_select_all_btn'),
+                                              onPressed: _saving ? null : () => _selectAllInvoices(true),
+                                              icon: const Icon(Icons.select_all, size: 16),
+                                              label: const Text('Select All', style: TextStyle(fontSize: 12)),
+                                            ),
+                                            OutlinedButton.icon(
+                                              key: const Key('bulk_deselect_all_btn'),
+                                              onPressed: _saving ? null : () => _selectAllInvoices(false),
+                                              icon: const Icon(Icons.deselect, size: 16),
+                                              label: const Text('Deselect All', style: TextStyle(fontSize: 12)),
+                                            ),
+                                          ],
                                         ),
                                       ],
                                     ),
@@ -1146,13 +1351,14 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
                                       final idx = entry.key;
                                       final inv = entry.value;
                                       final int id = (inv['id'] as num).toInt();
+                                      final bool isSelected = _selectedInvoiceIds.contains(id);
                                       final double total = (inv['grand_total'] as num?)?.toDouble() ?? 0.0;
                                       final double prevPaid = (inv['previous_paid'] as num?)?.toDouble() ?? 0.0;
                                       final double existingDisc =
                                           ((inv['existing_discount'] ?? inv['discount']) as num?)?.toDouble() ?? 0.0;
                                       final double outBal = (inv['outstanding_balance'] as num?)?.toDouble() ?? 0.0;
-                                      final double newDisc = _invAllocatedDisc[id] ?? 0.0;
-                                      final double newPay = _invAllocatedPay[id] ?? 0.0;
+                                      final double newDisc = isSelected ? (_invAllocatedDisc[id] ?? 0.0) : 0.0;
+                                      final double newPay = isSelected ? (_invAllocatedPay[id] ?? 0.0) : 0.0;
                                       final double afterDiscBal = CalculationService.roundStockQuantity(
                                         (outBal - newDisc).clamp(0.0, double.infinity),
                                         decimals: 2,
@@ -1166,6 +1372,7 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
                                       return Card(
                                         key: Key('bulk_inv_card_$idx'),
                                         margin: const EdgeInsets.only(bottom: 10),
+                                        color: isSelected ? null : Colors.grey.shade100,
                                         child: Padding(
                                           padding: const EdgeInsets.all(12),
                                           child: Column(
@@ -1174,14 +1381,33 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
                                               Row(
                                                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                                                 children: [
+                                                  Checkbox(
+                                                    key: Key('bulk_inv_${idx}_checkbox'),
+                                                    value: isSelected,
+                                                    onChanged: _saving
+                                                        ? null
+                                                        : (v) => _toggleInvoiceSelection(id, v ?? false),
+                                                  ),
                                                   Expanded(
                                                     child: Text(
                                                       '${inv['invoice_no'] ?? ''}  |  ${inv['invoice_date'] ?? ''}',
-                                                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                                                      style: TextStyle(
+                                                        fontWeight: FontWeight.bold,
+                                                        fontSize: 13,
+                                                        color: isSelected ? Colors.black : Colors.grey.shade600,
+                                                      ),
                                                       overflow: TextOverflow.ellipsis,
                                                     ),
                                                   ),
                                                   const SizedBox(width: 8),
+                                                  if (!isSelected)
+                                                    const Padding(
+                                                      padding: EdgeInsets.only(right: 6),
+                                                      child: Chip(
+                                                        label: Text('Excluded', style: TextStyle(fontSize: 10)),
+                                                        visualDensity: VisualDensity.compact,
+                                                      ),
+                                                    ),
                                                   if (canEditInvoice)
                                                     TextButton.icon(
                                                       key: Key('bulk_inv_${idx}_edit_btn'),
@@ -1271,6 +1497,7 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
                                                   ),
                                                 ],
                                               ),
+                                              RemarkDisplayWidget(remarks: inv['remarks'], dense: true),
                                             ],
                                           ),
                                         ),
@@ -1280,39 +1507,112 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
                                 ],
                               ),
                             ),
-                          ),
-                  ),
-                  const Divider(height: 1),
-                  Padding(
-                    padding: const EdgeInsets.all(12),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.end,
+                          );
+  }
+
+  Widget _buildBulkHistoryTab() {
+    if (_loadingHistory) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (_bulkHistory.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.history, size: 48, color: Colors.grey.shade400),
+              const SizedBox(height: 10),
+              Text(
+                _selectedPartyName.isNotEmpty
+                    ? 'No bulk payment history found for $_selectedPartyName.'
+                    : 'No bulk payment history recorded yet.',
+                style: TextStyle(color: Colors.grey.shade700, fontWeight: FontWeight.w500),
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 10),
+              OutlinedButton.icon(
+                onPressed: _loadBulkHistory,
+                icon: const Icon(Icons.refresh, size: 16),
+                label: const Text('Refresh'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    return ListView.builder(
+      padding: const EdgeInsets.all(12),
+      itemCount: _bulkHistory.length,
+      itemBuilder: (_, idx) {
+        final batch = _bulkHistory[idx];
+        final entries = ((batch['entries'] as List?) ?? []).cast<Map>();
+        return Card(
+          margin: const EdgeInsets.only(bottom: 12),
+          child: ExpansionTile(
+            initiallyExpanded: idx == 0,
+            leading: CircleAvatar(
+              backgroundColor: Colors.teal.shade50,
+              child: Icon(Icons.receipt_long, color: Colors.teal.shade700, size: 20),
+            ),
+            title: Text(
+              '${batch['bulk_payment_ref'] ?? ''} • ${batch['party_name'] ?? ''}',
+              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+            ),
+            subtitle: Text(
+              'Date: ${batch['payment_date'] ?? ''} | Paid: ₹${((batch['total_paid'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2)} | Disc: ₹${((batch['total_discount'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2)} | ${entries.length} Invoice(s)',
+              style: const TextStyle(fontSize: 12),
+            ),
+            children: entries.map((e) {
+              final remark = (e['invoice_remark'] ?? '').toString().trim();
+              return Container(
+                width: double.infinity,
+                margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: Colors.grey.shade50,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: Colors.grey.shade200),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        TextButton(
-                          onPressed: _saving ? null : () => Navigator.pop(context, false),
-                          child: const Text('Cancel'),
+                        Text(
+                          '${e['invoice_number'] ?? ''}  |  ${e['invoice_date'] ?? ''}',
+                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
                         ),
-                        const SizedBox(width: 8),
-                        ElevatedButton.icon(
-                          key: const Key('bulk_submit_btn'),
-                          onPressed: (_saving || _selectedPartyId == null || _eligibleInvoices.isEmpty)
-                              ? null
-                              : _submitBulkPayment,
-                          icon: _saving
-                              ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                              : const Icon(Icons.check_circle_outline),
-                          label: const Text('Submit Bulk Payment'),
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: widget.isPurchase ? Colors.teal.shade700 : Colors.green.shade700,
-                            foregroundColor: Colors.white,
-                          ),
+                        Text(
+                          (e['status'] ?? '').toString(),
+                          style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.blueGrey.shade700),
                         ),
                       ],
                     ),
-                  ),
-                ],
-              ),
-      ),
+                    const SizedBox(height: 4),
+                    Wrap(
+                      spacing: 12,
+                      runSpacing: 4,
+                      children: [
+                        Text('Orig Amt: ₹${((e['original_invoice_amount'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2)}', style: const TextStyle(fontSize: 11)),
+                        Text('Prev Paid: ₹${((e['previous_payment'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2)}', style: const TextStyle(fontSize: 11)),
+                        Text('Deducted: ₹${((e['current_payment_deducted'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2)}', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.teal.shade800)),
+                        Text('Discount: ₹${((e['discount_applied'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2)}', style: const TextStyle(fontSize: 11, color: Colors.deepPurple)),
+                        Text('Rem Bal: ₹${((e['remaining_balance'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2)}', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                      ],
+                    ),
+                    if (remark.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      RemarkDisplayWidget(remarks: remark, dense: true),
+                    ],
+                  ],
+                ),
+              );
+            }).toList(),
+          ),
+        );
+      },
     );
   }
 

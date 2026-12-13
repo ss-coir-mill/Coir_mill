@@ -113,7 +113,7 @@ class PurchaseInvoiceService {
       final p = (row['paid_amount'] as num?)?.toDouble() ?? 0.0;
       if (p > 0) sumPaid += p;
       final d = (row['discount'] as num?)?.toDouble() ?? 0.0;
-      if (d > 0) fixedDisc = d;
+      if (d > 0) fixedDisc += d;
       final g = (row['grand_total'] as num?)?.toDouble() ?? 0.0;
       if (g > maxGrandTotal) maxGrandTotal = g;
     }

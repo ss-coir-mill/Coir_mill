@@ -766,7 +766,8 @@ class AssetConfigService {
   bool checkIsSystemAdminSync(BuildContext context) {
     try {
       final cp = Provider.of<CompanyProvider>(context, listen: false);
-      if (cp.isCompanyLevelUser || cp.isOrganisationLevelUser || cp.currentCompanyId != null || cp.currentOrgId != null) {
+      if (cp.isSystemLevelScope) return true;
+      if (cp.isCompanyLevelUser || cp.isOrganisationLevelUser) {
         return false;
       }
       return cp.isSystemLevelScope;
@@ -842,9 +843,9 @@ class AssetConfigService {
     final globalRole = (prefs.getString('user_global_role') ?? '').toLowerCase().replaceAll(' ', '');
     final isGlobal = prefs.getBool('is_global_admin') ?? false;
 
-    final bool isCompanyLevel = (companyId != null && companyId > 0) || companyRole.contains('company') || globalRole.contains('company');
-    final bool isOrgLevel = !isCompanyLevel && ((orgId != null && orgId > 0) || companyRole.contains('org') || globalRole.contains('org'));
-    final bool isSys = !isCompanyLevel && !isOrgLevel && isGlobal && (globalRole == 'superadmin');
+    final bool isSys = isGlobal || (globalRole == 'superadmin');
+    final bool isCompanyLevel = !isSys && ((companyId != null && companyId > 0) || companyRole.contains('company') || globalRole.contains('company'));
+    final bool isOrgLevel = !isSys && !isCompanyLevel && ((orgId != null && orgId > 0) || companyRole.contains('org') || globalRole.contains('org'));
 
     // 1. Try dedicated endpoint first
     try {
@@ -908,11 +909,14 @@ class AssetConfigService {
 
   Future<bool> updateDefaultCoreFields(List<String> protectedFieldCodes) async {
     final prefs = await SharedPreferences.getInstance();
+    final isGlobal = prefs.getBool('is_global_admin') ?? false;
+    final globalRole = (prefs.getString('user_global_role') ?? '').toLowerCase().replaceAll(' ', '');
+    final bool isSys = isGlobal || globalRole == 'superadmin';
     final rawCompId = prefs.get('company_id') ?? prefs.get('selected_company_id');
     final companyId = rawCompId is int ? rawCompId : int.tryParse(rawCompId?.toString() ?? '');
     final rawOrgId = prefs.get('organisation_id') ?? prefs.get('selected_organisation_id');
     final orgId = rawOrgId is int ? rawOrgId : int.tryParse(rawOrgId?.toString() ?? '');
-    if ((companyId != null && companyId > 0) || (orgId != null && orgId > 0)) {
+    if (!isSys && ((companyId != null && companyId > 0) || (orgId != null && orgId > 0))) {
       debugPrint('[AssetConfigService] updateDefaultCoreFields rejected: Organisation/Company level cannot modify protected defaults.');
       return false;
     }
