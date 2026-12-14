@@ -2310,9 +2310,14 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
             : (sq != null && sq > 0 && cost > 0 ? cost / sq : 0.0);
         if (secPrice > 0) {
           initSecPrice = CalculationService.formatStockQuantity(secPrice);
-          initPriPrice = CalculationService.formatStockQuantity(
-            CalculationService.convertSecondaryPriceToPrimary(secPrice, conv),
-          );
+          final savedPriP = (item['price_per_primary'] as num?)?.toDouble();
+          if (savedPriP != null && savedPriP > 0) {
+            initPriPrice = CalculationService.formatStockQuantity(savedPriP);
+          } else if (isAutoConvert) {
+            initPriPrice = CalculationService.formatStockQuantity(
+              CalculationService.convertSecondaryPriceToPrimary(secPrice, conv),
+            );
+          }
         }
       } else {
         final double priPrice = (rawPpu != null && rawPpu > 0)
@@ -2321,9 +2326,14 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
         if (priPrice > 0) {
           initPriPrice = CalculationService.formatStockQuantity(priPrice);
           if (hasSec) {
-            initSecPrice = CalculationService.formatStockQuantity(
-              CalculationService.convertPrimaryPriceToSecondary(priPrice, conv),
-            );
+            final savedSecP = (item['price_per_secondary'] as num?)?.toDouble();
+            if (savedSecP != null && savedSecP > 0) {
+              initSecPrice = CalculationService.formatStockQuantity(savedSecP);
+            } else if (isAutoConvert) {
+              initSecPrice = CalculationService.formatStockQuantity(
+                CalculationService.convertPrimaryPriceToSecondary(priPrice, conv),
+              );
+            }
           }
         }
       }
@@ -2366,7 +2376,7 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
     final defPrice = double.tryParse(prod?['default_purchase_price']?.toString() ?? '');
     final String initPriPrice =
         (defPrice != null && defPrice > 0) ? CalculationService.formatStockQuantity(defPrice) : '';
-    final String initSecPrice = (hasSec && defPrice != null && defPrice > 0)
+    final String initSecPrice = (isAutoConvert && hasSec && defPrice != null && defPrice > 0)
         ? CalculationService.formatStockQuantity(
             CalculationService.convertPrimaryPriceToSecondary(defPrice, conv),
           )
@@ -2472,16 +2482,20 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
           }
         }
 
-        final pp = double.tryParse(item.priPriceCtrl.text.replaceAll(',', '').trim());
-        final sp = double.tryParse(item.secPriceCtrl.text.replaceAll(',', '').trim());
-        if (item.priceSource == 'secondary' && sp != null && sp >= 0) {
-          item.priPriceCtrl.text = CalculationService.formatStockQuantity(
-            CalculationService.convertSecondaryPriceToPrimary(sp, item.conversionFactor),
-          );
-        } else if (pp != null && pp >= 0) {
-          item.secPriceCtrl.text = CalculationService.formatStockQuantity(
-            CalculationService.convertPrimaryPriceToSecondary(pp, item.conversionFactor),
-          );
+        if (item.autoConvert) {
+          final pp = double.tryParse(item.priPriceCtrl.text.replaceAll(',', '').trim());
+          final sp = double.tryParse(item.secPriceCtrl.text.replaceAll(',', '').trim());
+          if (item.priceSource == 'secondary' && sp != null && sp >= 0) {
+            item.priPriceCtrl.text = CalculationService.formatStockQuantity(
+              CalculationService.convertSecondaryPriceToPrimary(sp, item.conversionFactor),
+            );
+          } else if (pp != null && pp >= 0) {
+            item.secPriceCtrl.text = CalculationService.formatStockQuantity(
+              CalculationService.convertPrimaryPriceToSecondary(pp, item.conversionFactor),
+            );
+          }
+        } else if (defPrice != null && defPrice > 0) {
+          item.secPriceCtrl.clear();
         }
       } finally {
         item.isUpdating = false;
@@ -2950,7 +2964,7 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
                           if (hasSec) ...[
                             const SizedBox(height: 6),
                             Text(
-                              '1 $sUnitDisplay = ${CalculationService.formatStockQuantity(it.conversionFactor)} $pUnit${it.autoConvert ? ' • Auto Convert ON' : ' • Manual Qty (Auto Convert OFF)'}',
+                              '1 $sUnitDisplay = ${CalculationService.formatStockQuantity(it.conversionFactor)} $pUnit${it.autoConvert ? ' • Auto Convert ON' : ' • Manual Qty & Price (Auto Convert OFF)'}',
                               style: TextStyle(
                                 fontSize: 11,
                                 color: it.autoConvert ? Colors.blueGrey.shade700 : Colors.deepOrange.shade700,

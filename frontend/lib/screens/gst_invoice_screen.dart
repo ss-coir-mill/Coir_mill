@@ -725,6 +725,21 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
             orElse: () => null,
           );
           final prodConv = double.tryParse(matchedProd?['conversion_factor']?.toString() ?? '') ?? 1.0;
+          final bool isAuto = _isProdAutoConvert(matchedProd);
+          final String secUnitStr = (it['secondary_unit'] ?? matchedProd?['secondary_unit'] ?? '').toString();
+          final double priP = double.tryParse((it['rate'] ?? it['price_per_primary'] ?? 0).toString()) ?? 0.0;
+          final dynamic rawSecP = it['sec_rate'] ?? it['price_per_secondary'];
+          String secRateText = '';
+          if (rawSecP != null && rawSecP.toString().trim().isNotEmpty) {
+            secRateText = rawSecP.toString();
+          } else if (isAuto && secUnitStr.trim().isNotEmpty && prodConv > 0 && priP > 0) {
+            secRateText = CalculationService.formatStockQuantity(
+              CalculationService.convertPrimaryPriceToSecondary(priP, prodConv),
+            );
+          }
+          final double? parsedSecP = double.tryParse(secRateText.trim());
+          final double priQ = double.tryParse((it['qty'] ?? 0).toString()) ?? 0.0;
+          final double? parsedSecQ = double.tryParse((it['secondary_quantity'] ?? '').toString().trim());
           _items.add({
             'product_id': _toIntVal(it['product_id']) ?? _toIntVal(matchedProd?['id']),
             'sub_type_id': _toIntVal(it['sub_type_id']) ?? _toIntVal(matchedProd?['sub_type_id']),
@@ -734,14 +749,17 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
             'qty': TextEditingController(text: (it['qty'] ?? 1).toString()),
             'sec_qty': TextEditingController(text: (it['secondary_quantity'] ?? '').toString()),
             'rate': TextEditingController(text: (it['rate'] ?? 0).toString()),
+            'sec_rate': TextEditingController(text: secRateText),
             'gst_rate': TextEditingController(text: itemGst.toString()),
             'discount': TextEditingController(text: (it['discount'] ?? 0.0).toString()),
             'unit': TextEditingController(text: (it['unit'] ?? '').toString()),
             'unit_type': (it['unit_type'] ?? '').toString(),
             'secondary_quantity': (it['secondary_quantity'] ?? '').toString(),
-            'secondary_unit': (it['secondary_unit'] ?? matchedProd?['secondary_unit'] ?? '').toString(),
+            'secondary_unit': secUnitStr,
             'conversion_factor': prodConv > 0 ? prodConv : 1.0,
-            'auto_convert': _isProdAutoConvert(matchedProd),
+            'auto_convert': isAuto,
+            'qty_source': it['qty_source']?.toString() ?? ((priQ <= 0 && parsedSecQ != null && parsedSecQ > 0) ? 'secondary' : 'primary'),
+            'price_source': it['price_source']?.toString() ?? ((priP <= 0 && parsedSecP != null && parsedSecP > 0) ? 'secondary' : 'primary'),
           });
         }
       } else {
@@ -997,7 +1015,32 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
               (p) => (p?['name'] ?? '').toString().trim().toLowerCase() == (item['name'] ?? '').toString().trim().toLowerCase(),
               orElse: () => null,
             );
-        final prodConv = double.tryParse(matchedProd?['conversion_factor']?.toString() ?? '') ?? 1.0;
+        final prodConvRaw = double.tryParse(matchedProd?['conversion_factor']?.toString() ?? '') ?? 1.0;
+        final double prodConv = prodConvRaw > 0 ? prodConvRaw : 1.0;
+        final bool isAuto = _isProdAutoConvert(matchedProd);
+        final String secU = (item['secondary_unit'] ?? matchedProd?['secondary_unit'] ?? '').toString();
+        final String enteredUnit = (item['unit_type'] ?? item['unit'] ?? '').toString().trim();
+        final bool enteredInSec = secU.trim().isNotEmpty && enteredUnit.toLowerCase() == secU.trim().toLowerCase();
+        final double rawPpu = double.tryParse((item['price_per_unit'] ?? 0).toString()) ?? 0.0;
+
+        String initPriRate = (item['price_per_primary'] ?? (enteredInSec ? '' : rawPpu)).toString();
+        String initSecRate = (item['price_per_secondary'] ?? (enteredInSec ? rawPpu : '')).toString();
+        if (enteredInSec) {
+          final double? sp = double.tryParse(initSecRate);
+          if ((initPriRate.trim().isEmpty || (double.tryParse(initPriRate) ?? 0) <= 0) && isAuto && sp != null && sp > 0) {
+            initPriRate = CalculationService.formatStockQuantity(
+              CalculationService.convertSecondaryPriceToPrimary(sp, prodConv),
+            );
+          }
+        } else {
+          final double? pp = double.tryParse(initPriRate);
+          if (secU.trim().isNotEmpty && initSecRate.trim().isEmpty && isAuto && pp != null && pp > 0) {
+            initSecRate = CalculationService.formatStockQuantity(
+              CalculationService.convertPrimaryPriceToSecondary(pp, prodConv),
+            );
+          }
+        }
+
         _items.add({
           'product_id': _toIntVal(item['product_id']) ?? _toIntVal(matchedProd?['id']),
           'sub_type_id': _toIntVal(item['sub_type_id']) ?? _toIntVal(matchedProd?['sub_type_id']),
@@ -1011,8 +1054,9 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
             text: (item['secondary_quantity'] ?? '').toString(),
           ),
           'rate': TextEditingController(
-            text: (item['price_per_unit'] ?? '0').toString(),
+            text: initPriRate.trim().isEmpty ? '0' : initPriRate,
           ),
+          'sec_rate': TextEditingController(text: initSecRate),
           'gst_rate': TextEditingController(
             text: (item['gst_rate'] ?? 0.0).toString(),
           ),
@@ -1024,9 +1068,11 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
           ),
           'unit_type': item['unit_type']?.toString() ?? '',
           'secondary_quantity': item['secondary_quantity']?.toString() ?? '',
-          'secondary_unit': (item['secondary_unit'] ?? matchedProd?['secondary_unit'] ?? '').toString(),
-          'conversion_factor': prodConv > 0 ? prodConv : 1.0,
-          'auto_convert': _isProdAutoConvert(matchedProd),
+          'secondary_unit': secU,
+          'conversion_factor': prodConv,
+          'auto_convert': isAuto,
+          'qty_source': enteredInSec ? 'secondary' : 'primary',
+          'price_source': enteredInSec ? 'secondary' : 'primary',
         });
       }
       
@@ -1141,6 +1187,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
         'qty': TextEditingController(text: '1'),
         'sec_qty': TextEditingController(),
         'rate': TextEditingController(),
+        'sec_rate': TextEditingController(),
         'gst_rate': TextEditingController(),
         'discount': TextEditingController(),
         'unit': TextEditingController(text: ''),
@@ -1149,15 +1196,37 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
         'secondary_unit': '',
         'conversion_factor': 1.0,
         'auto_convert': false,
+        'qty_source': 'primary',
+        'price_source': 'primary',
       });
     });
   }
 
-  double get _subtotal => _items.fold(0.0, (s, it) {
-    final q = double.tryParse((it['qty'] as TextEditingController).text) ?? 0;
-    final r = double.tryParse((it['rate'] as TextEditingController).text) ?? 0;
-    return s + q * r;
-  });
+  bool _hasGstSecUnit(Map<String, dynamic> it) {
+    final pu = ((it['unit'] as TextEditingController?)?.text ?? it['unit_type'] ?? '').toString().trim().toLowerCase();
+    final su = (it['secondary_unit'] ?? '').toString().trim().toLowerCase();
+    return su.isNotEmpty && pu != su;
+  }
+
+  double _computeGstItemAmount(Map<String, dynamic> it) {
+    final pq = double.tryParse((it['qty'] as TextEditingController).text.trim());
+    final sq = double.tryParse((it['sec_qty'] as TextEditingController?)?.text.trim() ?? '');
+    final pp = double.tryParse((it['rate'] as TextEditingController).text.trim());
+    final sp = double.tryParse((it['sec_rate'] as TextEditingController?)?.text.trim() ?? '');
+    final conv = (it['conversion_factor'] as num?)?.toDouble() ?? 1.0;
+    return CalculationService.calculateSalesLineAmount(
+      primaryQty: pq,
+      secondaryQty: sq,
+      primaryPrice: pp,
+      secondaryPrice: sp,
+      conversionFactor: conv > 0 ? conv : 1.0,
+      hasSecondaryUnit: _hasGstSecUnit(it),
+      qtySource: (it['qty_source'] ?? 'primary').toString(),
+      priceSource: (it['price_source'] ?? 'primary').toString(),
+    );
+  }
+
+  double get _subtotal => _items.fold(0.0, (s, it) => s + _computeGstItemAmount(it));
 
   Map<String, double> get _gst {
     final bool chargesEnabled = CalculationService.isFreightChargesEnabled(_freightPaidBy);
@@ -1176,10 +1245,8 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
     double igst = 0.0;
 
     for (var it in _items) {
-      final qty = double.tryParse((it['qty'] as TextEditingController).text) ?? 0;
-      final rate = double.tryParse((it['rate'] as TextEditingController).text) ?? 0;
       final discount = double.tryParse((it['discount'] as TextEditingController).text) ?? 0;
-      final itemAmount = (qty * rate) - discount;
+      final itemAmount = (_computeGstItemAmount(it) - discount).clamp(0.0, double.infinity);
       itemSubtotal += itemAmount;
 
       final itemGstRate = double.tryParse((it['gst_rate'] as TextEditingController).text) ?? 0;
@@ -1383,15 +1450,20 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
       final itemList = _items.map((it) {
         final q = double.tryParse((it['qty'] as TextEditingController).text) ?? 0;
         final r = double.tryParse((it['rate'] as TextEditingController).text) ?? 0;
+        final sp = double.tryParse((it['sec_rate'] as TextEditingController?)?.text.trim() ?? '');
         final d = double.tryParse((it['discount'] as TextEditingController?)?.text ?? '0') ?? 0.0;
         final gRate = double.tryParse((it['gst_rate'] as TextEditingController).text) ?? 0.0;
-        final taxable = ((q * r) - d).clamp(0.0, double.infinity);
+        final lineAmt = _computeGstItemAmount(it);
+        final taxable = (lineAmt - d).clamp(0.0, double.infinity);
         final taxRes = CalculationService.calculateGST(
           taxableAmount: taxable,
           gstRatePercentage: gRate,
           isInterState: isInter == 1,
         );
+        final hasSec = _hasGstSecUnit(it);
+        final conv = (it['conversion_factor'] as num?)?.toDouble() ?? 1.0;
         return {
+          'product_id': it['product_id'],
           'description': (it['desc'] as TextEditingController).text.trim().isNotEmpty
               ? (it['desc'] as TextEditingController).text.trim()
               : 'Item',
@@ -1400,6 +1472,12 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
           'hsn': (it['hsn'] as TextEditingController).text.trim(),
           'qty': q,
           'rate': r,
+          'sec_rate': hasSec ? sp : null,
+          'price_per_primary': r,
+          'price_per_secondary': hasSec ? sp : null,
+          'conversion_factor': conv > 0 ? conv : 1.0,
+          'qty_source': it['qty_source'] ?? 'primary',
+          'price_source': it['price_source'] ?? 'primary',
           'gst_rate': gRate,
           'discount': d,
           'taxable_amount': taxable,
@@ -1411,7 +1489,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
           'igst_amount': taxRes['igst'],
           'item_total': taxable + (taxRes['total_tax'] ?? 0.0),
           'unit': (it['unit'] as TextEditingController?)?.text.trim() ?? '',
-          'amount': q * r,
+          'amount': lineAmt,
           'unit_type': it['unit_type'] ?? '',
           'secondary_quantity': (it['sec_qty'] as TextEditingController?)?.text.trim() ?? (it['secondary_quantity'] ?? ''),
           'secondary_unit': it['secondary_unit'] ?? '',
@@ -1824,8 +1902,14 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
             ..._items.asMap().entries.map((e) {
               final i = e.key;
               final it = e.value;
-              final qty = double.tryParse((it['qty'] as TextEditingController).text) ?? 0;
-              final rate = double.tryParse((it['rate'] as TextEditingController).text) ?? 0;
+              final lineAmt = _computeGstItemAmount(it);
+              final bool hasSec = _hasGstSecUnit(it);
+              final bool isAutoItem = it['auto_convert'] == true;
+              final double convVal = (it['conversion_factor'] as num?)?.toDouble() ?? 1.0;
+              final String priUnitLabel = (it['unit'] as TextEditingController).text.trim().isNotEmpty
+                  ? (it['unit'] as TextEditingController).text.trim()
+                  : 'Unit';
+              final String secUnitLabel = (it['secondary_unit'] ?? '').toString().trim();
               return Card(
                 margin: const EdgeInsets.only(bottom: 8),
                 child: Padding(
@@ -1884,12 +1968,6 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                                 (it['hsn'] as TextEditingController).text = (p['hsn_code'] ?? '').toString();
                                 (it['unit'] as TextEditingController).text = (p['primary_unit'] ?? '').toString();
                                 it['unit_type'] = (p['primary_unit'] ?? '').toString();
-                                final defPrice = (p['default_selling_price'] as num?)?.toDouble() ?? 0.0;
-                                if (defPrice > 0) {
-                                  (it['rate'] as TextEditingController).text = CalculationService.formatStockQuantity(defPrice);
-                                }
-                                final gRate = (p['gst_rate'] as num?)?.toDouble() ?? 0.0;
-                                (it['gst_rate'] as TextEditingController).text = CalculationService.formatStockQuantity(gRate);
                                 it['secondary_unit'] = (p['secondary_unit'] ?? '').toString();
                                 final c = (p['conversion_factor'] as num?)?.toDouble() ?? 1.0;
                                 it['conversion_factor'] = c > 0 ? c : 1.0;
@@ -1897,7 +1975,25 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                                 it['auto_convert'] = isAuto;
                                 it['sub_type_id'] = _toIntVal(p['sub_type_id']);
                                 it['sub_type_name'] = p['sub_type']?['name']?.toString() ?? p['sub_type_name']?.toString();
-                                if (isAuto && (it['secondary_unit'] ?? '').toString().trim().isNotEmpty && c > 0) {
+                                final gRate = (p['gst_rate'] as num?)?.toDouble() ?? 0.0;
+                                (it['gst_rate'] as TextEditingController).text = CalculationService.formatStockQuantity(gRate);
+                                final secCtrl = it['sec_rate'] as TextEditingController?;
+                                final secU = (it['secondary_unit'] ?? '').toString().trim();
+                                final defPrice = (p['default_selling_price'] as num?)?.toDouble() ?? 0.0;
+                                if (defPrice > 0) {
+                                  (it['rate'] as TextEditingController).text = CalculationService.formatStockQuantity(defPrice);
+                                  it['price_source'] = 'primary';
+                                  if (isAuto && secU.isNotEmpty && c > 0) {
+                                    secCtrl?.text = CalculationService.formatStockQuantity(
+                                      CalculationService.convertPrimaryPriceToSecondary(defPrice, c),
+                                    );
+                                  } else if (!isAuto) {
+                                    secCtrl?.clear();
+                                  }
+                                } else if (!isAuto) {
+                                  secCtrl?.clear();
+                                }
+                                if (isAuto && secU.isNotEmpty && c > 0) {
                                   final pq = double.tryParse((it['qty'] as TextEditingController).text.trim()) ?? 0.0;
                                   (it['sec_qty'] as TextEditingController).text =
                                       CalculationService.formatStockQuantity(pq / c);
@@ -1961,6 +2057,16 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                         ),
                         onChanged: (_) => setState(() {}),
                       ),
+                      if (hasSec) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          'Conversion: 1 $secUnitLabel = ${CalculationService.formatStockQuantity(convVal)} $priUnitLabel${isAutoItem ? ' • Auto Convert ON' : ' • Manual Qty & Price (Auto Convert OFF)'}',
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: isAutoItem ? Colors.teal.shade800 : Colors.deepOrange.shade700,
+                          ),
+                        ),
+                      ],
                       const SizedBox(height: 6),
                       Row(
                         children: [
@@ -1987,7 +2093,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                               keyboardType: const TextInputType.numberWithOptions(decimal: true),
                               decoration: InputDecoration(
                                 labelText: (it['unit'] as TextEditingController).text.trim().isNotEmpty
-                                    ? 'Qty (${(it['unit'] as TextEditingController).text.trim()})'
+                                    ? 'Qty ($priUnitLabel)'
                                     : 'Qty',
                                 border: const OutlineInputBorder(),
                                 isDense: true,
@@ -1997,10 +2103,10 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                                 ),
                               ),
                               onChanged: (val) => setState(() {
+                                it['qty_source'] = 'primary';
                                 final isAuto = it['auto_convert'] == true;
-                                final secU = (it['secondary_unit'] ?? '').toString().trim();
                                 final conv = (it['conversion_factor'] as num?)?.toDouble() ?? 1.0;
-                                if (isAuto && secU.isNotEmpty && conv > 0) {
+                                if (isAuto && hasSec && conv > 0) {
                                   final pq = double.tryParse(val.trim());
                                   if (pq != null && pq >= 0) {
                                     final secCtrl = it['sec_qty'] as TextEditingController?;
@@ -2011,7 +2117,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                               }),
                             ),
                           ),
-                          if ((it['secondary_unit'] ?? '').toString().trim().isNotEmpty) ...[
+                          if (hasSec) ...[
                             const SizedBox(width: 6),
                             Expanded(
                               child: TextFormField(
@@ -2019,7 +2125,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                                 controller: it['sec_qty'],
                                 keyboardType: const TextInputType.numberWithOptions(decimal: true),
                                 decoration: InputDecoration(
-                                  labelText: 'Sec Qty (${it['secondary_unit']})',
+                                  labelText: 'Sec Qty ($secUnitLabel)',
                                   border: const OutlineInputBorder(),
                                   isDense: true,
                                   contentPadding: const EdgeInsets.symmetric(
@@ -2028,6 +2134,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                                   ),
                                 ),
                                 onChanged: (val) => setState(() {
+                                  it['qty_source'] = 'secondary';
                                   final isAuto = it['auto_convert'] == true;
                                   final conv = (it['conversion_factor'] as num?)?.toDouble() ?? 1.0;
                                   if (isAuto && conv > 0) {
@@ -2042,14 +2149,20 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                               ),
                             ),
                           ],
-                          const SizedBox(width: 6),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Row(
+                        children: [
                           Expanded(
                             child: TextFormField(
                               key: Key('gst_item_${i}_rate'),
                               controller: it['rate'],
                               keyboardType: const TextInputType.numberWithOptions(decimal: true),
                               decoration: InputDecoration(
-                                labelText: 'Rate ${FormatService.currencySymbol}',
+                                labelText: hasSec
+                                    ? 'Price / $priUnitLabel (${FormatService.currencySymbol})'
+                                    : 'Rate ${FormatService.currencySymbol}',
                                 border: const OutlineInputBorder(),
                                 isDense: true,
                                 contentPadding: const EdgeInsets.symmetric(
@@ -2057,9 +2170,57 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                                   vertical: 10,
                                 ),
                               ),
-                              onChanged: (_) => setState(() => _recalculateBalanceFromInputs()),
+                              onChanged: (val) => setState(() {
+                                it['price_source'] = 'primary';
+                                final isAuto = it['auto_convert'] == true;
+                                final conv = (it['conversion_factor'] as num?)?.toDouble() ?? 1.0;
+                                if (isAuto && hasSec && conv > 0) {
+                                  final pp = double.tryParse(val.trim());
+                                  final secRateCtrl = it['sec_rate'] as TextEditingController?;
+                                  if (pp != null && pp >= 0) {
+                                    secRateCtrl?.text = CalculationService.formatStockQuantity(
+                                      CalculationService.convertPrimaryPriceToSecondary(pp, conv),
+                                    );
+                                  }
+                                }
+                                _recalculateBalanceFromInputs();
+                              }),
                             ),
                           ),
+                          if (hasSec) ...[
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: TextFormField(
+                                key: Key('gst_item_${i}_sec_rate'),
+                                controller: it['sec_rate'],
+                                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                decoration: InputDecoration(
+                                  labelText: 'Price / $secUnitLabel (${FormatService.currencySymbol})',
+                                  border: const OutlineInputBorder(),
+                                  isDense: true,
+                                  contentPadding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 10,
+                                  ),
+                                ),
+                                onChanged: (val) => setState(() {
+                                  it['price_source'] = 'secondary';
+                                  final isAuto = it['auto_convert'] == true;
+                                  final conv = (it['conversion_factor'] as num?)?.toDouble() ?? 1.0;
+                                  if (isAuto && conv > 0) {
+                                    final sp = double.tryParse(val.trim());
+                                    if (sp != null && sp >= 0) {
+                                      (it['rate'] as TextEditingController).text =
+                                          CalculationService.formatStockQuantity(
+                                        CalculationService.convertSecondaryPriceToPrimary(sp, conv),
+                                      );
+                                    }
+                                  }
+                                  _recalculateBalanceFromInputs();
+                                }),
+                              ),
+                            ),
+                          ],
                           const SizedBox(width: 6),
                           SizedBox(
                             width: 60,
@@ -2087,7 +2248,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                                 contentPadding: EdgeInsets.all(10),
                               ),
                               child: Text(
-                                '${FormatService.currencySymbol}${(qty * rate).toStringAsFixed(2)}',
+                                '${FormatService.currencySymbol}${lineAmt.toStringAsFixed(2)}',
                                 style: const TextStyle(
                                   fontWeight: FontWeight.bold,
                                 ),

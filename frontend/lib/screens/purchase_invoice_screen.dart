@@ -491,10 +491,10 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
         } else if (changedField == 'sec_qty' && it.autoConvert) {
           final sq = double.tryParse(it.secQtyCtrl.text.trim()) ?? 0.0;
           it.priQtyCtrl.text = CalculationService.formatStockQuantity(sq * it.conversionFactor);
-        } else if (changedField == 'pri_price') {
+        } else if (changedField == 'pri_price' && it.autoConvert) {
           final pp = double.tryParse(it.priPriceCtrl.text.trim()) ?? 0.0;
           it.secPriceCtrl.text = CalculationService.formatStockQuantity(pp * it.conversionFactor);
-        } else if (changedField == 'sec_price') {
+        } else if (changedField == 'sec_price' && it.autoConvert) {
           final sp = double.tryParse(it.secPriceCtrl.text.trim()) ?? 0.0;
           it.priPriceCtrl.text = CalculationService.formatStockQuantity(sp / it.conversionFactor);
         }
@@ -620,9 +620,10 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
         : 1.0;
 
     final double pq = (pur['quantity_primary'] as num?)?.toDouble() ?? 0.0;
+    final bool isAutoConv = _isProductAutoConvert(prod);
     final double? rawSq = (pur['quantity_secondary'] as num?)?.toDouble();
     final double? sq = sUnit.isNotEmpty
-        ? (rawSq ?? CalculationService.convertPrimaryToSecondary(pq, conv))
+        ? (rawSq ?? (isAutoConv ? CalculationService.convertPrimaryToSecondary(pq, conv) : null))
         : null;
 
     final String enteredUnit = (pur['unit_type'] ?? '').toString().trim();
@@ -638,11 +639,20 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
       qtySrc = 'secondary';
       priceSrc = 'secondary';
       secPrice = rawPpu > 0 ? rawPpu : (sq != null && sq > 0 ? totalCost / sq : 0.0);
-      priPrice = CalculationService.convertSecondaryPriceToPrimary(secPrice, conv);
+      if (isAutoConv) {
+        priPrice = CalculationService.convertSecondaryPriceToPrimary(secPrice, conv);
+      } else {
+        priPrice = (pur['price_per_primary'] as num?)?.toDouble() ?? 0.0;
+      }
     } else {
       priPrice = rawPpu > 0 ? rawPpu : (pq > 0 ? totalCost / pq : 0.0);
       if (sUnit.isNotEmpty) {
-        secPrice = CalculationService.convertPrimaryPriceToSecondary(priPrice, conv);
+        final double? savedSecPrice = (pur['price_per_secondary'] as num?)?.toDouble();
+        if (savedSecPrice != null && savedSecPrice > 0) {
+          secPrice = savedSecPrice;
+        } else if (isAutoConv) {
+          secPrice = CalculationService.convertPrimaryPriceToSecondary(priPrice, conv);
+        }
       }
     }
 
@@ -1890,7 +1900,14 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                                           final defPrice = (p['default_purchase_price'] as num?)?.toDouble() ?? 0.0;
                                           if (defPrice > 0) {
                                             it.priPriceCtrl.text = CalculationService.formatStockQuantity(defPrice);
-                                            _syncItemDualUnit(it, 'pri_price');
+                                            it.priceSource = 'primary';
+                                            if (it.autoConvert) {
+                                              _syncItemDualUnit(it, 'pri_price');
+                                            } else {
+                                              it.secPriceCtrl.clear();
+                                            }
+                                          } else if (!it.autoConvert) {
+                                            it.secPriceCtrl.clear();
                                           }
                                           final gRate = (p['gst_rate'] as num?)?.toDouble() ?? 0.0;
                                           it.gstRateCtrl.text = CalculationService.formatStockQuantity(gRate);
@@ -1955,7 +1972,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                             if (hasSec) ...[
                               const SizedBox(height: 4),
                               Text(
-                                'Conversion: 1 ${it.secondaryUnit} = ${CalculationService.formatStockQuantity(it.conversionFactor)} ${it.primaryUnit}${it.autoConvert ? ' • Auto Convert ON' : ' • Manual Qty (Auto Convert OFF)'}',
+                                'Conversion: 1 ${it.secondaryUnit} = ${CalculationService.formatStockQuantity(it.conversionFactor)} ${it.primaryUnit}${it.autoConvert ? ' • Auto Convert ON' : ' • Manual Qty & Price (Auto Convert OFF)'}',
                                 style: TextStyle(fontSize: 11, color: it.autoConvert ? Colors.teal.shade800 : Colors.deepOrange.shade700),
                               ),
                             ],

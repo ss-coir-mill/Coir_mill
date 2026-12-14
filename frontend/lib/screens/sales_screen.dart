@@ -2786,17 +2786,19 @@ class _SalesOrderDialogState extends State<SalesOrderDialog> {
       }
     }
 
-    final priP = double.tryParse(draft.priceCtrl.text.trim());
-    final secP = double.tryParse(draft.secPriceCtrl.text.trim());
-    if (priP != null && priP > 0 && draft.secPriceCtrl.text.trim().isEmpty) {
-      draft.secPriceCtrl.text = CalculationService.formatStockQuantity(
-        CalculationService.convertPrimaryPriceToSecondary(priP, draft.conversionFactor),
-      );
-    } else if (secP != null && secP > 0 && (priP == null || priP == 0)) {
-      draft.priceSource = 'secondary';
-      draft.priceCtrl.text = CalculationService.formatStockQuantity(
-        CalculationService.convertSecondaryPriceToPrimary(secP, draft.conversionFactor),
-      );
+    if (draft.autoConvert) {
+      final priP = double.tryParse(draft.priceCtrl.text.trim());
+      final secP = double.tryParse(draft.secPriceCtrl.text.trim());
+      if (priP != null && priP > 0 && draft.secPriceCtrl.text.trim().isEmpty) {
+        draft.secPriceCtrl.text = CalculationService.formatStockQuantity(
+          CalculationService.convertPrimaryPriceToSecondary(priP, draft.conversionFactor),
+        );
+      } else if (secP != null && secP > 0 && (priP == null || priP == 0)) {
+        draft.priceSource = 'secondary';
+        draft.priceCtrl.text = CalculationService.formatStockQuantity(
+          CalculationService.convertSecondaryPriceToPrimary(secP, draft.conversionFactor),
+        );
+      }
     }
   }
 
@@ -2845,16 +2847,20 @@ class _SalesOrderDialogState extends State<SalesOrderDialog> {
           }
         }
 
-        final p = double.tryParse(item.priceCtrl.text.trim());
-        final sp = double.tryParse(item.secPriceCtrl.text.trim());
-        if (item.priceSource == 'secondary' && sp != null && sp >= 0) {
-          item.priceCtrl.text = CalculationService.formatStockQuantity(
-            CalculationService.convertSecondaryPriceToPrimary(sp, item.conversionFactor),
-          );
-        } else if (p != null && p >= 0) {
-          item.secPriceCtrl.text = CalculationService.formatStockQuantity(
-            CalculationService.convertPrimaryPriceToSecondary(p, item.conversionFactor),
-          );
+        if (item.autoConvert) {
+          final p = double.tryParse(item.priceCtrl.text.trim());
+          final sp = double.tryParse(item.secPriceCtrl.text.trim());
+          if (item.priceSource == 'secondary' && sp != null && sp >= 0) {
+            item.priceCtrl.text = CalculationService.formatStockQuantity(
+              CalculationService.convertSecondaryPriceToPrimary(sp, item.conversionFactor),
+            );
+          } else if (p != null && p >= 0) {
+            item.secPriceCtrl.text = CalculationService.formatStockQuantity(
+              CalculationService.convertPrimaryPriceToSecondary(p, item.conversionFactor),
+            );
+          }
+        } else if (defPrice != null && defPrice > 0) {
+          item.secPriceCtrl.clear();
         }
       } finally {
         item.isUpdating = false;
@@ -3266,7 +3272,7 @@ class _SalesOrderDialogState extends State<SalesOrderDialog> {
                         if (hasSec) ...[
                           const SizedBox(height: 6),
                           Text(
-                            "1 $sUnitDisplay = ${CalculationService.formatStockQuantity(it.conversionFactor)} $pUnit${it.autoConvert ? ' • Auto Convert ON' : ' • Manual Qty (Auto Convert OFF)'}",
+                            "1 $sUnitDisplay = ${CalculationService.formatStockQuantity(it.conversionFactor)} $pUnit${it.autoConvert ? ' • Auto Convert ON' : ' • Manual Qty & Price (Auto Convert OFF)'}",
                             style: TextStyle(
                               fontSize: 11,
                               color: it.autoConvert ? Colors.blueGrey.shade700 : Colors.deepOrange.shade700,

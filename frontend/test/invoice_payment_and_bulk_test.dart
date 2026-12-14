@@ -1018,4 +1018,142 @@ void main() {
       expect(purPdf.isNotEmpty, isTrue);
     });
   });
+
+  group('Auto Convert OFF vs ON Manual Price Entry in Purchase & Sales Invoices', () {
+    Future<void> _pumpInvoiceTab(WidgetTester tester, Widget child, ApiService api) async {
+      tester.view.physicalSize = const Size(1280, 1400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final cp = CompanyProvider()..isGlobalAdmin = true;
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            Provider<ApiService>.value(value: api),
+            ChangeNotifierProvider<CompanyProvider>.value(value: cp),
+          ],
+          child: MaterialApp(home: Scaffold(body: child)),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('Purchase Invoice: Auto Convert OFF allows independent manual pri/sec prices with no auto-fill; ON converts', (tester) async {
+      final api = _PaymentWorkflowFakeApi();
+      api.mockProducts.add({
+        'id': 102,
+        'name': 'Coir Fibre Bundle (Auto)',
+        'hsn_code': '5305',
+        'primary_unit': 'KG',
+        'secondary_unit': 'Bundle',
+        'conversion_factor': 50.0,
+        'default_purchase_price': 20.0,
+        'auto_convert': true,
+        'gst_rate': 5.0,
+      });
+
+      await _pumpInvoiceTab(
+        tester,
+        PurchaseInvoiceFormDialog(
+          vendors: api.mockVendors,
+          products: api.mockProducts,
+          purchases: api.mockPurchases,
+        ),
+        api,
+      );
+
+      // Select product 101 (auto_convert: false)
+      await tester.ensureVisible(find.byKey(const Key('pinv_item_0_product')));
+      await tester.tap(find.byKey(const Key('pinv_item_0_product')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Raw Coconut Husk').last);
+      await tester.pumpAndSettle();
+
+      TextFormField priPriceField() => tester.widget<TextFormField>(find.byKey(const Key('pinv_item_0_pri_price')));
+      TextFormField secPriceField() => tester.widget<TextFormField>(find.byKey(const Key('pinv_item_0_sec_price')));
+
+      // Auto Convert OFF: secPrice stays empty when product selected (no auto-fill 6000)
+      expect(priPriceField().controller?.text, '6');
+      expect(secPriceField().controller?.text, isEmpty);
+
+      // Editing primary price does NOT auto-fill secondary price
+      await tester.enterText(find.byKey(const Key('pinv_item_0_pri_price')), '7');
+      await tester.pumpAndSettle();
+      expect(secPriceField().controller?.text, isEmpty);
+
+      // Editing secondary price does NOT overwrite primary price
+      await tester.enterText(find.byKey(const Key('pinv_item_0_sec_price')), '5500');
+      await tester.pumpAndSettle();
+      expect(priPriceField().controller?.text, '7');
+      expect(secPriceField().controller?.text, '5500');
+
+      // Switch to product 102 (auto_convert: true)
+      await tester.ensureVisible(find.byKey(const Key('pinv_item_0_product')));
+      await tester.tap(find.byKey(const Key('pinv_item_0_product')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Coir Fibre Bundle (Auto)').last);
+      await tester.pumpAndSettle();
+
+      expect(priPriceField().controller?.text, '20');
+      expect(secPriceField().controller?.text, '1000');
+
+      await tester.enterText(find.byKey(const Key('pinv_item_0_pri_price')), '30');
+      await tester.pumpAndSettle();
+      expect(secPriceField().controller?.text, '1500');
+    });
+
+    testWidgets('Sales / GST Invoice: Auto Convert OFF allows independent manual pri/sec prices with no auto-fill; ON converts', (tester) async {
+      final api = _PaymentWorkflowFakeApi();
+      api.mockProducts[0]['default_selling_price'] = 8.0;
+      api.mockProducts.add({
+        'id': 102,
+        'name': 'Coir Yarn (Auto)',
+        'hsn_code': '5305',
+        'primary_unit': 'KG',
+        'secondary_unit': 'Bale',
+        'conversion_factor': 50.0,
+        'default_selling_price': 10.0,
+        'auto_convert': true,
+        'gst_rate': 5.0,
+      });
+
+      await _pumpInvoiceTab(tester, const GstInvoiceFormTab(), api);
+
+      // Select product 101 (auto_convert: false)
+      await tester.ensureVisible(find.byKey(const Key('gst_item_0_product')));
+      await tester.tap(find.byKey(const Key('gst_item_0_product')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Raw Coconut Husk').last);
+      await tester.pumpAndSettle();
+
+      TextFormField rateField() => tester.widget<TextFormField>(find.byKey(const Key('gst_item_0_rate')));
+      TextFormField secRateField() => tester.widget<TextFormField>(find.byKey(const Key('gst_item_0_sec_rate')));
+
+      expect(rateField().controller?.text, '8');
+      expect(secRateField().controller?.text, isEmpty);
+
+      await tester.enterText(find.byKey(const Key('gst_item_0_rate')), '9');
+      await tester.pumpAndSettle();
+      expect(secRateField().controller?.text, isEmpty);
+
+      await tester.enterText(find.byKey(const Key('gst_item_0_sec_rate')), '7200');
+      await tester.pumpAndSettle();
+      expect(rateField().controller?.text, '9');
+      expect(secRateField().controller?.text, '7200');
+
+      // Switch to product 102 (auto_convert: true)
+      await tester.ensureVisible(find.byKey(const Key('gst_item_0_product')));
+      await tester.tap(find.byKey(const Key('gst_item_0_product')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Coir Yarn (Auto)').last);
+      await tester.pumpAndSettle();
+
+      expect(rateField().controller?.text, '10');
+      expect(secRateField().controller?.text, '500');
+
+      await tester.enterText(find.byKey(const Key('gst_item_0_rate')), '12');
+      await tester.pumpAndSettle();
+      expect(secRateField().controller?.text, '600');
+    });
+  });
 }
