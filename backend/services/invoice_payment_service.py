@@ -386,43 +386,57 @@ def allocate_oldest_first_paise(
     total_discount_paise: int,
 ) -> List[Tuple[int, int]]:
     """
-    Decimal/paise-safe oldest-first allocation:
-    1) Allocates discount first against each remaining balance (never creating cash/ledger entry).
-    2) Allocates cash payment against remaining balance after discount.
+    Decimal/paise-safe allocation:
+    1) Allocates cash payment oldest-first across eligible invoices.
+    2) Allocates total discount backwards starting from the last invoice that still
+       has an outstanding balance after payment allocation.
+    Never allocates discount to invoices already settled (0 remaining after payment).
     """
     if total_payment_paise < 0 or total_discount_paise < 0:
         raise HTTPException(status_code=400, detail="Payment and discount amounts cannot be negative.")
     total_available = sum(max(0, b) for b in balances_paise)
-    if total_discount_paise > total_available:
+    if total_payment_paise > total_available:
         raise HTTPException(
             status_code=400,
-            detail=f"Total discount (Rs.{from_paise(total_discount_paise):.2f}) exceeds combined outstanding balance (Rs.{from_paise(total_available):.2f}).",
-        )
-
-    rem_disc = total_discount_paise
-    discounts: List[int] = []
-    after_disc: List[int] = []
-    for bal in balances_paise:
-        safe_bal = max(0, bal)
-        d = min(rem_disc, safe_bal)
-        rem_disc -= d
-        discounts.append(d)
-        after_disc.append(safe_bal - d)
-
-    total_after_disc = sum(after_disc)
-    if total_payment_paise > total_after_disc:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Total payment (Rs.{from_paise(total_payment_paise):.2f}) exceeds remaining payable balance after discount (Rs.{from_paise(total_after_disc):.2f}).",
+            detail=f"Total payment (Rs.{from_paise(total_payment_paise):.2f}) exceeds combined outstanding balance (Rs.{from_paise(total_available):.2f}).",
         )
 
     rem_pay = total_payment_paise
-    result: List[Tuple[int, int]] = []
-    for i, avail in enumerate(after_disc):
-        p = min(rem_pay, avail)
+    payments: List[int] = []
+    rem_after_pay: List[int] = []
+    for bal in balances_paise:
+        safe_bal = max(0, bal)
+        p = min(rem_pay, safe_bal)
         rem_pay -= p
-        result.append((p, discounts[i]))
-    return result
+        payments.append(p)
+        rem_after_pay.append(safe_bal - p)
+
+    total_after_pay = sum(rem_after_pay)
+    if total_discount_paise > 0:
+        if total_after_pay <= 0:
+            raise HTTPException(
+                status_code=400,
+                detail="All selected invoices are already fully paid after payment allocation. Discount cannot be applied.",
+            )
+        if total_discount_paise > total_after_pay:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Total discount (Rs.{from_paise(total_discount_paise):.2f}) exceeds remaining balance after payment (Rs.{from_paise(total_after_pay):.2f}).",
+            )
+
+    rem_disc = total_discount_paise
+    discounts: List[int] = [0] * len(balances_paise)
+    for i in range(len(balances_paise) - 1, -1, -1):
+        if rem_disc <= 0:
+            break
+        avail = rem_after_pay[i]
+        if avail <= 0:
+            continue
+        d = min(rem_disc, avail)
+        discounts[i] = d
+        rem_disc -= d
+
+    return [(payments[i], discounts[i]) for i in range(len(balances_paise))]
 
 
 def serialize_invoice_payment(pay: models.InvoicePayment) -> dict:

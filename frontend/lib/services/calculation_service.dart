@@ -744,34 +744,46 @@ class CalculationService {
     return (paise / 100.0);
   }
 
-  /// Allocates [totalPayment] and [totalDiscount] oldest-first across [outstandingBalances].
+  /// Allocates [totalPayment] oldest-first across [outstandingBalances], then allocates
+  /// [totalDiscount] backwards starting from the last invoice that still has an
+  /// outstanding balance after payment allocation.
   /// Returns list of `{payment: double, discount: double, remaining_after: double}` aligned to input indices.
-  /// Discount is applied first and never creates a cash/bank payment entry.
+  /// Never allocates discount to invoices already settled (0 remaining after payment),
+  /// never exceeds any invoice's remaining balance, and leaves discount at 0 if all
+  /// invoices are settled by [totalPayment].
   static List<Map<String, double>> allocateOldestFirst({
     required List<double> outstandingBalances,
     required double totalPayment,
     double totalDiscount = 0.0,
   }) {
     final balPaise = outstandingBalances.map((b) => b <= 0 ? 0 : toPaise(b)).toList();
-    var remDiscP = totalDiscount <= 0 ? 0 : toPaise(totalDiscount);
     var remPayP = totalPayment <= 0 ? 0 : toPaise(totalPayment);
 
-    final discAlloc = List<int>.filled(balPaise.length, 0);
-    final afterDisc = List<int>.filled(balPaise.length, 0);
+    final payAlloc = List<int>.filled(balPaise.length, 0);
+    final remAfterPay = List<int>.filled(balPaise.length, 0);
     for (int i = 0; i < balPaise.length; i++) {
-      final d = remDiscP < balPaise[i] ? remDiscP : balPaise[i];
+      final p = remPayP < balPaise[i] ? remPayP : balPaise[i];
+      payAlloc[i] = p;
+      remPayP -= p;
+      remAfterPay[i] = balPaise[i] - p;
+    }
+
+    var remDiscP = totalDiscount <= 0 ? 0 : toPaise(totalDiscount);
+    final discAlloc = List<int>.filled(balPaise.length, 0);
+    for (int i = balPaise.length - 1; i >= 0; i--) {
+      if (remDiscP <= 0) break;
+      final avail = remAfterPay[i];
+      if (avail <= 0) continue;
+      final d = remDiscP < avail ? remDiscP : avail;
       discAlloc[i] = d;
       remDiscP -= d;
-      afterDisc[i] = balPaise[i] - d;
     }
 
     final out = <Map<String, double>>[];
     for (int i = 0; i < balPaise.length; i++) {
-      final p = remPayP < afterDisc[i] ? remPayP : afterDisc[i];
-      remPayP -= p;
-      final remAfter = afterDisc[i] - p;
+      final remAfter = remAfterPay[i] - discAlloc[i];
       out.add({
-        'payment': fromPaise(p),
+        'payment': fromPaise(payAlloc[i]),
         'discount': fromPaise(discAlloc[i]),
         'remaining_after': fromPaise(remAfter),
       });

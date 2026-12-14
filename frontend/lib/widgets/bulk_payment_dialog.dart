@@ -360,12 +360,32 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
         totalPayment: _globalTargetPay,
         totalDiscount: totalDisc,
       );
+      int allocPayPaise = 0;
+      int outPaise = 0;
       for (int i = 0; i < selectedInvoices.length; i++) {
         final id = (selectedInvoices[i]['id'] as num).toInt();
-        _invAllocatedPay[id] = allocs[i]['payment'] ?? 0.0;
-        _invAllocatedDisc[id] = allocs[i]['discount'] ?? 0.0;
+        final p = allocs[i]['payment'] ?? 0.0;
+        final d = allocs[i]['discount'] ?? 0.0;
+        _invAllocatedPay[id] = p;
+        _invAllocatedDisc[id] = d;
+        allocPayPaise += CalculationService.toPaise(p);
+        outPaise += CalculationService.toPaise(balances[i] < 0 ? 0.0 : balances[i]);
       }
-      _errorMessage = null;
+      final payPaise = CalculationService.toPaise(totalPay);
+      final discPaise = CalculationService.toPaise(totalDisc);
+      final remAfterPayPaise = (outPaise - allocPayPaise).clamp(0, outPaise);
+      if (selectedInvoices.isNotEmpty && payPaise > outPaise) {
+        _errorMessage =
+            'Overall Payment Amount (${FormatService.currencySymbol}${totalPay.toStringAsFixed(2)}) exceeds Total Balance (${FormatService.currencySymbol}${CalculationService.fromPaise(outPaise).toStringAsFixed(2)}).';
+      } else if (selectedInvoices.isNotEmpty && discPaise > 0 && remAfterPayPaise <= 0) {
+        _errorMessage =
+            'All selected invoices are already fully paid after payment allocation. Discount cannot be applied.';
+      } else if (selectedInvoices.isNotEmpty && discPaise > remAfterPayPaise) {
+        _errorMessage =
+            'Total Discount (${FormatService.currencySymbol}${totalDisc.toStringAsFixed(2)}) exceeds remaining balance after payment (${FormatService.currencySymbol}${CalculationService.fromPaise(remAfterPayPaise).toStringAsFixed(2)}).';
+      } else {
+        _errorMessage = null;
+      }
     } finally {
       _isInternalSync = false;
     }
@@ -601,6 +621,29 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
         allocatedCashSum += p;
         allocatedDiscSum += d;
       }
+    }
+
+    final totalEnteredPay = double.tryParse(_totalPayCtrl.text.trim()) ?? 0.0;
+    final totalEnteredDisc = double.tryParse(_totalDiscCtrl.text.trim()) ?? 0.0;
+    final enteredPayP = CalculationService.toPaise(totalEnteredPay);
+    final enteredDiscP = CalculationService.toPaise(totalEnteredDisc);
+    final outTotalP = CalculationService.toPaise(_sumOutstanding);
+    final remAfterEnteredPayP =
+        (outTotalP - (enteredPayP < outTotalP ? enteredPayP : outTotalP)).clamp(0, outTotalP);
+    if (enteredPayP > outTotalP) {
+      setState(() => _errorMessage =
+          'Overall Payment Amount (${FormatService.currencySymbol}${totalEnteredPay.toStringAsFixed(2)}) exceeds Total Balance (${FormatService.currencySymbol}${_sumOutstanding.toStringAsFixed(2)}).');
+      return;
+    }
+    if (enteredDiscP > 0 && remAfterEnteredPayP <= 0) {
+      setState(() => _errorMessage =
+          'All selected invoices are already fully paid after payment allocation. Discount cannot be applied.');
+      return;
+    }
+    if (enteredDiscP > remAfterEnteredPayP) {
+      setState(() => _errorMessage =
+          'Total Discount (${FormatService.currencySymbol}${totalEnteredDisc.toStringAsFixed(2)}) exceeds remaining balance after payment (${FormatService.currencySymbol}${CalculationService.fromPaise(remAfterEnteredPayP).toStringAsFixed(2)}).');
+      return;
     }
 
     if (allocatedDiscSum > _sumOutstanding + 0.01) {

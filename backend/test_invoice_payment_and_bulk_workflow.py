@@ -468,10 +468,9 @@ def test_purchase_bulk_payment_oldest_first_partial_discount_manual_and_rollback
     )
     assert res_mix.status_code == 400
 
-    # Scenario B + C: Rs.20,000 cash + Rs.1,000 discount oldest-first:
-    # Discount Rs.1,000 clears from p_old (bal left cash = 9,000) -> p_old gets Rs.9,000 cash -> Paid!
-    # Remaining cash Rs.11,000 goes to p_mid -> Partial (bal left = 4,000)!
-    # p_new gets Rs.0 -> NO payment record, NO ledger txn, still Unpaid!
+    # Scenario B + C: Rs.20,000 cash + Rs.1,000 discount:
+    # 1) Cash Rs.20,000 oldest-first: p_old (10k) -> Paid (0 rem); p_mid (15k) -> Rs.10k cash (5k rem)
+    # 2) Discount Rs.1,000 allocates backwards from last invoice with remaining balance -> p_new (8k rem) gets Rs.1,000 disc (7k rem)!
     b1_payload = {
         "vendor_id": v1.id,
         "total_payment_amount": 20000.0,
@@ -488,12 +487,14 @@ def test_purchase_bulk_payment_oldest_first_partial_discount_manual_and_rollback
     assert res_b1.status_code == 200, res_b1.text
     b1 = res_b1.json()
     assert b1["bulk_payment_ref"].startswith("BLK-")
-    assert len(b1["payments"]) == 2  # p_new had 0 => omitted!
+    assert len(b1["payments"]) == 3  # p_old (10k pay), p_mid (10k pay), p_new (1k discount)
     by_inv = {p["invoice_id"]: p for p in b1["payments"]}
-    assert by_inv[p_old.id]["amount"] == 9000.0
-    assert by_inv[p_old.id]["discount_amount"] == 1000.0
-    assert by_inv[p_mid.id]["amount"] == 11000.0
-    assert p_new.id not in by_inv
+    assert by_inv[p_old.id]["amount"] == 10000.0
+    assert by_inv[p_old.id]["discount_amount"] == 0.0
+    assert by_inv[p_mid.id]["amount"] == 10000.0
+    assert by_inv[p_mid.id]["discount_amount"] == 0.0
+    assert by_inv[p_new.id]["amount"] == 0.0
+    assert by_inv[p_new.id]["discount_amount"] == 1000.0
 
     # Replay with same idempotency key and payload does NOT create duplicates
     res_b1_replay = client.post(
@@ -502,38 +503,38 @@ def test_purchase_bulk_payment_oldest_first_partial_discount_manual_and_rollback
         json=b1_payload,
     )
     assert res_b1_replay.status_code == 200
-    assert db.query(models.InvoicePayment).filter(models.InvoicePayment.bulk_payment_ref == b1["bulk_payment_ref"]).count() == 2
+    assert db.query(models.InvoicePayment).filter(models.InvoicePayment.bulk_payment_ref == b1["bulk_payment_ref"]).count() == 3
 
-    # Refresh eligible invoices -> p_old was removed cleanly, leaving p_mid (bal 4000) & p_new (bal 8000)
+    # Refresh eligible invoices -> p_old was removed cleanly, leaving p_mid (bal 5000) & p_new (bal 7000)
     elig_after = client.get(f"/inventory/vendors/{v1.id}/eligible-purchase-invoices", headers=headers).json()["invoices"]
     assert [(r["invoice_no"], r["outstanding_balance"], r["status"]) for r in elig_after] == [
-        ("PINV-V1-MID", 4000.0, "Partial"),
-        ("PINV-V1-NEW", 8000.0, "Unpaid"),
+        ("PINV-V1-MID", 5000.0, "Partial"),
+        ("PINV-V1-NEW", 7000.0, "Unpaid"),
     ]
 
-    # Scenario C pure discount settlement on p_mid (Rs.4,000 discount, Rs.0 cash) => 0 Daily Ledger transaction!
-    txn_count_before = db.query(models.Transaction).filter(models.Transaction.source_record_id == p_mid.id).count()
+    # Scenario C pure discount settlement Rs.5,000 -> goes backwards to p_new first (last eligible with bal 7000)!
+    txn_count_before = db.query(models.Transaction).filter(models.Transaction.source_record_id == p_new.id).count()
     res_disc_only = client.post(
         "/inventory/purchase-invoices/bulk-payment",
         headers=headers,
         json={
             "vendor_id": v1.id,
             "total_payment_amount": 0.0,
-            "total_discount": 4000.0,
+            "total_discount": 7000.0,
             "payment_date": "2026-12-06",
             "payment_mode": "Cash",
         },
     )
     assert res_disc_only.status_code == 200, res_disc_only.text
-    txn_count_after = db.query(models.Transaction).filter(models.Transaction.source_record_id == p_mid.id).count()
+    txn_count_after = db.query(models.Transaction).filter(models.Transaction.source_record_id == p_new.id).count()
     assert txn_count_after == txn_count_before  # zero cash ledger posting for discount!
 
     db.expire_all()
-    p_mid_db = db.query(models.PurchaseInvoice).filter(models.PurchaseInvoice.id == p_mid.id).first()
-    assert p_mid_db.status == "Paid"
-    assert p_mid_db.balance_amount == 0.0
+    p_new_db = db.query(models.PurchaseInvoice).filter(models.PurchaseInvoice.id == p_new.id).first()
+    assert p_new_db.status == "Paid"
+    assert p_new_db.balance_amount == 0.0
 
-    # Scenario D manual allocation on remaining invoice p_new + full clear
+    # Scenario D manual allocation on remaining invoice p_mid (5000) + full clear
     res_man = client.post(
         "/inventory/purchase-invoices/bulk-payment",
         headers=headers,
@@ -542,17 +543,17 @@ def test_purchase_bulk_payment_oldest_first_partial_discount_manual_and_rollback
             "payment_date": "2026-12-07",
             "payment_account": "Main Cash",
             "payment_mode": "Bank Transfer",
-            "allocations": [{"invoice_id": p_new.id, "amount": 8000.0, "discount_amount": 0.0}],
+            "allocations": [{"invoice_id": p_mid.id, "amount": 5000.0, "discount_amount": 0.0}],
         },
     )
     assert res_man.status_code == 200, res_man.text
     elig_final = client.get(f"/inventory/vendors/{v1.id}/eligible-purchase-invoices", headers=headers).json()["invoices"]
     assert elig_final == []
 
-    # Check Main Cash balance: started at 100,000; deducted 20,000 (b1) + 8,000 (manual) = 72,000
+    # Check Main Cash balance: started at 100,000; deducted 20,000 (b1) + 5,000 (manual) = 75,000
     db.expire_all()
     cash_ref = db.query(models.Account).filter(models.Account.id == cash_acc.id).first()
-    assert round(cash_ref.current_balance, 2) == 72000.0
+    assert round(cash_ref.current_balance, 2) == 75000.0
 
 
 def test_sales_gst_invoice_individual_order_link_and_client_bulk_payment(pay_env):
@@ -821,3 +822,103 @@ def test_bulk_eligibility_excludes_uninvoiced_drafts_invalid_and_edit_protects_h
     assert exact_alloc.json()["invoices"][0]["status"] == "Paid"
     assert exact_alloc.json()["invoices"][0]["discount"] == 500.0  # 200 existing + 300 new
     assert exact_alloc.json()["invoices"][0]["balance_amount"] == 0.0
+
+
+def test_bulk_discount_allocation_last_eligible_and_full_payment_rejection(pay_env):
+    """
+    Verifies exact Bulk Payment Discount Allocation Priority:
+    - Example: [5000, 3000, 2000] + Rs.8,000 payment + Rs.2,000 discount -> INV-003 receives Rs.2,000 discount!
+    - Spillover backwards: [5000, 3000, 2000] + Rs.4,000 payment + Rs.3,000 discount -> INV-003 gets Rs.2,000 disc, INV-002 gets Rs.1,000 disc!
+    - Rejects discount cleanly (HTTP 400) if all selected invoices are already fully paid by payment amount.
+    """
+    from services.invoice_payment_service import allocate_oldest_first_paise, to_paise
+
+    # 1. Exact example: [5000, 3000, 2000], pay 8000, disc 2000 -> pay [5000, 3000, 0], disc [0, 0, 2000]
+    pairs_ex = allocate_oldest_first_paise(
+        [to_paise(5000), to_paise(3000), to_paise(2000)],
+        to_paise(8000),
+        to_paise(2000),
+    )
+    assert pairs_ex == [
+        (to_paise(5000), 0),
+        (to_paise(3000), 0),
+        (0, to_paise(2000)),
+    ]
+
+    # 2. Spillover backwards: [5000, 3000, 2000], pay 4000, disc 3000 -> pay [4000, 0, 0], disc [0, 1000, 2000]
+    pairs_spill = allocate_oldest_first_paise(
+        [to_paise(5000), to_paise(3000), to_paise(2000)],
+        to_paise(4000),
+        to_paise(3000),
+    )
+    assert pairs_spill == [
+        (to_paise(4000), 0),
+        (0, to_paise(1000)),
+        (0, to_paise(2000)),
+    ]
+
+    # 3. End-to-end API: create 3 unpaid invoices for vendor 1 (5000, 3000, 2000)
+    headers = pay_env["mgr_headers"]
+    db = pay_env["db"]
+    v1 = pay_env["v1"]
+    inv1 = models.PurchaseInvoice(
+        company_id=9411, invoice_no="PINV-D-001", invoice_date="01/12/2026", vendor_id=v1.id,
+        grand_total=5000.0, paid_amount=0.0, discount=0.0, balance_amount=5000.0, status="Unpaid",
+    )
+    inv2 = models.PurchaseInvoice(
+        company_id=9411, invoice_no="PINV-D-002", invoice_date="05/12/2026", vendor_id=v1.id,
+        grand_total=3000.0, paid_amount=0.0, discount=0.0, balance_amount=3000.0, status="Unpaid",
+    )
+    inv3 = models.PurchaseInvoice(
+        company_id=9411, invoice_no="PINV-D-003", invoice_date="10/12/2026", vendor_id=v1.id,
+        grand_total=2000.0, paid_amount=0.0, discount=0.0, balance_amount=2000.0, status="Unpaid",
+    )
+    db.add_all([inv1, inv2, inv3])
+    db.commit()
+    for x in (inv1, inv2, inv3):
+        db.refresh(x)
+        db.add(models.PurchaseInvoiceItem(company_id=9411, purchase_invoice_id=x.id, s_no=1, description="Coir", amount=x.grand_total))
+    db.commit()
+
+    # 3a. Attempting Rs.10,000 payment (fully clears all 3) + Rs.500 discount -> rejected cleanly (400)!
+    res_reject = client.post(
+        "/inventory/purchase-invoices/bulk-payment",
+        headers=headers,
+        json={
+            "vendor_id": v1.id,
+            "total_payment_amount": 10000.0,
+            "total_discount": 500.0,
+            "payment_date": "2026-12-14",
+            "payment_account": "Main Cash",
+            "payment_mode": "Cash",
+        },
+    )
+    assert res_reject.status_code == 400
+    assert "already fully paid" in res_reject.json()["detail"].lower()
+
+    # 3b. Rs.8,000 payment + Rs.2,000 discount -> inv1 gets 5k cash, inv2 gets 3k cash, inv3 gets 2k discount!
+    res_ok = client.post(
+        "/inventory/purchase-invoices/bulk-payment",
+        headers={**headers, "X-Idempotency-Key": "bulk-disc-prio-ex"},
+        json={
+            "vendor_id": v1.id,
+            "total_payment_amount": 8000.0,
+            "total_discount": 2000.0,
+            "payment_date": "2026-12-14",
+            "payment_account": "Main Cash",
+            "payment_mode": "Cash",
+        },
+    )
+    assert res_ok.status_code == 200, res_ok.text
+    by_id = {p["invoice_id"]: p for p in res_ok.json()["payments"]}
+    assert by_id[inv1.id]["amount"] == 5000.0 and by_id[inv1.id]["discount_amount"] == 0.0
+    assert by_id[inv2.id]["amount"] == 3000.0 and by_id[inv2.id]["discount_amount"] == 0.0
+    assert by_id[inv3.id]["amount"] == 0.0 and by_id[inv3.id]["discount_amount"] == 2000.0
+
+    # Verify history reports exact invoice number and discount on INV-003
+    hist = client.get(f"/inventory/purchase-invoices/bulk-payments?vendor_id={v1.id}", headers=headers).json()
+    match_batch = next(h for h in hist if h["bulk_payment_ref"] == res_ok.json()["bulk_payment_ref"])
+    entries_by_no = {e["invoice_number"]: e for e in match_batch["entries"]}
+    assert entries_by_no["PINV-D-001"]["discount_applied"] == 0.0
+    assert entries_by_no["PINV-D-002"]["discount_applied"] == 0.0
+    assert entries_by_no["PINV-D-003"]["discount_applied"] == 2000.0

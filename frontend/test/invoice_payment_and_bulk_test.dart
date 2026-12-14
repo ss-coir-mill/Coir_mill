@@ -443,20 +443,45 @@ void main() {
       expect(scB.map((e) => e['payment']).toList(), [10000.0, 10000.0, 0.0]);
       expect(scB.map((e) => e['remaining_after']).toList(), [0.0, 5000.0, 8000.0]);
 
-      // Scenario C: Discount Rs.12,000 + Cash Rs.5,000 -> oldest gets 10k disc + 0 cash, mid gets 2k disc + 5k cash!
+      // Scenario C: Payment Rs.5,000 oldest-first -> inv 0 gets Rs.5,000 cash (5,000 left);
+      // Discount Rs.12,000 allocates backwards from last invoice with balance -> inv 2 gets Rs.8,000 disc, inv 1 gets Rs.4,000 disc!
       final scC = CalculationService.allocateOldestFirst(
         outstandingBalances: [10000, 15000, 8000],
         totalPayment: 5000,
         totalDiscount: 12000,
       );
-      expect(scC[0]['discount'], 10000.0);
-      expect(scC[0]['payment'], 0.0);
-      expect(scC[0]['remaining_after'], 0.0);
-      expect(scC[1]['discount'], 2000.0);
-      expect(scC[1]['payment'], 5000.0);
-      expect(scC[1]['remaining_after'], 8000.0);
-      expect(scC[2]['discount'], 0.0);
+      expect(scC[0]['payment'], 5000.0);
+      expect(scC[0]['discount'], 0.0);
+      expect(scC[0]['remaining_after'], 5000.0);
+      expect(scC[1]['payment'], 0.0);
+      expect(scC[1]['discount'], 4000.0);
+      expect(scC[1]['remaining_after'], 11000.0);
       expect(scC[2]['payment'], 0.0);
+      expect(scC[2]['discount'], 8000.0);
+      expect(scC[2]['remaining_after'], 0.0);
+
+      // Discount priority example: [5000, 3000, 2000], Payment 8000, Discount 2000
+      // -> Cash covers inv 0 (5k) + inv 1 (3k); Discount goes to last invoice with remaining balance (inv 2: 2k)
+      final scExample = CalculationService.allocateOldestFirst(
+        outstandingBalances: [5000, 3000, 2000],
+        totalPayment: 8000,
+        totalDiscount: 2000,
+      );
+      expect(scExample[0]['payment'], 5000.0);
+      expect(scExample[0]['discount'], 0.0);
+      expect(scExample[1]['payment'], 3000.0);
+      expect(scExample[1]['discount'], 0.0);
+      expect(scExample[2]['payment'], 0.0);
+      expect(scExample[2]['discount'], 2000.0);
+      expect(scExample[2]['remaining_after'], 0.0);
+
+      // When all invoices are settled by Payment, no invoice receives any discount
+      final scFullPaid = CalculationService.allocateOldestFirst(
+        outstandingBalances: [5000, 3000, 2000],
+        totalPayment: 10000,
+        totalDiscount: 500,
+      );
+      expect(scFullPaid.every((e) => e['discount'] == 0.0), isTrue);
     });
 
     test('Payment Mode classifier maps Cash, UPI, Bank Transfer, Cheque cleanly', () {
@@ -735,19 +760,32 @@ void main() {
       expect(tester.widget<Text>(find.byKey(const Key('bulk_inv_1_pay_text'))).data, 'Payment Amount: ₹10000.00');
       expect(tester.widget<Text>(find.byKey(const Key('bulk_inv_2_pay_text'))).data, 'Payment Amount: ₹0.00');
 
-      // Enter Total Discount Rs.1,000 -> Discount allocates oldest-first (1000.00 on inv 0),
-      // so inv 0 needs 8500.00 cash and remaining 11000.00 cash flows into inv 1!
+      // Enter Total Discount Rs.1,000 -> Payment Rs.19,500 covers inv 0 (9500) + inv 1 (10000);
+      // Discount allocates backwards to last invoice with remaining balance (inv 2: PINV-NEW-03 gets Rs.1,000)!
       final totalDiscField = find.byKey(const Key('bulk_total_discount_field'));
       await tester.ensureVisible(totalDiscField);
       await tester.enterText(totalDiscField, '1000');
       await tester.pumpAndSettle();
 
-      expect(tester.widget<Text>(find.byKey(const Key('bulk_inv_0_disc_text'))).data, 'Discount: ₹1000.00');
+      expect(tester.widget<Text>(find.byKey(const Key('bulk_inv_0_disc_text'))).data, 'Discount: ₹0.00');
+      expect(tester.widget<Text>(find.byKey(const Key('bulk_inv_1_disc_text'))).data, 'Discount: ₹0.00');
+      expect(tester.widget<Text>(find.byKey(const Key('bulk_inv_2_disc_text'))).data, 'Discount: ₹1000.00');
+      expect(tester.widget<Text>(find.byKey(const Key('bulk_inv_0_pay_text'))).data, 'Payment Amount: ₹9500.00');
+      expect(tester.widget<Text>(find.byKey(const Key('bulk_inv_1_pay_text'))).data, 'Payment Amount: ₹10000.00');
+      expect(tester.widget<Text>(find.byKey(const Key('bulk_inv_2_pay_text'))).data, 'Payment Amount: ₹0.00');
+
+      // Entering full balance Rs.32,500 while discount Rs.1,000 > 0 shows validation error & never applies discount
+      await tester.ensureVisible(totalPayField);
+      await tester.enterText(totalPayField, '32500');
+      await tester.pumpAndSettle();
+      expect(find.textContaining('already fully paid after payment allocation'), findsOneWidget);
+      expect(tester.widget<Text>(find.byKey(const Key('bulk_inv_0_disc_text'))).data, 'Discount: ₹0.00');
       expect(tester.widget<Text>(find.byKey(const Key('bulk_inv_1_disc_text'))).data, 'Discount: ₹0.00');
       expect(tester.widget<Text>(find.byKey(const Key('bulk_inv_2_disc_text'))).data, 'Discount: ₹0.00');
-      expect(tester.widget<Text>(find.byKey(const Key('bulk_inv_0_pay_text'))).data, 'Payment Amount: ₹8500.00');
-      expect(tester.widget<Text>(find.byKey(const Key('bulk_inv_1_pay_text'))).data, 'Payment Amount: ₹11000.00');
-      expect(tester.widget<Text>(find.byKey(const Key('bulk_inv_2_pay_text'))).data, 'Payment Amount: ₹0.00');
+
+      // Restore Rs.19,500 payment + Rs.1,000 discount for clean submission -> 3 allocations (inv 0 pay, inv 1 pay, inv 2 disc)
+      await tester.enterText(totalPayField, '19500');
+      await tester.pumpAndSettle();
 
       // Overall summary shows separate Existing vs New Discounts & all 7 lines
       expect(find.text('Total Invoice Amount'), findsOneWidget);
@@ -764,7 +802,7 @@ void main() {
       expect(api.lastBulkWasPurchase, isTrue);
       expect(api.lastBulkPaymentPayload!['total_payment_amount'], 19500.0);
       expect(api.lastBulkPaymentPayload!['total_discount'], 1000.0);
-      expect((api.lastBulkPaymentPayload!['allocations'] as List).length, 2);
+      expect((api.lastBulkPaymentPayload!['allocations'] as List).length, 3);
       expect(find.text('Bulk Payment Recorded'), findsOneWidget);
       expect(find.textContaining('BLK-261211-ABC123'), findsOneWidget);
     });
