@@ -3,6 +3,7 @@ import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import '../providers/company_provider.dart';
 import '../services/api_service.dart';
+import '../services/format_service.dart';
 import '../services/transaction_service.dart';
 import '../widgets/contextual_lookup_dropdown.dart';
 import '../widgets/custom_scaffold.dart';
@@ -368,7 +369,7 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('General $_txnType of ₹${amount.toStringAsFixed(2)} saved to Daily Ledger'),
+            content: Text('General $_txnType of ${FormatService.currencySymbol}${amount.toStringAsFixed(2)} saved to Daily Ledger'),
             backgroundColor: Colors.green.shade800,
           ),
         );
@@ -656,7 +657,7 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
           prefixIcon: Icon(Icons.calendar_today_outlined),
         ),
         child: Text(
-          DateFormat('dd MMMM yyyy').format(_txnDate),
+          FormatService.formatDate(_txnDate),
           style: const TextStyle(fontWeight: FontWeight.w500),
         ),
       ),
@@ -695,11 +696,11 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
     return TextFormField(
       controller: _amountCtrl,
       keyboardType: const TextInputType.numberWithOptions(decimal: true),
-      decoration: const InputDecoration(
-        labelText: 'Amount (₹) *',
+      decoration: InputDecoration(
+        labelText: 'Amount (${FormatService.currencySymbol}) *',
         hintText: '0.00',
-        border: OutlineInputBorder(),
-        prefixIcon: Icon(Icons.currency_rupee),
+        border: const OutlineInputBorder(),
+        prefixIcon: const Icon(Icons.payments_outlined),
       ),
       validator: (val) {
         if (val == null || val.trim().isEmpty) {
@@ -774,7 +775,7 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
                 ),
               ),
               Text(
-                '₹${bal.toStringAsFixed(2)}',
+                '${FormatService.currencySymbol}${bal.toStringAsFixed(2)}',
                 style: TextStyle(
                   fontSize: 12,
                   fontWeight: FontWeight.bold,

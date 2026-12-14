@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../services/asset_maintenance_service.dart';
+import '../services/format_service.dart';
 import '../services/transaction_service.dart';
 import '../services/api_service.dart';
 import '../services/sync_service.dart';
@@ -164,7 +165,7 @@ class _MaintenancePaymentDialogState extends State<MaintenancePaymentDialog> {
           content: Text(
             ledgerWarn != null
                 ? 'Voucher recorded, but Daily Ledger sync failed: $ledgerWarn'
-                : 'Voucher recorded: $_paymentType of ₹${amt.toStringAsFixed(2)}',
+                : 'Voucher recorded: $_paymentType of ${FormatService.currencySymbol}${amt.toStringAsFixed(2)}',
           ),
           backgroundColor: ledgerWarn != null ? Colors.orange.shade800 : Colors.green,
         ),
@@ -451,10 +452,10 @@ class _MaintenancePaymentDialogState extends State<MaintenancePaymentDialog> {
                                 child: TextFormField(
                                   controller: _amountController,
                                   keyboardType: TextInputType.number,
-                                  decoration: const InputDecoration(
-                                    labelText: 'Amount (₹) *',
-                                    border: OutlineInputBorder(),
-                                    prefixText: '₹ ',
+                                  decoration: InputDecoration(
+                                    labelText: 'Amount (${FormatService.currencySymbol}) *',
+                                    border: const OutlineInputBorder(),
+                                    prefixText: '${FormatService.currencySymbol} ',
                                   ),
                                   validator: (v) => v == null || v.trim().isEmpty ? 'Amount is required' : null,
                                 ),
@@ -495,7 +496,7 @@ class _MaintenancePaymentDialogState extends State<MaintenancePaymentDialog> {
                                       prefixIcon: Icon(Icons.calendar_today),
                                     ),
                                     child: Text(
-                                      DateFormat('yyyy-MM-dd').format(_paymentDate),
+                                      FormatService.formatDate(_paymentDate),
                                       style: const TextStyle(fontSize: 14),
                                     ),
                                   ),
@@ -574,7 +575,7 @@ class _MaintenancePaymentDialogState extends State<MaintenancePaymentDialog> {
                               ? DateTime.tryParse(pv['payment_date'].toString())
                               : null;
                           final dateStr = parsedPayDate != null
-                              ? DateFormat('dd MMM yyyy, hh:mm a').format(parsedPayDate)
+                              ? FormatService.formatDateTime(parsedPayDate)
                               : (pv['payment_date']?.toString() ?? 'Unknown Date');
 
                           return Container(
@@ -635,7 +636,7 @@ class _MaintenancePaymentDialogState extends State<MaintenancePaymentDialog> {
                                   ),
                                 ),
                                 Text(
-                                  '${isRefund ? "-" : "+"}₹${amt.toStringAsFixed(2)}',
+                                  '${isRefund ? "-" : "+"}${FormatService.currencySymbol}${amt.toStringAsFixed(2)}',
                                   style: TextStyle(
                                     fontWeight: FontWeight.bold,
                                     fontSize: 15,
@@ -690,7 +691,7 @@ class _SummaryStat extends StatelessWidget {
         Text(label, style: const TextStyle(fontSize: 12, color: Colors.grey)),
         const SizedBox(height: 4),
         Text(
-          '₹${amount.toStringAsFixed(2)}',
+          '${FormatService.currencySymbol}${amount.toStringAsFixed(2)}',
           style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: color),
         ),
       ],

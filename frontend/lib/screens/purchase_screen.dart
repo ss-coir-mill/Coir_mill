@@ -12,6 +12,7 @@ import 'purchase_invoice_screen.dart';
 
 import 'dart:convert';
 import '../services/calculation_service.dart';
+import '../services/format_service.dart';
 
 class PurchaseTab extends StatelessWidget {
   const PurchaseTab({super.key});
@@ -247,7 +248,7 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
                 label: Text(
                   _startDate == null
                       ? "Select Date Range"
-                      : "${_startDate!.day}/${_startDate!.month}/${_startDate!.year} - ${_endDate!.day}/${_endDate!.month}/${_endDate!.year}",
+                      : "${FormatService.formatDate(_startDate)} - ${FormatService.formatDate(_endDate)}",
                 ),
               ),
               const SizedBox(height: 20),
@@ -415,8 +416,8 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
                   "Equivalent",
                   "${item['unit_type'] == p['secondary_unit'] ? item['quantity_primary'] : (item['quantity_secondary'] ?? 0)} ${item['unit_type'] == p['secondary_unit'] ? p['primary_unit'] : p['secondary_unit']}",
                 ),
-              _detailRow("Price per Unit", "₹${item['price_per_unit'] ?? 0}"),
-              _detailRow("Date", "${dt.day}/${dt.month}/${dt.year}"),
+              _detailRow("Price per Unit", "${FormatService.currencySymbol}${item['price_per_unit'] ?? 0}"),
+              _detailRow("Date", FormatService.formatDate(dt)),
               _detailRow("Vendor", (vendor['name'] ?? 'None').toString()),
               _detailRow("Handled By", (emp['name'] ?? 'Unknown').toString()),
               const Divider(),
@@ -427,12 +428,12 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
                   color: Colors.blue,
                 ),
               ),
-              _detailRow("Total Cost", "₹${effectiveCost.toStringAsFixed(2)}"),
-              _detailRow("Paid Amount", "₹${item['paid_amount'] ?? 0.0}"),
-              _detailRow("Discount", "₹${item['discount'] ?? 0.0}"),
+              _detailRow("Total Cost", "${FormatService.currencySymbol}${effectiveCost.toStringAsFixed(2)}"),
+              _detailRow("Paid Amount", "${FormatService.currencySymbol}${item['paid_amount'] ?? 0.0}"),
+              _detailRow("Discount", "${FormatService.currencySymbol}${item['discount'] ?? 0.0}"),
               _detailRow(
                 "Balance",
-                "₹${CalculationService.calculatePendingBalance(totalAmount: effectiveCost, paidAmount: (item['paid_amount'] as num? ?? 0).toDouble(), discount: (item['discount'] as num? ?? 0).toDouble())}",
+                "${FormatService.currencySymbol}${CalculationService.calculatePendingBalance(totalAmount: effectiveCost, paidAmount: (item['paid_amount'] as num? ?? 0).toDouble(), discount: (item['discount'] as num? ?? 0).toDouble())}",
               ),
               _detailRow("Status", item['payment_status'] ?? 'Unpaid'),
               if (item['payment_account'] != null && item['payment_account'].toString().isNotEmpty)
@@ -732,7 +733,7 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
                       SizedBox(
                         width: 72,
                         child: Text(
-                          "${dt.day}/${dt.month}/${dt.year}",
+                          FormatService.formatDate(dt),
                           style: const TextStyle(
                             fontSize: 10,
                             color: Colors.black,
@@ -797,7 +798,7 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
                               mainAxisAlignment: MainAxisAlignment.center,
                               children: [
                                 Text(
-                                  "₹${displayTotal.toStringAsFixed(2).replaceAll(RegExp(r'\.00$'), '')}",
+                                  "${FormatService.currencySymbol}${displayTotal.toStringAsFixed(2).replaceAll(RegExp(r'\.00$'), '')}",
                                   style: const TextStyle(
                                     fontSize: 11,
                                     color: Colors.green,
@@ -806,7 +807,7 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
                                 ),
                                 if (displayPaid > 0) ...[
                                   Text(
-                                    "Paid: ₹${displayPaid.toStringAsFixed(2).replaceAll(RegExp(r'\.00$'), '')}",
+                                    "Paid: ${FormatService.currencySymbol}${displayPaid.toStringAsFixed(2).replaceAll(RegExp(r'\.00$'), '')}",
                                     style: const TextStyle(
                                       fontSize: 9,
                                       color: Colors.blueGrey,
@@ -852,7 +853,7 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
                                 ),
                                 if (st != 'Paid')
                                   Text(
-                                    "Bal: ₹${bal.toStringAsFixed(2).replaceAll(RegExp(r'\.00$'), '')}",
+                                    "Bal: ${FormatService.currencySymbol}${bal.toStringAsFixed(2).replaceAll(RegExp(r'\.00$'), '')}",
                                     style: const TextStyle(
                                       fontSize: 9,
                                       color: Colors.red,
@@ -881,7 +882,7 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
                 style: const TextStyle(fontWeight: FontWeight.bold),
               ),
               Text(
-                "Total Cost: ₹${filtered.fold<double>(0, (sum, item) => sum + PurchaseInvoiceService.resolveEffectivePurchaseCost(item)).toStringAsFixed(2)}",
+                "Total Cost: ${FormatService.currencySymbol}${filtered.fold<double>(0, (sum, item) => sum + PurchaseInvoiceService.resolveEffectivePurchaseCost(item)).toStringAsFixed(2)}",
                 style: const TextStyle(
                   fontWeight: FontWeight.bold,
                   color: Colors.redAccent,
@@ -1144,8 +1145,8 @@ class _PurchaseInvoicesTabState extends State<PurchaseInvoicesTab> {
                       ? '${CalculationService.formatStockQuantity(pq)} $pu (${CalculationService.formatStockQuantity(sq)} $su)'
                       : '${CalculationService.formatStockQuantity(pq)} $pu';
                   final priceStr = (sp != null && su.isNotEmpty)
-                      ? '₹${pp.toStringAsFixed(2)}/$pu (₹${sp.toStringAsFixed(2)}/$su)'
-                      : '₹${pp.toStringAsFixed(2)}/$pu';
+                      ? '${FormatService.currencySymbol}${pp.toStringAsFixed(2)}/$pu (${FormatService.currencySymbol}${sp.toStringAsFixed(2)}/$su)'
+                      : '${FormatService.currencySymbol}${pp.toStringAsFixed(2)}/$pu';
                   return Card(
                     margin: const EdgeInsets.only(bottom: 6),
                     child: Padding(
@@ -1158,7 +1159,7 @@ class _PurchaseInvoicesTabState extends State<PurchaseInvoicesTab> {
                           Text('Qty: $qtyStr • Rate: $priceStr • GST: ${it['gst_rate'] ?? 0}%', style: const TextStyle(fontSize: 12)),
                           Align(
                             alignment: Alignment.centerRight,
-                            child: Text('Amount: ₹${((it['amount'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2)}',
+                            child: Text('Amount: ${FormatService.currencySymbol}${((it['amount'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2)}',
                                 style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
                           ),
                         ],
@@ -1345,7 +1346,7 @@ class _PurchaseInvoicesTabState extends State<PurchaseInvoicesTab> {
                     final int invId = (inv['id'] as num).toInt();
                     final vendorName = (inv['vendor_name'] ?? inv['vendor']?['name'] ?? 'Vendor').toString();
                     final invNo = (inv['invoice_no'] ?? 'PINV-$invId').toString();
-                    final dateStr = (inv['invoice_date'] ?? '').toString();
+                    final dateStr = FormatService.formatDate(inv['invoice_date']);
                     final double grandTot = (inv['grand_total'] as num?)?.toDouble() ?? 0.0;
                     final double prevPaid = (inv['previous_paid'] as num?)?.toDouble() ?? 0.0;
                     final double paid = (inv['paid_amount'] as num?)?.toDouble() ?? 0.0;
@@ -1370,7 +1371,7 @@ class _PurchaseInvoicesTabState extends State<PurchaseInvoicesTab> {
                             Text(
                               '$purRef • $dateStr • $status'
                               '${inv['payment_account'] != null && inv['payment_account'].toString().isNotEmpty ? ' • A/C: ${inv['payment_account']}' : ''}\n'
-                              'Paid: ₹${totalPaid.toStringAsFixed(2)}${disc > 0 ? ' • Disc: ₹${disc.toStringAsFixed(2)}' : ''}${bal > 0.01 ? ' • Bal: ₹${bal.toStringAsFixed(2)}' : ''}',
+                              'Paid: ${FormatService.currencySymbol}${totalPaid.toStringAsFixed(2)}${disc > 0 ? ' • Disc: ${FormatService.currencySymbol}${disc.toStringAsFixed(2)}' : ''}${bal > 0.01 ? ' • Bal: ${FormatService.currencySymbol}${bal.toStringAsFixed(2)}' : ''}',
                               style: const TextStyle(fontSize: 12),
                             ),
                             RemarkDisplayWidget(remarks: inv['remarks'], dense: true),
@@ -1385,13 +1386,13 @@ class _PurchaseInvoicesTabState extends State<PurchaseInvoicesTab> {
                               crossAxisAlignment: CrossAxisAlignment.end,
                               children: [
                                 Text(
-                                  '₹${grandTot.toStringAsFixed(2).replaceAll(RegExp(r'\.00$'), '')}',
+                                  '${FormatService.currencySymbol}${grandTot.toStringAsFixed(2).replaceAll(RegExp(r'\.00$'), '')}',
                                   style: TextStyle(fontWeight: FontWeight.bold, color: Colors.teal.shade800, fontSize: 14),
                                 ),
                                 if (totalPaid > 0)
-                                  Text('Paid: ₹${totalPaid.toStringAsFixed(0)}', style: const TextStyle(fontSize: 10, color: Colors.blueGrey)),
+                                  Text('Paid: ${FormatService.currencySymbol}${totalPaid.toStringAsFixed(0)}', style: const TextStyle(fontSize: 10, color: Colors.blueGrey)),
                                 if (disc > 0)
-                                  Text('Disc: ₹${disc.toStringAsFixed(0)}', style: const TextStyle(fontSize: 10, color: Colors.deepPurple)),
+                                  Text('Disc: ${FormatService.currencySymbol}${disc.toStringAsFixed(0)}', style: const TextStyle(fontSize: 10, color: Colors.deepPurple)),
                               ],
                             ),
                             PopupMenuButton<String>(
@@ -1486,7 +1487,7 @@ class _PurchaseInvoicesTabState extends State<PurchaseInvoicesTab> {
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
             Text(label, style: const TextStyle(fontSize: 12)),
-            Text('₹${value.toStringAsFixed(2)}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
+            Text('${FormatService.currencySymbol}${value.toStringAsFixed(2)}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
           ],
         ),
       );
@@ -2774,7 +2775,7 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
                             suffixIcon: Icon(Icons.calendar_today, size: 16),
                           ),
                           child: Text(
-                            '${_selectedDateTime.day}/${_selectedDateTime.month}/${_selectedDateTime.year}',
+                            FormatService.formatDate(_selectedDateTime),
                             overflow: TextOverflow.ellipsis,
                           ),
                         ),
@@ -3037,7 +3038,7 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
                                 keyboardType: const TextInputType.numberWithOptions(decimal: true),
                                 decoration: InputDecoration(
                                   labelText: 'Price / $pUnit',
-                                  prefixText: '₹ ',
+                                  prefixText: '${FormatService.currencySymbol} ',
                                   hintText: '0.00',
                                   isDense: true,
                                   border: const OutlineInputBorder(),
@@ -3059,7 +3060,7 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
                                 keyboardType: const TextInputType.numberWithOptions(decimal: true),
                                 decoration: InputDecoration(
                                   labelText: hasSec ? 'Price / $sUnitDisplay' : 'Price / $pUnit',
-                                  prefixText: hasSec ? '₹ ' : '',
+                                  prefixText: hasSec ? '${FormatService.currencySymbol} ' : '',
                                   hintText: hasSec ? '0.00' : 'N/A',
                                   filled: !hasSec,
                                   fillColor: !hasSec ? Colors.grey.shade100 : null,
@@ -3121,7 +3122,7 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
                                 ),
                                 const SizedBox(width: 8),
                                 Text(
-                                  '₹${itemAmount.toStringAsFixed(2)}',
+                                  '${FormatService.currencySymbol}${itemAmount.toStringAsFixed(2)}',
                                   key: i == 0
                                       ? const Key('pur_item_0_amount')
                                       : Key('pur_item_${i}_amount'),
@@ -3158,7 +3159,7 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
                       ),
                       const SizedBox(width: 8),
                       Text(
-                        '₹${grandTotal.toStringAsFixed(2)}',
+                        '${FormatService.currencySymbol}${grandTotal.toStringAsFixed(2)}',
                         key: const Key('pur_total_text'),
                         style: TextStyle(
                           fontWeight: FontWeight.bold,

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:file_picker/file_picker.dart';
 import '../services/api_service.dart';
+import '../services/format_service.dart';
 import 'contextual_lookup_dropdown.dart';
 
 class VehicleDocumentDialog extends StatefulWidget {
@@ -222,7 +223,7 @@ class _VehicleDocumentDialogState extends State<VehicleDocumentDialog> {
                         ),
                         child: Text(
                           _effectiveDate != null
-                              ? "${_effectiveDate!.day}-${_effectiveDate!.month}-${_effectiveDate!.year}"
+                              ? FormatService.formatDate(_effectiveDate)
                               : '-',
                         ),
                       ),
@@ -240,7 +241,7 @@ class _VehicleDocumentDialogState extends State<VehicleDocumentDialog> {
                         ),
                         child: Text(
                           _expiryDate != null
-                              ? "${_expiryDate!.day}-${_expiryDate!.month}-${_expiryDate!.year}"
+                              ? FormatService.formatDate(_expiryDate)
                               : '-',
                         ),
                       ),

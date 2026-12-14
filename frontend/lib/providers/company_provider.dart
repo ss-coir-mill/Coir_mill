@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../services/api_service.dart';
+import '../services/format_service.dart';
 
 class CompanyProvider extends ChangeNotifier {
   int? currentCompanyId;
@@ -543,6 +544,7 @@ class CompanyProvider extends ChangeNotifier {
     }
 
     isInitialized = true;
+    await FormatService.instance.loadForOrg(currentOrgId);
     if (currentCompanyId != null) {
       await fetchCompanyInfo(api);
     }
@@ -551,7 +553,82 @@ class CompanyProvider extends ChangeNotifier {
     } catch (e) {
       debugPrint('[CompanyProvider] initFromPrefs refreshProfile fallback: $e');
     }
+    await _applyOrgFormatFromAvailable(currentOrgId, api);
     notifyListeners();
+  }
+
+  Future<void> _applyOrgFormatFromAvailable(int? orgId, [ApiService? api]) async {
+    if (orgId == null || orgId <= 0) {
+      await FormatService.instance.resetToDefaults();
+      return;
+    }
+    final matches = availableOrganisations.where((o) {
+      final rawId = o['id'] ?? o['organization_id'] ?? o['organisation_id'];
+      final parsed = rawId is int ? rawId : int.tryParse(rawId?.toString() ?? '');
+      return parsed == orgId;
+    });
+    if (matches.isNotEmpty) {
+      final org = matches.first;
+      if (org['date_format'] != null || org['currency_symbol'] != null) {
+        await FormatService.instance.applySettings(
+          orgId: orgId,
+          dateFormat: org['date_format']?.toString(),
+          currencySymbol: org['currency_symbol']?.toString(),
+          currencyCode: org['currency_code']?.toString(),
+        );
+        return;
+      }
+    }
+    await FormatService.instance.loadForOrg(orgId);
+    if (api != null) {
+      try {
+        final remote = await api.getOrganizationFormatSettings(orgId);
+        await FormatService.instance.applySettings(
+          orgId: orgId,
+          dateFormat: remote['date_format']?.toString(),
+          currencySymbol: remote['currency_symbol']?.toString(),
+          currencyCode: remote['currency_code']?.toString(),
+        );
+      } catch (_) {}
+    }
+  }
+
+  Future<bool> updateOrgFormatSettings(
+    ApiService api, {
+    required int orgId,
+    required String dateFormat,
+    required String currencySymbol,
+    required String currencyCode,
+  }) async {
+    final res = await api.updateOrganizationFormatSettings(
+      orgId,
+      dateFormat: dateFormat,
+      currencySymbol: currencySymbol,
+      currencyCode: currencyCode,
+    );
+    final idx = availableOrganisations.indexWhere((o) {
+      final rawId = o['id'] ?? o['organization_id'] ?? o['organisation_id'];
+      final parsed = rawId is int ? rawId : int.tryParse(rawId?.toString() ?? '');
+      return parsed == orgId;
+    });
+    if (idx >= 0) {
+      availableOrganisations[idx] = {
+        ...availableOrganisations[idx],
+        'date_format': res['date_format'] ?? dateFormat,
+        'currency_symbol': res['currency_symbol'] ?? currencySymbol,
+        'currency_code': res['currency_code'] ?? currencyCode,
+      };
+    }
+    if (currentOrgId == null || currentOrgId == orgId) {
+      await FormatService.instance.applySettings(
+        orgId: orgId,
+        dateFormat: res['date_format']?.toString() ?? dateFormat,
+        currencySymbol: res['currency_symbol']?.toString() ?? currencySymbol,
+        currencyCode: res['currency_code']?.toString() ?? currencyCode,
+      );
+      notifyListeners();
+    }
+    return true;
   }
 
   void setAvailableEntities({
@@ -718,6 +795,7 @@ class CompanyProvider extends ChangeNotifier {
     );
 
     await fetchCompanyInfo(api);
+    await _applyOrgFormatFromAvailable(currentOrgId, api);
     notifyListeners();
   }
 
@@ -737,6 +815,7 @@ class CompanyProvider extends ChangeNotifier {
         await clearActiveCompany(api);
       }
     }
+    await _applyOrgFormatFromAvailable(orgId, api);
     notifyListeners();
   }
 
@@ -774,6 +853,7 @@ class CompanyProvider extends ChangeNotifier {
       logoFilename = null;
       _permissions.clear();
       await api.clearActiveCompany();
+      await _applyOrgFormatFromAvailable(orgId, api);
       notifyListeners();
     }
   }
@@ -799,6 +879,7 @@ class CompanyProvider extends ChangeNotifier {
     logoFilename = null;
     _permissions.clear();
     await api.clearActiveContext();
+    await FormatService.instance.resetToDefaults();
     notifyListeners();
   }
 
@@ -885,6 +966,7 @@ class CompanyProvider extends ChangeNotifier {
         currentOrgName = orgs.first['name']?.toString() ?? orgs.first['org_name']?.toString();
       }
       await refreshVerificationModuleAccess(api);
+      await _applyOrgFormatFromAvailable(currentOrgId, api);
       notifyListeners();
     }
   }

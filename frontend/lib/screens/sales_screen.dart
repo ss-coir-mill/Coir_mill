@@ -10,6 +10,7 @@ import '../services/invoice_service.dart';
 import '../widgets/invoice_success_dialog.dart';
 import '../services/pdf_invoice_service.dart';
 import '../services/calculation_service.dart';
+import '../services/format_service.dart';
 import '../services/transaction_service.dart';
 import '../widgets/invoice_payment_dialog.dart';
 
@@ -140,7 +141,7 @@ class _SalesListTabState extends State<SalesListTab> {
                 label: Text(
                   _startDate == null
                       ? "Select Date Range"
-                      : "${_startDate!.day}/${_startDate!.month}/${_startDate!.year} - ${_endDate!.day}/${_endDate!.month}/${_endDate!.year}",
+                      : "${FormatService.formatDate(_startDate)} - ${FormatService.formatDate(_endDate)}",
                 ),
               ),
               const SizedBox(height: 20),
@@ -298,7 +299,7 @@ class _SalesListTabState extends State<SalesListTab> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 _infoRow("Client", client['company_name']),
-                _infoRow("Date", "${dt.day}/${dt.month}/${dt.year}"),
+                _infoRow("Date", FormatService.formatDate(dt)),
                 if (invoice['additional_notes'] != null &&
                     invoice['additional_notes'].toString().isNotEmpty)
                   _infoRow("Notes", invoice['additional_notes']),
@@ -310,10 +311,10 @@ class _SalesListTabState extends State<SalesListTab> {
                     color: Colors.blue,
                   ),
                 ),
-                _infoRow("Total Amount", "₹$detTotal"),
-                _infoRow("Paid Amount", "₹$detPaid"),
-                _infoRow("Discount", "₹$detDisc"),
-                _infoRow("Balance", "₹${detBal.toStringAsFixed(2)}"),
+                _infoRow("Total Amount", "${FormatService.currencySymbol}$detTotal"),
+                _infoRow("Paid Amount", "${FormatService.currencySymbol}$detPaid"),
+                _infoRow("Discount", "${FormatService.currencySymbol}$detDisc"),
+                _infoRow("Balance", "${FormatService.currencySymbol}${detBal.toStringAsFixed(2)}"),
                 _infoRow("Status", detStatus),
                 if (invoice['payment_date'] != null)
                   _infoRow(
@@ -348,10 +349,10 @@ class _SalesListTabState extends State<SalesListTab> {
                             ),
                           ),
                           Text(
-                            "${item['quantity']} ${item['unit_type'] ?? ''}${secStr.isNotEmpty ? ' $secStr' : ''} x ₹${item['price_per_unit']} = ",
+                            "${item['quantity']} ${item['unit_type'] ?? ''}${secStr.isNotEmpty ? ' $secStr' : ''} x ${FormatService.currencySymbol}${item['price_per_unit']} = ",
                           ),
                           Text(
-                            "₹${item['amount']}",
+                            "${FormatService.currencySymbol}${item['amount']}",
                             style: const TextStyle(fontWeight: FontWeight.bold),
                           ),
                         ],
@@ -530,7 +531,7 @@ class _SalesListTabState extends State<SalesListTab> {
                 mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  "Total Invoice: ₹$total",
+                  "Total Invoice: ${FormatService.currencySymbol}$total",
                   style: const TextStyle(fontWeight: FontWeight.bold),
                 ),
                 const Divider(),
@@ -607,7 +608,7 @@ class _SalesListTabState extends State<SalesListTab> {
                   contentPadding: EdgeInsets.zero,
                   title: const Text("Payment Date"),
                   subtitle: Text(
-                    "${selectedPayDate.day}/${selectedPayDate.month}/${selectedPayDate.year}",
+                    FormatService.formatDate(selectedPayDate),
                   ),
                   trailing: const Icon(Icons.calendar_today),
                   onTap: () async {
@@ -629,7 +630,7 @@ class _SalesListTabState extends State<SalesListTab> {
                       style: TextStyle(fontWeight: FontWeight.bold),
                     ),
                     Text(
-                      "₹${bal.toStringAsFixed(2)}",
+                      "${FormatService.currencySymbol}${bal.toStringAsFixed(2)}",
                       style: TextStyle(
                         color: bal <= 0.01 ? Colors.green : Colors.red,
                         fontWeight: FontWeight.bold,
@@ -1118,7 +1119,7 @@ class _SalesListTabState extends State<SalesListTab> {
                       SizedBox(
                         width: 75,
                         child: Text(
-                          "${dt.day}/${dt.month}/${dt.year}",
+                          FormatService.formatDate(dt),
                           style: const TextStyle(
                             fontSize: 10,
                             color: Colors.black,
@@ -1149,7 +1150,7 @@ class _SalesListTabState extends State<SalesListTab> {
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(
-                                  "₹${displayTotal.toStringAsFixed(2).replaceAll(RegExp(r'\.00$'), '')}",
+                                  "${FormatService.currencySymbol}${displayTotal.toStringAsFixed(2).replaceAll(RegExp(r'\.00$'), '')}",
                                   style: const TextStyle(
                                     fontWeight: FontWeight.bold,
                                     color: Colors.green,
@@ -1158,7 +1159,7 @@ class _SalesListTabState extends State<SalesListTab> {
                                 ),
                                 if (displayPaid > 0)
                                   Text(
-                                    "Paid: ₹${displayPaid.toStringAsFixed(2).replaceAll(RegExp(r'\.00$'), '')}",
+                                    "Paid: ${FormatService.currencySymbol}${displayPaid.toStringAsFixed(2).replaceAll(RegExp(r'\.00$'), '')}",
                                     style: const TextStyle(
                                       fontSize: 9,
                                       color: Colors.blueGrey,
@@ -1192,7 +1193,7 @@ class _SalesListTabState extends State<SalesListTab> {
                                 ),
                                 if (displayStatus != 'Paid')
                                   Text(
-                                    "Bal: ₹${balAmt.toStringAsFixed(2)}",
+                                    "Bal: ${FormatService.currencySymbol}${balAmt.toStringAsFixed(2)}",
                                     style: const TextStyle(
                                       fontSize: 9,
                                       color: Colors.red,
@@ -1254,7 +1255,7 @@ class _SalesListTabState extends State<SalesListTab> {
                 style: const TextStyle(fontWeight: FontWeight.bold),
               ),
               Text(
-                "Total Revenue: ₹${filtered.fold<double>(0, (sum, item) => sum + (item['total_amount'] ?? 0)).toStringAsFixed(2)}",
+                "Total Revenue: ${FormatService.currencySymbol}${filtered.fold<double>(0, (sum, item) => sum + (item['total_amount'] ?? 0)).toStringAsFixed(2)}",
                 style: const TextStyle(
                   fontWeight: FontWeight.bold,
                   color: Colors.green,
@@ -1678,7 +1679,7 @@ class _SalesInvoicesTabState extends State<SalesInvoicesTab> {
                                 fontWeight: FontWeight.bold, fontSize: 15),
                           ),
                           Text(
-                            '₹${origGrandTotal.toStringAsFixed(0)}',
+                            '${FormatService.currencySymbol}${origGrandTotal.toStringAsFixed(0)}',
                             style: TextStyle(
                               fontWeight: FontWeight.bold,
                               fontSize: 17,
@@ -1692,12 +1693,12 @@ class _SalesInvoicesTabState extends State<SalesInvoicesTab> {
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
                           Text(
-                            'Paid: ₹${tabPaid.toStringAsFixed(2)}',
+                            'Paid: ${FormatService.currencySymbol}${tabPaid.toStringAsFixed(2)}',
                             style: const TextStyle(
                                 fontSize: 12, color: Colors.blueGrey),
                           ),
                           Text(
-                            'Balance: ₹${tabBal.toStringAsFixed(2)}',
+                            'Balance: ${FormatService.currencySymbol}${tabBal.toStringAsFixed(2)}',
                             style: TextStyle(
                               fontSize: 12,
                               fontWeight: FontWeight.bold,
@@ -3078,7 +3079,7 @@ class _SalesOrderDialogState extends State<SalesOrderDialog> {
                 contentPadding: EdgeInsets.zero,
                 title: const Text("Date"),
                 subtitle: Text(
-                  "${_selectedDate.day}/${_selectedDate.month}/${_selectedDate.year}",
+                  FormatService.formatDate(_selectedDate),
                 ),
                 trailing: const Icon(Icons.calendar_today),
                 onTap: _isSaving
@@ -3335,7 +3336,7 @@ class _SalesOrderDialogState extends State<SalesOrderDialog> {
                                 controller: it.priceCtrl,
                                 decoration: InputDecoration(
                                   labelText: "Price / $pUnit",
-                                  prefixText: "₹ ",
+                                  prefixText: "${FormatService.currencySymbol} ",
                                   hintText: "0.00",
                                   isDense: true,
                                   border: const OutlineInputBorder(),
@@ -3358,7 +3359,7 @@ class _SalesOrderDialogState extends State<SalesOrderDialog> {
                                 controller: it.secPriceCtrl,
                                 decoration: InputDecoration(
                                   labelText: hasSec ? "Price / $sUnitDisplay" : "Price / $pUnit",
-                                  prefixText: hasSec ? "₹ " : "",
+                                  prefixText: hasSec ? "${FormatService.currencySymbol} " : "",
                                   hintText: hasSec ? "0.00" : "N/A",
                                   filled: !hasSec,
                                   fillColor: !hasSec ? Colors.grey.shade100 : null,
@@ -3405,7 +3406,7 @@ class _SalesOrderDialogState extends State<SalesOrderDialog> {
                               ),
                               const SizedBox(width: 8),
                               Text(
-                                "₹${itemAmount.toStringAsFixed(2)}",
+                                "${FormatService.currencySymbol}${itemAmount.toStringAsFixed(2)}",
                                 key: Key('so_item_${i}_amount'),
                                 style: TextStyle(
                                   fontSize: 15,
@@ -3442,7 +3443,7 @@ class _SalesOrderDialogState extends State<SalesOrderDialog> {
               ],
               const SizedBox(height: 12),
               Text(
-                "Total: ₹${total.toStringAsFixed(2)}",
+                "Total: ${FormatService.currencySymbol}${total.toStringAsFixed(2)}",
                 key: const Key('so_total_text'),
                 style: const TextStyle(
                   fontSize: 18,

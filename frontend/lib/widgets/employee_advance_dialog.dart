@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import '../services/api_service.dart';
+import '../services/format_service.dart';
 import '../services/transaction_service.dart';
 import '../providers/company_provider.dart';
 
@@ -44,11 +45,11 @@ class _EmployeeAdvanceDialogState extends State<EmployeeAdvanceDialog> {
   String _selectedAccountName = 'Cash';
   String _selectedPaymentMode = 'Cash';
 
-  final NumberFormat _currencyFormat = NumberFormat.currency(
-    locale: 'en_IN',
-    symbol: '₹',
-    decimalDigits: 2,
-  );
+  NumberFormat get _currencyFormat => NumberFormat.currency(
+        locale: 'en_IN',
+        symbol: FormatService.currencySymbol,
+        decimalDigits: 2,
+      );
 
   @override
   void initState() {
@@ -437,7 +438,7 @@ class _EmployeeAdvanceDialogState extends State<EmployeeAdvanceDialog> {
                                   contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                                 ),
                                 child: Text(
-                                  DateFormat('dd MMM yyyy').format(_selectedDate),
+                                  FormatService.formatDate(_selectedDate),
                                   style: const TextStyle(fontSize: 14),
                                 ),
                               ),
@@ -452,7 +453,7 @@ class _EmployeeAdvanceDialogState extends State<EmployeeAdvanceDialog> {
                               keyboardType: const TextInputType.numberWithOptions(decimal: true),
                               decoration: InputDecoration(
                                 labelText: 'Advance Amount *',
-                                prefixText: '₹ ',
+                                prefixText: '${FormatService.currencySymbol} ',
                                 border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
                                 contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                               ),

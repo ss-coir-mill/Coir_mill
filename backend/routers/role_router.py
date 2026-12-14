@@ -175,14 +175,16 @@ def _check_role_admin_authority(current_user: models.User, role: models.Role, re
             )
 
     # 2. System-level SuperAdmin Role protection
-    is_sys_role = (
-        role.id == 1 or 
-        (role.code or "").lower() in ("super_admin", "superadmin") or 
-        (role.name or "").lower() in ("superadmin", "super admin", "system admin") or
-        (getattr(role, "scope", "") or "").lower() == "system" or
-        bool(getattr(role, "is_system_role", False))
+    role_name_l = (role.name or "").strip().lower()
+    role_code_l = (role.code or "").strip().lower()
+    role_scope_l = (getattr(role, "scope", "") or "").strip().lower()
+    is_immutable_super = (
+        role.id == 1 or
+        role_code_l in ("super_admin", "superadmin", "system_admin") or
+        role_name_l in ("superadmin", "super admin", "system admin") or
+        role_scope_l == "system"
     )
-    if is_sys_role:
+    if is_immutable_super:
         if tier != "system":
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
@@ -194,6 +196,12 @@ def _check_role_admin_authority(current_user: models.User, role: models.Role, re
                 detail=f"Cannot {action_name} the system-level Super Admin role. SuperAdmin permissions are managed by system authorization rules."
             )
         return
+    # Non-system admins cannot view/modify legacy flag-protected system roles either
+    if bool(getattr(role, "is_system_role", False)) and tier != "system":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access Denied: System Level Admin roles and permissions are restricted to System SuperAdmin."
+        )
 
     if tier == "system":
         return  # Full administrative authority across scopes
@@ -1440,10 +1448,16 @@ def update_role_permissions(
             )
 
         # Enforce Hierarchical Privilege Ceiling:
-        # A user can view, assign, and delegate ONLY the permissions that are currently available to that user.
-        requested_ids = set(data.permission_ids)
+        # Caller can delegate permissions they hold, and preserve non-system permissions already assigned on the target role.
+        requested_ids = {p.id for p in valid_perms}
         grantable_ids = RBACService.get_user_grantable_permission_ids(reg_db, current_user, current_user.company_id)
-        unauthorized_ids = requested_ids - grantable_ids
+        existing_role_perm_ids = {
+            row[0] for row in reg_db.query(models.RolePermission.permission_id).filter(
+                models.RolePermission.role_id == role.id
+            ).all()
+        }
+        allowed_ids = grantable_ids | existing_role_perm_ids
+        unauthorized_ids = requested_ids - allowed_ids
         if unauthorized_ids:
             offending = reg_db.query(models.Permission).filter(models.Permission.id.in_(unauthorized_ids)).all()
             offending_names = [p.permission_code or p.name for p in offending] or list(unauthorized_ids)

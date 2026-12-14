@@ -7,6 +7,7 @@ import 'package:intl/intl.dart';
 import 'package:file_picker/file_picker.dart';
 import '../services/asset_service.dart';
 import '../services/asset_config_service.dart';
+import '../services/format_service.dart';
 import '../services/transaction_service.dart';
 import '../services/api_service.dart';
 import '../services/sync_service.dart';
@@ -1798,7 +1799,7 @@ class _MaintenanceFormDialogState extends State<MaintenanceFormDialog> {
                                                   child: TextFormField(
                                                     controller: s['priceCtrl'],
                                                     keyboardType: TextInputType.number,
-                                                    decoration: const InputDecoration(labelText: 'Rate (₹)', isDense: true, border: OutlineInputBorder()),
+                                                    decoration: InputDecoration(labelText: 'Rate (${FormatService.currencySymbol})', isDense: true, border: const OutlineInputBorder()),
                                                     onChanged: (_) => setState(() {}),
                                                   ),
                                                 ),
@@ -1809,7 +1810,7 @@ class _MaintenanceFormDialogState extends State<MaintenanceFormDialog> {
                                               mainAxisAlignment: MainAxisAlignment.end,
                                               children: [
                                                 Text(
-                                                  'Item Total: ₹${lineTotal.toStringAsFixed(2)}',
+                                                  'Item Total: ${FormatService.currencySymbol}${lineTotal.toStringAsFixed(2)}',
                                                   style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 11, color: Colors.blueGrey),
                                                 ),
                                               ],
@@ -1822,7 +1823,7 @@ class _MaintenanceFormDialogState extends State<MaintenanceFormDialog> {
                                       mainAxisAlignment: MainAxisAlignment.end,
                                       children: [
                                         Text(
-                                          'Subtotal Service Items: ₹${_totalServiceItemsCost.toStringAsFixed(2)}',
+                                          'Subtotal Service Items: ${FormatService.currencySymbol}${_totalServiceItemsCost.toStringAsFixed(2)}',
                                           style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Colors.blueGrey),
                                         ),
                                       ],
@@ -1932,7 +1933,7 @@ class _MaintenanceFormDialogState extends State<MaintenanceFormDialog> {
                                                   child: TextFormField(
                                                     controller: p['amountCtrl'],
                                                     keyboardType: TextInputType.number,
-                                                    decoration: const InputDecoration(labelText: 'Amount (₹) *', isDense: true, border: OutlineInputBorder()),
+                                                    decoration: InputDecoration(labelText: 'Amount (${FormatService.currencySymbol}) *', isDense: true, border: const OutlineInputBorder()),
                                                     onChanged: (_) => setState(() {}),
                                                   ),
                                                 ),
@@ -1954,7 +1955,7 @@ class _MaintenanceFormDialogState extends State<MaintenanceFormDialog> {
                                       mainAxisAlignment: MainAxisAlignment.end,
                                       children: [
                                         Text(
-                                          'Subtotal Particulars: ₹${_totalParticularsCost.toStringAsFixed(2)}',
+                                          'Subtotal Particulars: ${FormatService.currencySymbol}${_totalParticularsCost.toStringAsFixed(2)}',
                                           style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Colors.teal),
                                         ),
                                       ],
@@ -2028,7 +2029,7 @@ class _MaintenanceFormDialogState extends State<MaintenanceFormDialog> {
                                           const Text('Service Items Total', style: TextStyle(fontSize: 10, color: Colors.black54)),
                                           const SizedBox(height: 2),
                                           Text(
-                                            'Service Items Total: ₹${_totalServiceItemsCost.toStringAsFixed(2)}',
+                                            'Service Items Total: ${FormatService.currencySymbol}${_totalServiceItemsCost.toStringAsFixed(2)}',
                                             style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.black87),
                                           ),
                                         ],
@@ -2041,7 +2042,7 @@ class _MaintenanceFormDialogState extends State<MaintenanceFormDialog> {
                                           const Text('Particulars Total', style: TextStyle(fontSize: 10, color: Colors.black54)),
                                           const SizedBox(height: 2),
                                           Text(
-                                            'Particulars Total: ₹${_totalParticularsCost.toStringAsFixed(2)}',
+                                            'Particulars Total: ${FormatService.currencySymbol}${_totalParticularsCost.toStringAsFixed(2)}',
                                             style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.black87),
                                           ),
                                         ],
@@ -2054,7 +2055,7 @@ class _MaintenanceFormDialogState extends State<MaintenanceFormDialog> {
                                           const Text('Total Expense', style: TextStyle(fontSize: 10, color: Colors.black54, fontWeight: FontWeight.bold)),
                                           const SizedBox(height: 2),
                                           Text(
-                                            'Total Expense: ₹${_totalMaintenanceExpense.toStringAsFixed(2)}',
+                                            'Total Expense: ${FormatService.currencySymbol}${_totalMaintenanceExpense.toStringAsFixed(2)}',
                                             style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.black87),
                                           ),
                                         ],
@@ -2074,8 +2075,8 @@ class _MaintenanceFormDialogState extends State<MaintenanceFormDialog> {
                                         controller: _payAmountController,
                                         keyboardType: const TextInputType.numberWithOptions(decimal: true),
                                         decoration: InputDecoration(
-                                          labelText: _isEdit && _existingTotalPaid > 0 ? 'New / Add Paid Amount (₹)' : 'Paid Amount (₹) *',
-                                          prefixText: '₹ ',
+                                          labelText: _isEdit && _existingTotalPaid > 0 ? 'New / Add Paid Amount (${FormatService.currencySymbol})' : 'Paid Amount (${FormatService.currencySymbol}) *',
+                                          prefixText: '${FormatService.currencySymbol} ',
                                           isDense: true,
                                           filled: true,
                                           fillColor: Colors.white,
@@ -2089,8 +2090,8 @@ class _MaintenanceFormDialogState extends State<MaintenanceFormDialog> {
                                             borderSide: BorderSide(color: Colors.teal.shade800, width: 2.0),
                                           ),
                                           helperText: _isEdit && _existingTotalPaid > 0
-                                              ? 'Prev Recorded: ₹${_existingTotalPaid.toStringAsFixed(2)}'
-                                              : 'Enter ₹0 for unpaid record',
+                                              ? 'Prev Recorded: ${FormatService.currencySymbol}${_existingTotalPaid.toStringAsFixed(2)}'
+                                              : 'Enter ${FormatService.currencySymbol}0 for unpaid record',
                                           helperStyle: const TextStyle(fontSize: 10),
                                         ),
                                         onChanged: (_) {
@@ -2126,7 +2127,7 @@ class _MaintenanceFormDialogState extends State<MaintenanceFormDialog> {
                                             const Text('Outstanding Amount', style: TextStyle(fontSize: 10, color: Colors.black54)),
                                             const SizedBox(height: 2),
                                             Text(
-                                              'Outstanding Amount: ₹${_outstandingAmount.toStringAsFixed(2)}',
+                                              'Outstanding Amount: ${FormatService.currencySymbol}${_outstandingAmount.toStringAsFixed(2)}',
                                               style: TextStyle(
                                                 fontSize: 12,
                                                 fontWeight: FontWeight.bold,
@@ -2136,10 +2137,10 @@ class _MaintenanceFormDialogState extends State<MaintenanceFormDialog> {
                                             const SizedBox(height: 2),
                                             Text(
                                               _overpaidAmount > 0
-                                                  ? 'Overpaid: ₹${_overpaidAmount.toStringAsFixed(2)} • Status: $_paymentStatus'
+                                                  ? 'Overpaid: ${FormatService.currencySymbol}${_overpaidAmount.toStringAsFixed(2)} • Status: $_paymentStatus'
                                                   : (_totalPaidAmount > 0
-                                                      ? 'Total Paid: ₹${_totalPaidAmount.toStringAsFixed(2)} • Status: $_paymentStatus'
-                                                      : 'Total Paid: ₹0.00 • Status: UNPAID'),
+                                                      ? 'Total Paid: ${FormatService.currencySymbol}${_totalPaidAmount.toStringAsFixed(2)} • Status: $_paymentStatus'
+                                                      : 'Total Paid: ${FormatService.currencySymbol}0.00 • Status: UNPAID'),
                                               style: TextStyle(
                                                 fontSize: 10,
                                                 fontWeight: FontWeight.bold,
@@ -2171,8 +2172,8 @@ class _MaintenanceFormDialogState extends State<MaintenanceFormDialog> {
                                       avatar: const Icon(Icons.check_circle_outline, size: 13, color: Colors.teal),
                                       label: Text(
                                         _isEdit
-                                            ? 'Pay Remaining (₹${math.max(0.0, _totalMaintenanceExpense - _existingTotalPaid).toStringAsFixed(2)})'
-                                            : 'Full Payment (₹${_totalMaintenanceExpense.toStringAsFixed(2)})',
+                                            ? 'Pay Remaining (${FormatService.currencySymbol}${math.max(0.0, _totalMaintenanceExpense - _existingTotalPaid).toStringAsFixed(2)})'
+                                            : 'Full Payment (${FormatService.currencySymbol}${_totalMaintenanceExpense.toStringAsFixed(2)})',
                                         style: const TextStyle(fontSize: 10),
                                       ),
                                       onPressed: () {
@@ -2189,7 +2190,7 @@ class _MaintenanceFormDialogState extends State<MaintenanceFormDialog> {
                                       visualDensity: VisualDensity.compact,
                                       padding: const EdgeInsets.symmetric(horizontal: 4),
                                       avatar: const Icon(Icons.clear, size: 13, color: Colors.blueGrey),
-                                      label: const Text('Unpaid (₹0)', style: TextStyle(fontSize: 10)),
+                                      label: Text('Unpaid (${FormatService.currencySymbol}0)', style: const TextStyle(fontSize: 10)),
                                       onPressed: () {
                                         setState(() {
                                           _payAmountController.text = '0.00';
@@ -2357,8 +2358,8 @@ class _MaintenanceFormDialogState extends State<MaintenanceFormDialog> {
                                         Expanded(
                                           child: Text(
                                             _totalPaidAmount >= _totalMaintenanceExpense && _totalMaintenanceExpense > 0
-                                                ? 'Payment of ₹${_enteredPaymentAmount.toStringAsFixed(2)} settles the expense. Ledger voucher will be recorded under $_selectedPaymentAccount.'
-                                                : 'Payment of ₹${_enteredPaymentAmount.toStringAsFixed(2)} will be debited from $_selectedPaymentAccount. Remaining balance: ₹${_outstandingAmount.toStringAsFixed(2)}.',
+                                                ? 'Payment of ${FormatService.currencySymbol}${_enteredPaymentAmount.toStringAsFixed(2)} settles the expense. Ledger voucher will be recorded under $_selectedPaymentAccount.'
+                                                : 'Payment of ${FormatService.currencySymbol}${_enteredPaymentAmount.toStringAsFixed(2)} will be debited from $_selectedPaymentAccount. Remaining balance: ${FormatService.currencySymbol}${_outstandingAmount.toStringAsFixed(2)}.',
                                             style: TextStyle(
                                               fontSize: 11,
                                               color: Colors.teal.shade900,
@@ -2384,7 +2385,7 @@ class _MaintenanceFormDialogState extends State<MaintenanceFormDialog> {
                                         const SizedBox(width: 8),
                                         Expanded(
                                           child: Text(
-                                            'Expense of ₹${_totalMaintenanceExpense.toStringAsFixed(2)} will be recorded as Unpaid liability (₹0 cash deduction). You can record payments later.',
+                                            'Expense of ${FormatService.currencySymbol}${_totalMaintenanceExpense.toStringAsFixed(2)} will be recorded as Unpaid liability (${FormatService.currencySymbol}0 cash deduction). You can record payments later.',
                                             style: TextStyle(
                                               fontSize: 11,
                                               color: Colors.blueGrey.shade800,
@@ -2468,7 +2469,7 @@ class _MaintenanceFormDialogState extends State<MaintenanceFormDialog> {
                                               ),
                                             ),
                                             Text(
-                                              '${isRefund ? "-" : "+"}₹${amt.toStringAsFixed(2)}',
+                                              '${isRefund ? "-" : "+"}${FormatService.currencySymbol}${amt.toStringAsFixed(2)}',
                                               style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: isRefund ? Colors.orange.shade800 : Colors.green.shade700),
                                             ),
                                           ],

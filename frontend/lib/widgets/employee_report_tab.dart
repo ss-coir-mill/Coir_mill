@@ -6,6 +6,7 @@ import 'package:printing/printing.dart';
 import 'package:provider/provider.dart';
 
 import '../services/api_service.dart';
+import '../services/format_service.dart';
 import '../services/sync_service.dart';
 import '../widgets/remark_display.dart';
 
@@ -160,7 +161,7 @@ class _EmployeeReportTabState extends State<EmployeeReportTab> {
   double _numVal(dynamic v) => (v as num?)?.toDouble() ?? double.tryParse('$v') ?? 0.0;
   int _intVal(dynamic v) => (v as num?)?.toInt() ?? int.tryParse('$v') ?? 0;
 
-  String _rs(dynamic v) => '₹${_numVal(v).toStringAsFixed(2)}';
+  String _rs(dynamic v) => '${FormatService.currencySymbol}${_numVal(v).toStringAsFixed(2)}';
   String _pdfRs(dynamic v) => 'Rs ${_numVal(v).toStringAsFixed(2)}';
 
   List<Map<String, dynamic>> _listOfMaps(String key) {

@@ -15,6 +15,9 @@ class OrganisationBase(BaseModel):
     phone: Optional[str] = None
     email: Optional[str] = None
     address: Optional[str] = None
+    date_format: Optional[str] = "dd/MM/yyyy"
+    currency_symbol: Optional[str] = "₹"
+    currency_code: Optional[str] = "INR"
 
     @field_validator('code', mode='before')
     @classmethod
@@ -35,7 +38,16 @@ class OrganisationUpdate(BaseModel):
     phone: Optional[str] = None
     email: Optional[str] = None
     address: Optional[str] = None
+    date_format: Optional[str] = None
+    currency_symbol: Optional[str] = None
+    currency_code: Optional[str] = None
     status: Optional[str] = None
+
+
+class OrganizationFormatSettingsUpdate(BaseModel):
+    date_format: str = Field(..., min_length=4, max_length=32)
+    currency_symbol: str = Field(..., min_length=1, max_length=16)
+    currency_code: Optional[str] = Field(default="INR", max_length=16)
 
 class OrganisationOut(OrganisationBase):
     id: int

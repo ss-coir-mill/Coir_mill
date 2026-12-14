@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import '../providers/company_provider.dart';
+import '../services/format_service.dart';
 
 class DynamicFormRenderer extends StatefulWidget {
   final Map<String, dynamic> schema;
@@ -441,7 +442,7 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
             keyboardType: const TextInputType.numberWithOptions(decimal: true),
             decoration: InputDecoration(
               labelText: label,
-              prefixText: '₹ ',
+              prefixText: '${FormatService.currencySymbol} ',
               helperText: help,
               border: const OutlineInputBorder(),
             ),

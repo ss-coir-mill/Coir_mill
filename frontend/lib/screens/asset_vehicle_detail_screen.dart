@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:path/path.dart' as p;
 import '../services/api_service.dart';
+import '../services/format_service.dart';
 import '../services/pdf_invoice_service.dart';
 import '../widgets/custom_scaffold.dart';
 import '../widgets/asset_dialogs.dart';
@@ -58,7 +59,7 @@ class _AssetVehicleDetailScreenState extends State<AssetVehicleDetailScreen>
     if (dStr == null || dStr.toString().trim().isEmpty) return '-';
     try {
       final dt = DateTime.parse(dStr.toString());
-      return '${dt.day.toString().padLeft(2, '0')}-${dt.month.toString().padLeft(2, '0')}-${dt.year}';
+      return FormatService.formatDate(dt);
     } catch (_) {
       return dStr.toString();
     }
@@ -302,7 +303,7 @@ class _AssetVehicleDetailScreenState extends State<AssetVehicleDetailScreen>
                       style: TextStyle(fontSize: 10, color: Colors.grey),
                     ),
                     Text(
-                      '₹${_fmt(totalExpenses)}',
+                      '${FormatService.currencySymbol}${_fmt(totalExpenses)}',
                       style: TextStyle(
                         fontSize: 16,
                         fontWeight: FontWeight.bold,
@@ -408,7 +409,7 @@ class _AssetVehicleDetailScreenState extends State<AssetVehicleDetailScreen>
                       ),
                       _infoItem(
                         'Purchase Price',
-                        '₹${_fmt(v['purchase_cost'])}',
+                        '${FormatService.currencySymbol}${_fmt(v['purchase_cost'])}',
                       ),
                       _infoItem('Asset Code', v['asset_code'] ?? '-'),
                     ],
@@ -557,7 +558,7 @@ class _AssetVehicleDetailScreenState extends State<AssetVehicleDetailScreen>
                 child: ListTile(
                   title: Text(m['maintenance_date'] ?? ''),
                   subtitle: Text(
-                    "Total: ₹${m['total_amount']} | Paid: ₹${m['paid_amount']} | Unpaid: ₹${m['unpaid_amount']}\nAccount: ${m['payment_account']} (${m['payment_account_type']})",
+                    "Total: ${FormatService.currencySymbol}${m['total_amount']} | Paid: ${FormatService.currencySymbol}${m['paid_amount']} | Unpaid: ${FormatService.currencySymbol}${m['unpaid_amount']}\nAccount: ${m['payment_account']} (${m['payment_account_type']})",
                   ),
                   trailing: Row(
                     mainAxisSize: MainAxisSize.min,
@@ -778,7 +779,7 @@ class _AssetVehicleDetailScreenState extends State<AssetVehicleDetailScreen>
                     const Icon(Icons.arrow_circle_right_outlined, color: Colors.orange, size: 18),
                     const SizedBox(width: 8),
                     Expanded(child: Text('from --- $fromDetails', style: const TextStyle(fontSize: 14, color: Colors.black87))),
-                    Text('₹ $debitText', style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Colors.red)),
+                    Text('${FormatService.currencySymbol} $debitText', style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Colors.red)),
                   ],
                 ),
                 const SizedBox(height: 8),
@@ -787,7 +788,7 @@ class _AssetVehicleDetailScreenState extends State<AssetVehicleDetailScreen>
                     const Icon(Icons.arrow_circle_down, color: Colors.blue, size: 18),
                     const SizedBox(width: 8),
                     Expanded(child: Text('to --- $toDetails', style: const TextStyle(fontSize: 14, color: Colors.black87))),
-                    Text('₹ $creditText', style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Colors.green)),
+                    Text('${FormatService.currencySymbol} $creditText', style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Colors.green)),
                   ],
                 ),
               ],

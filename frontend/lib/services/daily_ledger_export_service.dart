@@ -8,6 +8,7 @@ import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:url_launcher/url_launcher.dart';
 import 'pdf_invoice_service.dart';
+import 'format_service.dart';
 
 enum LedgerExportPeriod {
   specificDay,
@@ -117,7 +118,7 @@ class DailyLedgerExportService {
   }) {
     final now = DateTime.now();
     final apiFmt = DateFormat('yyyy-MM-dd');
-    final dispFmt = DateFormat('dd MMM yyyy');
+    final dispFmt = DateFormat(FormatService.dateFormat);
 
     switch (period) {
       case LedgerExportPeriod.specificDay:
@@ -250,11 +251,7 @@ class DailyLedgerExportService {
   static String _formatDisplayDate(dynamic rawDate) {
     final s = (rawDate ?? '').toString().trim();
     if (s.isEmpty) return '-';
-    final parsed = DateTime.tryParse(s);
-    if (parsed != null) {
-      return DateFormat('dd-MM-yyyy').format(parsed);
-    }
-    return s.split('T').first;
+    return FormatService.formatDate(s);
   }
 
   static String _verificationStatus(Map<String, dynamic> txn) {
@@ -284,7 +281,7 @@ class DailyLedgerExportService {
   }) {
     final summary = computeSummary(transactions);
     final companyName = (company['company_name'] ?? company['name'] ?? 'Company').toString().trim();
-    final generatedAt = DateFormat('dd-MM-yyyy hh:mm a').format(DateTime.now());
+    final generatedAt = FormatService.formatDateTime(DateTime.now());
     final buf = StringBuffer();
 
     void writeRow(List<dynamic> cols) {
@@ -379,10 +376,10 @@ class DailyLedgerExportService {
     final companyAddress = (company['address'] ?? '').toString().trim();
     final companyPhone = (company['phone'] ?? '').toString().trim();
     final companyGstin = (company['gstin'] ?? '').toString().trim();
-    final generatedAt = DateFormat('dd MMM yyyy, hh:mm a').format(DateTime.now());
+    final generatedAt = FormatService.formatDateTime(DateTime.now());
     final numFmt = NumberFormat('#,##0.00', 'en_IN');
 
-    String fmtAmt(double v) => 'Rs. ${numFmt.format(v)}';
+    String fmtAmt(double v) => '${FormatService.pdfCurrencySymbol} ${numFmt.format(v)}';
 
     final filterParts = <String>[
       'Account: ${(filterAccount == null || filterAccount.isEmpty) ? 'All' : filterAccount}',

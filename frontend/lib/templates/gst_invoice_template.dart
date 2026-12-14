@@ -1,5 +1,6 @@
 // ignore_for_file: prefer_interpolation_to_compose_strings
 import '../services/calculation_service.dart';
+import '../services/format_service.dart';
 
 double _toD(dynamic v, [double def = 0.0]) {
   if (v == null) return def;
@@ -55,10 +56,10 @@ String generateInvoiceHtml(
         <td class="center">${item['hsn'] ?? ''}</td>
         <td class="center">${_fmt(item['qty'])}</td>
         <td class="center">${item['unit'] ?? ''}</td>
-        <td class="right">₹${_fmt(item['rate'])}</td>
-        <td class="right">₹${_fmt(item['discount'])}</td>
+        <td class="right">${FormatService.currencySymbol}${_fmt(item['rate'])}</td>
+        <td class="right">${FormatService.currencySymbol}${_fmt(item['discount'])}</td>
         <td class="center">${_fmt(item['gst_rate'])}%</td>
-        <td class="right">₹${_fmt(item['amount'])}</td>
+        <td class="right">${FormatService.currencySymbol}${_fmt(item['amount'])}</td>
       </tr>''';
       })
       .join('\n');
@@ -67,12 +68,12 @@ String generateInvoiceHtml(
   String gstRows = '';
   if (isInterState) {
     gstRows =
-        '<tr><td>Total IGST</td><td class="right">₹${_fmt(igst)}</td></tr>';
+        '<tr><td>Total IGST</td><td class="right">${FormatService.currencySymbol}${_fmt(igst)}</td></tr>';
   } else {
     gstRows =
         '''
-      <tr><td>Total CGST</td><td class="right">₹${_fmt(cgst)}</td></tr>
-      <tr><td>Total SGST</td><td class="right">₹${_fmt(sgst)}</td></tr>''';
+      <tr><td>Total CGST</td><td class="right">${FormatService.currencySymbol}${_fmt(cgst)}</td></tr>
+      <tr><td>Total SGST</td><td class="right">${FormatService.currencySymbol}${_fmt(sgst)}</td></tr>''';
   }
 
   // Freight section (Sales: Seller = Add, Buyer = Deduct, None = Hidden/0)
@@ -81,17 +82,17 @@ String generateInvoiceHtml(
     if (addFreightCharges) {
       if (loading > 0)
         freightRow +=
-            '<tr><td>Loading Charges <span class="note">(Seller)</span></td><td class="right">₹${_fmt(loading)}</td></tr>';
+            '<tr><td>Loading Charges <span class="note">(Seller)</span></td><td class="right">${FormatService.currencySymbol}${_fmt(loading)}</td></tr>';
       if (freight > 0)
         freightRow +=
-            '<tr><td>Freight Charges <span class="note">(Seller)</span></td><td class="right">₹${_fmt(freight)}</td></tr>';
+            '<tr><td>Freight Charges <span class="note">(Seller)</span></td><td class="right">${FormatService.currencySymbol}${_fmt(freight)}</td></tr>';
     } else if (deductFreightCharges) {
       if (loading > 0)
         freightRow +=
-            '<tr><td>Less: Loading Charges <span class="note">(Buyer)</span></td><td class="right">-₹${_fmt(loading)}</td></tr>';
+            '<tr><td>Less: Loading Charges <span class="note">(Buyer)</span></td><td class="right">-${FormatService.currencySymbol}${_fmt(loading)}</td></tr>';
       if (freight > 0)
         freightRow +=
-            '<tr><td>Less: Freight Charges <span class="note">(Buyer)</span></td><td class="right">-₹${_fmt(freight)}</td></tr>';
+            '<tr><td>Less: Freight Charges <span class="note">(Buyer)</span></td><td class="right">-${FormatService.currencySymbol}${_fmt(freight)}</td></tr>';
     }
   }
 
@@ -120,7 +121,7 @@ String generateInvoiceHtml(
     }
   } else if (modeClass == 'cheque') {
     final chqNo = (inv['cheque_no'] ?? '').toString().trim();
-    final chqDate = (inv['cheque_date'] ?? '').toString().trim();
+    final chqDate = FormatService.formatDate(inv['cheque_date']).trim();
     bankDetails = [
       if (rawBankFallback.toString().trim().isNotEmpty) rawBankFallback.toString().trim(),
       if (chqNo.isNotEmpty) 'Cheque No: $chqNo',
@@ -253,9 +254,9 @@ String generateInvoiceHtml(
       <br/>
       <table>
         <tr><td>Invoice No:</td><td><strong>${inv['invoice_no'] ?? ''}</strong></td></tr>
-                <tr><td>Date:</td><td>${inv['date'] ?? ''}</td></tr>
-        ${(inv['sale_order_date'] ?? '').toString().trim().isNotEmpty ? '<tr><td>Sales Order Date:</td><td>${inv['sale_order_date']}</td></tr>' : ''}
-        ${inv['due_date']?.toString().isNotEmpty == true ? '<tr><td>Due Date:</td><td>${inv['due_date']}</td></tr>' : ''}
+                <tr><td>Date:</td><td>${FormatService.formatDate(inv['date'])}</td></tr>
+        ${(inv['sale_order_date'] ?? '').toString().trim().isNotEmpty ? '<tr><td>Sales Order Date:</td><td>${FormatService.formatDate(inv['sale_order_date'])}</td></tr>' : ''}
+        ${inv['due_date']?.toString().isNotEmpty == true ? '<tr><td>Due Date:</td><td>${FormatService.formatDate(inv['due_date'])}</td></tr>' : ''}
         ${inv['e_way_bill_no']?.toString().isNotEmpty == true ? '<tr><td>E-Way Bill:</td><td>${inv['e_way_bill_no']}</td></tr>' : ''}
         ${inv['irn']?.toString().isNotEmpty == true ? '<tr><td>IRN:</td><td>${inv['irn']}</td></tr>' : ''}
         ${inv['payment_terms']?.toString().isNotEmpty == true ? '<tr><td>Terms:</td><td>${inv['payment_terms']}</td></tr>' : ''}
@@ -319,7 +320,7 @@ $itemRows
     <tfoot>
       <tr>
         <td colspan="8" class="right bold">Sub Total</td>
-        <td class="right bold">₹${_fmt(subtotal)}</td>
+        <td class="right bold">${FormatService.currencySymbol}${_fmt(subtotal)}</td>
       </tr>
     </tfoot>
   </table>
@@ -327,12 +328,12 @@ $itemRows
   <!-- TOTALS + GST -->
   <div class="totals-block">
     <table class="totals-table">
-      <tr><td>Sub Total</td><td class="right">₹${_fmt(subtotal)}</td></tr>
+      <tr><td>Sub Total</td><td class="right">${FormatService.currencySymbol}${_fmt(subtotal)}</td></tr>
       $freightRow
-      <tr class="subtotal-row"><td>Taxable Amount</td><td class="right">₹${_fmt(taxable)}</td></tr>
+      <tr class="subtotal-row"><td>Taxable Amount</td><td class="right">${FormatService.currencySymbol}${_fmt(taxable)}</td></tr>
       $gstRows
       ${roundOff.abs() > 0.001 ? '<tr><td>Round Off</td><td class="right">${roundOff > 0 ? '+' : ''}${_fmt(roundOff)}</td></tr>' : ''}
-      <tr class="grand-row"><td>GRAND TOTAL</td><td class="right">₹${grandTotal.toStringAsFixed(0)}</td></tr>
+      <tr class="grand-row"><td>GRAND TOTAL</td><td class="right">${FormatService.currencySymbol}${grandTotal.toStringAsFixed(0)}</td></tr>
     </table>
   </div>
 

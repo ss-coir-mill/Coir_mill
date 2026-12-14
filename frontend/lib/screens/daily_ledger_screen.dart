@@ -8,6 +8,7 @@ import '../services/api_service.dart';
 import '../services/asset_maintenance_service.dart';
 import '../services/sync_service.dart';
 import '../services/daily_ledger_export_service.dart';
+import '../services/format_service.dart';
 import '../services/pdf_invoice_service.dart';
 import '../providers/company_provider.dart';
 import 'access_denied_screen.dart';
@@ -584,7 +585,7 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                       borderRadius: BorderRadius.circular(6),
                     ),
                     child: Text(
-                      '₹${totalAll.toStringAsFixed(2)}',
+                      '${FormatService.currencySymbol}${totalAll.toStringAsFixed(2)}',
                       style: TextStyle(
                         fontWeight: FontWeight.bold,
                         fontSize: 12,
@@ -656,7 +657,7 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                             ],
                           ),
                           Text(
-                            'Default Opening: ₹${openBal.toStringAsFixed(2)}',
+                            'Default Opening: ${FormatService.currencySymbol}${openBal.toStringAsFixed(2)}',
                             style: TextStyle(fontSize: 10.5, color: Colors.grey.shade600),
                           ),
                         ],
@@ -670,7 +671,7 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                         borderRadius: BorderRadius.circular(6),
                       ),
                       child: Text(
-                        '₹${bal.toStringAsFixed(2)}',
+                        '${FormatService.currencySymbol}${bal.toStringAsFixed(2)}',
                         style: TextStyle(
                           fontWeight: FontWeight.bold,
                           fontSize: 12,
@@ -742,7 +743,7 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                   ),
                 ),
                 child: Text(
-                  '₹${currentBal.toStringAsFixed(2)}',
+                  '${FormatService.currencySymbol}${currentBal.toStringAsFixed(2)}',
                   style: TextStyle(
                     fontSize: 10.5,
                     fontWeight: FontWeight.bold,
@@ -791,7 +792,7 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'Are you sure you want to reverse Transaction #${txn['id']} of ₹${((txn['amount'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2)}?',
+                'Are you sure you want to reverse Transaction #${txn['id']} of ${FormatService.currencySymbol}${((txn['amount'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2)}?',
                 style: const TextStyle(fontWeight: FontWeight.w500),
               ),
               const SizedBox(height: 8),
@@ -861,14 +862,14 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceAround,
         children: [
-          Expanded(child: _buildMetricItem('Total Income (Credits)', '₹${totalCredit.toStringAsFixed(2)}', Colors.green.shade700, Icons.arrow_downward)),
+          Expanded(child: _buildMetricItem('Total Income (Credits)', '${FormatService.currencySymbol}${totalCredit.toStringAsFixed(2)}', Colors.green.shade700, Icons.arrow_downward)),
           _buildMetricDivider(),
-          Expanded(child: _buildMetricItem('Total Expense (Debits)', '₹${totalDebit.toStringAsFixed(2)}', Colors.red.shade700, Icons.arrow_outward)),
+          Expanded(child: _buildMetricItem('Total Expense (Debits)', '${FormatService.currencySymbol}${totalDebit.toStringAsFixed(2)}', Colors.red.shade700, Icons.arrow_outward)),
           _buildMetricDivider(),
           Expanded(
             child: _buildMetricItem(
               'Net Movement',
-              '${balance >= 0 ? "+" : ""}₹${balance.toStringAsFixed(2)}',
+              '${balance >= 0 ? "+" : ""}${FormatService.currencySymbol}${balance.toStringAsFixed(2)}',
               balance >= 0 ? Colors.teal.shade800 : Colors.deepOrange.shade800,
               Icons.swap_vert,
             ),
@@ -1737,7 +1738,9 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
               ),
               const SizedBox(height: 6),
               Text(
-                hasAdvanceBreakdown ? 'Date: $date | Purpose: Payment & Advance' : 'Date: $date | $purpose',
+                hasAdvanceBreakdown
+                    ? 'Date: ${FormatService.formatDate(date)} | Purpose: Payment & Advance'
+                    : 'Date: ${FormatService.formatDate(date)} | $purpose',
                 style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
@@ -1767,13 +1770,13 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                               children: [
                                 if (balanceAfter != null) ...[
                                   Text(
-                                    'Bal: ₹${balanceAfter.toStringAsFixed(2)}',
+                                    'Bal: ${FormatService.currencySymbol}${balanceAfter.toStringAsFixed(2)}',
                                     style: TextStyle(fontSize: 11, color: Colors.grey.shade600, fontStyle: FontStyle.italic),
                                   ),
                                   const Text(' | ', style: TextStyle(color: Colors.grey)),
                                 ],
                                 Text(
-                                  '- ₹${(payBreakAmt ?? amount).toStringAsFixed(2)}',
+                                  '- ${FormatService.currencySymbol}${(payBreakAmt ?? amount).toStringAsFixed(2)}',
                                   style: TextStyle(
                                     color: Colors.red.shade700,
                                     fontWeight: FontWeight.bold,
@@ -1810,13 +1813,13 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                             children: [
                               if ((payBreakAmt ?? amount) <= 0 && balanceAfter != null) ...[
                                 Text(
-                                  'Bal: ₹${balanceAfter.toStringAsFixed(2)}',
+                                  'Bal: ${FormatService.currencySymbol}${balanceAfter.toStringAsFixed(2)}',
                                   style: TextStyle(fontSize: 11, color: Colors.grey.shade600, fontStyle: FontStyle.italic),
                                 ),
                                 const Text(' | ', style: TextStyle(color: Colors.grey)),
                               ],
                               Text(
-                                '- ₹${advDedAmt.toStringAsFixed(2)}',
+                                '- ${FormatService.currencySymbol}${advDedAmt.toStringAsFixed(2)}',
                                 style: TextStyle(
                                   color: Colors.orange.shade800,
                                   fontWeight: FontWeight.bold,
@@ -1852,13 +1855,13 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                         children: [
                           if (balanceAfter != null) ...[
                             Text(
-                              'Bal: ₹${balanceAfter.toStringAsFixed(2)}',
+                              'Bal: ${FormatService.currencySymbol}${balanceAfter.toStringAsFixed(2)}',
                               style: TextStyle(fontSize: 11, color: Colors.grey.shade600, fontStyle: FontStyle.italic),
                             ),
                             const Text(' | ', style: TextStyle(color: Colors.grey)),
                           ],
                           Text(
-                            isDebit ? '- ₹${amount.toStringAsFixed(2)}' : '+ ₹${amount.toStringAsFixed(2)}', 
+                            isDebit ? '- ${FormatService.currencySymbol}${amount.toStringAsFixed(2)}' : '+ ${FormatService.currencySymbol}${amount.toStringAsFixed(2)}', 
                             style: TextStyle(
                               color: isDebit ? Colors.red.shade700 : Colors.green.shade700,
                               fontWeight: FontWeight.bold,
@@ -1965,7 +1968,7 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                                 border: Border.all(color: isDebit ? Colors.red.shade200 : Colors.green.shade200),
                               ),
                               child: Text(
-                                isDebit ? 'DEBIT (-₹${amount.toStringAsFixed(2)})' : 'CREDIT (+₹${amount.toStringAsFixed(2)})',
+                                isDebit ? 'DEBIT (-${FormatService.currencySymbol}${amount.toStringAsFixed(2)})' : 'CREDIT (+${FormatService.currencySymbol}${amount.toStringAsFixed(2)})',
                                 style: TextStyle(
                                   fontWeight: FontWeight.bold,
                                   color: isDebit ? Colors.red.shade700 : Colors.green.shade700,
@@ -1982,10 +1985,10 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                   const Divider(),
                   // Transaction Details List
                   _buildDetailRow('Transaction ID', '#${txn['id'] ?? '-'}'),
-                  _buildDetailRow('Date', txn['txn_date']?.toString() ?? '-'),
+                  _buildDetailRow('Date', FormatService.formatDate(txn['txn_date'] ?? '-')),
                   _buildDetailRow('Payment Account', account),
                   if (balanceAfter != null)
-                    _buildDetailRow('Balance After', '₹${balanceAfter.toStringAsFixed(2)}'),
+                    _buildDetailRow('Balance After', '${FormatService.currencySymbol}${balanceAfter.toStringAsFixed(2)}'),
                   if (txn['payment_mode'] != null && txn['payment_mode'].toString().isNotEmpty)
                     _buildDetailRow('Payment Mode', txn['payment_mode'].toString())
                   else if (txn['reference'] != null && txn['reference'].toString().isNotEmpty)
@@ -2009,8 +2012,8 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                               return Column(
                                 children: [
                                   if (emp.isNotEmpty) _buildDetailRow('Employee', emp),
-                                  _buildDetailRow('Payment Amount', '₹${pay.toStringAsFixed(2)}'),
-                                  if (adv > 0) _buildDetailRow('Advance Deduction', '₹${adv.toStringAsFixed(2)}'),
+                                  _buildDetailRow('Payment Amount', '${FormatService.currencySymbol}${pay.toStringAsFixed(2)}'),
+                                  if (adv > 0) _buildDetailRow('Advance Deduction', '${FormatService.currencySymbol}${adv.toStringAsFixed(2)}'),
                                 ],
                               );
                             }
@@ -2111,9 +2114,9 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                                   Row(
                                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                                     children: [
-                                      Text('Total Cost: ₹${totalCost.toStringAsFixed(2)}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
-                                      Text('Paid: ₹${totalPaid.toStringAsFixed(2)}', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Colors.green.shade700)),
-                                      Text('Outstanding: ₹${totalOutstanding.toStringAsFixed(2)}', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: totalOutstanding > 0 ? Colors.red.shade700 : Colors.teal.shade700)),
+                                      Text('Total Cost: ${FormatService.currencySymbol}${totalCost.toStringAsFixed(2)}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
+                                      Text('Paid: ${FormatService.currencySymbol}${totalPaid.toStringAsFixed(2)}', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Colors.green.shade700)),
+                                      Text('Outstanding: ${FormatService.currencySymbol}${totalOutstanding.toStringAsFixed(2)}', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: totalOutstanding > 0 ? Colors.red.shade700 : Colors.teal.shade700)),
                                     ],
                                   ),
                                   if (particulars.isNotEmpty) ...[
@@ -2136,7 +2139,7 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                                                 overflow: TextOverflow.ellipsis,
                                               ),
                                             ),
-                                            Text('₹${pAmt.toStringAsFixed(2)}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                                            Text('${FormatService.currencySymbol}${pAmt.toStringAsFixed(2)}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
                                           ],
                                         ),
                                       );
@@ -2278,7 +2281,7 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
       children: [
         Text(label, style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.grey)),
         const SizedBox(height: 4),
-        Text('₹${amount.toStringAsFixed(2)}', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: color)),
+        Text('${FormatService.currencySymbol}${amount.toStringAsFixed(2)}', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: color)),
       ],
     );
   }
@@ -2372,7 +2375,7 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
           children: [
             Text(title, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: Colors.grey)),
             const SizedBox(height: 12),
-            Text('₹${amount.toStringAsFixed(2)}', style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: color)),
+            Text('${FormatService.currencySymbol}${amount.toStringAsFixed(2)}', style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: color)),
           ],
         ),
       ),
@@ -2416,7 +2419,7 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                     child: Text(e.key, style: const TextStyle(fontSize: 15), overflow: TextOverflow.ellipsis),
                   ),
                   const SizedBox(width: 8),
-                  Text('₹${e.value.toStringAsFixed(2)}', style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
+                  Text('${FormatService.currencySymbol}${e.value.toStringAsFixed(2)}', style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
                 ],
               ),
             )),
@@ -2805,7 +2808,7 @@ class _TransactionDialogState extends State<TransactionDialog> {
           'expense_type': 'Worker Food / Tea / Snacks',
           'description': _descCtrl.text.trim().isNotEmpty
               ? _descCtrl.text.trim()
-              : 'Worker Food / Refreshments ($headcount persons @ ₹$rate)',
+              : 'Worker Food / Refreshments ($headcount persons @ ${FormatService.currencySymbol}$rate)',
           'amount': amount,
           'total_amount': amount,
           'paid_amount': paidAmount,
@@ -3051,7 +3054,7 @@ class _TransactionDialogState extends State<TransactionDialog> {
                   ),
                 ),
               ListTile(
-                title: Text('Date: ${DateFormat('dd/MM/yyyy').format(_date)}'),
+                title: Text('Date: ${FormatService.formatDate(_date)}'),
                 trailing: const Icon(Icons.calendar_today),
                 onTap: () async {
                   final d = await showDatePicker(context: context, initialDate: _date, firstDate: DateTime(2000), lastDate: DateTime(2100));
@@ -3194,7 +3197,7 @@ class _TransactionDialogState extends State<TransactionDialog> {
                           ),
                         ),
                         Text(
-                          '₹${bal.toStringAsFixed(2)}',
+                          '${FormatService.currencySymbol}${bal.toStringAsFixed(2)}',
                           style: TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.bold,
@@ -3288,10 +3291,10 @@ class _TransactionDialogState extends State<TransactionDialog> {
                             child: TextFormField(
                               controller: _foodRateCtrl,
                               keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                              decoration: const InputDecoration(
-                                labelText: 'Rate / Person (₹) *',
-                                prefixText: '₹ ',
-                                border: OutlineInputBorder(),
+                              decoration: InputDecoration(
+                                labelText: 'Rate / Person (${FormatService.currencySymbol}) *',
+                                prefixText: '${FormatService.currencySymbol} ',
+                                border: const OutlineInputBorder(),
                                 isDense: true,
                               ),
                             ),
@@ -3306,7 +3309,7 @@ class _TransactionDialogState extends State<TransactionDialog> {
                 controller: _amountCtrl,
                 readOnly: _isWorkerFood,
                 decoration: InputDecoration(
-                  labelText: _isWorkerFood ? 'Total Amount (₹) [Auto calculated]' : 'Amount (₹) *',
+                  labelText: _isWorkerFood ? 'Total Amount (${FormatService.currencySymbol}) [Auto calculated]' : 'Amount (${FormatService.currencySymbol}) *',
                   border: const OutlineInputBorder(),
                   prefixIcon: const Icon(Icons.currency_rupee),
                   fillColor: _isWorkerFood ? Colors.grey.shade100 : null,
@@ -3323,10 +3326,10 @@ class _TransactionDialogState extends State<TransactionDialog> {
               const SizedBox(height: 8),
               TextFormField(
                 controller: _paidAmountCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Paid Amount (₹) *',
-                  border: OutlineInputBorder(),
-                  prefixIcon: Icon(Icons.payments_outlined),
+                decoration: InputDecoration(
+                  labelText: 'Paid Amount (${FormatService.currencySymbol}) *',
+                  border: const OutlineInputBorder(),
+                  prefixIcon: const Icon(Icons.payments_outlined),
                 ),
                 keyboardType: const TextInputType.numberWithOptions(decimal: true),
                 validator: (v) {
@@ -3355,7 +3358,7 @@ class _TransactionDialogState extends State<TransactionDialog> {
                       children: [
                         const Text('Current Balance:', style: TextStyle(fontSize: 13, color: Colors.black54)),
                         Text(
-                          '₹${_selectedAccountBalance.toStringAsFixed(2)}',
+                          '${FormatService.currencySymbol}${_selectedAccountBalance.toStringAsFixed(2)}',
                           style: TextStyle(
                             fontSize: 13,
                             fontWeight: FontWeight.w600,
@@ -3376,7 +3379,7 @@ class _TransactionDialogState extends State<TransactionDialog> {
                           ),
                         ),
                         Text(
-                          '${_type == 'Debit' ? '-' : '+'} ₹${(double.tryParse(_amountCtrl.text.trim()) ?? 0.0).toStringAsFixed(2)}',
+                          '${_type == 'Debit' ? '-' : '+'} ${FormatService.currencySymbol}${(double.tryParse(_amountCtrl.text.trim()) ?? 0.0).toStringAsFixed(2)}',
                           style: TextStyle(
                             fontSize: 13,
                             fontWeight: FontWeight.w600,
@@ -3391,7 +3394,7 @@ class _TransactionDialogState extends State<TransactionDialog> {
                       children: [
                         const Text('Projected Balance:', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
                         Text(
-                          '₹${_projectedBalance.toStringAsFixed(2)}',
+                          '${FormatService.currencySymbol}${_projectedBalance.toStringAsFixed(2)}',
                           style: TextStyle(
                             fontSize: 14,
                             fontWeight: FontWeight.bold,

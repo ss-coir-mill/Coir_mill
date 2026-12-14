@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../services/api_service.dart';
 import '../services/calculation_service.dart';
+import '../services/format_service.dart';
 import '../services/sync_service.dart';
 import '../widgets/custom_scaffold.dart';
 import '../providers/company_provider.dart';
@@ -281,7 +282,7 @@ class _StockTabState extends State<StockTab> {
               Text(
                 _selectedDate == null
                     ? "Current Stock"
-                    : "Stock As Of: ${_selectedDate!.day}/${_selectedDate!.month}/${_selectedDate!.year}",
+                    : "Stock As Of: ${FormatService.formatDate(_selectedDate)}",
                 style: const TextStyle(fontWeight: FontWeight.bold),
               ),
               Row(

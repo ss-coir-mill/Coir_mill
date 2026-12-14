@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../services/api_service.dart';
+import '../services/format_service.dart';
 import '../services/sync_service.dart';
 import '../widgets/custom_scaffold.dart';
 import '../widgets/asset_dialogs.dart';
@@ -557,7 +558,7 @@ class _FactoryManagementScreenState extends State<FactoryManagementScreen>
                           '${factoryAsset['factory_asset_name']}',
                         ),
                         subtitle: Text(
-                          'Date: $dateStr | Total: ₹${r['total_amount']} | Account: ${r['payment_account']}',
+                          'Date: ${FormatService.formatDate(dateStr)} | Total: ${FormatService.currencySymbol}${r['total_amount']} | Account: ${r['payment_account']}',
                         ),
                         children: [
                           if (r['particulars'] != null &&
@@ -580,7 +581,7 @@ class _FactoryManagementScreenState extends State<FactoryManagementScreen>
                                             vertical: 4.0,
                                           ),
                                           child: Text(
-                                            '- ${p['type']}: ${p['particular']} (${p['count']} ${p['unit']}) : ₹${p['amount']}',
+                                            '- ${p['type']}: ${p['particular']} (${p['count']} ${p['unit']}) : ${FormatService.currencySymbol}${p['amount']}',
                                           ),
                                         ),
                                       )
@@ -590,7 +591,7 @@ class _FactoryManagementScreenState extends State<FactoryManagementScreen>
                                     Padding(
                                       padding: const EdgeInsets.only(top: 4.0),
                                       child: Text(
-                                        '- Other: ${r['other_description']} : ₹${r['other_amount']}',
+                                        '- Other: ${r['other_description']} : ${FormatService.currencySymbol}${r['other_amount']}',
                                       ),
                                     ),
                                 ],
@@ -714,11 +715,11 @@ class _FactoryManagementScreenState extends State<FactoryManagementScreen>
             spacing: 16,
             runSpacing: 16,
             children: [
-              _buildReportKpiCard("Total Expenditure", "₹${totalSpent.toStringAsFixed(2)}", Colors.teal),
-              _buildReportKpiCard("Maintenance Total", "₹${maintSpent.toStringAsFixed(2)}", Colors.orange),
-              _buildReportKpiCard("Machinery Parts", "₹${machineryCost.toStringAsFixed(2)}", Colors.blue),
-              _buildReportKpiCard("Electronics Parts", "₹${electronicsCost.toStringAsFixed(2)}", Colors.red),
-              _buildReportKpiCard("Other Parts", "₹${othersCost.toStringAsFixed(2)}", Colors.purple),
+              _buildReportKpiCard("Total Expenditure", "${FormatService.currencySymbol}${totalSpent.toStringAsFixed(2)}", Colors.teal),
+              _buildReportKpiCard("Maintenance Total", "${FormatService.currencySymbol}${maintSpent.toStringAsFixed(2)}", Colors.orange),
+              _buildReportKpiCard("Machinery Parts", "${FormatService.currencySymbol}${machineryCost.toStringAsFixed(2)}", Colors.blue),
+              _buildReportKpiCard("Electronics Parts", "${FormatService.currencySymbol}${electronicsCost.toStringAsFixed(2)}", Colors.red),
+              _buildReportKpiCard("Other Parts", "${FormatService.currencySymbol}${othersCost.toStringAsFixed(2)}", Colors.purple),
               _buildReportKpiCard("Maintenance Records", "$recordsCount", Colors.cyan),
             ],
           ),

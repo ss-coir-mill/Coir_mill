@@ -4,6 +4,7 @@ import 'package:intl/intl.dart';
 import 'database_helper.dart';
 import 'invoice_service.dart';
 import 'sync_service.dart';
+import 'format_service.dart';
 
 class TransactionService {
   final DatabaseHelper _db = DatabaseHelper();
@@ -242,7 +243,7 @@ class TransactionService {
     final type = acc['type']?.toString() ?? 'Account';
     final bal = (acc['current_balance'] as num?)?.toDouble() ?? 0.0;
     final prefix = holder.isNotEmpty ? '$name ($holder)' : name;
-    return '$prefix • $type (₹${bal.toStringAsFixed(2)})';
+    return '$prefix • $type (${FormatService.currencySymbol}${bal.toStringAsFixed(2)})';
   }
 
   // Create or Update a Transaction with strict idempotency and duplicate prevention

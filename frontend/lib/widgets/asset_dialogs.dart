@@ -8,6 +8,7 @@ import '../services/api_service.dart';
 import '../services/spare_parts_catalog.dart';
 import 'vehicle_document_dialog.dart';
 import '../services/calculation_service.dart';
+import '../services/format_service.dart';
 import '../services/transaction_service.dart';
 import 'contextual_lookup_dropdown.dart';
 
@@ -1788,7 +1789,7 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
         'description': description.isNotEmpty
             ? description
             : (_isWorkerFood
-                ? 'Worker Food / Refreshments (${_headcountCtrl.text.trim()} persons @ ₹${_rateCtrl.text.trim()})'
+                ? 'Worker Food / Refreshments (${_headcountCtrl.text.trim()} persons @ ${FormatService.currencySymbol}${_rateCtrl.text.trim()})'
                 : 'Factory Expense - $_expenseType'),
         'base_cost': double.tryParse(_baseCostCtrl.text.trim()) ?? 0.0,
         'labour_cost': double.tryParse(_labourCostCtrl.text.trim()) ?? 0.0,
@@ -2027,7 +2028,7 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
                                     isDense: true,
                                   ),
                                   child: Text(
-                                    '${_expenseDate.day.toString().padLeft(2, '0')}-${_expenseDate.month.toString().padLeft(2, '0')}-${_expenseDate.year}',
+                                    FormatService.formatDate(_expenseDate),
                                   ),
                                 ),
                               ),
@@ -2355,12 +2356,12 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
                                                         decimal: true,
                                                       ),
                                                   decoration:
-                                                      const InputDecoration(
+                                                      InputDecoration(
                                                         labelText:
-                                                            'Unit Price (₹) *',
-                                                        prefixText: '₹ ',
+                                                            'Unit Price (${FormatService.currencySymbol}) *',
+                                                        prefixText: '${FormatService.currencySymbol} ',
                                                         border:
-                                                            OutlineInputBorder(),
+                                                            const OutlineInputBorder(),
                                                         isDense: true,
                                                       ),
                                                 ),
@@ -2369,11 +2370,11 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
                                               Expanded(
                                                 child: InputDecorator(
                                                   decoration:
-                                                      const InputDecoration(
+                                                      InputDecoration(
                                                         labelText: 'Total Cost',
-                                                        prefixText: '₹ ',
+                                                        prefixText: '${FormatService.currencySymbol} ',
                                                         border:
-                                                            OutlineInputBorder(),
+                                                            const OutlineInputBorder(),
                                                         isDense: true,
                                                       ),
                                                   child: Text(
@@ -2459,11 +2460,11 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
                                       child: TextFormField(
                                         controller: _rateCtrl,
                                         keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                        decoration: const InputDecoration(
-                                          labelText: 'Rate per Person (₹) *',
+                                        decoration: InputDecoration(
+                                          labelText: 'Rate per Person (${FormatService.currencySymbol}) *',
                                           hintText: 'e.g. 40',
-                                          prefixText: '₹ ',
-                                          border: OutlineInputBorder(),
+                                          prefixText: '${FormatService.currencySymbol} ',
+                                          border: const OutlineInputBorder(),
                                           isDense: true,
                                         ),
                                         validator: (v) {
@@ -2480,7 +2481,7 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
                                 ),
                                 const SizedBox(height: 8),
                                 Text(
-                                  'Formula: Total (₹) = Headcount × Rate per Person',
+                                  'Formula: Total (${FormatService.currencySymbol}) = Headcount × Rate per Person',
                                   style: TextStyle(
                                     fontSize: 11,
                                     color: Colors.amber.shade900,
@@ -2529,10 +2530,10 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
                                 TextFormField(
                                   controller: _baseCostCtrl,
                                   keyboardType: TextInputType.number,
-                                  decoration: const InputDecoration(
-                                    labelText: 'Base Cost / Material Cost (₹)',
-                                    prefixText: '₹ ',
-                                    border: OutlineInputBorder(),
+                                  decoration: InputDecoration(
+                                    labelText: 'Base Cost / Material Cost (${FormatService.currencySymbol})',
+                                    prefixText: '${FormatService.currencySymbol} ',
+                                    border: const OutlineInputBorder(),
                                     isDense: true,
                                   ),
                                 ),
@@ -2540,10 +2541,10 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
                                 TextFormField(
                                   controller: _labourCostCtrl,
                                   keyboardType: TextInputType.number,
-                                  decoration: const InputDecoration(
-                                    labelText: 'Labour Cost (₹)',
-                                    prefixText: '₹ ',
-                                    border: OutlineInputBorder(),
+                                  decoration: InputDecoration(
+                                    labelText: 'Labour Cost (${FormatService.currencySymbol})',
+                                    prefixText: '${FormatService.currencySymbol} ',
+                                    border: const OutlineInputBorder(),
                                     isDense: true,
                                   ),
                                 ),
@@ -2551,10 +2552,10 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
                                 TextFormField(
                                   controller: _serviceChargesCtrl,
                                   keyboardType: TextInputType.number,
-                                  decoration: const InputDecoration(
-                                    labelText: 'Service Charges (₹)',
-                                    prefixText: '₹ ',
-                                    border: OutlineInputBorder(),
+                                  decoration: InputDecoration(
+                                    labelText: 'Service Charges (${FormatService.currencySymbol})',
+                                    prefixText: '${FormatService.currencySymbol} ',
+                                    border: const OutlineInputBorder(),
                                     isDense: true,
                                   ),
                                 ),
@@ -2562,10 +2563,10 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
                                 TextFormField(
                                   controller: _transportationCostCtrl,
                                   keyboardType: TextInputType.number,
-                                  decoration: const InputDecoration(
-                                    labelText: 'Transportation / Delivery (₹)',
-                                    prefixText: '₹ ',
-                                    border: OutlineInputBorder(),
+                                  decoration: InputDecoration(
+                                    labelText: 'Transportation / Delivery (${FormatService.currencySymbol})',
+                                    prefixText: '${FormatService.currencySymbol} ',
+                                    border: const OutlineInputBorder(),
                                     isDense: true,
                                   ),
                                 ),
@@ -2573,10 +2574,10 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
                                 TextFormField(
                                   controller: _otherChargesCtrl,
                                   keyboardType: TextInputType.number,
-                                  decoration: const InputDecoration(
-                                    labelText: 'Other Charges (₹)',
-                                    prefixText: '₹ ',
-                                    border: OutlineInputBorder(),
+                                  decoration: InputDecoration(
+                                    labelText: 'Other Charges (${FormatService.currencySymbol})',
+                                    prefixText: '${FormatService.currencySymbol} ',
+                                    border: const OutlineInputBorder(),
                                     isDense: true,
                                   ),
                                 ),
@@ -2598,10 +2599,10 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
                                       child: TextFormField(
                                         controller: _discountCtrl,
                                         keyboardType: TextInputType.number,
-                                        decoration: const InputDecoration(
-                                          labelText: 'Discount (₹)',
-                                          prefixText: '₹ ',
-                                          border: OutlineInputBorder(),
+                                        decoration: InputDecoration(
+                                          labelText: 'Discount (${FormatService.currencySymbol})',
+                                          prefixText: '${FormatService.currencySymbol} ',
+                                          border: const OutlineInputBorder(),
                                           isDense: true,
                                         ),
                                       ),
@@ -2611,10 +2612,10 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
                                       child: TextFormField(
                                         controller: _taxCtrl,
                                         keyboardType: TextInputType.number,
-                                        decoration: const InputDecoration(
-                                          labelText: 'Tax / GST (₹)',
-                                          prefixText: '₹ ',
-                                          border: OutlineInputBorder(),
+                                        decoration: InputDecoration(
+                                          labelText: 'Tax / GST (${FormatService.currencySymbol})',
+                                          prefixText: '${FormatService.currencySymbol} ',
+                                          border: const OutlineInputBorder(),
                                           isDense: true,
                                         ),
                                       ),
@@ -2636,8 +2637,8 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
                           readOnly: _expenseType == 'Spare Parts' || _isWorkerFood,
                           keyboardType: const TextInputType.numberWithOptions(decimal: true),
                           decoration: InputDecoration(
-                            labelText: 'Total Cost (₹) *',
-                            prefixText: '₹ ',
+                            labelText: 'Total Cost (${FormatService.currencySymbol}) *',
+                            prefixText: '${FormatService.currencySymbol} ',
                             border: const OutlineInputBorder(),
                             isDense: true,
                             fillColor: (_expenseType == 'Spare Parts' || _isWorkerFood)
@@ -2665,10 +2666,10 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
                               child: TextFormField(
                                 controller: _paidAmountCtrl,
                                 keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                decoration: const InputDecoration(
-                                  labelText: 'Paid Amount (₹) *',
-                                  prefixText: '₹ ',
-                                  border: OutlineInputBorder(),
+                                decoration: InputDecoration(
+                                  labelText: 'Paid Amount (${FormatService.currencySymbol}) *',
+                                  prefixText: '${FormatService.currencySymbol} ',
+                                  border: const OutlineInputBorder(),
                                   isDense: true,
                                 ),
                                 validator: (v) {
@@ -2687,8 +2688,8 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
                                 readOnly: true,
                                 keyboardType: TextInputType.number,
                                 decoration: InputDecoration(
-                                  labelText: 'Pending / Outstanding (₹)',
-                                  prefixText: '₹ ',
+                                  labelText: 'Pending / Outstanding (${FormatService.currencySymbol})',
+                                  prefixText: '${FormatService.currencySymbol} ',
                                   border: const OutlineInputBorder(),
                                   isDense: true,
                                   fillColor: Colors.red.shade50,
@@ -2756,7 +2757,7 @@ class _AddEditAssetExpenseDialogState extends State<AddEditAssetExpenseDialog> {
                                   return DropdownMenuItem<String>(
                                     value: name,
                                     child: Text(
-                                      '$name ($type) - ₹${bal.toStringAsFixed(2)}',
+                                      '$name ($type) - ${FormatService.currencySymbol}${bal.toStringAsFixed(2)}',
                                       overflow: TextOverflow.ellipsis,
                                       style: const TextStyle(fontSize: 12),
                                     ),
@@ -3788,7 +3789,7 @@ class _AddEditAssetMaintenanceDialogState
                                     isDense: true,
                                   ),
                                   child: Text(
-                                    '${_maintDate.day.toString().padLeft(2, '0')}-${_maintDate.month.toString().padLeft(2, '0')}-${_maintDate.year}',
+                                    FormatService.formatDate(_maintDate),
                                   ),
                                 ),
                               ),
@@ -4144,12 +4145,12 @@ class _AddEditAssetMaintenanceDialogState
                                                       decimal: true,
                                                     ),
                                                 decoration:
-                                                    const InputDecoration(
+                                                    InputDecoration(
                                                       labelText:
-                                                          'Unit Price (₹) *',
-                                                      prefixText: '₹ ',
+                                                          'Unit Price (${FormatService.currencySymbol}) *',
+                                                      prefixText: '${FormatService.currencySymbol} ',
                                                       border:
-                                                          OutlineInputBorder(),
+                                                          const OutlineInputBorder(),
                                                       isDense: true,
                                                     ),
                                               ),
@@ -4158,11 +4159,11 @@ class _AddEditAssetMaintenanceDialogState
                                             Expanded(
                                               child: InputDecorator(
                                                 decoration:
-                                                    const InputDecoration(
+                                                    InputDecoration(
                                                       labelText: 'Total Cost',
-                                                      prefixText: '₹ ',
+                                                      prefixText: '${FormatService.currencySymbol} ',
                                                       border:
-                                                          OutlineInputBorder(),
+                                                          const OutlineInputBorder(),
                                                       isDense: true,
                                                     ),
                                                 child: Text(
@@ -4208,7 +4209,7 @@ class _AddEditAssetMaintenanceDialogState
                                     ),
                                   ),
                                   Text(
-                                    'Pre-discount: ₹${((double.tryParse(_partsCostCtrl.text.trim()) ?? 0.0) + (double.tryParse(_labourCostCtrl.text.trim()) ?? 0.0) + (double.tryParse(_otherChargesCtrl.text.trim()) ?? 0.0)).toStringAsFixed(2)}',
+                                    'Pre-discount: ${FormatService.currencySymbol}${((double.tryParse(_partsCostCtrl.text.trim()) ?? 0.0) + (double.tryParse(_labourCostCtrl.text.trim()) ?? 0.0) + (double.tryParse(_otherChargesCtrl.text.trim()) ?? 0.0)).toStringAsFixed(2)}',
                                     style: TextStyle(
                                       fontSize: 11,
                                       fontWeight: FontWeight.w600,
@@ -4228,8 +4229,8 @@ class _AddEditAssetMaintenanceDialogState
                                       decoration: InputDecoration(
                                         labelText: _partsRows.isNotEmpty
                                             ? 'Parts Cost (Auto calculated)'
-                                            : 'Parts Cost (₹)',
-                                        prefixText: '₹ ',
+                                            : 'Parts Cost (${FormatService.currencySymbol})',
+                                        prefixText: '${FormatService.currencySymbol} ',
                                         border: const OutlineInputBorder(),
                                         isDense: true,
                                       ),
@@ -4240,10 +4241,10 @@ class _AddEditAssetMaintenanceDialogState
                                     child: TextFormField(
                                       controller: _labourCostCtrl,
                                       keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                      decoration: const InputDecoration(
-                                        labelText: 'Labour Cost (₹)',
-                                        prefixText: '₹ ',
-                                        border: OutlineInputBorder(),
+                                      decoration: InputDecoration(
+                                        labelText: 'Labour Cost (${FormatService.currencySymbol})',
+                                        prefixText: '${FormatService.currencySymbol} ',
+                                        border: const OutlineInputBorder(),
                                         isDense: true,
                                       ),
                                     ),
@@ -4257,10 +4258,10 @@ class _AddEditAssetMaintenanceDialogState
                                     child: TextFormField(
                                       controller: _otherChargesCtrl,
                                       keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                      decoration: const InputDecoration(
-                                        labelText: 'Other Charges (₹)',
-                                        prefixText: '₹ ',
-                                        border: OutlineInputBorder(),
+                                      decoration: InputDecoration(
+                                        labelText: 'Other Charges (${FormatService.currencySymbol})',
+                                        prefixText: '${FormatService.currencySymbol} ',
+                                        border: const OutlineInputBorder(),
                                         isDense: true,
                                       ),
                                     ),
@@ -4270,10 +4271,10 @@ class _AddEditAssetMaintenanceDialogState
                                     child: TextFormField(
                                       controller: _discountCtrl,
                                       keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                      decoration: const InputDecoration(
-                                        labelText: 'Discount (₹)',
-                                        prefixText: '₹ ',
-                                        border: OutlineInputBorder(),
+                                      decoration: InputDecoration(
+                                        labelText: 'Discount (${FormatService.currencySymbol})',
+                                        prefixText: '${FormatService.currencySymbol} ',
+                                        border: const OutlineInputBorder(),
                                         isDense: true,
                                       ),
                                     ),
@@ -4288,8 +4289,8 @@ class _AddEditAssetMaintenanceDialogState
                                       controller: _costCtrl,
                                       keyboardType: const TextInputType.numberWithOptions(decimal: true),
                                       decoration: InputDecoration(
-                                        labelText: 'Total Amount (₹) *',
-                                        prefixText: '₹ ',
+                                        labelText: 'Total Amount (${FormatService.currencySymbol}) *',
+                                        prefixText: '${FormatService.currencySymbol} ',
                                         border: const OutlineInputBorder(),
                                         isDense: true,
                                         fillColor: Colors.grey.shade100,
@@ -4311,10 +4312,10 @@ class _AddEditAssetMaintenanceDialogState
                                     child: TextFormField(
                                       controller: _paidAmountCtrl,
                                       keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                      decoration: const InputDecoration(
-                                        labelText: 'Paid / Cash (₹) *',
-                                        prefixText: '₹ ',
-                                        border: OutlineInputBorder(),
+                                      decoration: InputDecoration(
+                                        labelText: 'Paid / Cash (${FormatService.currencySymbol}) *',
+                                        prefixText: '${FormatService.currencySymbol} ',
+                                        border: const OutlineInputBorder(),
                                         isDense: true,
                                       ),
                                       validator: (v) {
@@ -4333,8 +4334,8 @@ class _AddEditAssetMaintenanceDialogState
                                       readOnly: true,
                                       keyboardType: TextInputType.number,
                                       decoration: InputDecoration(
-                                        labelText: 'Outstanding (₹)',
-                                        prefixText: '₹ ',
+                                        labelText: 'Outstanding (${FormatService.currencySymbol})',
+                                        prefixText: '${FormatService.currencySymbol} ',
                                         border: const OutlineInputBorder(),
                                         isDense: true,
                                         fillColor: Colors.red.shade50,
@@ -4375,7 +4376,7 @@ class _AddEditAssetMaintenanceDialogState
                                   return DropdownMenuItem<String>(
                                     value: name,
                                     child: Text(
-                                      '$name ($type) - ₹${bal.toStringAsFixed(2)}',
+                                      '$name ($type) - ${FormatService.currencySymbol}${bal.toStringAsFixed(2)}',
                                       overflow: TextOverflow.ellipsis,
                                       style: const TextStyle(fontSize: 12),
                                     ),
@@ -4526,8 +4527,8 @@ class _AddEditAssetMaintenanceDialogState
                                   ),
                                   child: Text(
                                     _nextDueDate != null
-                                        ? '${_nextDueDate!.day.toString().padLeft(2, '0')}-${_nextDueDate!.month.toString().padLeft(2, '0')}-${_nextDueDate!.year}'
-                                        : 'DD-MM-YYYY',
+                                        ? FormatService.formatDate(_nextDueDate!)
+                                        : FormatService.dateFormat.toUpperCase(),
                                     style: TextStyle(
                                       color: _nextDueDate != null
                                           ? Colors.black87

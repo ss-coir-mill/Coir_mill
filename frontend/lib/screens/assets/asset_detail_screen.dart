@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../services/asset_service.dart';
 import '../../services/asset_config_service.dart';
+import '../../services/format_service.dart';
 import 'asset_form_screen.dart';
 
 class AssetDetailScreen extends StatefulWidget {
@@ -20,7 +21,11 @@ class AssetDetailScreen extends StatefulWidget {
 class _AssetDetailScreenState extends State<AssetDetailScreen> {
   final AssetService _assetService = AssetService();
   final AssetConfigService _configService = AssetConfigService();
-  final NumberFormat _currencyFormat = NumberFormat.currency(locale: 'en_IN', symbol: '₹', decimalDigits: 2);
+  NumberFormat get _currencyFormat => NumberFormat.currency(
+        locale: 'en_IN',
+        symbol: FormatService.currencySymbol,
+        decimalDigits: 2,
+      );
   final DateFormat _dateFormat = DateFormat('yyyy-MM-dd');
 
   bool _isLoading = true;

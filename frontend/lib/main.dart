@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'services/api_service.dart';
 import 'services/sync_service.dart';
+import 'services/format_service.dart';
 import 'providers/company_provider.dart';
 import 'screens/login_screen.dart';
 import 'screens/dashboard_screen.dart';
@@ -40,6 +41,7 @@ void main() async {
         providers: [
           Provider<ApiService>.value(value: apiService),
           ChangeNotifierProvider<CompanyProvider>.value(value: companyProvider),
+          ChangeNotifierProvider<FormatService>.value(value: FormatService.instance),
         ],
         child: const MyApp(),
       ),
@@ -80,8 +82,8 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final apiService = Provider.of<ApiService>(context, listen: false);
 
-    return Consumer<CompanyProvider>(
-      builder: (context, company, _) {
+    return Consumer2<CompanyProvider, FormatService>(
+      builder: (context, company, format, _) {
         return MaterialApp(
           title: (company.currentCompanyId != null && company.companyName != 'Account Manager')
               ? company.companyName

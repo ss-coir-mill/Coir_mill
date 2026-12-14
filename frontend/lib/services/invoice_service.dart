@@ -4,6 +4,7 @@ import 'database_helper.dart';
 import 'sync_service.dart';
 import 'calculation_service.dart';
 import 'transaction_service.dart';
+import 'format_service.dart';
 
 class InvoiceService {
   final DatabaseHelper _db = DatabaseHelper();
@@ -830,7 +831,7 @@ class InvoiceService {
       const String targetTxnType = 'GST_INVOICE_PAYMENT';
 
       if (paidAmt > 0 && paymentAccount != null && paymentAccount.trim().isNotEmpty) {
-        final discNote = discAmt > 0 ? ' | Discount: ₹${discAmt.toStringAsFixed(2)}' : '';
+        final discNote = discAmt > 0 ? ' | Discount: ${FormatService.currencySymbol}${discAmt.toStringAsFixed(2)}' : '';
         final desc = 'Payment for GST Invoice ${invoiceData['invoice_no'] ?? ''} ($statusLabel)$discNote'.trim();
         final detailText = 'Account: ${paymentAccount.trim()} | Status: $statusLabel$discNote';
         await txnSvc.saveTransaction(

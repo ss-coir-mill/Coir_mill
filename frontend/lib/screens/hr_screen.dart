@@ -10,6 +10,7 @@ import 'attendance_view_screen.dart';
 import 'employees_screen.dart';
 import 'config_screen.dart';
 import '../services/calculation_service.dart';
+import '../services/format_service.dart';
 import '../services/sync_service.dart';
 import '../services/transaction_service.dart';
 import '../widgets/governance_badge.dart';
@@ -360,7 +361,7 @@ class _AttendanceTabState extends State<AttendanceTab> {
   @override
   Widget build(BuildContext context) {
     if (_isLoading) return const Center(child: CircularProgressIndicator());
-    final dateFormatted = DateFormat('EEE, dd MMM yyyy').format(_selectedDate);
+    final dateFormatted = FormatService.formatDate(_selectedDate);
     final cp = Provider.of<CompanyProvider>(context, listen: false);
     final bool canEnterPerm = !cp.isReadOnly &&
         (cp.isSuperAdmin ||
@@ -543,7 +544,7 @@ class _AttendanceTabState extends State<AttendanceTab> {
                                         ],
                                       ),
                                       Text(
-                                        '${emp['designation'] ?? ''} • $wageType (₹${wageRate.toStringAsFixed(0)}) • ${defDailyHrs.toStringAsFixed(1)} hrs/day • Conv: ₹${calc['effective_conversion_rate']!.toStringAsFixed(2)}/hr',
+                                        '${emp['designation'] ?? ''} • $wageType (${FormatService.currencySymbol}${wageRate.toStringAsFixed(0)}) • ${defDailyHrs.toStringAsFixed(1)} hrs/day • Conv: ${FormatService.currencySymbol}${calc['effective_conversion_rate']!.toStringAsFixed(2)}/hr',
                                         style: TextStyle(color: Colors.grey[700], fontSize: 12),
                                       ),
                                     ],
@@ -557,7 +558,7 @@ class _AttendanceTabState extends State<AttendanceTab> {
                                     border: Border.all(color: Colors.teal.shade200),
                                   ),
                                   child: Text(
-                                    'Payable: ₹${calc['final_payable_salary']!.toStringAsFixed(2)}',
+                                    'Payable: ${FormatService.currencySymbol}${calc['final_payable_salary']!.toStringAsFixed(2)}',
                                     style: TextStyle(fontWeight: FontWeight.bold, color: Colors.teal.shade900, fontSize: 12),
                                   ),
                                 ),
@@ -659,12 +660,12 @@ class _AttendanceTabState extends State<AttendanceTab> {
                                 spacing: 14,
                                 runSpacing: 4,
                                 children: [
-                                  Text('Calc Daily: ₹${calc['calculated_daily_salary']!.toStringAsFixed(2)}', style: const TextStyle(fontSize: 12)),
+                                  Text('Calc Daily: ${FormatService.currencySymbol}${calc['calculated_daily_salary']!.toStringAsFixed(2)}', style: const TextStyle(fontSize: 12)),
                                   if (calc['holiday_additional_pay']! > 0)
-                                    Text('Holiday Bonus: +₹${calc['holiday_additional_pay']!.toStringAsFixed(2)}', style: TextStyle(fontSize: 12, color: Colors.amber.shade900)),
+                                    Text('Holiday Bonus: +${FormatService.currencySymbol}${calc['holiday_additional_pay']!.toStringAsFixed(2)}', style: TextStyle(fontSize: 12, color: Colors.amber.shade900)),
                                   if (calc['permission_deduction']! > 0)
-                                    Text('Perm Deduction: -₹${calc['permission_deduction']!.toStringAsFixed(2)}', style: TextStyle(fontSize: 12, color: Colors.red.shade700)),
-                                  Text('Final Payable: ₹${calc['final_payable_salary']!.toStringAsFixed(2)}', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.teal.shade900)),
+                                    Text('Perm Deduction: -${FormatService.currencySymbol}${calc['permission_deduction']!.toStringAsFixed(2)}', style: TextStyle(fontSize: 12, color: Colors.red.shade700)),
+                                  Text('Final Payable: ${FormatService.currencySymbol}${calc['final_payable_salary']!.toStringAsFixed(2)}', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.teal.shade900)),
                                 ],
                               ),
                             ),
@@ -1144,7 +1145,7 @@ class _WagesTabState extends State<WagesTab> {
                           if (previewData != null) ...[
                             const SizedBox(width: 12),
                             Text(
-                              'Net Total: ₹${((previewData!['total_net_salary'] as num?) ?? 0).toStringAsFixed(2)}',
+                              'Net Total: ${FormatService.currencySymbol}${((previewData!['total_net_salary'] as num?) ?? 0).toStringAsFixed(2)}',
                               style: TextStyle(fontWeight: FontWeight.bold, color: Colors.teal.shade800),
                             ),
                           ],
@@ -1218,18 +1219,18 @@ class _WagesTabState extends State<WagesTab> {
                                           ),
                                         ),
                                         Text(
-                                          'Net: ₹${((p['net_salary'] as num?) ?? 0).toStringAsFixed(2)}',
+                                          'Net: ${FormatService.currencySymbol}${((p['net_salary'] as num?) ?? 0).toStringAsFixed(2)}',
                                           style: TextStyle(fontWeight: FontWeight.bold, color: Colors.green.shade800, fontSize: 13),
                                         ),
                                       ],
                                     ),
                                     const SizedBox(height: 2),
                                     Text(
-                                      'Elig Days: ${p['eligible_working_days']} • Actual Days: ${actualDays.toStringAsFixed(2)} • Worked Hrs: ${p['actual_working_hours']} • Att Salary: ₹${attSal.toStringAsFixed(2)}',
+                                      'Elig Days: ${p['eligible_working_days']} • Actual Days: ${actualDays.toStringAsFixed(2)} • Worked Hrs: ${p['actual_working_hours']} • Att Salary: ${FormatService.currencySymbol}${attSal.toStringAsFixed(2)}',
                                       style: TextStyle(fontSize: 11, color: Colors.grey.shade700),
                                     ),
                                     Text(
-                                      'Info (already in daily pay): Perm ${p['permission_hours'] ?? 0}h (-₹${p['permission_deduction'] ?? 0}) • Allowances: ₹${otherAllow.toStringAsFixed(2)} • Adv Recovery: ₹${advRec.toStringAsFixed(2)}',
+                                      'Info (already in daily pay): Perm ${p['permission_hours'] ?? 0}h (-${FormatService.currencySymbol}${p['permission_deduction'] ?? 0}) • Allowances: ${FormatService.currencySymbol}${otherAllow.toStringAsFixed(2)} • Adv Recovery: ${FormatService.currencySymbol}${advRec.toStringAsFixed(2)}',
                                       style: TextStyle(fontSize: 11, color: Colors.indigo.shade700),
                                     ),
                                     if (missingDates.isNotEmpty)
@@ -1327,7 +1328,7 @@ class _WagesTabState extends State<WagesTab> {
         children: [
           Text(label, style: TextStyle(fontSize: fontSize - 1, fontWeight: bold ? FontWeight.bold : FontWeight.normal)),
           Text(
-            '₹${amount.toStringAsFixed(0)}',
+            '${FormatService.currencySymbol}${amount.toStringAsFixed(0)}',
             style: TextStyle(fontSize: fontSize, fontWeight: bold ? FontWeight.bold : FontWeight.w600, color: color),
           ),
         ],
@@ -1562,11 +1563,11 @@ class _WagesTabState extends State<WagesTab> {
                                 children: [
                                   _infoBadge('Employees', '$empCount', Colors.indigo),
                                   const SizedBox(width: 8),
-                                  _infoBadge('Gross', '₹${totalGross.toStringAsFixed(0)}', Colors.blue),
+                                  _infoBadge('Gross', '${FormatService.currencySymbol}${totalGross.toStringAsFixed(0)}', Colors.blue),
                                   const SizedBox(width: 8),
-                                  _infoBadge('Net', '₹${totalNet.toStringAsFixed(0)}', Colors.green),
+                                  _infoBadge('Net', '${FormatService.currencySymbol}${totalNet.toStringAsFixed(0)}', Colors.green),
                                   const SizedBox(width: 8),
-                                  _infoBadge('Paid', '₹${totalPaid.toStringAsFixed(0)}', Colors.teal),
+                                  _infoBadge('Paid', '${FormatService.currencySymbol}${totalPaid.toStringAsFixed(0)}', Colors.teal),
                                 ],
                               ),
                               const SizedBox(height: 6),
@@ -2358,7 +2359,7 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                                       String displayDate = hDateStr;
                                       try {
                                         final parsed = DateTime.parse(hDateStr);
-                                        displayDate = DateFormat('EEE, dd MMM yyyy').format(parsed);
+                                        displayDate = FormatService.formatDate(parsed);
                                       } catch (_) {}
 
                                       return ListTile(
@@ -2800,7 +2801,7 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                       ),
                     ],
                     Text(
-                      'Date: $dateStr • $wageType (₹${empWageRate.toStringAsFixed(0)}) • ${empDailyHours.toStringAsFixed(1)} hrs/day',
+                      'Date: $dateStr • $wageType (${FormatService.currencySymbol}${empWageRate.toStringAsFixed(0)}) • ${empDailyHours.toStringAsFixed(1)} hrs/day',
                       style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.grey, fontSize: 12),
                     ),
                     if (isHolDay) ...[
@@ -2923,7 +2924,7 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                     if (!isUnworked && wageType != 'Hourly' && wageType != 'Hour') ...[
                       const SizedBox(height: 10),
                       Text(
-                        'Permission / Less Time Worked (Conv. Rate: ₹${effectivePermRate.toStringAsFixed(2)}/hr)',
+                        'Permission / Less Time Worked (Conv. Rate: ${FormatService.currencySymbol}${effectivePermRate.toStringAsFixed(2)}/hr)',
                         style: const TextStyle(fontSize: 12, color: Colors.grey, fontWeight: FontWeight.w600),
                       ),
                       const SizedBox(height: 4),
@@ -2958,12 +2959,12 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text('Calculated Daily Salary: ₹${calc['calculated_daily_salary']!.toStringAsFixed(2)}', style: const TextStyle(fontSize: 12)),
+                          Text('Calculated Daily Salary: ${FormatService.currencySymbol}${calc['calculated_daily_salary']!.toStringAsFixed(2)}', style: const TextStyle(fontSize: 12)),
                           if (calc['holiday_additional_pay']! > 0)
-                            Text('Holiday Bonus: +₹${calc['holiday_additional_pay']!.toStringAsFixed(2)}', style: const TextStyle(fontSize: 12)),
-                          Text('Permission Deduction: -₹${calc['permission_deduction']!.toStringAsFixed(2)}', style: TextStyle(fontSize: 12, color: Colors.red.shade700)),
+                            Text('Holiday Bonus: +${FormatService.currencySymbol}${calc['holiday_additional_pay']!.toStringAsFixed(2)}', style: const TextStyle(fontSize: 12)),
+                          Text('Permission Deduction: -${FormatService.currencySymbol}${calc['permission_deduction']!.toStringAsFixed(2)}', style: TextStyle(fontSize: 12, color: Colors.red.shade700)),
                           const Divider(height: 10),
-                          Text('Final Payable Salary: ₹${calc['final_payable_salary']!.toStringAsFixed(2)}', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.teal.shade900)),
+                          Text('Final Payable Salary: ${FormatService.currencySymbol}${calc['final_payable_salary']!.toStringAsFixed(2)}', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.teal.shade900)),
                         ],
                       ),
                     ),
@@ -3731,9 +3732,9 @@ class _JobWorkTabState extends State<JobWorkTab> {
                       const SizedBox(height: 12),
                       TextField(
                         controller: priceCtrl,
-                        decoration: const InputDecoration(
-                          labelText: 'Price / Unit (₹)',
-                          prefixText: '₹ ',
+                        decoration: InputDecoration(
+                          labelText: 'Price / Unit (${FormatService.currencySymbol})',
+                          prefixText: '${FormatService.currencySymbol} ',
                         ),
                         keyboardType: TextInputType.number,
                         onChanged: (_) => setDialogState(() {}),
@@ -3786,7 +3787,7 @@ class _JobWorkTabState extends State<JobWorkTab> {
                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
                                 const Text('Total Amount:', style: TextStyle(fontWeight: FontWeight.bold)),
-                                Text('₹${total.toStringAsFixed(2)}', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.blue.shade800, fontSize: 16)),
+                                Text('${FormatService.currencySymbol}${total.toStringAsFixed(2)}', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.blue.shade800, fontSize: 16)),
                               ],
                             ),
                             if (selectedEmployees.isNotEmpty) ...[
@@ -3795,7 +3796,7 @@ class _JobWorkTabState extends State<JobWorkTab> {
                                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                                 children: [
                                   Text('Per Employee (${selectedEmployees.length}):', style: const TextStyle(fontSize: 12)),
-                                  Text('₹${empShare.toStringAsFixed(2)}', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.green.shade800, fontSize: 13)),
+                                  Text('${FormatService.currencySymbol}${empShare.toStringAsFixed(2)}', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.green.shade800, fontSize: 13)),
                                 ],
                               ),
                             ],
@@ -3981,7 +3982,7 @@ class _JobWorkTabState extends State<JobWorkTab> {
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
                                     Text(
-                                      '₹${total.toStringAsFixed(2)}',
+                                      '${FormatService.currencySymbol}${total.toStringAsFixed(2)}',
                                       style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: Colors.blue.shade800),
                                     ),
                                     if (_isJobWorkVerificationEnabled && _canCurrentUserVerifyJobWork && !isVerified && !isRejected) ...[
@@ -4086,7 +4087,7 @@ class _JobWorkTabState extends State<JobWorkTab> {
                             ),
                             const SizedBox(height: 4),
                             Text(
-                              'Date: ${item['date']}  •  ${qty.toStringAsFixed(1)} units @ ₹${price.toStringAsFixed(2)}/unit',
+                              'Date: ${FormatService.formatDate(item['date'])}  •  ${qty.toStringAsFixed(1)} units @ ${FormatService.currencySymbol}${price.toStringAsFixed(2)}/unit',
                               style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
                             ),
                             const Divider(height: 12),
@@ -4104,7 +4105,7 @@ class _JobWorkTabState extends State<JobWorkTab> {
                             ),
                             const SizedBox(height: 4),
                             Text(
-                              'Equal Split: ₹${share.toStringAsFixed(2)} each',
+                              'Equal Split: ${FormatService.currencySymbol}${share.toStringAsFixed(2)} each',
                               style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.green.shade700),
                             ),
                           ],
@@ -4338,13 +4339,13 @@ class _PayrollBatchScreenState extends State<PayrollBatchScreen> {
                                 crossAxisAlignment: CrossAxisAlignment.end,
                                 children: [
                                   Text(
-                                    '₹${((emp['net_salary'] as num?) ?? 0).toStringAsFixed(0)}',
+                                    '${FormatService.currencySymbol}${((emp['net_salary'] as num?) ?? 0).toStringAsFixed(0)}',
                                     style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
                                   ),
                                   if (bal.abs() >= 0.5 &&
                                       (effStatus == 'Partial' || effStatus == 'Overpaid'))
                                     Text(
-                                      'Bal: ₹${bal.toStringAsFixed(0)}',
+                                      'Bal: ${FormatService.currencySymbol}${bal.toStringAsFixed(0)}',
                                       style: TextStyle(fontSize: 11, color: Colors.orange.shade800),
                                     ),
                                   const SizedBox(height: 4),
@@ -4554,7 +4555,7 @@ class _PayslipScreenState extends State<PayslipScreen> {
           ),
           const SizedBox(width: 8),
           Text(
-            customValue ?? '₹${amount.toStringAsFixed(0)}',
+            customValue ?? '${FormatService.currencySymbol}${amount.toStringAsFixed(0)}',
             style: TextStyle(fontSize: fontSize, fontWeight: bold ? FontWeight.bold : FontWeight.w600, color: customValue != null ? Colors.black87 : color),
           ),
         ],
@@ -4728,7 +4729,7 @@ class _PayslipScreenState extends State<PayslipScreen> {
                   const Divider(height: 16),
                   _payslipRow('Wage Type', 0, Colors.transparent, customValue: wageType),
                   _payslipRow('Daily Working Hours', 0, Colors.transparent, customValue: '${dailyWorkingHrs.toStringAsFixed(1)} hrs/day'),
-                  _payslipRow('Conversion Rate', effConvRate, Colors.black87, customValue: '₹${effConvRate.toStringAsFixed(2)}/hr'),
+                  _payslipRow('Conversion Rate', effConvRate, Colors.black87, customValue: '${FormatService.currencySymbol}${effConvRate.toStringAsFixed(2)}/hr'),
                   if (eligDays > 0 || actualDays > 0 || actualHrs > 0)
                     _payslipRow(
                       'Eligible / Actual Days & Hours',
@@ -4769,10 +4770,10 @@ class _PayslipScreenState extends State<PayslipScreen> {
                   else
                     TextField(
                       controller: _deductionCtrl,
-                      decoration: const InputDecoration(
+                      decoration: InputDecoration(
                         labelText: 'Advance Deduction',
-                        border: OutlineInputBorder(),
-                        prefixText: '₹ ',
+                        border: const OutlineInputBorder(),
+                        prefixText: '${FormatService.currencySymbol} ',
                       ),
                       keyboardType: TextInputType.number,
                       onChanged: (v) => setState(() {}),
@@ -4829,10 +4830,10 @@ class _PayslipScreenState extends State<PayslipScreen> {
                     const SizedBox(height: 12),
                     TextField(
                       controller: _paidCtrl,
-                      decoration: const InputDecoration(
+                      decoration: InputDecoration(
                         labelText: 'Payment Paid',
-                        border: OutlineInputBorder(),
-                        prefixText: '₹ ',
+                        border: const OutlineInputBorder(),
+                        prefixText: '${FormatService.currencySymbol} ',
                       ),
                       keyboardType: TextInputType.number,
                       onChanged: (v) => setState(() {}),
@@ -4903,7 +4904,7 @@ class _PayslipScreenState extends State<PayslipScreen> {
                                   ],
                                 ),
                               ),
-                              Text('₹${amt.toStringAsFixed(0)}', style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+                              Text('${FormatService.currencySymbol}${amt.toStringAsFixed(0)}', style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
                             ],
                           ),
                         );

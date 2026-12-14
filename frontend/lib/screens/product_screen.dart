@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../services/api_service.dart';
 import '../services/calculation_service.dart';
+import '../services/format_service.dart';
 import '../providers/company_provider.dart';
 import '../widgets/custom_scaffold.dart';
 import '../widgets/contextual_lookup_dropdown.dart';
@@ -673,18 +674,18 @@ class _ProductScreenState extends State<ProductScreen> {
                 const SizedBox(height: 12),
                 TextField(
                   controller: sellingPriceCtrl,
-                  decoration: const InputDecoration(
+                  decoration: InputDecoration(
                     labelText: "Default Selling Price",
-                    prefixText: "₹ ",
+                    prefixText: "${FormatService.currencySymbol} ",
                   ),
                   keyboardType: TextInputType.number,
                 ),
                 const SizedBox(height: 12),
                 TextField(
                   controller: purchasePriceCtrl,
-                  decoration: const InputDecoration(
+                  decoration: InputDecoration(
                     labelText: "Default Purchase Price",
-                    prefixText: "₹ ",
+                    prefixText: "${FormatService.currencySymbol} ",
                   ),
                   keyboardType: TextInputType.number,
                 ),

@@ -809,6 +809,15 @@ def update_organisation(
 
         org.address = data.address.strip() if data.address else None
 
+    if data.date_format is not None and data.date_format.strip():
+        org.date_format = data.date_format.strip()
+
+    if data.currency_symbol is not None and data.currency_symbol.strip():
+        org.currency_symbol = data.currency_symbol.strip()
+
+    if data.currency_code is not None and data.currency_code.strip():
+        org.currency_code = data.currency_code.strip().upper()
+
     if data.status is not None:
 
         org.status = data.status
@@ -844,6 +853,98 @@ def update_organisation(
     )
 
     return org
+
+
+@router.get("/organisations/{org_id}/format-settings")
+@router.get("/organizations/{org_id}/format-settings")
+def get_organisation_format_settings(
+    org_id: int,
+    current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db),
+):
+    if not RBACService.is_system_admin_user(reg_db, current_user):
+        caller_org = getattr(current_user, "organization_id", None)
+        if not caller_org and current_user.company_id:
+            u_comp = reg_db.query(models.Company).filter(models.Company.id == current_user.company_id).first()
+            caller_org = (u_comp.organization_id or getattr(u_comp, "organisation_id", None)) if u_comp else None
+        if caller_org != org_id:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied: Cannot access another organisation.")
+
+    org = reg_db.query(models.Organisation).filter(models.Organisation.id == org_id).first()
+    if not org:
+        raise HTTPException(status_code=404, detail="Organisation not found.")
+    return {
+        "organisation_id": org.id,
+        "organisation_name": org.name,
+        "date_format": getattr(org, "date_format", None) or "dd/MM/yyyy",
+        "currency_symbol": getattr(org, "currency_symbol", None) or "₹",
+        "currency_code": getattr(org, "currency_code", None) or "INR",
+    }
+
+
+@router.put("/organisations/{org_id}/format-settings")
+@router.put("/organizations/{org_id}/format-settings")
+def update_organisation_format_settings(
+    org_id: int,
+    payload: schemas.OrganizationFormatSettingsUpdate,
+    current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db),
+):
+    org = reg_db.query(models.Organisation).filter(models.Organisation.id == org_id).first()
+    if not org:
+        raise HTTPException(status_code=404, detail="Organisation not found.")
+
+    is_sys = RBACService.is_system_admin_user(reg_db, current_user)
+    caller_org = current_user.organization_id or getattr(current_user, "organisation_id", None)
+    if not caller_org and current_user.company_id:
+        u_comp = reg_db.query(models.Company).filter(models.Company.id == current_user.company_id).first()
+        caller_org = (u_comp.organization_id or getattr(u_comp, "organisation_id", None)) if u_comp else None
+
+    role_l = (getattr(current_user, "role", "") or "").lower().replace("_", "").replace(" ", "")
+    can_manage = is_sys or (caller_org == org_id and (
+        role_l in ("orgadmin", "owner", "ceo", "director", "organizationadmin", "organisationadmin", "admin", "companyadmin") or
+        RBACService.has_permission(reg_db, current_user, current_user.company_id or 0, "settings.organisation", "manage") or
+        RBACService.has_permission(reg_db, current_user, current_user.company_id or 0, "settings.preferences", "manage") or
+        RBACService.has_permission(reg_db, current_user, current_user.company_id or 0, "organisation", "manage")
+    ))
+    if not can_manage:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Permission denied: You cannot modify organisation format settings.")
+
+    allowed_date_formats = {"dd/MM/yyyy", "MM/dd/yyyy", "yyyy-MM-dd", "yyyy/MM/dd", "dd-MM-yyyy", "dd MMM yyyy"}
+    fmt = payload.date_format.strip()
+    if fmt not in allowed_date_formats:
+        raise HTTPException(status_code=400, detail=f"Unsupported date format '{fmt}'. Supported: {', '.join(sorted(allowed_date_formats))}")
+
+    sym = payload.currency_symbol.strip()
+    if not sym:
+        raise HTTPException(status_code=400, detail="Currency symbol cannot be empty.")
+
+    code = (payload.currency_code or "INR").strip().upper()
+    org.date_format = fmt
+    org.currency_symbol = sym
+    org.currency_code = code
+    org.updated_at = datetime.datetime.now(datetime.timezone.utc)
+    reg_db.commit()
+    reg_db.refresh(org)
+
+    AuditService.log(
+        db=reg_db,
+        action="UPDATE_ORGANISATION_FORMAT_SETTINGS",
+        entity_type="organisation",
+        entity_id=str(org.id),
+        organisation_id=org.id,
+        user_id=current_user.id,
+        username=current_user.username,
+        details={"date_format": fmt, "currency_symbol": sym, "currency_code": code},
+    )
+    return {
+        "status": "success",
+        "organisation_id": org.id,
+        "organisation_name": org.name,
+        "date_format": org.date_format,
+        "currency_symbol": org.currency_symbol,
+        "currency_code": org.currency_code,
+    }
 
 
 

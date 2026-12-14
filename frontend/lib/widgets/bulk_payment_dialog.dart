@@ -9,6 +9,7 @@ import '../screens/gst_invoice_screen.dart';
 import '../screens/purchase_invoice_screen.dart';
 import '../services/api_service.dart';
 import '../services/calculation_service.dart';
+import '../services/format_service.dart';
 import '../services/transaction_service.dart';
 import 'contextual_lookup_dropdown.dart';
 import 'remark_display.dart';
@@ -105,8 +106,7 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
     super.dispose();
   }
 
-  String _fmtDate(DateTime d) =>
-      '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')}/${d.year}';
+  String _fmtDate(DateTime d) => FormatService.formatDate(d);
 
   String _isoDate(DateTime d) =>
       '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
@@ -583,13 +583,13 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
       }
       if (d > outBal + 0.01) {
         setState(() => _errorMessage =
-            'Discount (₹${d.toStringAsFixed(2)}) exceeds outstanding balance on ${inv['invoice_no']} (₹${outBal.toStringAsFixed(2)}).');
+            'Discount (${FormatService.currencySymbol}${d.toStringAsFixed(2)}) exceeds outstanding balance on ${inv['invoice_no']} (${FormatService.currencySymbol}${outBal.toStringAsFixed(2)}).');
         return;
       }
       final afterDisc = (outBal - d).clamp(0.0, double.infinity);
       if (p > afterDisc + 0.01) {
         setState(() => _errorMessage =
-            'Payment (₹${p.toStringAsFixed(2)}) exceeds post-discount balance on ${inv['invoice_no']} (₹${afterDisc.toStringAsFixed(2)}).');
+            'Payment (${FormatService.currencySymbol}${p.toStringAsFixed(2)}) exceeds post-discount balance on ${inv['invoice_no']} (${FormatService.currencySymbol}${afterDisc.toStringAsFixed(2)}).');
         return;
       }
       if (p > 0 || d > 0) {
@@ -605,13 +605,13 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
 
     if (allocatedDiscSum > _sumOutstanding + 0.01) {
       setState(() => _errorMessage =
-          'Total New Discount (₹${allocatedDiscSum.toStringAsFixed(2)}) exceeds Total Balance (₹${_sumOutstanding.toStringAsFixed(2)}).');
+          'Total New Discount (${FormatService.currencySymbol}${allocatedDiscSum.toStringAsFixed(2)}) exceeds Total Balance (${FormatService.currencySymbol}${_sumOutstanding.toStringAsFixed(2)}).');
       return;
     }
     final maxAfterDisc = (_sumOutstanding - allocatedDiscSum).clamp(0.0, double.infinity);
     if (allocatedCashSum > maxAfterDisc + 0.01) {
       setState(() => _errorMessage =
-          'Total New Payment (₹${allocatedCashSum.toStringAsFixed(2)}) exceeds remaining payable balance after discount (₹${maxAfterDisc.toStringAsFixed(2)}).');
+          'Total New Payment (${FormatService.currencySymbol}${allocatedCashSum.toStringAsFixed(2)}) exceeds remaining payable balance after discount (${FormatService.currencySymbol}${maxAfterDisc.toStringAsFixed(2)}).');
       return;
     }
 
@@ -743,11 +743,11 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
             ),
             pw.SizedBox(height: 12),
             pw.Text(
-              'Total Allocated Payment: Rs. ${((receipt['total_allocated_payment'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2)}',
+              'Total Allocated Payment: ${FormatService.pdfCurrencySymbol} ${((receipt['total_allocated_payment'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2)}',
               style: pw.TextStyle(fontWeight: pw.FontWeight.bold),
             ),
             pw.Text(
-              'Total Allocated Discount: Rs. ${((receipt['total_allocated_discount'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2)}',
+              'Total Allocated Discount: ${FormatService.pdfCurrencySymbol} ${((receipt['total_allocated_discount'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2)}',
             ),
           ],
         ),
@@ -830,11 +830,11 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
                           spacing: 14,
                           runSpacing: 4,
                           children: [
-                            Text('Original: ₹${origAmt.toStringAsFixed(2)}', style: const TextStyle(fontSize: 12)),
-                            Text('Previous Paid: ₹${prevPay.toStringAsFixed(2)}', style: const TextStyle(fontSize: 12)),
-                            Text('Current Paid: ₹${amt.toStringAsFixed(2)}', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.teal.shade800)),
-                            Text('Discount Applied: ₹${disc.toStringAsFixed(2)}', style: const TextStyle(fontSize: 12, color: Colors.deepPurple)),
-                            Text('Remaining Balance: ₹${remBal.toStringAsFixed(2)}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                            Text('Original: ${FormatService.currencySymbol}${origAmt.toStringAsFixed(2)}', style: const TextStyle(fontSize: 12)),
+                            Text('Previous Paid: ${FormatService.currencySymbol}${prevPay.toStringAsFixed(2)}', style: const TextStyle(fontSize: 12)),
+                            Text('Current Paid: ${FormatService.currencySymbol}${amt.toStringAsFixed(2)}', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.teal.shade800)),
+                            Text('Discount Applied: ${FormatService.currencySymbol}${disc.toStringAsFixed(2)}', style: const TextStyle(fontSize: 12, color: Colors.deepPurple)),
+                            Text('Remaining Balance: ${FormatService.currencySymbol}${remBal.toStringAsFixed(2)}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
                           ],
                         ),
                         if (remark.isNotEmpty) ...[
@@ -1098,10 +1098,10 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
                                             key: const Key('bulk_total_payment_field'),
                                             controller: _totalPayCtrl,
                                             keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                            decoration: const InputDecoration(
-                                              labelText: 'Overall Payment Amount (₹) *',
+                                            decoration: InputDecoration(
+                                              labelText: 'Overall Payment Amount (${FormatService.currencySymbol}) *',
                                               hintText: '0.00',
-                                              border: OutlineInputBorder(),
+                                              border: const OutlineInputBorder(),
                                               isDense: true,
                                             ),
                                             onChanged: (_) {
@@ -1116,10 +1116,10 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
                                             key: const Key('bulk_total_discount_field'),
                                             controller: _totalDiscCtrl,
                                             keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                            decoration: const InputDecoration(
-                                              labelText: 'Total Discount (₹)',
+                                            decoration: InputDecoration(
+                                              labelText: 'Total Discount (${FormatService.currencySymbol})',
                                               hintText: '0.00',
-                                              border: OutlineInputBorder(),
+                                              border: const OutlineInputBorder(),
                                               isDense: true,
                                             ),
                                             onChanged: (_) => _onDiscountChanged(),
@@ -1457,7 +1457,7 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
                                                           ),
                                                         ),
                                                         Text(
-                                                          '₹${((it['amount'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2)}',
+                                                          '${FormatService.currencySymbol}${((it['amount'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2)}',
                                                           style: const TextStyle(fontSize: 12),
                                                         ),
                                                       ],
@@ -1468,14 +1468,14 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
                                                 spacing: 16,
                                                 runSpacing: 4,
                                                 children: [
-                                                  Text('Total Amount: ₹${total.toStringAsFixed(2)}', style: const TextStyle(fontSize: 12)),
-                                                  Text('Previously Paid: ₹${prevPaid.toStringAsFixed(2)}', style: const TextStyle(fontSize: 12)),
+                                                  Text('Total Amount: ${FormatService.currencySymbol}${total.toStringAsFixed(2)}', style: const TextStyle(fontSize: 12)),
+                                                  Text('Previously Paid: ${FormatService.currencySymbol}${prevPaid.toStringAsFixed(2)}', style: const TextStyle(fontSize: 12)),
                                                   Text(
-                                                    'Existing Discount: ₹${existingDisc.toStringAsFixed(2)}',
+                                                    'Existing Discount: ${FormatService.currencySymbol}${existingDisc.toStringAsFixed(2)}',
                                                     style: const TextStyle(fontSize: 12, color: Colors.blueGrey),
                                                   ),
                                                   Text(
-                                                    'Outstanding Balance: ₹${outBal.toStringAsFixed(2)}',
+                                                    'Outstanding Balance: ${FormatService.currencySymbol}${outBal.toStringAsFixed(2)}',
                                                     style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.red.shade800),
                                                   ),
                                                 ],
@@ -1486,21 +1486,21 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
                                                 runSpacing: 4,
                                                 children: [
                                                   Text(
-                                                    'Discount: ₹${newDisc.toStringAsFixed(2)}',
+                                                    'Discount: ${FormatService.currencySymbol}${newDisc.toStringAsFixed(2)}',
                                                     key: Key('bulk_inv_${idx}_disc_text'),
                                                     style: const TextStyle(fontSize: 12),
                                                   ),
                                                   Text(
-                                                    'Payment Amount: ₹${newPay.toStringAsFixed(2)}',
+                                                    'Payment Amount: ${FormatService.currencySymbol}${newPay.toStringAsFixed(2)}',
                                                     key: Key('bulk_inv_${idx}_pay_text'),
                                                     style: const TextStyle(fontSize: 12),
                                                   ),
                                                   Text(
-                                                    'After Discount: ₹${afterDiscBal.toStringAsFixed(2)}',
+                                                    'After Discount: ${FormatService.currencySymbol}${afterDiscBal.toStringAsFixed(2)}',
                                                     style: const TextStyle(fontSize: 12, color: Colors.blueGrey),
                                                   ),
                                                   Text(
-                                                    'Final Balance: ₹${finalBal.toStringAsFixed(2)}',
+                                                    'Final Balance: ${FormatService.currencySymbol}${finalBal.toStringAsFixed(2)}',
                                                     key: Key('bulk_inv_${idx}_final_bal_text'),
                                                     style: TextStyle(
                                                       fontSize: 12,
@@ -1573,7 +1573,7 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
               style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
             ),
             subtitle: Text(
-              'Date: ${batch['payment_date'] ?? ''} | Paid: ₹${((batch['total_paid'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2)} | Disc: ₹${((batch['total_discount'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2)} | ${entries.length} Invoice(s)',
+              'Date: ${FormatService.formatDate(batch['payment_date'])} | Paid: ${FormatService.currencySymbol}${((batch['total_paid'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2)} | Disc: ${FormatService.currencySymbol}${((batch['total_discount'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2)} | ${entries.length} Invoice(s)',
               style: const TextStyle(fontSize: 12),
             ),
             children: entries.map((e) {
@@ -1608,11 +1608,11 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
                       spacing: 12,
                       runSpacing: 4,
                       children: [
-                        Text('Orig Amt: ₹${((e['original_invoice_amount'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2)}', style: const TextStyle(fontSize: 11)),
-                        Text('Prev Paid: ₹${((e['previous_payment'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2)}', style: const TextStyle(fontSize: 11)),
-                        Text('Deducted: ₹${((e['current_payment_deducted'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2)}', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.teal.shade800)),
-                        Text('Discount: ₹${((e['discount_applied'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2)}', style: const TextStyle(fontSize: 11, color: Colors.deepPurple)),
-                        Text('Rem Bal: ₹${((e['remaining_balance'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2)}', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                        Text('Orig Amt: ${FormatService.currencySymbol}${((e['original_invoice_amount'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2)}', style: const TextStyle(fontSize: 11)),
+                        Text('Prev Paid: ${FormatService.currencySymbol}${((e['previous_payment'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2)}', style: const TextStyle(fontSize: 11)),
+                        Text('Deducted: ${FormatService.currencySymbol}${((e['current_payment_deducted'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2)}', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.teal.shade800)),
+                        Text('Discount: ${FormatService.currencySymbol}${((e['discount_applied'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2)}', style: const TextStyle(fontSize: 11, color: Colors.deepPurple)),
+                        Text('Rem Bal: ${FormatService.currencySymbol}${((e['remaining_balance'] as num?)?.toDouble() ?? 0.0).toStringAsFixed(2)}', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
                       ],
                     ),
                     if (remark.isNotEmpty) ...[
@@ -1638,7 +1638,7 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
               child: Text(label, style: TextStyle(fontSize: 12, fontWeight: bold ? FontWeight.bold : FontWeight.w500)),
             ),
             const SizedBox(width: 8),
-            Text('₹${val.toStringAsFixed(2)}', style: TextStyle(fontSize: 12, fontWeight: bold ? FontWeight.bold : FontWeight.w600)),
+            Text('${FormatService.currencySymbol}${val.toStringAsFixed(2)}', style: TextStyle(fontSize: 12, fontWeight: bold ? FontWeight.bold : FontWeight.w600)),
           ],
         ),
       );

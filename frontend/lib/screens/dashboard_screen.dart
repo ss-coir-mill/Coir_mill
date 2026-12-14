@@ -11,6 +11,7 @@ import 'assets/universal_asset_home_screen.dart';
 import 'daily_ledger_screen.dart';
 import '../providers/company_provider.dart';
 import '../services/asset_report_service.dart';
+import '../services/format_service.dart';
 import '../widgets/app_update_dialog.dart';
 import '../widgets/expiry_notifications_panel.dart';
 
@@ -364,7 +365,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       valueListenable: SyncService.lastSyncTime,
                       builder: (context, lastSync, _) {
                         final timeStr = lastSync != null
-                            ? DateFormat('hh:mm a, dd MMM').format(lastSync)
+                            ? FormatService.formatDateTime(lastSync)
                             : 'Live';
                         return Text(
                           "Direct Cloud Database • $timeStr",

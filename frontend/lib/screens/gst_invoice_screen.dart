@@ -11,6 +11,7 @@ import '../services/api_service.dart';
 import '../templates/gst_invoice_template.dart';
 import '../services/pdf_invoice_service.dart';
 import '../services/calculation_service.dart';
+import '../services/format_service.dart';
 import '../services/transaction_service.dart';
 import '../providers/company_provider.dart';
 import '../widgets/bulk_payment_dialog.dart';
@@ -242,8 +243,8 @@ class _GstInvoiceListTabState extends State<GstInvoiceListTab> {
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             Text(
-                              '${inv['customer_name'] ?? 'Unknown'} • ${inv['date'] ?? ''}${inv['payment_account'] != null && inv['payment_account'].toString().isNotEmpty ? ' • A/C: ${inv['payment_account']}' : ''}\n'
-                              '$invStatus • Paid: ₹${pAmt.toStringAsFixed(2)}${dAmt > 0 ? ' • Disc: ₹${dAmt.toStringAsFixed(2)}' : ''}${bAmt > 0.01 ? ' • Bal: ₹${bAmt.toStringAsFixed(2)}' : ''}',
+                              '${inv['customer_name'] ?? 'Unknown'} • ${FormatService.formatDate(inv['date'])}${inv['payment_account'] != null && inv['payment_account'].toString().isNotEmpty ? ' • A/C: ${inv['payment_account']}' : ''}\n'
+                              '$invStatus • Paid: ${FormatService.currencySymbol}${pAmt.toStringAsFixed(2)}${dAmt > 0 ? ' • Disc: ${FormatService.currencySymbol}${dAmt.toStringAsFixed(2)}' : ''}${bAmt > 0.01 ? ' • Bal: ${FormatService.currencySymbol}${bAmt.toStringAsFixed(2)}' : ''}',
                             ),
                             RemarkDisplayWidget(remarks: inv['remarks'], dense: true),
                           ],
@@ -256,7 +257,7 @@ class _GstInvoiceListTabState extends State<GstInvoiceListTab> {
                               crossAxisAlignment: CrossAxisAlignment.end,
                               children: [
                                 Text(
-                                  '₹${grandTot.toStringAsFixed(2).replaceAll(RegExp(r'\.00$'), '')}',
+                                  '${FormatService.currencySymbol}${grandTot.toStringAsFixed(2).replaceAll(RegExp(r'\.00$'), '')}',
                                   style: const TextStyle(
                                     fontWeight: FontWeight.bold,
                                     color: Colors.green,
@@ -265,12 +266,12 @@ class _GstInvoiceListTabState extends State<GstInvoiceListTab> {
                                 ),
                                 if (pAmt > 0)
                                   Text(
-                                    'Paid: ₹${pAmt.toStringAsFixed(0)}',
+                                    'Paid: ${FormatService.currencySymbol}${pAmt.toStringAsFixed(0)}',
                                     style: const TextStyle(fontSize: 10, color: Colors.blueGrey),
                                   ),
                                 if (dAmt > 0)
                                   Text(
-                                    'Disc: ₹${dAmt.toStringAsFixed(0)}',
+                                    'Disc: ${FormatService.currencySymbol}${dAmt.toStringAsFixed(0)}',
                                     style: const TextStyle(fontSize: 10, color: Colors.deepPurple),
                                   ),
                               ],
@@ -1042,19 +1043,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
   String _formatDisplayDate(String? raw) {
     final s = (raw ?? '').trim();
     if (s.isEmpty) return '';
-    if (s.contains('/')) {
-      final parts = s.split('/');
-      if (parts.length == 3) {
-        return '${parts[0].padLeft(2, '0')}/${parts[1].padLeft(2, '0')}/${parts[2]}';
-      }
-      return s;
-    }
-    final dt = DateTime.tryParse(s);
-    if (dt != null) {
-      final local = dt.toLocal();
-      return '${local.day.toString().padLeft(2, '0')}/${local.month.toString().padLeft(2, '0')}/${local.year}';
-    }
-    return s;
+    return FormatService.formatDate(s);
   }
 
   void _parseSavedBankFields(String raw) {
@@ -1290,7 +1279,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
           setState(() {
             _saving = false;
             _errorMessage =
-                'Paid Amount (₹${paidAmt.toStringAsFixed(2)}) cannot be less than recorded payment history (₹${_recordedPaymentTotal.toStringAsFixed(2)}).';
+                'Paid Amount (${FormatService.currencySymbol}${paidAmt.toStringAsFixed(2)}) cannot be less than recorded payment history (${FormatService.currencySymbol}${_recordedPaymentTotal.toStringAsFixed(2)}).';
           });
           return;
         }
@@ -1298,7 +1287,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
           setState(() {
             _saving = false;
             _errorMessage =
-                'Discount (₹${discAmt.toStringAsFixed(2)}) cannot be less than recorded payment discount (₹${_recordedDiscountTotal.toStringAsFixed(2)}).';
+                'Discount (${FormatService.currencySymbol}${discAmt.toStringAsFixed(2)}) cannot be less than recorded payment discount (${FormatService.currencySymbol}${_recordedDiscountTotal.toStringAsFixed(2)}).';
           });
           return;
         }
@@ -1306,7 +1295,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
           setState(() {
             _saving = false;
             _errorMessage =
-                'Grand Total (₹${grandTot.toStringAsFixed(2)}) cannot be less than settled payments (₹${(_recordedPaymentTotal + _recordedDiscountTotal).toStringAsFixed(2)}).';
+                'Grand Total (${FormatService.currencySymbol}${grandTot.toStringAsFixed(2)}) cannot be less than settled payments (${FormatService.currencySymbol}${(_recordedPaymentTotal + _recordedDiscountTotal).toStringAsFixed(2)}).';
           });
           return;
         }
@@ -1755,7 +1744,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                         contentPadding: EdgeInsets.all(10),
                         suffixIcon: Icon(Icons.calendar_today, size: 16),
                       ),
-                      child: Text('${_date.day}/${_date.month}/${_date.year}'),
+                      child: Text(FormatService.formatDate(_date)),
                     ),
                   ),
                 ),
@@ -2059,11 +2048,11 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                               key: Key('gst_item_${i}_rate'),
                               controller: it['rate'],
                               keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                              decoration: const InputDecoration(
-                                labelText: 'Rate ₹',
-                                border: OutlineInputBorder(),
+                              decoration: InputDecoration(
+                                labelText: 'Rate ${FormatService.currencySymbol}',
+                                border: const OutlineInputBorder(),
                                 isDense: true,
-                                contentPadding: EdgeInsets.symmetric(
+                                contentPadding: const EdgeInsets.symmetric(
                                   horizontal: 10,
                                   vertical: 10,
                                 ),
@@ -2098,7 +2087,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                                 contentPadding: EdgeInsets.all(10),
                               ),
                               child: Text(
-                                '₹${(qty * rate).toStringAsFixed(2)}',
+                                '${FormatService.currencySymbol}${(qty * rate).toStringAsFixed(2)}',
                                 style: const TextStyle(
                                   fontWeight: FontWeight.bold,
                                 ),
@@ -2116,7 +2105,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
             Align(
               alignment: Alignment.centerRight,
               child: Text(
-                'Sub Total: ₹${_subtotal.toStringAsFixed(2)}',
+                'Sub Total: ${FormatService.currencySymbol}${_subtotal.toStringAsFixed(2)}',
                 style: const TextStyle(
                   fontWeight: FontWeight.bold,
                   fontSize: 14,
@@ -2267,7 +2256,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                   Expanded(
                     child: _field(
                       _loadingCtrl,
-                      'Loading Charges ₹',
+                      'Loading Charges ${FormatService.currencySymbol}',
                       keyboard: TextInputType.number,
                       onChanged: (_) => _recalculateBalanceFromInputs(),
                     ),
@@ -2276,7 +2265,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                   Expanded(
                     child: _field(
                       _freightCtrl,
-                      'Freight Charges ₹',
+                      'Freight Charges ${FormatService.currencySymbol}',
                       keyboard: TextInputType.number,
                       onChanged: (_) => _recalculateBalanceFromInputs(),
                     ),
@@ -2337,7 +2326,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                           ),
                         ),
                         Text(
-                          '₹${gstResult['grand_total']!.toStringAsFixed(0)}',
+                          '${FormatService.currencySymbol}${gstResult['grand_total']!.toStringAsFixed(0)}',
                           style: TextStyle(
                             fontWeight: FontWeight.bold,
                             fontSize: 18,
@@ -2369,8 +2358,8 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                           border: Border.all(color: Colors.amber.shade300),
                         ),
                         child: Text(
-                          'Recorded Payment History ($_paymentHistoryCount payment(s)): Paid ₹${_recordedPaymentTotal.toStringAsFixed(2)}'
-                          '${_recordedDiscountTotal > 0 ? ' • Discount ₹${_recordedDiscountTotal.toStringAsFixed(2)}' : ''}. '
+                          'Recorded Payment History ($_paymentHistoryCount payment(s)): Paid ${FormatService.currencySymbol}${_recordedPaymentTotal.toStringAsFixed(2)}'
+                          '${_recordedDiscountTotal > 0 ? ' • Discount ${FormatService.currencySymbol}${_recordedDiscountTotal.toStringAsFixed(2)}' : ''}. '
                           'Editing this invoice preserves recorded payments.',
                           key: const Key('gst_payment_history_lock_banner'),
                           style: TextStyle(fontSize: 11, color: Colors.amber.shade900, fontWeight: FontWeight.w600),
@@ -2382,7 +2371,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                         Expanded(
                           child: _field(
                             _paidAmountCtrl,
-                            _recordedPaymentTotal > 0 ? 'Paid Amount ₹ (Locked by History)' : 'Paid Amount ₹',
+                            _recordedPaymentTotal > 0 ? 'Paid Amount ${FormatService.currencySymbol} (Locked by History)' : 'Paid Amount ${FormatService.currencySymbol}',
                             keyboard: TextInputType.number,
                             readOnly: _recordedPaymentTotal > 0,
                             onChanged: (_) {
@@ -2395,7 +2384,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                         Expanded(
                           child: _field(
                             _discountCtrl,
-                            'Discount ₹',
+                            'Discount ${FormatService.currencySymbol}',
                             keyboard: TextInputType.number,
                             onChanged: (_) {
                               _recalculateBalanceFromInputs();
@@ -2407,7 +2396,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                         Expanded(
                           child: _field(
                             _balanceAmountCtrl,
-                            'Balance Amount ₹',
+                            'Balance Amount ${FormatService.currencySymbol}',
                             keyboard: TextInputType.number,
                             onChanged: (_) {
                               _recalculatePaidFromBalance();
@@ -2439,16 +2428,16 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                               children: [
                                 if (_previousPaid > 0) ...[
                                   Text(
-                                    'Previous Paid: ₹${_previousPaid.toStringAsFixed(2)}',
+                                    'Previous Paid: ${FormatService.currencySymbol}${_previousPaid.toStringAsFixed(2)}',
                                     style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.blueGrey.shade700),
                                   ),
                                   Text(
-                                    'Cumulative Paid: ₹${cumulativePaid.toStringAsFixed(2)}',
+                                    'Cumulative Paid: ${FormatService.currencySymbol}${cumulativePaid.toStringAsFixed(2)}',
                                     style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.teal.shade800),
                                   ),
                                 ],
                                 Text(
-                                  'Remaining Balance: ₹${b.toStringAsFixed(2)}',
+                                  'Remaining Balance: ${FormatService.currencySymbol}${b.toStringAsFixed(2)}',
                                   style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
                                 ),
                               ],
@@ -2791,7 +2780,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
       children: [
         Text(label, style: TextStyle(color: grey ? Colors.grey : null)),
         Text(
-          '₹${value.toStringAsFixed(2)}',
+          '${FormatService.currencySymbol}${value.toStringAsFixed(2)}',
           style: TextStyle(
             fontWeight: FontWeight.bold,
             color: grey ? Colors.grey : null,
@@ -2873,7 +2862,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
               children: [
                 const Text('Paid Amount', style: TextStyle(color: Colors.grey)),
                 Text(
-                  '₹${_fmtNumber(inv['paid_amount'] ?? 0)}',
+                  '${FormatService.currencySymbol}${_fmtNumber(inv['paid_amount'] ?? 0)}',
                   style: const TextStyle(fontWeight: FontWeight.w600, color: Colors.blueGrey),
                 ),
               ],
@@ -2885,7 +2874,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                 children: [
                   const Text('Discount', style: TextStyle(color: Colors.grey)),
                   Text(
-                    '₹${_fmtNumber(inv['discount'] ?? 0)}',
+                    '${FormatService.currencySymbol}${_fmtNumber(inv['discount'] ?? 0)}',
                     style: const TextStyle(fontWeight: FontWeight.w600, color: Colors.blueGrey),
                   ),
                 ],
@@ -2897,7 +2886,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
               children: [
                 const Text('Balance', style: TextStyle(fontWeight: FontWeight.w600)),
                 Text(
-                  '₹${_fmtNumber(inv['balance_amount'] ?? 0)}',
+                  '${FormatService.currencySymbol}${_fmtNumber(inv['balance_amount'] ?? 0)}',
                   style: TextStyle(
                     fontWeight: FontWeight.bold,
                     color: (double.tryParse(inv['balance_amount']?.toString() ?? '') ?? 0) <= 0.01
@@ -3005,14 +2994,14 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                               ),
                             ),
                             Text(
-                              '${it['qty'] ?? 1} x ₹${_fmtNumber(it['rate'])} = ',
+                              '${it['qty'] ?? 1} x ${FormatService.currencySymbol}${_fmtNumber(it['rate'])} = ',
                               style: TextStyle(
                                 color: Colors.grey.shade700,
                                 fontSize: 12,
                               ),
                             ),
                             Text(
-                              '₹${_fmtNumber(it['amount'])}',
+                              '${FormatService.currencySymbol}${_fmtNumber(it['amount'])}',
                               style: const TextStyle(
                                 fontWeight: FontWeight.w600,
                                 fontSize: 13,
@@ -3031,7 +3020,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                         style: TextStyle(color: Colors.grey),
                       ),
                       Text(
-                        '₹${_fmtNumber(inv['taxable_amount'])}',
+                        '${FormatService.currencySymbol}${_fmtNumber(inv['taxable_amount'])}',
                         style: const TextStyle(fontWeight: FontWeight.w600),
                       ),
                     ],
@@ -3045,7 +3034,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                         style: const TextStyle(color: Colors.grey),
                       ),
                       Text(
-                        '₹${_fmtNumber((double.tryParse(inv['cgst_amount']?.toString() ?? '') ?? 0) + (double.tryParse(inv['sgst_amount']?.toString() ?? '') ?? 0) + (double.tryParse(inv['igst_amount']?.toString() ?? '') ?? 0))}',
+                        '${FormatService.currencySymbol}${_fmtNumber((double.tryParse(inv['cgst_amount']?.toString() ?? '') ?? 0) + (double.tryParse(inv['sgst_amount']?.toString() ?? '') ?? 0) + (double.tryParse(inv['igst_amount']?.toString() ?? '') ?? 0))}',
                         style: const TextStyle(fontWeight: FontWeight.w600),
                       ),
                     ],
@@ -3062,7 +3051,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                         ),
                       ),
                       Text(
-                        '₹${_fmtNumber(inv['grand_total'])}',
+                        '${FormatService.currencySymbol}${_fmtNumber(inv['grand_total'])}',
                         style: TextStyle(
                           fontWeight: FontWeight.bold,
                           fontSize: 18,
@@ -3080,7 +3069,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                       children: [
                         const Text('Paid Amount', style: TextStyle(color: Colors.grey)),
                         Text(
-                          '₹${_fmtNumber(inv['paid_amount'] ?? 0)}',
+                          '${FormatService.currencySymbol}${_fmtNumber(inv['paid_amount'] ?? 0)}',
                           style: const TextStyle(fontWeight: FontWeight.w600, color: Colors.blueGrey),
                         ),
                       ],
@@ -3092,7 +3081,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                         children: [
                           const Text('Discount', style: TextStyle(color: Colors.grey)),
                           Text(
-                            '₹${_fmtNumber(inv['discount'] ?? 0)}',
+                            '${FormatService.currencySymbol}${_fmtNumber(inv['discount'] ?? 0)}',
                             style: const TextStyle(fontWeight: FontWeight.w600, color: Colors.blueGrey),
                           ),
                         ],
@@ -3104,7 +3093,7 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                       children: [
                         const Text('Balance', style: TextStyle(fontWeight: FontWeight.w600)),
                         Text(
-                          '₹${_fmtNumber(inv['balance_amount'] ?? 0)}',
+                          '${FormatService.currencySymbol}${_fmtNumber(inv['balance_amount'] ?? 0)}',
                           style: TextStyle(
                             fontWeight: FontWeight.bold,
                             color: (double.tryParse(inv['balance_amount']?.toString() ?? '') ?? 0) <= 0.01

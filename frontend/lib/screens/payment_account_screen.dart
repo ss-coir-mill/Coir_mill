@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../providers/company_provider.dart';
 import '../services/api_service.dart';
+import '../services/format_service.dart';
 import '../services/transaction_service.dart';
 import '../services/sync_service.dart';
 
@@ -531,7 +532,7 @@ class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
                                         ),
                                         const SizedBox(height: 2),
                                         Text(
-                                          '₹${openBal.toStringAsFixed(2)}',
+                                          '${FormatService.currencySymbol}${openBal.toStringAsFixed(2)}',
                                           style: TextStyle(
                                             fontWeight: FontWeight.w600,
                                             fontSize: 14,
@@ -549,7 +550,7 @@ class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
                                         ),
                                         const SizedBox(height: 2),
                                         Text(
-                                          '₹${currentBal.toStringAsFixed(2)}',
+                                          '${FormatService.currencySymbol}${currentBal.toStringAsFixed(2)}',
                                           style: TextStyle(
                                             fontWeight: FontWeight.bold,
                                             fontSize: 15,
@@ -804,7 +805,7 @@ class _PaymentAccountAddEditDialogState extends State<_PaymentAccountAddEditDial
               key: const Key('pa_opening_balance_field'),
               controller: _openingBalanceCtrl,
               keyboardType: const TextInputType.numberWithOptions(decimal: true),
-              decoration: const InputDecoration(labelText: 'Opening Balance (₹)', border: OutlineInputBorder()),
+              decoration: InputDecoration(labelText: 'Opening Balance (${FormatService.currencySymbol})', border: const OutlineInputBorder()),
             ),
             const SizedBox(height: 12),
             DropdownButtonFormField<String>(

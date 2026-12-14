@@ -11,6 +11,7 @@ import 'package:printing/printing.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'invoice_service.dart';
 import 'calculation_service.dart';
+import 'format_service.dart';
 
 class PdfInvoiceService {
   static final PdfInvoiceService _instance = PdfInvoiceService._internal();
@@ -34,17 +35,7 @@ class PdfInvoiceService {
         invoice['invoice_no'] ??
         '${isPurchase ? 'PUR' : 'INV'}-${invoiceId.toString().padLeft(4, '0')}';
 
-    // Parse Date
-    String dateStr = '';
-    if (invoice['date'] != null) {
-      try {
-        final d = DateTime.parse(invoice['date'].toString()).toLocal();
-        dateStr =
-            '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')}/${d.year}';
-      } catch (_) {
-        dateStr = invoice['date'].toString().split('T')[0];
-      }
-    }
+    final String dateStr = FormatService.formatDate(invoice['date']);
 
     final items = (invoice['items'] as List?) ?? [];
     final double totalAmount =
@@ -380,9 +371,9 @@ class PdfInvoiceService {
                           '${_fmtQty(q)} ${unitType.isNotEmpty ? unitType : ''}${secStr.isNotEmpty ? ' $secStr' : ''}'.trim(),
                           align: pw.TextAlign.right,
                         ),
-                        _td('Rs. ${_fmt(p)}', align: pw.TextAlign.right),
+                        _td('${FormatService.pdfCurrencySymbol} \${_fmt(p)}', align: pw.TextAlign.right),
                         _td(
-                          'Rs. ${_fmt(a)}',
+                          '${FormatService.pdfCurrencySymbol} \${_fmt(a)}',
                           align: pw.TextAlign.right,
                           isBold: true,
                         ),
@@ -396,11 +387,11 @@ class PdfInvoiceService {
                         _td('Sale Goods / Services'),
                         _td('1', align: pw.TextAlign.right),
                         _td(
-                          'Rs. ${_fmt(totalAmount)}',
+                          '${FormatService.pdfCurrencySymbol} \${_fmt(totalAmount)}',
                           align: pw.TextAlign.right,
                         ),
                         _td(
-                          'Rs. ${_fmt(totalAmount)}',
+                          '${FormatService.pdfCurrencySymbol} \${_fmt(totalAmount)}',
                           align: pw.TextAlign.right,
                           isBold: true,
                         ),
@@ -490,12 +481,12 @@ class PdfInvoiceService {
                       children: [
                         _summaryRow(
                           'Subtotal',
-                          'Rs. ${_fmt(calculatedSubtotal)}',
+                          '${FormatService.pdfCurrencySymbol} \${_fmt(calculatedSubtotal)}',
                         ),
                         if (discount > 0)
                           _summaryRow(
                             'Discount (-)',
-                            'Rs. ${_fmt(discount)}',
+                            '${FormatService.pdfCurrencySymbol} \${_fmt(discount)}',
                             color: PdfColors.red800,
                           ),
                         pw.Divider(color: PdfColors.grey400, thickness: 0.5),
@@ -525,7 +516,7 @@ class PdfInvoiceService {
                                 ),
                               ),
                               pw.Text(
-                                'Rs. ${_fmt(totalAmount)}',
+                                '${FormatService.pdfCurrencySymbol} \${_fmt(totalAmount)}',
                                 style: pw.TextStyle(
                                   fontSize: 12,
                                   fontWeight: pw.FontWeight.bold,
@@ -539,13 +530,13 @@ class PdfInvoiceService {
                         if (paidAmount > 0)
                           _summaryRow(
                             'Paid Amount',
-                            'Rs. ${_fmt(paidAmount)}',
+                            '${FormatService.pdfCurrencySymbol} \${_fmt(paidAmount)}',
                             color: PdfColors.green800,
                           ),
                         if (balance > 0)
                           _summaryRow(
                             'Balance Due',
-                            'Rs. ${_fmt(balance)}',
+                            '${FormatService.pdfCurrencySymbol} \${_fmt(balance)}',
                             color: PdfColors.red800,
                             isBold: true,
                           ),
@@ -688,7 +679,7 @@ class PdfInvoiceService {
     final pdf = pw.Document();
 
     final invoiceNo = (invoice['invoice_no'] ?? 'GST-INV').toString();
-    final dateStr = (invoice['date'] ?? '').toString();
+    final dateStr = FormatService.formatDate(invoice['date']);
     final vehicleNo = (invoice['vehicle_no'] ?? '').toString();
     final lrNo = (invoice['lr_no'] ?? '').toString();
     final transporter = (invoice['transporter'] ?? '').toString();
@@ -774,7 +765,7 @@ class PdfInvoiceService {
       }
       if (gstModeClass == 'cheque') {
         final chq = (invoice['cheque_no'] ?? '').toString().trim();
-        final chqDt = (invoice['cheque_date'] ?? '').toString().trim();
+        final chqDt = FormatService.formatDate(invoice['cheque_date']).trim();
         return [
           if (rawGstBank.isNotEmpty) rawGstBank,
           if (chq.isNotEmpty) 'Cheque No: $chq',
@@ -788,7 +779,7 @@ class PdfInvoiceService {
       ].join('\n');
     }();
     final String saleOrderDateStr =
-        (invoice['sale_order_date'] ?? '').toString().trim();
+        FormatService.formatDate(invoice['sale_order_date']).trim();
 
     final items = (invoice['items'] as List?) ?? [];
     final double subtotal = (invoice['subtotal'] as num?)?.toDouble() ?? 0.0;
@@ -1108,9 +1099,9 @@ class PdfInvoiceService {
                           '${_fmtQty(q)} ${unitType.isNotEmpty ? unitType : ''}${secStr.isNotEmpty ? ' $secStr' : ''}'.trim(),
                           align: pw.TextAlign.right,
                         ),
-                        _td('Rs. ${_fmt(r)}', align: pw.TextAlign.right),
+                        _td('${FormatService.pdfCurrencySymbol} \${_fmt(r)}', align: pw.TextAlign.right),
                         _td(
-                          'Rs. ${_fmt(a)}',
+                          '${FormatService.pdfCurrencySymbol} \${_fmt(a)}',
                           align: pw.TextAlign.right,
                           isBold: true,
                         ),
@@ -1124,9 +1115,9 @@ class PdfInvoiceService {
                         _td('Taxable Supplies / Goods'),
                         _td('-', align: pw.TextAlign.center),
                         _td('1', align: pw.TextAlign.right),
-                        _td('Rs. ${_fmt(subtotal)}', align: pw.TextAlign.right),
+                        _td('${FormatService.pdfCurrencySymbol} \${_fmt(subtotal)}', align: pw.TextAlign.right),
                         _td(
-                          'Rs. ${_fmt(subtotal)}',
+                          '${FormatService.pdfCurrencySymbol} \${_fmt(subtotal)}',
                           align: pw.TextAlign.right,
                           isBold: true,
                         ),
@@ -1218,7 +1209,7 @@ class PdfInvoiceService {
                     flex: 4,
                     child: pw.Column(
                       children: [
-                        _summaryRow('Subtotal', 'Rs. ${_fmt(subtotal)}'),
+                        _summaryRow('Subtotal', '${FormatService.pdfCurrencySymbol} \${_fmt(subtotal)}'),
                         if (freightPaidBy != 'None' && loadingCharges > 0)
                           _summaryRow(
                             freightAdded
@@ -1227,8 +1218,8 @@ class PdfInvoiceService {
                                     ? 'Less: Loading (Buyer)'
                                     : 'Loading Charges'),
                             freightDeducted
-                                ? '- Rs. ${_fmt(loadingCharges)}'
-                                : 'Rs. ${_fmt(loadingCharges)}',
+                                ? '- ${FormatService.pdfCurrencySymbol} \${_fmt(loadingCharges)}'
+                                : '${FormatService.pdfCurrencySymbol} \${_fmt(loadingCharges)}',
                           ),
                         if (freightPaidBy != 'None' && freightCharges > 0)
                           _summaryRow(
@@ -1238,32 +1229,32 @@ class PdfInvoiceService {
                                     ? 'Less: Freight (Buyer)'
                                     : 'Freight Charges'),
                             freightDeducted
-                                ? '- Rs. ${_fmt(freightCharges)}'
-                                : 'Rs. ${_fmt(freightCharges)}',
+                                ? '- ${FormatService.pdfCurrencySymbol} \${_fmt(freightCharges)}'
+                                : '${FormatService.pdfCurrencySymbol} \${_fmt(freightCharges)}',
                           ),
                         _summaryRow(
                           'Taxable Amount',
-                          'Rs. ${_fmt(taxableAmount)}',
+                          '${FormatService.pdfCurrencySymbol} \${_fmt(taxableAmount)}',
                           isBold: true,
                         ),
                         pw.Divider(color: PdfColors.grey300, thickness: 0.5),
                         if (isInterState)
                           _summaryRow(
                             'IGST @ ${gstRate.toInt()}%',
-                            'Rs. ${_fmt(igst)}',
+                            '${FormatService.pdfCurrencySymbol} \${_fmt(igst)}',
                           )
                         else ...[
                           _summaryRow(
                             'CGST @ ${(gstRate / 2).toStringAsFixed(1)}%',
-                            'Rs. ${_fmt(cgst)}',
+                            '${FormatService.pdfCurrencySymbol} \${_fmt(cgst)}',
                           ),
                           _summaryRow(
                             'SGST @ ${(gstRate / 2).toStringAsFixed(1)}%',
-                            'Rs. ${_fmt(sgst)}',
+                            '${FormatService.pdfCurrencySymbol} \${_fmt(sgst)}',
                           ),
                         ],
                         if (roundOff != 0)
-                          _summaryRow('Round Off', 'Rs. ${_fmt(roundOff)}'),
+                          _summaryRow('Round Off', '${FormatService.pdfCurrencySymbol} \${_fmt(roundOff)}'),
                         pw.Divider(color: PdfColors.grey400, thickness: 0.5),
                         pw.Container(
                           padding: const pw.EdgeInsets.symmetric(
@@ -1291,7 +1282,7 @@ class PdfInvoiceService {
                                 ),
                               ),
                               pw.Text(
-                                'Rs. ${_fmt(grandTotal)}',
+                                '${FormatService.pdfCurrencySymbol} \${_fmt(grandTotal)}',
                                 style: pw.TextStyle(
                                   fontSize: 12,
                                   fontWeight: pw.FontWeight.bold,
@@ -1308,11 +1299,11 @@ class PdfInvoiceService {
                           ...paymentHistory
                               .where((p) => ((p['paid_amount'] as num?)?.toDouble() ?? 0.0) > 0)
                               .map((p) {
-                            final pDate = (p['date'] ?? '').toString();
+                            final pDate = FormatService.formatDate(p['date']);
                             final pAmt = (p['paid_amount'] as num?)?.toDouble() ?? 0.0;
                             return _summaryRow(
                               pDate.isNotEmpty ? 'Paid ($pDate)' : 'Paid Amount',
-                              'Rs. ${_fmt(pAmt)}',
+                              '${FormatService.pdfCurrencySymbol} \${_fmt(pAmt)}',
                             );
                           }),
                           ...() {
@@ -1327,8 +1318,8 @@ class PdfInvoiceService {
                             final remBal = (grandTotal - sumPaid - fixedDisc).clamp(0.0, double.infinity);
                             return <pw.Widget>[
                               if (fixedDisc > 0)
-                                _summaryRow('Discount', 'Rs. ${_fmt(fixedDisc)}'),
-                              _summaryRow('Balance', 'Rs. ${_fmt(remBal)}'),
+                                _summaryRow('Discount', '${FormatService.pdfCurrencySymbol} \${_fmt(fixedDisc)}'),
+                              _summaryRow('Balance', '${FormatService.pdfCurrencySymbol} \${_fmt(remBal)}'),
                             ];
                           }(),
                         ],
@@ -1694,7 +1685,9 @@ class PdfInvoiceService {
 
     final maintId = maintenance['id'] ?? 0;
     final workOrderNo = 'WO-${maintId.toString().padLeft(4, '0')}';
-    final maintDate = maintenance['maintenance_date']?.toString() ?? DateTime.now().toIso8601String().split('T')[0];
+    final maintDate = FormatService.formatDate(
+      maintenance['maintenance_date'] ?? DateTime.now().toIso8601String().split('T')[0],
+    );
     final maintType = (maintenance['maintenance_type'] ?? 'General Service').toString();
     final vendor = (maintenance['vendor'] ?? maintenance['garage_vendor'] ?? 'In-House').toString();
     final billNo = (maintenance['bill_number'] ?? maintenance['bill_no'] ?? '-').toString();
@@ -1816,8 +1809,8 @@ class PdfInvoiceService {
                       _th('Particular / Spare Part Description'),
                       _th('Category'),
                       _th('Qty', align: pw.TextAlign.center),
-                      _th('Rate (Rs.)', align: pw.TextAlign.right),
-                      _th('Total (Rs.)', align: pw.TextAlign.right),
+                      _th('Rate (${FormatService.pdfCurrencySymbol})', align: pw.TextAlign.right),
+                      _th('Total (${FormatService.pdfCurrencySymbol})', align: pw.TextAlign.right),
                     ],
                   ),
                   if (partsList.isEmpty)
@@ -1892,13 +1885,13 @@ class PdfInvoiceService {
                       ),
                       child: pw.Column(
                         children: [
-                          _summaryRow('Spare Parts Cost:', 'Rs. ${_fmt(partsCost)}'),
-                          _summaryRow('Labour & Service Charges:', 'Rs. ${_fmt(labourCost)}'),
+                          _summaryRow('Spare Parts Cost:', '${FormatService.pdfCurrencySymbol} \${_fmt(partsCost)}'),
+                          _summaryRow('Labour & Service Charges:', '${FormatService.pdfCurrencySymbol} \${_fmt(labourCost)}'),
                           pw.Divider(color: PdfColors.grey300),
-                          _summaryRow('Total Expense:', 'Rs. ${_fmt(totalCost)}', isBold: true),
-                          _summaryRow('Amount Paid:', 'Rs. ${_fmt(paidAmount)}', color: PdfColors.green800, isBold: true),
+                          _summaryRow('Total Expense:', '${FormatService.pdfCurrencySymbol} \${_fmt(totalCost)}', isBold: true),
+                          _summaryRow('Amount Paid:', '${FormatService.pdfCurrencySymbol} \${_fmt(paidAmount)}', color: PdfColors.green800, isBold: true),
                           if (unpaidAmount > 0)
-                            _summaryRow('Outstanding Balance:', 'Rs. ${_fmt(unpaidAmount)}', color: PdfColors.red800, isBold: true),
+                            _summaryRow('Outstanding Balance:', '${FormatService.pdfCurrencySymbol} \${_fmt(unpaidAmount)}', color: PdfColors.red800, isBold: true),
                         ],
                       ),
                     ),
@@ -1972,8 +1965,8 @@ class PdfInvoiceService {
   }) async {
     final pdf = pw.Document();
     final invoiceNo = (invoice['invoice_no'] ?? 'PINV-${invoice['id'] ?? 0}').toString();
-    final invoiceDate = (invoice['invoice_date'] ?? invoice['date'] ?? '').toString();
-    final purchaseDate = (invoice['purchase_date'] ?? '').toString();
+    final invoiceDate = FormatService.formatDate(invoice['invoice_date'] ?? invoice['date']);
+    final purchaseDate = FormatService.formatDate(invoice['purchase_date']);
     final purchaseId = invoice['purchase_id'];
     final vehicleNo = (invoice['vehicle_no'] ?? '').toString().trim();
     final lrNo = (invoice['lr_no'] ?? '').toString().trim();
@@ -2075,7 +2068,7 @@ class PdfInvoiceService {
     final vendorBankAddr = (invoice['vendor_bank_address'] ?? '').toString().trim();
     final vendorUpiId = (invoice['vendor_upi_id'] ?? '').toString().trim();
     final chequeNo = (invoice['cheque_no'] ?? '').toString().trim();
-    final chequeDate = (invoice['cheque_date'] ?? '').toString().trim();
+    final chequeDate = FormatService.formatDate(invoice['cheque_date']).trim();
     final refNo = (invoice['reference_no'] ?? '').toString().trim();
     final bankDetails = (invoice['bank_details'] ?? '').toString().trim();
     final remarks = (invoice['remarks'] ?? '').toString().trim();
@@ -2257,8 +2250,8 @@ class PdfInvoiceService {
                         ? '${_fmtQty(pq)} $pu\n(${_fmtQty(sq)} $su)'
                         : '${_fmtQty(pq)} $pu';
                     final rateText = (sp != null && su.isNotEmpty)
-                        ? 'Rs.${_fmt(pp)}/$pu\n(Rs.${_fmt(sp)}/$su)'
-                        : 'Rs.${_fmt(pp)}/$pu';
+                        ? '${FormatService.pdfCurrencySymbol}\${_fmt(pp)}/$pu\n(${FormatService.pdfCurrencySymbol}\${_fmt(sp)}/$su)'
+                        : '${FormatService.pdfCurrencySymbol}\${_fmt(pp)}/$pu';
 
                     return pw.TableRow(
                       children: [
@@ -2268,7 +2261,7 @@ class PdfInvoiceService {
                         _td(qtyText.trim(), align: pw.TextAlign.right),
                         _td(rateText.trim(), align: pw.TextAlign.right),
                         _td('${_fmtQty(gRate)}%', align: pw.TextAlign.right),
-                        _td('Rs. ${_fmt(amt)}', align: pw.TextAlign.right, isBold: true),
+                        _td('${FormatService.pdfCurrencySymbol} \${_fmt(amt)}', align: pw.TextAlign.right, isBold: true),
                       ],
                     );
                   }),
@@ -2360,15 +2353,15 @@ class PdfInvoiceService {
                     flex: 4,
                     child: pw.Column(
                       children: [
-                        _summaryRow('Item Subtotal', 'Rs. ${_fmt(subtotal)}'),
+                        _summaryRow('Item Subtotal', '${FormatService.pdfCurrencySymbol} \${_fmt(subtotal)}'),
                         if (freightPaidBy != 'None' && loadingCharges > 0)
                           _summaryRow(
                             freightBilled
                                 ? 'Loading Charges (Buyer)'
                                 : (freightDeducted ? 'Less: Loading (Seller)' : 'Loading Charges'),
                             freightDeducted
-                                ? '- Rs. ${_fmt(loadingCharges)}'
-                                : 'Rs. ${_fmt(loadingCharges)}',
+                                ? '- ${FormatService.pdfCurrencySymbol} \${_fmt(loadingCharges)}'
+                                : '${FormatService.pdfCurrencySymbol} \${_fmt(loadingCharges)}',
                           ),
                         if (freightPaidBy != 'None' && freightCharges > 0)
                           _summaryRow(
@@ -2376,18 +2369,18 @@ class PdfInvoiceService {
                                 ? 'Freight Charges (Buyer)'
                                 : (freightDeducted ? 'Less: Freight (Seller)' : 'Freight Charges'),
                             freightDeducted
-                                ? '- Rs. ${_fmt(freightCharges)}'
-                                : 'Rs. ${_fmt(freightCharges)}',
+                                ? '- ${FormatService.pdfCurrencySymbol} \${_fmt(freightCharges)}'
+                                : '${FormatService.pdfCurrencySymbol} \${_fmt(freightCharges)}',
                           ),
-                        _summaryRow('Taxable Amount', 'Rs. ${_fmt(taxableAmount)}', isBold: true),
+                        _summaryRow('Taxable Amount', '${FormatService.pdfCurrencySymbol} \${_fmt(taxableAmount)}', isBold: true),
                         pw.Divider(color: PdfColors.grey300, thickness: 0.5),
                         if (isInterState)
-                          _summaryRow('IGST', 'Rs. ${_fmt(igst)}')
+                          _summaryRow('IGST', '${FormatService.pdfCurrencySymbol} \${_fmt(igst)}')
                         else ...[
-                          _summaryRow('CGST', 'Rs. ${_fmt(cgst)}'),
-                          _summaryRow('SGST', 'Rs. ${_fmt(sgst)}'),
+                          _summaryRow('CGST', '${FormatService.pdfCurrencySymbol} \${_fmt(cgst)}'),
+                          _summaryRow('SGST', '${FormatService.pdfCurrencySymbol} \${_fmt(sgst)}'),
                         ],
-                        if (roundOff.abs() > 0.001) _summaryRow('Round Off', 'Rs. ${_fmt(roundOff)}'),
+                        if (roundOff.abs() > 0.001) _summaryRow('Round Off', '${FormatService.pdfCurrencySymbol} \${_fmt(roundOff)}'),
                         pw.Divider(color: PdfColors.grey400, thickness: 0.5),
                         pw.Container(
                           padding: const pw.EdgeInsets.symmetric(vertical: 4, horizontal: 6),
@@ -2400,7 +2393,7 @@ class PdfInvoiceService {
                             mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
                             children: [
                               pw.Text('Grand Total', style: pw.TextStyle(fontSize: 10.5, fontWeight: pw.FontWeight.bold, color: PdfColors.teal900)),
-                              pw.Text('Rs. ${_fmt(grandTotal)}', style: pw.TextStyle(fontSize: 11, fontWeight: pw.FontWeight.bold, color: PdfColors.teal900)),
+                              pw.Text('${FormatService.pdfCurrencySymbol} \${_fmt(grandTotal)}', style: pw.TextStyle(fontSize: 11, fontWeight: pw.FontWeight.bold, color: PdfColors.teal900)),
                             ],
                           ),
                         ),
@@ -2408,9 +2401,9 @@ class PdfInvoiceService {
                         ...paymentHistory
                             .where((p) => ((p['paid_amount'] as num?)?.toDouble() ?? 0.0) > 0)
                             .map((p) {
-                          final pDate = (p['payment_date'] ?? p['invoice_date'] ?? '').toString().split('T').first;
+                          final pDate = FormatService.formatDate(p['payment_date'] ?? p['invoice_date']);
                           final pAmt = (p['paid_amount'] as num?)?.toDouble() ?? 0.0;
-                          return _summaryRow(pDate.isNotEmpty ? 'Paid ($pDate)' : 'Paid Amount', 'Rs. ${_fmt(pAmt)}');
+                          return _summaryRow(pDate.isNotEmpty ? 'Paid ($pDate)' : 'Paid Amount', '${FormatService.pdfCurrencySymbol} \${_fmt(pAmt)}');
                         }),
                         ...() {
                           double sumPaid = 0.0;
@@ -2428,9 +2421,9 @@ class PdfInvoiceService {
                             discount: fixedDisc,
                           );
                           return <pw.Widget>[
-                            if (fixedDisc > 0) _summaryRow('Discount', 'Rs. ${_fmt(fixedDisc)}'),
-                            _summaryRow('Cumulative Paid', 'Rs. ${_fmt(sumPaid)}'),
-                            _summaryRow('Balance Payable', 'Rs. ${_fmt(remBal)}', isBold: true),
+                            if (fixedDisc > 0) _summaryRow('Discount', '${FormatService.pdfCurrencySymbol} \${_fmt(fixedDisc)}'),
+                            _summaryRow('Cumulative Paid', '${FormatService.pdfCurrencySymbol} \${_fmt(sumPaid)}'),
+                            _summaryRow('Balance Payable', '${FormatService.pdfCurrencySymbol} \${_fmt(remBal)}', isBold: true),
                           ];
                         }(),
                       ],

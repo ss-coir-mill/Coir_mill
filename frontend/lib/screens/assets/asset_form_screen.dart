@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../services/asset_service.dart';
 import '../../services/asset_config_service.dart';
+import '../../services/format_service.dart';
 import '../../widgets/dynamic_form_renderer.dart';
 
 class AssetFormScreen extends StatefulWidget {
@@ -1092,8 +1093,8 @@ class _AssetFormScreenState extends State<AssetFormScreen> {
                                         controller: _costCtrl,
                                         keyboardType: const TextInputType.numberWithOptions(decimal: true),
                                         decoration: InputDecoration(
-                                          labelText: 'Purchase Cost (₹) [Core]',
-                                          prefixText: '₹ ',
+                                          labelText: 'Purchase Cost (${FormatService.currencySymbol}) [Core]',
+                                          prefixText: '${FormatService.currencySymbol} ',
                                           border: const OutlineInputBorder(),
                                           suffixIcon: (_isSystemAdmin && _isCoreFieldProtected('purchase_cost'))
                                               ? const Tooltip(message: 'Admin Protected Core Field', child: Icon(Icons.lock, size: 16, color: Colors.amber))
@@ -1107,8 +1108,8 @@ class _AssetFormScreenState extends State<AssetFormScreen> {
                                         controller: _salvageCtrl,
                                         keyboardType: const TextInputType.numberWithOptions(decimal: true),
                                         decoration: InputDecoration(
-                                          labelText: 'Salvage / Residual Value (₹) [Core]',
-                                          prefixText: '₹ ',
+                                          labelText: 'Salvage / Residual Value (${FormatService.currencySymbol}) [Core]',
+                                          prefixText: '${FormatService.currencySymbol} ',
                                           border: const OutlineInputBorder(),
                                           suffixIcon: (_isSystemAdmin && _isCoreFieldProtected('salvage_value'))
                                               ? const Tooltip(message: 'Admin Protected Core Field', child: Icon(Icons.lock, size: 16, color: Colors.amber))

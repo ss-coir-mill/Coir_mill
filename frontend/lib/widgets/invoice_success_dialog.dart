@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
+import '../services/format_service.dart';
 import '../services/pdf_invoice_service.dart';
 
 class InvoiceSuccessDialog extends StatefulWidget {
@@ -241,7 +242,7 @@ class _InvoiceSuccessDialogState extends State<InvoiceSuccessDialog> {
                             ),
                           ),
                           Text(
-                            '₹$totalAmount',
+                            '${FormatService.currencySymbol}$totalAmount',
                             style: TextStyle(
                               fontWeight: FontWeight.bold,
                               fontSize: 16,

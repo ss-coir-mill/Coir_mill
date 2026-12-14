@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import '../providers/company_provider.dart';
 import '../services/api_service.dart';
 import '../services/calculation_service.dart';
+import '../services/format_service.dart';
 import '../services/pdf_invoice_service.dart';
 import '../services/purchase_invoice_service.dart';
 import '../services/transaction_service.dart';
@@ -1032,7 +1033,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
           setState(() {
             _saving = false;
             _errorMessage =
-                'Paid Amount (₹${paidAmt.toStringAsFixed(2)}) cannot be less than recorded payment history (₹${_recordedPaymentTotal.toStringAsFixed(2)}).';
+                'Paid Amount (${FormatService.currencySymbol}${paidAmt.toStringAsFixed(2)}) cannot be less than recorded payment history (${FormatService.currencySymbol}${_recordedPaymentTotal.toStringAsFixed(2)}).';
           });
           return;
         }
@@ -1040,7 +1041,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
           setState(() {
             _saving = false;
             _errorMessage =
-                'Discount (₹${discAmt.toStringAsFixed(2)}) cannot be less than recorded payment discount (₹${_recordedDiscountTotal.toStringAsFixed(2)}).';
+                'Discount (${FormatService.currencySymbol}${discAmt.toStringAsFixed(2)}) cannot be less than recorded payment discount (${FormatService.currencySymbol}${_recordedDiscountTotal.toStringAsFixed(2)}).';
           });
           return;
         }
@@ -1049,7 +1050,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
           setState(() {
             _saving = false;
             _errorMessage =
-                'Grand Total (₹${grandTotal.toStringAsFixed(2)}) cannot be less than settled payments (₹${minSettled.toStringAsFixed(2)}).';
+                'Grand Total (${FormatService.currencySymbol}${grandTotal.toStringAsFixed(2)}) cannot be less than settled payments (${FormatService.currencySymbol}${minSettled.toStringAsFixed(2)}).';
           });
           return;
         }
@@ -1292,7 +1293,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
               ),
             ),
             Text(
-              '₹${val.toStringAsFixed(2)}',
+              '${FormatService.currencySymbol}${val.toStringAsFixed(2)}',
               style: TextStyle(
                 fontSize: 12,
                 color: grey ? Colors.grey.shade600 : null,
@@ -1613,7 +1614,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                               isDense: true,
                               suffixIcon: Icon(Icons.calendar_today, size: 16),
                             ),
-                            child: Text(_fmtDate(_invoiceDate)),
+                            child: Text(FormatService.formatDate(_invoiceDate)),
                           ),
                         ),
                       ),
@@ -1637,7 +1638,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                         isDense: true,
                         suffixIcon: Icon(Icons.calendar_today, size: 16),
                       ),
-                      child: Text(_fmtDate(_purchaseDate)),
+                      child: Text(FormatService.formatDate(_purchaseDate)),
                     ),
                   ),
 
@@ -2011,7 +2012,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                                     controller: it.priPriceCtrl,
                                     keyboardType: const TextInputType.numberWithOptions(decimal: true),
                                     decoration: InputDecoration(
-                                      labelText: 'Price / ${it.primaryUnit} (₹)',
+                                      labelText: 'Price / ${it.primaryUnit} (${FormatService.currencySymbol})',
                                       border: const OutlineInputBorder(),
                                       isDense: true,
                                     ),
@@ -2029,7 +2030,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                                     readOnly: !hasSec,
                                     keyboardType: const TextInputType.numberWithOptions(decimal: true),
                                     decoration: InputDecoration(
-                                      labelText: hasSec ? 'Price / ${it.secondaryUnit} (₹)' : 'Price / Sec',
+                                      labelText: hasSec ? 'Price / ${it.secondaryUnit} (${FormatService.currencySymbol})' : 'Price / Sec',
                                       hintText: hasSec ? '0' : 'N/A',
                                       filled: !hasSec,
                                       fillColor: !hasSec ? Colors.grey.shade100 : null,
@@ -2072,7 +2073,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                                 children: [
                                   const Text('Item Amount', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
-                                  Text('₹${amt.toStringAsFixed(2)}', key: Key('pinv_item_${i}_amount'), style: TextStyle(fontWeight: FontWeight.bold, color: Colors.teal.shade900)),
+                                  Text('${FormatService.currencySymbol}${amt.toStringAsFixed(2)}', key: Key('pinv_item_${i}_amount'), style: TextStyle(fontWeight: FontWeight.bold, color: Colors.teal.shade900)),
                                 ],
                               ),
                             ),
@@ -2237,7 +2238,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                             key: const Key('pinv_loading_field'),
                             controller: _loadingCtrl,
                             keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                            decoration: const InputDecoration(labelText: 'Loading Charges (₹)', hintText: '0', border: OutlineInputBorder(), isDense: true),
+                            decoration: InputDecoration(labelText: 'Loading Charges (${FormatService.currencySymbol})', hintText: '0', border: const OutlineInputBorder(), isDense: true),
                             onChanged: (_) => setState(() => _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal)),
                           ),
                         ),
@@ -2247,7 +2248,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                             key: const Key('pinv_freight_field'),
                             controller: _freightCtrl,
                             keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                            decoration: const InputDecoration(labelText: 'Freight Charges (₹)', hintText: '0', border: OutlineInputBorder(), isDense: true),
+                            decoration: InputDecoration(labelText: 'Freight Charges (${FormatService.currencySymbol})', hintText: '0', border: const OutlineInputBorder(), isDense: true),
                             onChanged: (_) => setState(() => _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal)),
                           ),
                         ),
@@ -2350,7 +2351,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                             children: [
                               const Text('Grand Total', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
                               Text(
-                                '₹${(summary['grand_total'] ?? 0).toStringAsFixed(2)}',
+                                '${FormatService.currencySymbol}${(summary['grand_total'] ?? 0).toStringAsFixed(2)}',
                                 key: const Key('pinv_grand_total_text'),
                                 style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.teal.shade900),
                               ),
@@ -2374,8 +2375,8 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                         border: Border.all(color: Colors.amber.shade300),
                       ),
                       child: Text(
-                        'Recorded Payment History ($_paymentHistoryCount payment(s)): Paid ₹${_recordedPaymentTotal.toStringAsFixed(2)}'
-                        '${_recordedDiscountTotal > 0 ? ' • Discount ₹${_recordedDiscountTotal.toStringAsFixed(2)}' : ''}. '
+                        'Recorded Payment History ($_paymentHistoryCount payment(s)): Paid ${FormatService.currencySymbol}${_recordedPaymentTotal.toStringAsFixed(2)}'
+                        '${_recordedDiscountTotal > 0 ? ' • Discount ${FormatService.currencySymbol}${_recordedDiscountTotal.toStringAsFixed(2)}' : ''}. '
                         'Editing this invoice preserves recorded payments.',
                         key: const Key('pinv_payment_history_lock_banner'),
                         style: TextStyle(fontSize: 11, color: Colors.amber.shade900, fontWeight: FontWeight.w600),
@@ -2387,9 +2388,9 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          Text('Previous Paid Amount (All prior payments): ₹${_previousPaid.toStringAsFixed(2)}', style: TextStyle(fontWeight: FontWeight.w600, color: Colors.blueGrey.shade700)),
+                          Text('Previous Paid Amount (All prior payments): ${FormatService.currencySymbol}${_previousPaid.toStringAsFixed(2)}', style: TextStyle(fontWeight: FontWeight.w600, color: Colors.blueGrey.shade700)),
                           if (_originalLinkedGrandTotal > 0)
-                            Text('Orig. Total: ₹${_originalLinkedGrandTotal.toStringAsFixed(2)}', style: TextStyle(fontWeight: FontWeight.w600, color: Colors.teal.shade800)),
+                            Text('Orig. Total: ${FormatService.currencySymbol}${_originalLinkedGrandTotal.toStringAsFixed(2)}', style: TextStyle(fontWeight: FontWeight.w600, color: Colors.teal.shade800)),
                         ],
                       ),
                     ),
@@ -2402,7 +2403,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                           readOnly: _recordedPaymentTotal > 0,
                           keyboardType: const TextInputType.numberWithOptions(decimal: true),
                           decoration: InputDecoration(
-                            labelText: _recordedPaymentTotal > 0 ? 'Current Paid Amount (Locked by History)' : 'Current Paid Amount (₹)',
+                            labelText: _recordedPaymentTotal > 0 ? 'Current Paid Amount (Locked by History)' : 'Current Paid Amount (${FormatService.currencySymbol})',
                             border: const OutlineInputBorder(),
                             isDense: true,
                             filled: _recordedPaymentTotal > 0,
@@ -2420,7 +2421,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                           key: const Key('pinv_discount_field'),
                           controller: _discountCtrl,
                           keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                          decoration: const InputDecoration(labelText: 'Discount (₹)', hintText: '0', border: OutlineInputBorder(), isDense: true),
+                          decoration: InputDecoration(labelText: 'Discount (${FormatService.currencySymbol})', hintText: '0', border: const OutlineInputBorder(), isDense: true),
                           onChanged: (_) {
                             _recalculateBalanceFromInputs(fallbackGrandTotal: _originalLinkedGrandTotal);
                             setState(() {});
@@ -2433,7 +2434,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                           key: const Key('pinv_balance_field'),
                           controller: _balanceAmountCtrl,
                           keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                          decoration: const InputDecoration(labelText: 'Balance Amount (₹)', border: OutlineInputBorder(), isDense: true),
+                          decoration: InputDecoration(labelText: 'Balance Amount (${FormatService.currencySymbol})', border: const OutlineInputBorder(), isDense: true),
                           onChanged: (_) {
                             _recalculatePaidFromBalance();
                             setState(() {});
@@ -2446,7 +2447,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text('Cumulative Paid: ₹${cumulativePaid.toStringAsFixed(2)}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                      Text('Cumulative Paid: ${FormatService.currencySymbol}${cumulativePaid.toStringAsFixed(2)}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                         decoration: BoxDecoration(
@@ -2510,7 +2511,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                               isDense: true,
                               suffixIcon: Icon(Icons.calendar_today, size: 16),
                             ),
-                            child: Text(_fmtDate(_paymentDate)),
+                            child: Text(FormatService.formatDate(_paymentDate)),
                           ),
                         ),
                       ),

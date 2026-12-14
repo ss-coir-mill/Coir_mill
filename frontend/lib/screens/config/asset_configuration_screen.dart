@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import '../../services/asset_config_service.dart';
+import '../../services/format_service.dart';
 import 'asset_category_create_screen.dart';
 
 /// Unified Asset Configuration Screen
@@ -1665,17 +1666,17 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
                               border: OutlineInputBorder(),
                               isDense: true,
                             ),
-                            items: const [
-                              DropdownMenuItem(value: 'text', child: Text('Text')),
-                              DropdownMenuItem(value: 'number', child: Text('Number')),
-                              DropdownMenuItem(value: 'decimal', child: Text('Decimal')),
-                              DropdownMenuItem(value: 'currency', child: Text('Currency (₹)')),
-                              DropdownMenuItem(value: 'date', child: Text('Date')),
-                              DropdownMenuItem(value: 'dropdown', child: Text('Dropdown')),
-                              DropdownMenuItem(value: 'multi_select', child: Text('Multi-select')),
-                              DropdownMenuItem(value: 'boolean', child: Text('Boolean (Yes/No)')),
-                              DropdownMenuItem(value: 'textarea', child: Text('Textarea / Long text')),
-                              DropdownMenuItem(value: 'gps', child: Text('GPS Coordinates')),
+                            items: [
+                              const DropdownMenuItem(value: 'text', child: Text('Text')),
+                              const DropdownMenuItem(value: 'number', child: Text('Number')),
+                              const DropdownMenuItem(value: 'decimal', child: Text('Decimal')),
+                              DropdownMenuItem(value: 'currency', child: Text('Currency (${FormatService.currencySymbol})')),
+                              const DropdownMenuItem(value: 'date', child: Text('Date')),
+                              const DropdownMenuItem(value: 'dropdown', child: Text('Dropdown')),
+                              const DropdownMenuItem(value: 'multi_select', child: Text('Multi-select')),
+                              const DropdownMenuItem(value: 'boolean', child: Text('Boolean (Yes/No)')),
+                              const DropdownMenuItem(value: 'textarea', child: Text('Textarea / Long text')),
+                              const DropdownMenuItem(value: 'gps', child: Text('GPS Coordinates')),
                             ],
                             onChanged: (val) => setDialogState(() {
                               selectedType = val ?? 'text';
@@ -1689,10 +1690,10 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
                         Expanded(
                           child: TextField(
                             controller: unitCtrl,
-                            decoration: const InputDecoration(
+                            decoration: InputDecoration(
                               labelText: 'Unit (optional)',
-                              hintText: 'e.g. kg, HP, Ltr, ₹',
-                              border: OutlineInputBorder(),
+                              hintText: 'e.g. kg, HP, Ltr, ${FormatService.currencySymbol}',
+                              border: const OutlineInputBorder(),
                               isDense: true,
                             ),
                           ),
@@ -1913,9 +1914,9 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
                     if (isCore) ...[
                       TextField(
                         controller: unitCtrl,
-                        decoration: const InputDecoration(
-                          labelText: 'Unit (e.g. ₹, kg, HP)',
-                          border: OutlineInputBorder(),
+                        decoration: InputDecoration(
+                          labelText: 'Unit (e.g. ${FormatService.currencySymbol}, kg, HP)',
+                          border: const OutlineInputBorder(),
                           isDense: true,
                         ),
                       ),
@@ -1947,17 +1948,17 @@ class _AssetConfigurationScreenState extends State<AssetConfigurationScreen> {
                                 border: OutlineInputBorder(),
                                 isDense: true,
                               ),
-                              items: const [
-                                DropdownMenuItem(value: 'text', child: Text('Text')),
-                                DropdownMenuItem(value: 'number', child: Text('Number')),
-                                DropdownMenuItem(value: 'decimal', child: Text('Decimal')),
-                                DropdownMenuItem(value: 'currency', child: Text('Currency (₹)')),
-                                DropdownMenuItem(value: 'date', child: Text('Date')),
-                                DropdownMenuItem(value: 'dropdown', child: Text('Dropdown')),
-                                DropdownMenuItem(value: 'multi_select', child: Text('Multi-select')),
-                                DropdownMenuItem(value: 'boolean', child: Text('Boolean (Yes/No)')),
-                                DropdownMenuItem(value: 'textarea', child: Text('Textarea')),
-                                DropdownMenuItem(value: 'gps', child: Text('GPS Coordinates')),
+                              items: [
+                                const DropdownMenuItem(value: 'text', child: Text('Text')),
+                                const DropdownMenuItem(value: 'number', child: Text('Number')),
+                                const DropdownMenuItem(value: 'decimal', child: Text('Decimal')),
+                                DropdownMenuItem(value: 'currency', child: Text('Currency (${FormatService.currencySymbol})')),
+                                const DropdownMenuItem(value: 'date', child: Text('Date')),
+                                const DropdownMenuItem(value: 'dropdown', child: Text('Dropdown')),
+                                const DropdownMenuItem(value: 'multi_select', child: Text('Multi-select')),
+                                const DropdownMenuItem(value: 'boolean', child: Text('Boolean (Yes/No)')),
+                                const DropdownMenuItem(value: 'textarea', child: Text('Textarea')),
+                                const DropdownMenuItem(value: 'gps', child: Text('GPS Coordinates')),
                               ],
                               onChanged: (val) => setDialogState(() => selectedType = val ?? selectedType),
                             ),

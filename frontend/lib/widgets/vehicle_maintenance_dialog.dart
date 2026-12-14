@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:file_picker/file_picker.dart';
 import '../services/api_service.dart';
+import '../services/format_service.dart';
 import 'contextual_lookup_dropdown.dart';
 
 class VehicleMaintenanceDialog extends StatefulWidget {
@@ -332,7 +333,7 @@ class _VehicleMaintenanceDialogState extends State<VehicleMaintenanceDialog> {
                                     suffixIcon: Icon(Icons.calendar_today),
                                   ),
                                   child: Text(
-                                    "${_date.day.toString().padLeft(2, '0')}-${_date.month.toString().padLeft(2, '0')}-${_date.year}",
+                                    FormatService.formatDate(_date),
                                   ),
                                 ),
                               ),
@@ -375,7 +376,7 @@ class _VehicleMaintenanceDialogState extends State<VehicleMaintenanceDialog> {
                                         mainAxisSize: MainAxisSize.min,
                                         children: [
                                           Text(
-                                            '₹${(p['amount'] as double).toStringAsFixed(2)}',
+                                            '${FormatService.currencySymbol}${(p['amount'] as double).toStringAsFixed(2)}',
                                             style: const TextStyle(
                                               fontWeight: FontWeight.bold,
                                             ),
@@ -427,7 +428,7 @@ class _VehicleMaintenanceDialogState extends State<VehicleMaintenanceDialog> {
                           children: [
                             Expanded(
                               child: Text(
-                                'Total: ₹${_totalAmount.toStringAsFixed(2)}',
+                                'Total: ${FormatService.currencySymbol}${_totalAmount.toStringAsFixed(2)}',
                                 style: const TextStyle(
                                   fontSize: 16,
                                   fontWeight: FontWeight.bold,
@@ -439,11 +440,11 @@ class _VehicleMaintenanceDialogState extends State<VehicleMaintenanceDialog> {
                               child: TextFormField(
                                 initialValue: _paid > 0 ? _paid.toString() : '',
                                 keyboardType: TextInputType.number,
-                                decoration: const InputDecoration(
+                                decoration: InputDecoration(
                                   labelText: 'Paid Amount',
-                                  border: OutlineInputBorder(),
+                                  border: const OutlineInputBorder(),
                                   isDense: true,
-                                  prefixText: '₹',
+                                  prefixText: '${FormatService.currencySymbol} ',
                                 ),
                                 onChanged: (v) {
                                   setState(() {
@@ -455,7 +456,7 @@ class _VehicleMaintenanceDialogState extends State<VehicleMaintenanceDialog> {
                             const SizedBox(width: 12),
                             Expanded(
                               child: Text(
-                                'Unpaid: ₹${_unpaidAmount.toStringAsFixed(2)}',
+                                'Unpaid: ${FormatService.currencySymbol}${_unpaidAmount.toStringAsFixed(2)}',
                                 style: TextStyle(
                                   fontSize: 16,
                                   fontWeight: FontWeight.bold,
@@ -718,10 +719,10 @@ class _ParticularDialogState extends State<ParticularDialog> {
               TextFormField(
                 controller: _amountCtrl,
                 keyboardType: TextInputType.number,
-                decoration: const InputDecoration(
+                decoration: InputDecoration(
                   labelText: 'Amount *',
-                  prefixText: '₹',
-                  border: OutlineInputBorder(),
+                  prefixText: '${FormatService.currencySymbol} ',
+                  border: const OutlineInputBorder(),
                   isDense: true,
                 ),
                 validator: (v) =>

@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 
 import '../providers/company_provider.dart';
 import '../services/api_service.dart';
+import '../services/format_service.dart';
 import '../services/transaction_service.dart';
 import '../widgets/custom_scaffold.dart';
 import 'access_denied_screen.dart';
@@ -262,13 +263,13 @@ class _IntercompanyTransferScreenState
         SnackBar(
           content: Text(
             res['is_same_company'] == true
-                ? 'Transferred ₹${amount.toStringAsFixed(2)} to ${targetAccName.isNotEmpty ? targetAccName : targetName}'
+                ? 'Transferred ${FormatService.currencySymbol}${amount.toStringAsFixed(2)} to ${targetAccName.isNotEmpty ? targetAccName : targetName}'
                     '${ref.isNotEmpty ? ' (Ref: $ref)' : ''}'
-                    '${newBal != null ? ' • Source Balance: ₹${newBal.toStringAsFixed(2)}' : ''}'
-                : 'Transferred ₹${amount.toStringAsFixed(2)} to $targetName'
+                    '${newBal != null ? ' • Source Balance: ${FormatService.currencySymbol}${newBal.toStringAsFixed(2)}' : ''}'
+                : 'Transferred ${FormatService.currencySymbol}${amount.toStringAsFixed(2)} to $targetName'
                     '${targetAccName.isNotEmpty ? ' ($targetAccName)' : ''}'
                     '${ref.isNotEmpty ? ' (Ref: $ref)' : ''}'
-                    '${newBal != null ? ' • New Balance: ₹${newBal.toStringAsFixed(2)}' : ''}',
+                    '${newBal != null ? ' • New Balance: ${FormatService.currencySymbol}${newBal.toStringAsFixed(2)}' : ''}',
           ),
           backgroundColor: Colors.green.shade700,
         ),
@@ -427,7 +428,7 @@ class _IntercompanyTransferScreenState
                                       return DropdownMenuItem<int>(
                                         value: id,
                                         child: Text(
-                                          '$name (₹${bal.toStringAsFixed(2)})',
+                                          '$name (${FormatService.currencySymbol}${bal.toStringAsFixed(2)})',
                                           overflow: TextOverflow.ellipsis,
                                         ),
                                       );
@@ -491,10 +492,10 @@ class _IntercompanyTransferScreenState
                                     FilteringTextInputFormatter.allow(
                                         RegExp(r'^\d*\.?\d{0,2}')),
                                   ],
-                                  decoration: const InputDecoration(
-                                    labelText: 'Amount (₹) *',
-                                    border: OutlineInputBorder(),
-                                    prefixIcon: Icon(Icons.currency_rupee),
+                                  decoration: InputDecoration(
+                                    labelText: 'Amount (${FormatService.currencySymbol}) *',
+                                    border: const OutlineInputBorder(),
+                                    prefixIcon: const Icon(Icons.payments_outlined),
                                     hintText: 'Enter amount to transfer',
                                   ),
                                   validator: (v) {
@@ -646,8 +647,7 @@ class _IntercompanyTransferScreenState
                                       prefixIcon: Icon(Icons.calendar_today),
                                     ),
                                     child: Text(
-                                      DateFormat('dd MMM yyyy')
-                                          .format(_txnDate),
+                                      FormatService.formatDate(_txnDate),
                                     ),
                                   ),
                                 ),

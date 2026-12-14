@@ -7,6 +7,7 @@ import 'package:intl/intl.dart';
 import '../../services/asset_service.dart';
 import '../../services/asset_config_service.dart';
 import '../../services/asset_report_service.dart';
+import '../../services/format_service.dart';
 import '../../services/sync_service.dart';
 import '../config/asset_configuration_screen.dart';
 import 'asset_form_screen.dart';
@@ -1047,7 +1048,7 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
                               : const Icon(Icons.calendar_today, size: 16),
                         ),
                         child: Text(
-                          _maintFromDate != null ? DateFormat('dd MMM yyyy').format(_maintFromDate!) : 'Any',
+                          _maintFromDate != null ? FormatService.formatDate(_maintFromDate!) : 'Any',
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(fontSize: 13, color: _maintFromDate != null ? Colors.black87 : Colors.grey.shade600),
                         ),
@@ -1083,7 +1084,7 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
                               : const Icon(Icons.calendar_today, size: 16),
                         ),
                         child: Text(
-                          _maintToDate != null ? DateFormat('dd MMM yyyy').format(_maintToDate!) : 'Any',
+                          _maintToDate != null ? FormatService.formatDate(_maintToDate!) : 'Any',
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(fontSize: 13, color: _maintToDate != null ? Colors.black87 : Colors.grey.shade600),
                         ),
@@ -1273,7 +1274,7 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
                                     children: [
                                       if (maint['maintenance_date'] != null)
                                         Text(
-                                          'Date: ${DateFormat('dd MMM yyyy').format(DateTime.parse(maint['maintenance_date']))}',
+                                          'Date: ${FormatService.formatDate(maint['maintenance_date'])}',
                                           style: TextStyle(fontSize: 11, color: Colors.grey.shade700),
                                         ),
                                       if (maint['service_center'] != null)
@@ -1475,7 +1476,7 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
             ..._reminders.map((rem) {
               final days = (rem['days_remaining'] as num?)?.toInt() ?? 0;
               final isOverdue = days < 0;
-              final dateStr = rem['due_date'] != null ? DateFormat('dd MMM yyyy').format(DateTime.parse(rem['due_date'])) : '';
+              final dateStr = rem['due_date'] != null ? FormatService.formatDate(rem['due_date']) : '';
 
               return Container(
                 margin: const EdgeInsets.only(bottom: 8),

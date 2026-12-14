@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../services/api_service.dart';
+import '../services/format_service.dart';
 import 'contextual_lookup_dropdown.dart';
 
 class FactoryAssetMaintenanceDialog extends StatefulWidget {
@@ -301,7 +302,7 @@ class _FactoryAssetMaintenanceDialogState
                                   labelText: 'Date',
                                 ),
                                 child: Text(
-                                  '${_date.day}/${_date.month}/${_date.year}',
+                                  FormatService.formatDate(_date),
                                 ),
                               ),
                             ),
@@ -394,13 +395,13 @@ class _FactoryAssetMaintenanceDialogState
                                       '${p['type']} - ${p['particular']}',
                                     ),
                                     subtitle: Text(
-                                      '${p['count']} ${p['unit']} @ ₹${(p['amount'] / (p['count'] > 0 ? p['count'] : 1)).toStringAsFixed(2)}',
+                                      '${p['count']} ${p['unit']} @ ${FormatService.currencySymbol}${(p['amount'] / (p['count'] > 0 ? p['count'] : 1)).toStringAsFixed(2)}',
                                     ),
                                     trailing: Wrap(
                                       crossAxisAlignment: WrapCrossAlignment.center,
                                       children: [
                                         Text(
-                                          '₹${p['amount']}',
+                                          '${FormatService.currencySymbol}${p['amount']}',
                                           style: const TextStyle(
                                             fontWeight: FontWeight.bold,
                                           ),
@@ -479,7 +480,7 @@ class _FactoryAssetMaintenanceDialogState
                             FittedBox(
                               fit: BoxFit.scaleDown,
                               child: Text(
-                                '₹ ${_totalAmount.toStringAsFixed(2)}',
+                                '${FormatService.currencySymbol} ${_totalAmount.toStringAsFixed(2)}',
                                 style: TextStyle(
                                   fontSize: 20,
                                   fontWeight: FontWeight.bold,
@@ -663,8 +664,8 @@ class _FactoryParticularDialogState extends State<FactoryParticularDialog> {
               const SizedBox(height: 16),
               TextFormField(
                 controller: _amountCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Balance Due (₹)',
+                decoration: InputDecoration(
+                  labelText: 'Balance Due (${FormatService.currencySymbol})',
                 ),
                 keyboardType: TextInputType.number,
                 validator: (val) =>

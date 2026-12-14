@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../services/api_service.dart';
 import '../services/calculation_service.dart';
+import '../services/format_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class ProductionTab extends StatefulWidget {
@@ -110,7 +111,7 @@ class _ProductionTabState extends State<ProductionTab> {
                 label: Text(
                   _startDate == null
                       ? "Select Date Range"
-                      : "${_startDate!.day}/${_startDate!.month}/${_startDate!.year} - ${_endDate!.day}/${_endDate!.month}/${_endDate!.year}",
+                      : "${FormatService.formatDate(_startDate)} - ${FormatService.formatDate(_endDate)}",
                 ),
               ),
               const SizedBox(height: 20),
@@ -956,7 +957,7 @@ class _ProductionTabState extends State<ProductionTab> {
                       SizedBox(
                         width: 80,
                         child: Text(
-                          "${dt.day}/${dt.month}/${dt.year}",
+                          FormatService.formatDate(dt),
                           style: const TextStyle(
                             fontSize: 10,
                             color: Colors.black,

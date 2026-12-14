@@ -5,6 +5,7 @@ import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
 import '../services/api_service.dart';
 import '../services/calculation_service.dart';
+import '../services/format_service.dart';
 import '../services/sync_service.dart';
 import '../providers/company_provider.dart';
 import '../widgets/contextual_lookup_dropdown.dart';
@@ -38,7 +39,7 @@ String formatWageRate(String? type, dynamic rate) {
         )
       : r.toStringAsFixed(2);
   final String unit = getWageRateUnit(type ?? '');
-  return '₹$formattedRate $unit'.trim();
+  return '${FormatService.currencySymbol}$formattedRate $unit'.trim();
 }
 
 class EmployeesTab extends StatefulWidget {
@@ -559,7 +560,7 @@ class _EmployeesTabState extends State<EmployeesTab> {
                       decoration: InputDecoration(
                         labelText: 'Salary / Wage Rate *',
                         border: const OutlineInputBorder(),
-                        prefixText: '₹ ',
+                        prefixText: '${FormatService.currencySymbol} ',
                         suffixText: unit,
                         helperText: selectedWageType == 'Hourly'
                             ? 'Salary for 1 hour (e.g. 150, or 0)'
@@ -616,7 +617,7 @@ class _EmployeesTabState extends State<EmployeesTab> {
                                   permissionRateCtrl.text = '0';
                                   setDialogState(() {});
                                 },
-                                child: const Text('Set ₹0', style: TextStyle(fontSize: 11)),
+                                child: Text('Set ${FormatService.currencySymbol}0', style: const TextStyle(fontSize: 11)),
                               ),
                             ],
                             if (conversionMode == 'manual') ...[
@@ -631,7 +632,7 @@ class _EmployeesTabState extends State<EmployeesTab> {
                                   conversionMode = 'auto';
                                   recomputeAddAutoRate(setDialogState);
                                 },
-                                child: Text('Use Auto (₹${autoConversionRate.toStringAsFixed(2)})', style: const TextStyle(fontSize: 11)),
+                                child: Text('Use Auto (${FormatService.currencySymbol}${autoConversionRate.toStringAsFixed(2)})', style: const TextStyle(fontSize: 11)),
                               ),
                             ],
                           ],
@@ -655,7 +656,7 @@ class _EmployeesTabState extends State<EmployeesTab> {
                         labelText: 'Conversion Rate (Permission Rate)',
                         border: const OutlineInputBorder(),
                         isDense: true,
-                        prefixText: '₹ ',
+                        prefixText: '${FormatService.currencySymbol} ',
                         suffixText: '/ hr',
                         suffixIcon: IconButton(
                           icon: const Icon(Icons.calculate),
@@ -666,8 +667,8 @@ class _EmployeesTabState extends State<EmployeesTab> {
                           },
                         ),
                         helperText: canOverrideRate
-                            ? 'Auto = ₹${autoConversionRate.toStringAsFixed(2)}/hr (0 or custom override allowed)'
-                            : 'Auto = ₹${autoConversionRate.toStringAsFixed(2)}/hr (enter 0 for ₹0/hr)',
+                            ? 'Auto = ${FormatService.currencySymbol}${autoConversionRate.toStringAsFixed(2)}/hr (0 or custom override allowed)'
+                            : 'Auto = ${FormatService.currencySymbol}${autoConversionRate.toStringAsFixed(2)}/hr (enter 0 for ${FormatService.currencySymbol}0/hr)',
                       ),
                     ),
                   ],
@@ -726,7 +727,7 @@ class _EmployeesTabState extends State<EmployeesTab> {
                         parsedConv > 0 &&
                         (parsedConv - autoConversionRate).abs() > 0.01) {
                       setDialogState(
-                        () => errorMessage = 'Only ₹0 or Auto Conversion Rate is allowed without override permission',
+                        () => errorMessage = 'Only ${FormatService.currencySymbol}0 or Auto Conversion Rate is allowed without override permission',
                       );
                       return;
                     }
@@ -1314,8 +1315,8 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
         (parsedConv ?? 0.0) > 0 &&
         ((parsedConv ?? 0.0) - _autoCalculatedRate).abs() > 0.01) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Only ₹0 or Auto Conversion Rate is allowed without override permission'),
+        SnackBar(
+          content: Text('Only ${FormatService.currencySymbol}0 or Auto Conversion Rate is allowed without override permission'),
         ),
       );
       return;
@@ -1338,8 +1339,8 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
             title: const Text('Update Conversion Rate?'),
             content: Text(
               'Salary or Daily Working Hours changed while Conversion Rate is manually overridden '
-              '(₹${_permissionRateCtrl.text}/hr).\n\n'
-              'Would you like to update it to the new Auto-Calculated rate (₹${_autoCalculatedRate.toStringAsFixed(2)}/hr) or keep your manual override?',
+              '(${FormatService.currencySymbol}${_permissionRateCtrl.text}/hr).\n\n'
+              'Would you like to update it to the new Auto-Calculated rate (${FormatService.currencySymbol}${_autoCalculatedRate.toStringAsFixed(2)}/hr) or keep your manual override?',
             ),
             actions: [
               TextButton(
@@ -1489,10 +1490,10 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                 TextField(
                   controller: amountCtrl,
                   keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                  decoration: const InputDecoration(
+                  decoration: InputDecoration(
                     labelText: 'Advance Amount *',
-                    prefixText: '₹ ',
-                    border: OutlineInputBorder(),
+                    prefixText: '${FormatService.currencySymbol} ',
+                    border: const OutlineInputBorder(),
                   ),
                 ),
                 const SizedBox(height: 12),
@@ -1598,7 +1599,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
       builder: (ctx) => AlertDialog(
         title: const Text('Delete Employee Advance?'),
         content: Text(
-          'Delete Advance of ₹${amount.toStringAsFixed(2)} dated $date?\n\n'
+          'Delete Advance of ${FormatService.currencySymbol}${amount.toStringAsFixed(2)} dated $date?\n\n'
           '• This advance entry will be removed from Employee Account Ledger.\n'
           '• The linked Daily Ledger transaction will also be removed and payment account balance recalculated.',
         ),
@@ -1836,7 +1837,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                         decoration: InputDecoration(
                           labelText: 'Salary / Wage Rate',
                           border: const OutlineInputBorder(),
-                          prefixText: '₹ ',
+                          prefixText: '${FormatService.currencySymbol} ',
                           suffixText: unit,
                           helperText: _selectedWageType == 'Hourly'
                               ? 'Salary for 1 hour (e.g. 150, or 0)'
@@ -1888,7 +1889,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                                     _permissionRateMode = 'manual';
                                     _permissionRateCtrl.text = '0';
                                   }),
-                                  child: const Text('Set ₹0', style: TextStyle(fontSize: 11)),
+                                  child: Text('Set ${FormatService.currencySymbol}0', style: const TextStyle(fontSize: 11)),
                                 ),
                               ],
                               if (_permissionRateMode == 'manual' && canEditComp) ...[
@@ -1903,7 +1904,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                                     _permissionRateMode = 'auto';
                                     _recomputeEditAutoRate();
                                   }),
-                                  child: Text('Reset to Auto (₹${_autoCalculatedRate.toStringAsFixed(2)})', style: const TextStyle(fontSize: 11)),
+                                  child: Text('Reset to Auto (${FormatService.currencySymbol}${_autoCalculatedRate.toStringAsFixed(2)})', style: const TextStyle(fontSize: 11)),
                                 ),
                               ],
                             ],
@@ -1931,7 +1932,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                           labelText: 'Conversion Rate (Permission Rate)',
                           border: const OutlineInputBorder(),
                           isDense: true,
-                          prefixText: '₹ ',
+                          prefixText: '${FormatService.currencySymbol} ',
                           suffixText: '/ hr',
                           suffixIcon: IconButton(
                             icon: const Icon(Icons.calculate),
@@ -1944,8 +1945,8 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                                 : null,
                           ),
                           helperText: canOverrideConv
-                              ? 'Auto = ₹${_autoCalculatedRate.toStringAsFixed(2)}/hr (${_permissionRateMode == 'manual' ? 'Manual override active' : '0 or custom allowed'})'
-                              : 'Auto = ₹${_autoCalculatedRate.toStringAsFixed(2)}/hr (enter 0 for ₹0/hr)',
+                              ? 'Auto = ${FormatService.currencySymbol}${_autoCalculatedRate.toStringAsFixed(2)}/hr (${_permissionRateMode == 'manual' ? 'Manual override active' : '0 or custom allowed'})'
+                              : 'Auto = ${FormatService.currencySymbol}${_autoCalculatedRate.toStringAsFixed(2)}/hr (enter 0 for ${FormatService.currencySymbol}0/hr)',
                         ),
                       ),
                     ],
@@ -2171,7 +2172,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                       ),
                       const SizedBox(height: 8),
                       Text(
-                        '₹${_advanceBalance.toStringAsFixed(2)}',
+                        '${FormatService.currencySymbol}${_advanceBalance.toStringAsFixed(2)}',
                         style: TextStyle(
                           fontSize: 22,
                           fontWeight: FontWeight.bold,
@@ -2198,7 +2199,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                       ),
                       const SizedBox(height: 8),
                       Text(
-                        '₹${_payrollBalanceDue.toStringAsFixed(2)}',
+                        '${FormatService.currencySymbol}${_payrollBalanceDue.toStringAsFixed(2)}',
                         style: TextStyle(
                           fontSize: 22,
                           fontWeight: FontWeight.bold,
@@ -2256,9 +2257,9 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                         Expanded(
                           child: TextField(
                             controller: _advanceAmountCtrl,
-                            decoration: const InputDecoration(
-                              labelText: 'Advance Amount (₹)',
-                              border: OutlineInputBorder(),
+                            decoration: InputDecoration(
+                              labelText: 'Advance Amount (${FormatService.currencySymbol})',
+                              border: const OutlineInputBorder(),
                               isDense: true,
                             ),
                             keyboardType: TextInputType.number,
@@ -2399,7 +2400,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                                 children: [
                                   Expanded(child: Text('Date: $date | Purpose: $purpose', style: const TextStyle(fontWeight: FontWeight.bold))),
                                   const SizedBox(width: 8),
-                                  Text('Bal: ₹${bal.toStringAsFixed(0)}', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.blue)),
+                                  Text('Bal: ${FormatService.currencySymbol}${bal.toStringAsFixed(0)}', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.blue)),
                                   if (item['can_delete'] == true)
                                     Builder(
                                       builder: (ctx) {
@@ -2536,7 +2537,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
             mainAxisSize: MainAxisSize.min,
             children: [
               Text(
-                '₹${netSalary.toStringAsFixed(0)}',
+                '${FormatService.currencySymbol}${netSalary.toStringAsFixed(0)}',
                 style: const TextStyle(
                   fontWeight: FontWeight.bold,
                   fontSize: 16,
@@ -2891,7 +2892,7 @@ class _EmployeePayrollDetailScreenState
             ),
           ),
           Text(
-            '₹${amount.toStringAsFixed(0)}',
+            '${FormatService.currencySymbol}${amount.toStringAsFixed(0)}',
             style: TextStyle(
               fontSize: 15,
               fontWeight: FontWeight.bold,
@@ -3269,7 +3270,7 @@ class _EmployeePayrollDetailScreenState
                                 ),
                               ),
                               Text(
-                                '₹${amt.toStringAsFixed(0)}',
+                                '${FormatService.currencySymbol}${amt.toStringAsFixed(0)}',
                                 style: const TextStyle(
                                   fontSize: 15,
                                   fontWeight: FontWeight.w600,

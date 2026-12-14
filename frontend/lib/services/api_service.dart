@@ -18,6 +18,8 @@ import 'calculation_service.dart';
 
 import 'transaction_service.dart';
 
+import 'format_service.dart';
+
 import 'sync_service.dart';
 
 import 'invoice_service.dart';
@@ -3678,7 +3680,7 @@ class ApiService {
         return true;
       }
 
-      // If backend explicitly rejected with 4xx or 5xx, surface the exact detail error
+      // If backend explicitly rejected with 4xx or 5xx, surface the exact detail error and NEVER fall back to local DB
       if (res.statusCode >= 400) {
         String errorMsg = 'Failed to update permissions (HTTP ${res.statusCode})';
         try {
@@ -3691,11 +3693,11 @@ class ApiService {
         } catch (_) {
           if (res.body.isNotEmpty) errorMsg = res.body;
         }
-        throw Exception(errorMsg);
+        throw StateError('HTTP_REJECTION::$errorMsg');
       }
     } catch (e) {
-      if (e is Exception && e.toString().contains('Failed to update permissions') || e.toString().contains('Privilege escalation') || e.toString().contains('Users cannot modify')) {
-        rethrow;
+      if (e is StateError && e.message.startsWith('HTTP_REJECTION::')) {
+        throw Exception(e.message.substring('HTTP_REJECTION::'.length));
       }
       debugPrint('[ApiService] updateRolePermissions network/fallback error: $e');
       // Network or other failure: proceed to local DB fallback below
@@ -6198,8 +6200,6 @@ class ApiService {
     throw Exception(msg);
   }
 
-
-
   /// Close attendance for a date range and generate salary wage records.
 
   Future<bool> closeAttendance(String fromDate, String toDate) async {
@@ -6585,7 +6585,7 @@ class ApiService {
           if (compId != null && compId > 0) 'company_id': compId,
           'employee_id': emp['id'],
           'date': date,
-          'description': 'Job Work: $jobType ($quantity units @ ₹$pricePerUnit)',
+          'description': 'Job Work: $jobType ($quantity units @ ${FormatService.currencySymbol}$pricePerUnit)',
           'amount': sharePerEmployee,
           'is_paid': 0,
           'payroll_id': 0,
@@ -11380,6 +11380,48 @@ class ApiService {
       return true;
     }
     String msg = 'Failed to delete sub-type';
+    try {
+      final err = jsonDecode(res.body);
+      if (err is Map && err['detail'] != null) msg = err['detail'].toString();
+    } catch (_) {}
+    throw Exception(msg);
+  }
+
+  // --- Organization Date & Currency Format Settings ---
+
+  Future<Map<String, dynamic>> getOrganizationFormatSettings(int orgId) async {
+    await initBaseUrl();
+    final headers = await _getHeaders();
+    final uri = Uri.parse('$_baseUrl/organisations/$orgId/format-settings');
+    final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 15));
+    if (res.statusCode == 200) {
+      return Map<String, dynamic>.from(jsonDecode(res.body));
+    }
+    throw Exception('Failed to load organization format settings (HTTP ${res.statusCode})');
+  }
+
+  Future<Map<String, dynamic>> updateOrganizationFormatSettings(
+    int orgId, {
+    required String dateFormat,
+    required String currencySymbol,
+    required String currencyCode,
+  }) async {
+    await initBaseUrl();
+    final headers = await _getHeaders();
+    final uri = Uri.parse('$_baseUrl/organisations/$orgId/format-settings');
+    final res = await http.put(
+      uri,
+      headers: headers,
+      body: jsonEncode({
+        'date_format': dateFormat,
+        'currency_symbol': currencySymbol,
+        'currency_code': currencyCode,
+      }),
+    ).timeout(const Duration(seconds: 15));
+    if (res.statusCode == 200) {
+      return Map<String, dynamic>.from(jsonDecode(res.body));
+    }
+    String msg = 'Failed to update format settings (HTTP ${res.statusCode})';
     try {
       final err = jsonDecode(res.body);
       if (err is Map && err['detail'] != null) msg = err['detail'].toString();

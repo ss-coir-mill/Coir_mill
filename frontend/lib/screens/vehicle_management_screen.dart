@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:open_file/open_file.dart';
 import '../services/api_service.dart';
+import '../services/format_service.dart';
 import '../services/sync_service.dart';
 import '../services/pdf_invoice_service.dart';
 import '../widgets/custom_scaffold.dart';
@@ -855,7 +856,7 @@ class _VehicleManagementScreenState extends State<VehicleManagementScreen>
                                   size: 14,
                                 ),
                                 label: Text(
-                                  "Purchase Price: ₹${((v['purchase_cost'] as num)).toStringAsFixed(0)}",
+                                  "Purchase Price: ${FormatService.currencySymbol}${((v['purchase_cost'] as num)).toStringAsFixed(0)}",
                                 ),
                                 padding: EdgeInsets.zero,
                                 visualDensity: VisualDensity.compact,
@@ -1013,7 +1014,7 @@ class _VehicleManagementScreenState extends State<VehicleManagementScreen>
                           ),
                         ),
                         Text(
-                          "₹${totalAmt.toStringAsFixed(2)}",
+                          "${FormatService.currencySymbol}${totalAmt.toStringAsFixed(2)}",
                           style: const TextStyle(
                             fontSize: 18,
                             fontWeight: FontWeight.bold,
@@ -1050,7 +1051,7 @@ class _VehicleManagementScreenState extends State<VehicleManagementScreen>
                           "${(m['vehicle_number'] ?? '').toString().toUpperCase()} - ${m['maintenance_date']}",
                         ),
                         subtitle: Text(
-                          "Total: ₹${m['total_amount']} | Paid: ₹${m['paid_amount']} | Unpaid: ₹${m['unpaid_amount']}\nAccount: ${m['payment_account'] ?? '-'} (${m['payment_account_type'] ?? '-'})",
+                          "Total: ${FormatService.currencySymbol}${m['total_amount']} | Paid: ${FormatService.currencySymbol}${m['paid_amount']} | Unpaid: ${FormatService.currencySymbol}${m['unpaid_amount']}\nAccount: ${m['payment_account'] ?? '-'} (${m['payment_account_type'] ?? '-'})",
                         ),
                         isThreeLine: true,
                         trailing: Row(
@@ -1341,22 +1342,22 @@ class _VehicleManagementScreenState extends State<VehicleManagementScreen>
                   children: [
                     _buildReportKpiCard(
                       "Total Expenditure",
-                      "₹${totalSpent.toStringAsFixed(2)}",
+                      "${FormatService.currencySymbol}${totalSpent.toStringAsFixed(2)}",
                       Colors.teal,
                     ),
                     _buildReportKpiCard(
                       "Maintenance Cost",
-                      "₹${totalMaintCost.toStringAsFixed(2)}",
+                      "${FormatService.currencySymbol}${totalMaintCost.toStringAsFixed(2)}",
                       Colors.orange.shade800,
                     ),
                     _buildReportKpiCard(
                       "Spare Parts Cost",
-                      "₹${sparePartsCost.toStringAsFixed(2)}",
+                      "${FormatService.currencySymbol}${sparePartsCost.toStringAsFixed(2)}",
                       Colors.purple.shade700,
                     ),
                     _buildReportKpiCard(
                       "Labour Cost",
-                      "₹${labourCost.toStringAsFixed(2)}",
+                      "${FormatService.currencySymbol}${labourCost.toStringAsFixed(2)}",
                       Colors.blueGrey.shade800,
                     ),
                     _buildReportKpiCard(
@@ -1378,7 +1379,7 @@ class _VehicleManagementScreenState extends State<VehicleManagementScreen>
                     ),
                     _buildReportKpiCard(
                       "Fuel Expenses",
-                      "₹${fuelSpent.toStringAsFixed(2)}",
+                      "${FormatService.currencySymbol}${fuelSpent.toStringAsFixed(2)}",
                       Colors.indigo,
                     ),
                   ],
@@ -1431,7 +1432,7 @@ class _VehicleManagementScreenState extends State<VehicleManagementScreen>
                                           ),
                                         ),
                                         Text(
-                                          "₹${amount.toStringAsFixed(2)} (${(pct * 100).toStringAsFixed(1)}%)",
+                                          "${FormatService.currencySymbol}${amount.toStringAsFixed(2)} (${(pct * 100).toStringAsFixed(1)}%)",
                                         ),
                                       ],
                                     ),
@@ -1492,7 +1493,7 @@ class _VehicleManagementScreenState extends State<VehicleManagementScreen>
                                           ),
                                         ),
                                         Text(
-                                          "₹${amount.toStringAsFixed(2)} (${(pct * 100).toStringAsFixed(1)}%)",
+                                          "${FormatService.currencySymbol}${amount.toStringAsFixed(2)} (${(pct * 100).toStringAsFixed(1)}%)",
                                         ),
                                       ],
                                     ),
@@ -1537,7 +1538,7 @@ class _VehicleManagementScreenState extends State<VehicleManagementScreen>
                             ),
                           ),
                           Text(
-                            "Total Parts Cost: ₹${sparePartsCost.toStringAsFixed(2)}",
+                            "Total Parts Cost: ${FormatService.currencySymbol}${sparePartsCost.toStringAsFixed(2)}",
                             style: const TextStyle(
                               fontWeight: FontWeight.bold,
                               fontSize: 13,
@@ -1609,10 +1610,10 @@ class _VehicleManagementScreenState extends State<VehicleManagementScreen>
                                     ),
                                   ),
                                 ),
-                                DataCell(Text("₹${uPrice.toStringAsFixed(2)}")),
+                                DataCell(Text("${FormatService.currencySymbol}${uPrice.toStringAsFixed(2)}")),
                                 DataCell(
                                   Text(
-                                    "₹${pCost.toStringAsFixed(2)}",
+                                    "${FormatService.currencySymbol}${pCost.toStringAsFixed(2)}",
                                     style: const TextStyle(
                                       fontWeight: FontWeight.bold,
                                     ),
@@ -1620,7 +1621,7 @@ class _VehicleManagementScreenState extends State<VehicleManagementScreen>
                                 ),
                                 DataCell(
                                   Text(
-                                    "₹${tCost.toStringAsFixed(2)}",
+                                    "${FormatService.currencySymbol}${tCost.toStringAsFixed(2)}",
                                     style: TextStyle(
                                       fontWeight: FontWeight.bold,
                                       color: Colors.teal.shade900,
@@ -1687,7 +1688,7 @@ class _VehicleManagementScreenState extends State<VehicleManagementScreen>
                                 DataCell(Text(e['vendor'] ?? '-')),
                                 DataCell(
                                   Text(
-                                    "₹${((e['amount'] ?? 0.0) as num).toStringAsFixed(2)}",
+                                    "${FormatService.currencySymbol}${((e['amount'] ?? 0.0) as num).toStringAsFixed(2)}",
                                     style: const TextStyle(
                                       fontWeight: FontWeight.bold,
                                     ),

@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
-import 'package:intl/intl.dart';
 import '../screens/assets/asset_detail_screen.dart';
+import '../services/format_service.dart';
 
 class ExpiryMilestoneMeta {
   final String key;
@@ -349,11 +349,9 @@ class _ExpiryNotificationTile extends StatelessWidget {
     final expDateStr = item['expiry_date']?.toString() ?? '';
     final milestoneLabel = item['milestone_label']?.toString() ?? meta.filterLabel;
 
-    String formattedExp = expDateStr;
-    final parsedExp = DateTime.tryParse(expDateStr);
-    if (parsedExp != null) {
-      formattedExp = DateFormat('dd MMM yyyy').format(parsedExp);
-    }
+    final String formattedExp = expDateStr.trim().isEmpty
+        ? expDateStr
+        : FormatService.formatDate(expDateStr);
 
     return Container(
       margin: const EdgeInsets.only(bottom: 6),

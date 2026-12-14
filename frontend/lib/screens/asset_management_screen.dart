@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../services/api_service.dart';
+import '../services/format_service.dart';
 import '../services/sync_service.dart';
 import '../widgets/custom_scaffold.dart';
 import 'vehicle_management_screen.dart';
@@ -238,7 +239,7 @@ class _AssetManagementScreenState extends State<AssetManagementScreen>
       return const Center(child: CircularProgressIndicator());
     }
 
-    final currency = "₹";
+    final currency = FormatService.currencySymbol;
     final totalVehicles = _summary['total_vehicles'] ?? 0;
     final totalMachines = _summary['total_machines'] ?? 0;
     final monthlyVehicleExp = ((_summary['vehicle_expenses_this_month'] ??

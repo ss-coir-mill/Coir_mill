@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../services/api_service.dart';
 import '../services/calculation_service.dart';
+import '../services/format_service.dart';
 import '../services/transaction_service.dart';
 import 'contextual_lookup_dropdown.dart';
 import 'remark_display.dart';
@@ -109,8 +110,7 @@ class _InvoicePaymentDialogState extends State<InvoicePaymentDialog> {
     super.dispose();
   }
 
-  String _fmtDate(DateTime d) =>
-      '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')}/${d.year}';
+  String _fmtDate(DateTime d) => FormatService.formatDate(d);
 
   String _isoDate(DateTime d) =>
       '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
@@ -351,7 +351,7 @@ class _InvoicePaymentDialogState extends State<InvoicePaymentDialog> {
     }
     if (amt + disc > _outstanding + 0.01) {
       setState(() => _errorMessage =
-          'Payment + Discount (₹${(amt + disc).toStringAsFixed(2)}) cannot exceed Outstanding Balance (₹${_outstanding.toStringAsFixed(2)}).');
+          'Payment + Discount (${FormatService.currencySymbol}${(amt + disc).toStringAsFixed(2)}) cannot exceed Outstanding Balance (${FormatService.currencySymbol}${_outstanding.toStringAsFixed(2)}).');
       return;
     }
     if (amt > 0 && (_selectedPaymentAccount == null || _selectedPaymentAccount!.trim().isEmpty)) {
@@ -521,14 +521,14 @@ class _InvoicePaymentDialogState extends State<InvoicePaymentDialog> {
                               ),
                               child: Column(
                                 children: [
-                                  _kvRow('Grand Total', '₹${_grandTotal.toStringAsFixed(2)}'),
-                                  _kvRow('Previously Paid', '₹${_prevPaid.toStringAsFixed(2)}'),
+                                  _kvRow('Grand Total', '${FormatService.currencySymbol}${_grandTotal.toStringAsFixed(2)}'),
+                                  _kvRow('Previously Paid', '${FormatService.currencySymbol}${_prevPaid.toStringAsFixed(2)}'),
                                   if (_prevDiscount > 0)
-                                    _kvRow('Discount Applied', '₹${_prevDiscount.toStringAsFixed(2)}'),
+                                    _kvRow('Discount Applied', '${FormatService.currencySymbol}${_prevDiscount.toStringAsFixed(2)}'),
                                   const Divider(height: 12),
                                   _kvRow(
                                     'Outstanding Balance',
-                                    '₹${_outstanding.toStringAsFixed(2)}',
+                                    '${FormatService.currencySymbol}${_outstanding.toStringAsFixed(2)}',
                                     bold: true,
                                     color: Colors.red.shade800,
                                   ),
@@ -614,9 +614,9 @@ class _InvoicePaymentDialogState extends State<InvoicePaymentDialog> {
                                     key: const Key('inv_pay_amount_field'),
                                     controller: _amountCtrl,
                                     keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                    decoration: const InputDecoration(
-                                      labelText: 'Payment Amount (₹) *',
-                                      border: OutlineInputBorder(),
+                                    decoration: InputDecoration(
+                                      labelText: 'Payment Amount (${FormatService.currencySymbol}) *',
+                                      border: const OutlineInputBorder(),
                                       isDense: true,
                                     ),
                                     onChanged: (_) => setState(() {}),
@@ -629,10 +629,10 @@ class _InvoicePaymentDialogState extends State<InvoicePaymentDialog> {
                                     key: const Key('inv_pay_discount_field'),
                                     controller: _discountCtrl,
                                     keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                    decoration: const InputDecoration(
-                                      labelText: 'Discount (₹)',
+                                    decoration: InputDecoration(
+                                      labelText: 'Discount (${FormatService.currencySymbol})',
                                       hintText: '0.00',
-                                      border: OutlineInputBorder(),
+                                      border: const OutlineInputBorder(),
                                       isDense: true,
                                     ),
                                     onChanged: (_) => setState(() {}),
@@ -644,7 +644,7 @@ class _InvoicePaymentDialogState extends State<InvoicePaymentDialog> {
                             Align(
                               alignment: Alignment.centerRight,
                               child: Text(
-                                'Remaining After This Payment: ₹${afterBal.toStringAsFixed(2)}',
+                                'Remaining After This Payment: ${FormatService.currencySymbol}${afterBal.toStringAsFixed(2)}',
                                 style: TextStyle(
                                   fontWeight: FontWeight.bold,
                                   fontSize: 12,
@@ -882,7 +882,7 @@ class _InvoicePaymentDialogState extends State<InvoicePaymentDialog> {
                                   child: ListTile(
                                     dense: true,
                                     title: Text(
-                                      '₹${pAmt.toStringAsFixed(2)}${pDisc > 0 ? ' + Disc ₹${pDisc.toStringAsFixed(2)}' : ''} • ${p['payment_mode'] ?? ''} (${p['payment_account'] ?? 'N/A'})',
+                                      '${FormatService.currencySymbol}${pAmt.toStringAsFixed(2)}${pDisc > 0 ? ' + Disc ${FormatService.currencySymbol}${pDisc.toStringAsFixed(2)}' : ''} • ${p['payment_mode'] ?? ''} (${p['payment_account'] ?? 'N/A'})',
                                       style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12),
                                     ),
                                     subtitle: Column(

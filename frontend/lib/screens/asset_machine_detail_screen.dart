@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:path/path.dart' as p;
 import '../services/api_service.dart';
+import '../services/format_service.dart';
 import '../services/pdf_invoice_service.dart';
 import '../widgets/custom_scaffold.dart';
 import '../widgets/asset_dialogs.dart';
@@ -56,7 +57,7 @@ class _AssetMachineDetailScreenState extends State<AssetMachineDetailScreen>
     if (dStr == null || dStr.toString().trim().isEmpty) return '-';
     try {
       final dt = DateTime.parse(dStr.toString());
-      return '${dt.day.toString().padLeft(2, '0')}-${dt.month.toString().padLeft(2, '0')}-${dt.year}';
+      return FormatService.formatDate(dt);
     } catch (_) {
       return dStr.toString();
     }
@@ -255,7 +256,7 @@ class _AssetMachineDetailScreenState extends State<AssetMachineDetailScreen>
                       style: TextStyle(fontSize: 10, color: Colors.grey),
                     ),
                     Text(
-                      '₹${_fmt(totalExpenses)}',
+                      '${FormatService.currencySymbol}${_fmt(totalExpenses)}',
                       style: TextStyle(
                         fontSize: 16,
                         fontWeight: FontWeight.bold,
@@ -372,7 +373,7 @@ class _AssetMachineDetailScreenState extends State<AssetMachineDetailScreen>
                       ),
                       _infoItem(
                         'Purchase Cost',
-                        '₹${_fmt(m['purchase_cost'])}',
+                        '${FormatService.currencySymbol}${_fmt(m['purchase_cost'])}',
                       ),
                       _infoItem(
                         'Location / Area',
@@ -556,7 +557,7 @@ class _AssetMachineDetailScreenState extends State<AssetMachineDetailScreen>
               Text(desc, style: const TextStyle(fontSize: 12)),
             if (partsCost > 0 || labourCost > 0)
               Text(
-                'Parts: ₹${_fmt(partsCost)} + Labour: ₹${_fmt(labourCost)}',
+                'Parts: ${FormatService.currencySymbol}${_fmt(partsCost)} + Labour: ${FormatService.currencySymbol}${_fmt(labourCost)}',
                 style: TextStyle(fontSize: 11, color: Colors.teal.shade800),
               ),
             Row(
@@ -579,7 +580,7 @@ class _AssetMachineDetailScreenState extends State<AssetMachineDetailScreen>
           mainAxisSize: MainAxisSize.min,
           children: [
             Text(
-              '₹${_fmt(amount)}',
+              '${FormatService.currencySymbol}${_fmt(amount)}',
               style: const TextStyle(
                 fontWeight: FontWeight.bold,
                 fontSize: 14,
@@ -768,7 +769,7 @@ class _AssetMachineDetailScreenState extends State<AssetMachineDetailScreen>
             Row(
               children: [
                 Text(
-                  'Serviced: $date • Cost: ₹${_fmt(cost)}',
+                  'Serviced: $date • Cost: ${FormatService.currencySymbol}${_fmt(cost)}',
                   style: TextStyle(fontSize: 11, color: Colors.grey.shade700),
                 ),
                 if (m['unpaid_amount'] != null && (m['unpaid_amount'] as num) > 0) ...[
@@ -780,7 +781,7 @@ class _AssetMachineDetailScreenState extends State<AssetMachineDetailScreen>
                       borderRadius: BorderRadius.circular(3),
                     ),
                     child: Text(
-                      'Unpaid: ₹${_fmt(m['unpaid_amount'])}',
+                      'Unpaid: ${FormatService.currencySymbol}${_fmt(m['unpaid_amount'])}',
                       style: TextStyle(
                         fontSize: 10,
                         fontWeight: FontWeight.bold,
@@ -945,7 +946,7 @@ class _AssetMachineDetailScreenState extends State<AssetMachineDetailScreen>
                   Expanded(
                     child: _buildSparePartKpiCard(
                       'Parts Cost',
-                      '₹${_fmt(totalPartsCost)}',
+                      '${FormatService.currencySymbol}${_fmt(totalPartsCost)}',
                       Icons.payments_outlined,
                       Colors.purple.shade700,
                     ),
@@ -1076,18 +1077,18 @@ class _AssetMachineDetailScreenState extends State<AssetMachineDetailScreen>
                   'Quantity',
                   qty.toStringAsFixed(qty.truncateToDouble() == qty ? 0 : 2),
                 ),
-                _miniInfo('Unit Price', '₹${_fmt(unitPrice)}'),
+                _miniInfo('Unit Price', '${FormatService.currencySymbol}${_fmt(unitPrice)}'),
                 _miniInfo(
                   'Parts Cost',
-                  '₹${_fmt(partsCost)}',
+                  '${FormatService.currencySymbol}${_fmt(partsCost)}',
                   bold: true,
                   color: Colors.teal.shade900,
                 ),
                 if (labourCost > 0)
-                  _miniInfo('Labour Cost', '₹${_fmt(labourCost)}'),
+                  _miniInfo('Labour Cost', '${FormatService.currencySymbol}${_fmt(labourCost)}'),
                 _miniInfo(
                   'Total Cost',
-                  '₹${_fmt(totalCost)}',
+                  '${FormatService.currencySymbol}${_fmt(totalCost)}',
                   bold: true,
                   color: Colors.teal.shade900,
                 ),
@@ -1446,7 +1447,7 @@ class _AssetMachineDetailScreenState extends State<AssetMachineDetailScreen>
                     const Icon(Icons.arrow_circle_right_outlined, color: Colors.orange, size: 18),
                     const SizedBox(width: 8),
                     Expanded(child: Text('from --- $fromDetails', style: const TextStyle(fontSize: 14, color: Colors.black87))),
-                    Text('₹ $debitText', style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Colors.red)),
+                    Text('${FormatService.currencySymbol} $debitText', style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Colors.red)),
                   ],
                 ),
                 const SizedBox(height: 8),
@@ -1455,7 +1456,7 @@ class _AssetMachineDetailScreenState extends State<AssetMachineDetailScreen>
                     const Icon(Icons.arrow_circle_down, color: Colors.blue, size: 18),
                     const SizedBox(width: 8),
                     Expanded(child: Text('to --- $toDetails', style: const TextStyle(fontSize: 14, color: Colors.black87))),
-                    Text('₹ $creditText', style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Colors.green)),
+                    Text('${FormatService.currencySymbol} $creditText', style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Colors.green)),
                   ],
                 ),
               ],

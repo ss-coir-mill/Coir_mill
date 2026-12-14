@@ -163,6 +163,7 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
   Map<String, dynamic>? _selectedRole;
   final Set<int> _selectedPermissionIds = {};
   final Set<int> _initialPermissionIds = {};
+  final Set<int> _nonDelegableGrantedIds = {};
   final Set<int> _userBasePermissionIds = {};
   final Set<int> _userGrantedOverrideIds = {};
   final Set<int> _userRevokedOverrideIds = {};
@@ -446,12 +447,16 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
 
       // Select initial role (Role Only mode default) or fallback to initial user with role
       if (_roles.isNotEmpty) {
-        int targetId = widget.initialRoleId ?? _roles.first['id'] as int;
-        final match = _roles.firstWhere((r) => r['id'] == targetId, orElse: () => _roles.first);
+        final dynamic defaultRole = widget.initialRoleId != null
+            ? _roles.firstWhere((r) => r['id'] == widget.initialRoleId, orElse: () => _roles.first)
+            : _roles.firstWhere(
+                (r) => !_isSystemRole(r),
+                orElse: () => _roles.first,
+              );
         _selectedUserId = null;
         _selectedUser = null;
         _clearUserOverrideState();
-        await _selectRole(match['id'] as int);
+        await _selectRole(defaultRole['id'] as int);
       } else if (_users.isNotEmpty) {
         final firstValidUser = _users.firstWhere(
           (u) => _findRoleForUser(u) != null,
@@ -477,6 +482,11 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
     return _authorizedVerifierUserIds.contains(userId);
   }
 
+  bool get _isSuperUser {
+    final cp = Provider.of<CompanyProvider>(context, listen: false);
+    return cp.isSuperAdmin || cp.isSystemLevelScope || cp.isGlobalAdmin || cp.hasSuperAdminAuthority;
+  }
+
   bool _isSystemRole(dynamic role) {
     if (role == null || role is! Map) return false;
     final scope = (role['scope'] ?? '').toString().toLowerCase();
@@ -484,15 +494,18 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
     final code = (role['code'] ?? role['role_code'] ?? '').toString().toLowerCase();
     final isSys = role['is_system_role'] == true;
     final rid = role['id'];
-    return scope == 'system' ||
-        isSys ||
+    if (scope == 'system' ||
+        rid == 1 ||
         name.contains('superadmin') ||
         name.contains('super admin') ||
         name.contains('system admin') ||
         code.contains('superadmin') ||
         code.contains('super_admin') ||
-        code.contains('system_admin') ||
-        rid == 1;
+        code.contains('system_admin')) {
+      return true;
+    }
+    // Non-SuperAdmins treat flagged system template roles (e.g. OrgAdmin) as system-protected; SuperAdmin can manage them
+    return !_isSuperUser && isSys;
   }
 
   bool _isSystemUser(dynamic user) {
@@ -542,8 +555,13 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
     try {
       final grantedIds = await _api.fetchRolePermissions(roleId);
       if (mounted) {
+        final visibleIds = _allPermissions.map<int>((p) => p['id'] as int).toSet();
+        final nonDelegable = grantedIds.where((id) => !visibleIds.contains(id)).toSet();
         setState(() {
           _clearUserOverrideState();
+          _nonDelegableGrantedIds
+            ..clear()
+            ..addAll(nonDelegable);
           _selectedPermissionIds.clear();
           _selectedPermissionIds.addAll(grantedIds);
           _initialPermissionIds.clear();
@@ -716,7 +734,7 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
 
     if (_isUserModeActive) {
       if (_isSystemUser(_selectedUser)) return false;
-      if (cp.isSuperAdmin) return true;
+      if (_isSuperUser) return true;
       if (_selectedUserId != null && cp.currentUserId != null && _selectedUserId == cp.currentUserId) {
         return false;
       }
@@ -725,12 +743,22 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
       return true;
     }
 
-    if (cp.isSuperAdmin) return true;
     if (_selectedRole == null) return false;
 
     final roleName = (_selectedRole!['name'] ?? '').toString();
     final roleScope = (_selectedRole!['scope'] ?? '').toString().toLowerCase();
     final roleOrgId = _selectedRole!['organisation_id'] ?? _selectedRole!['organization_id'];
+
+    if (_isSuperUser) {
+      // Immutable SuperAdmin role itself cannot be modified
+      if (roleScope == 'system' ||
+          _selectedRole!['id'] == 1 ||
+          roleName.toLowerCase().contains('superadmin') ||
+          roleName.toLowerCase().contains('super admin')) {
+        return false;
+      }
+      return true;
+    }
 
     // 1. Cannot edit system-scoped or platform template roles
     if (roleScope == 'system' || roleOrgId == null) return false;
@@ -738,7 +766,7 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
     // 2. Cannot edit roles of other organisations
     if (cp.currentOrgId != null && roleOrgId != null && roleOrgId != cp.currentOrgId) return false;
 
-    // 3. Issue 2: Self-modification prohibited: cannot edit own assigned role
+    // 3. Self-modification prohibited: cannot edit own assigned role
     if (roleName.toLowerCase() == (cp.currentRole ?? '').toLowerCase() ||
         roleName.toLowerCase() == (cp.userGlobalRole ?? '').toLowerCase()) {
       return false;
@@ -755,7 +783,7 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
       if (_isSystemUser(_selectedUser)) {
         return 'System SuperAdmin user always holds full platform permissions and cannot be restricted here.';
       }
-      if (cp.isSuperAdmin) return null;
+      if (_isSuperUser) return null;
       if (_selectedUserId != null && cp.currentUserId != null && _selectedUserId == cp.currentUserId) {
         return 'Self-Modification Prohibited: You cannot modify your own permissions.';
       }
@@ -766,12 +794,21 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
       return null;
     }
 
-    if (cp.isSuperAdmin) return null;
     if (_selectedRole == null) return null;
 
     final roleName = (_selectedRole!['name'] ?? '').toString();
     final roleScope = (_selectedRole!['scope'] ?? '').toString().toLowerCase();
     final roleOrgId = _selectedRole!['organisation_id'] ?? _selectedRole!['organization_id'];
+
+    if (_isSuperUser) {
+      if (roleScope == 'system' ||
+          _selectedRole!['id'] == 1 ||
+          roleName.toLowerCase().contains('superadmin') ||
+          roleName.toLowerCase().contains('super admin')) {
+        return 'System SuperAdmin Role: System SuperAdmin holds full platform permissions automatically.';
+      }
+      return null;
+    }
 
     if (roleScope == 'system' || roleOrgId == null) {
       return 'System Platform Role: Only System SuperAdmin can modify system-level template roles.';
@@ -803,11 +840,13 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
     });
 
     final Set<int> toPersist = Set<int>.from(_selectedPermissionIds);
-    final cp = Provider.of<CompanyProvider>(context, listen: false);
-    if (!cp.isSuperAdmin) {
-      // Hierarchical delegation: only allow persisting permissions within the user's available set
+    if (!_isSuperUser) {
+      // Hierarchical delegation: only allow persisting delegable permissions + preserved pre-existing role permissions
       final availableIds = _allPermissions.map<int>((p) => p['id'] as int).toSet();
       toPersist.retainAll(availableIds);
+      if (!_isUserModeActive) {
+        toPersist.addAll(_nonDelegableGrantedIds);
+      }
     }
 
     try {
@@ -2461,8 +2500,7 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
 
   bool _canToggleNode(PermissionTreeNode node) {
     if (!_canEditCurrentRole) return false;
-    final cp = Provider.of<CompanyProvider>(context, listen: false);
-    if (!cp.isSuperAdmin) {
+    if (!_isSuperUser) {
       final availableIds = _allPermissions.map<int>((p) => p['id'] as int).toSet();
       if (node.permissionId != null && !availableIds.contains(node.permissionId)) {
         return false;
