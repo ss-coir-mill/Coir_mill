@@ -365,6 +365,13 @@ class CalculationService {
         conversionFactor > 0;
   }
 
+  static bool isProductAutoConvert(Map<String, dynamic>? prod) {
+    final ac = prod?['auto_convert'];
+    if (ac == true || ac == 1) return true;
+    final s = ac?.toString().trim().toLowerCase() ?? '';
+    return s == '1' || s == 'true';
+  }
+
   static double roundStockQuantity(double value, {int decimals = 4}) {
     if (!value.isFinite) return 0.0;
     final rounded = double.parse(value.toStringAsFixed(decimals));

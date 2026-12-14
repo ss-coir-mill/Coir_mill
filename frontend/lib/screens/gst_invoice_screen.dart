@@ -456,10 +456,8 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
     return null;
   }
 
-  bool _isProdAutoConvert(Map<String, dynamic>? p) {
-    final ac = p?['auto_convert'];
-    return ac == true || ac == 1 || ac == '1';
-  }
+  bool _isProdAutoConvert(Map<String, dynamic>? p) =>
+      CalculationService.isProductAutoConvert(p);
 
   // Transport
   final _weightCtrl = TextEditingController();
@@ -720,10 +718,11 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
               itemGst = _gstRate;
             }
           }
-          final matchedProd = _products.cast<Map<String, dynamic>?>().firstWhere(
-            (p) => (p?['name'] ?? '').toString().trim().toLowerCase() == (it['description'] ?? '').toString().trim().toLowerCase(),
-            orElse: () => null,
-          );
+          final matchedProd = _findProductById(_toIntVal(it['product_id'])) ??
+              _products.cast<Map<String, dynamic>?>().firstWhere(
+                (p) => (p?['name'] ?? '').toString().trim().toLowerCase() == (it['description'] ?? '').toString().trim().toLowerCase(),
+                orElse: () => null,
+              );
           final prodConv = double.tryParse(matchedProd?['conversion_factor']?.toString() ?? '') ?? 1.0;
           final bool isAuto = _isProdAutoConvert(matchedProd);
           final String secUnitStr = (it['secondary_unit'] ?? matchedProd?['secondary_unit'] ?? '').toString();

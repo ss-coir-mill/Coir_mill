@@ -145,10 +145,8 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
   final List<_PurchaseInvoiceItemDraft> _items = [];
   List<Map<String, dynamic>> _allSubTypes = [];
 
-  bool _isProductAutoConvert(Map<String, dynamic>? prod) {
-    final ac = prod?['auto_convert'];
-    return ac == true || ac == 1 || ac == '1';
-  }
+  bool _isProductAutoConvert(Map<String, dynamic>? prod) =>
+      CalculationService.isProductAutoConvert(prod);
 
   List<Map<String, dynamic>> _subTypesForProduct(int? productId) {
     final prod = _findProduct(productId);

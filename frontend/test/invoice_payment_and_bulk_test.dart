@@ -8,6 +8,7 @@ import 'package:frontend/providers/company_provider.dart';
 import 'package:frontend/screens/gst_invoice_screen.dart';
 import 'package:frontend/screens/purchase_invoice_screen.dart';
 import 'package:frontend/screens/purchase_screen.dart';
+import 'package:frontend/screens/sales_screen.dart';
 import 'package:frontend/services/api_service.dart';
 import 'package:frontend/services/calculation_service.dart';
 import 'package:frontend/services/pdf_invoice_service.dart';
@@ -1154,6 +1155,186 @@ void main() {
       await tester.enterText(find.byKey(const Key('gst_item_0_rate')), '12');
       await tester.pumpAndSettle();
       expect(secRateField().controller?.text, '600');
+    });
+
+    testWidgets('PurchaseAddEditDialog: Auto Convert OFF keeps BOTH qty and price independent (including on save)', (tester) async {
+      tester.view.physicalSize = const Size(800, 1200);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final api = _PaymentWorkflowFakeApi();
+      final companyProvider = CompanyProvider()..isGlobalAdmin = true;
+      final savedPayloads = <Map<String, dynamic>>[];
+
+      final products = [
+        {
+          'id': 14,
+          'name': 'Brown Fiber',
+          'type_id': 1,
+          'type_name': 'Raw Material',
+          'primary_unit': 'KG',
+          'secondary_unit': 'Bundles',
+          'conversion_factor': 30.0,
+          'default_purchase_price': 10.0,
+          'auto_convert': false,
+        },
+        {
+          'id': 15,
+          'name': 'Coir (Roll Mudi)',
+          'type_id': 1,
+          'type_name': 'Raw Material',
+          'primary_unit': 'KG',
+          'secondary_unit': 'Bundles',
+          'conversion_factor': 30.0,
+          'default_purchase_price': 15.0,
+          'auto_convert': true,
+        },
+      ];
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            Provider<ApiService>.value(value: api),
+            ChangeNotifierProvider<CompanyProvider>.value(value: companyProvider),
+          ],
+          child: MaterialApp(
+            home: Scaffold(
+              body: PurchaseAddEditDialog(
+                vendors: const [{'id': 1, 'name': 'Vendor One'}],
+                employees: const [{'id': 1, 'name': 'Emp One'}],
+                products: products,
+                onSaveOverride: (payload, _) async {
+                  savedPayloads.add(payload);
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      TextFormField priQty() => tester.widget<TextFormField>(find.byKey(const Key('pur_primary_qty_field')));
+      TextFormField secQty() => tester.widget<TextFormField>(find.byKey(const Key('pur_secondary_qty_field')));
+      TextFormField priPrice() => tester.widget<TextFormField>(find.byKey(const Key('pur_ppu_field')));
+      TextFormField secPrice() => tester.widget<TextFormField>(find.byKey(const Key('pur_sec_price_field')));
+
+      expect(priPrice().controller?.text, '10');
+      expect(secPrice().controller?.text, isEmpty);
+
+      // Typing primary qty does NOT change secondary qty; typing secondary qty does NOT change primary qty
+      await tester.enterText(find.byKey(const Key('pur_primary_qty_field')), '120');
+      await tester.pumpAndSettle();
+      expect(secQty().controller?.text, isEmpty);
+
+      await tester.enterText(find.byKey(const Key('pur_secondary_qty_field')), '5');
+      await tester.pumpAndSettle();
+      expect(priQty().controller?.text, '120');
+
+      // Typing primary price does NOT change secondary price; typing secondary price does NOT change primary price
+      await tester.enterText(find.byKey(const Key('pur_ppu_field')), '12');
+      await tester.pumpAndSettle();
+      expect(secPrice().controller?.text, isEmpty);
+
+      await tester.enterText(find.byKey(const Key('pur_sec_price_field')), '400');
+      await tester.pumpAndSettle();
+      expect(priPrice().controller?.text, '12');
+      expect(secPrice().controller?.text, '400');
+    });
+
+    testWidgets('SalesOrderDialog: Auto Convert OFF keeps BOTH qty and price independent; ON converts', (tester) async {
+      tester.view.physicalSize = const Size(800, 1200);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final api = _PaymentWorkflowFakeApi();
+      final companyProvider = CompanyProvider()..isGlobalAdmin = true;
+
+      final products = [
+        {
+          'id': 14,
+          'name': 'Dry Pith Manual',
+          'primary_unit': 'KG',
+          'secondary_unit': 'Bags',
+          'conversion_factor': 50.0,
+          'default_selling_price': 8.0,
+          'auto_convert': false,
+        },
+        {
+          'id': 15,
+          'name': 'Coir Yarn Auto',
+          'primary_unit': 'KG',
+          'secondary_unit': 'Bundles',
+          'conversion_factor': 30.0,
+          'default_selling_price': 20.0,
+          'auto_convert': true,
+        },
+      ];
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            Provider<ApiService>.value(value: api),
+            ChangeNotifierProvider<CompanyProvider>.value(value: companyProvider),
+          ],
+          child: MaterialApp(
+            home: Scaffold(
+              body: SalesOrderDialog(
+                clients: const [{'id': 1, 'company_name': 'Client One'}],
+                products: products,
+                isRawMaterial: (_) => false,
+                onSave: (_) async {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Select Auto Convert OFF product
+      await tester.tap(find.byKey(const Key('so_item_0_product')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Dry Pith Manual').last);
+      await tester.pumpAndSettle();
+
+      TextField priQty() => tester.widget<TextField>(find.byKey(const Key('so_item_0_qty')));
+      TextField secQty() => tester.widget<TextField>(find.byKey(const Key('so_item_0_sec_qty')));
+      TextField priPrice() => tester.widget<TextField>(find.byKey(const Key('so_item_0_price')));
+      TextField secPrice() => tester.widget<TextField>(find.byKey(const Key('so_item_0_sec_price')));
+
+      expect(priPrice().controller?.text, '8');
+      expect(secPrice().controller?.text, isEmpty);
+
+      await tester.enterText(find.byKey(const Key('so_item_0_qty')), '100');
+      await tester.pumpAndSettle();
+      expect(secQty().controller?.text, isEmpty);
+
+      await tester.enterText(find.byKey(const Key('so_item_0_sec_qty')), '3');
+      await tester.pumpAndSettle();
+      expect(priQty().controller?.text, '100');
+
+      await tester.enterText(find.byKey(const Key('so_item_0_price')), '11');
+      await tester.pumpAndSettle();
+      expect(secPrice().controller?.text, isEmpty);
+
+      await tester.enterText(find.byKey(const Key('so_item_0_sec_price')), '600');
+      await tester.pumpAndSettle();
+      expect(priPrice().controller?.text, '11');
+      expect(secPrice().controller?.text, '600');
+
+      // Switch to Auto Convert ON product -> converts both price & qty
+      await tester.tap(find.byKey(const Key('so_item_0_product')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Coir Yarn Auto').last);
+      await tester.pumpAndSettle();
+
+      expect(priPrice().controller?.text, '20');
+      expect(secPrice().controller?.text, '600');
+
+      await tester.enterText(find.byKey(const Key('so_item_0_price')), '25');
+      await tester.pumpAndSettle();
+      expect(secPrice().controller?.text, '750');
     });
   });
 }

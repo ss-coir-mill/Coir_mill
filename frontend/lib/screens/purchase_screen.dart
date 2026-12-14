@@ -2220,10 +2220,8 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
 
   bool get _isEdit => widget.item != null;
 
-  bool _isProductAutoConvert(Map<String, dynamic>? prod) {
-    final ac = prod?['auto_convert'];
-    return ac == true || ac == 1 || ac == '1';
-  }
+  bool _isProductAutoConvert(Map<String, dynamic>? prod) =>
+      CalculationService.isProductAutoConvert(prod);
 
   List<Map<String, dynamic>> _subTypesForProduct(int? productId) {
     final prod = _findProduct(productId);
@@ -2514,10 +2512,10 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
       _errorMessage = null;
       if (isQuantity) {
         item.qtySource = fromPrimary ? 'primary' : 'secondary';
-        if (!item.autoConvert) return;
       } else {
         item.priceSource = fromPrimary ? 'primary' : 'secondary';
       }
+      if (!item.autoConvert) return;
 
       if (!item.hasSecondaryUnit ||
           !CalculationService.isValidConversionFactor(item.conversionFactor)) {
@@ -2597,13 +2595,12 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
       double? sp = double.tryParse(it.secPriceCtrl.text.replaceAll(',', '').trim());
 
       if (it.hasSecondaryUnit &&
-          CalculationService.isValidConversionFactor(it.conversionFactor)) {
-        if (it.autoConvert) {
-          if (it.qtySource == 'secondary' && sq != null && sq >= 0) {
-            pq = CalculationService.convertSecondaryToPrimary(sq, it.conversionFactor);
-          } else if (pq != null && pq >= 0) {
-            sq ??= CalculationService.convertPrimaryToSecondary(pq, it.conversionFactor);
-          }
+          CalculationService.isValidConversionFactor(it.conversionFactor) &&
+          it.autoConvert) {
+        if (it.qtySource == 'secondary' && sq != null && sq >= 0) {
+          pq = CalculationService.convertSecondaryToPrimary(sq, it.conversionFactor);
+        } else if (pq != null && pq >= 0) {
+          sq ??= CalculationService.convertPrimaryToSecondary(pq, it.conversionFactor);
         }
 
         if (it.priceSource == 'secondary' && sp != null && sp >= 0) {
