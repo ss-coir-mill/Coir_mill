@@ -2031,7 +2031,7 @@ class _ProductTypesTabState extends State<ProductTypesTab> {
           .map((e) => Map<String, dynamic>.from(e))
           .toList();
     }
-    bool loading = true;
+    bool loading = subTypes.isEmpty;
     String? errorMsg;
 
     await showDialog<void>(
@@ -2049,6 +2049,12 @@ class _ProductTypesTabState extends State<ProductTypesTab> {
                 setDlgState(() => errorMsg = e.toString().replaceFirst('Exception: ', ''));
               }
             });
+          } else {
+            api.getProductSubTypes(typeId: typeId).then((fetched) {
+              if (ctx.mounted && fetched.length != subTypes.length) {
+                setDlgState(() => subTypes = fetched);
+              }
+            }).catchError((_) {});
           }
 
           Future<void> openSubForm([Map<String, dynamic>? existing]) async {

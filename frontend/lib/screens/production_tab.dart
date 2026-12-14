@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../services/api_service.dart';
+import '../services/calculation_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class ProductionTab extends StatefulWidget {
@@ -74,7 +75,7 @@ class _ProductionTabState extends State<ProductionTab> {
                       .map(
                         (p) => DropdownMenuItem(
                           value: p['id'] as int?,
-                          child: Text(p['name']),
+                          child: Text(CalculationService.formatProductDisplayName(p['name'], product: p)),
                         ),
                       ),
                 ],
@@ -367,7 +368,7 @@ class _ProductionTabState extends State<ProductionTab> {
                         .map(
                           (p) => DropdownMenuItem<int>(
                             value: p['id'],
-                            child: Text(p['name']),
+                            child: Text(CalculationService.formatProductDisplayName(p['name'], product: p)),
                           ),
                         )
                         .toList(),
@@ -598,7 +599,7 @@ class _ProductionTabState extends State<ProductionTab> {
                                     items: rawMaterialProducts.map((p) => DropdownMenuItem<int>(
                                       value: p['id'],
                                       child: Text(
-                                        "${p['name']} (${(p['stock_primary'] as num?)?.toStringAsFixed(1) ?? '0'} in stock)",
+                                        "${CalculationService.formatProductDisplayName(p['name'], product: p)} (${(p['stock_primary'] as num?)?.toStringAsFixed(1) ?? '0'} in stock)",
                                         overflow: TextOverflow.ellipsis,
                                       ),
                                     )).toList(),
@@ -968,7 +969,7 @@ class _ProductionTabState extends State<ProductionTab> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              prod['name'],
+                              CalculationService.formatProductDisplayName(prod['name'], product: prod),
                               style: const TextStyle(
                                 fontWeight: FontWeight.bold,
                                 fontSize: 12,

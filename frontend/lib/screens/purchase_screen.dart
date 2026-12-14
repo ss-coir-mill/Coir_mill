@@ -397,7 +397,15 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              _detailRow("Material", p['name'] ?? 'Unknown'),
+              _detailRow(
+                "Material",
+                CalculationService.formatProductDisplayName(
+                  p['name'] ?? 'Unknown',
+                  subTypeName: item['sub_type_name'],
+                  product: p,
+                  item: item,
+                ),
+              ),
               _detailRow(
                 "Quantity",
                 "${item['unit_type'] == p['secondary_unit'] ? (item['quantity_secondary'] ?? 0) : item['quantity_primary']} ${item['unit_type'] ?? ''}",
@@ -737,7 +745,12 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              p['name'] ?? 'Unknown',
+                              CalculationService.formatProductDisplayName(
+                                p['name'] ?? 'Unknown',
+                                subTypeName: item['sub_type_name'],
+                                product: p,
+                                item: item,
+                              ),
                               style: const TextStyle(
                                 fontWeight: FontWeight.bold,
                                 fontSize: 12,
@@ -1140,7 +1153,7 @@ class _PurchaseInvoicesTabState extends State<PurchaseInvoicesTab> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text('${e.key + 1}. ${it['description'] ?? 'Material'} ${(it['hsn'] ?? '').toString().isNotEmpty ? '[HSN: ${it['hsn']}]' : ''}',
+                          Text('${e.key + 1}. ${CalculationService.formatProductDisplayName(it['description'] ?? 'Material', item: it)} ${(it['hsn'] ?? '').toString().isNotEmpty ? '[HSN: ${it['hsn']}]' : ''}',
                               style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
                           Text('Qty: $qtyStr • Rate: $priceStr • GST: ${it['gst_rate'] ?? 0}%', style: const TextStyle(fontSize: 12)),
                           Align(
@@ -2221,6 +2234,17 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
   @override
   void initState() {
     super.initState();
+    final seenSubIds = <dynamic>{};
+    for (final pr in widget.products) {
+      final pt = pr['product_type'];
+      if (pt is Map && pt['sub_types'] is List) {
+        for (final st in (pt['sub_types'] as List)) {
+          if (st is Map && seenSubIds.add(st['id'])) {
+            _allSubTypes.add(Map<String, dynamic>.from(st));
+          }
+        }
+      }
+    }
     try {
       Provider.of<ApiService>(context, listen: false).getProductSubTypes().then((rows) {
         if (mounted && rows.isNotEmpty) {
@@ -2816,7 +2840,7 @@ class _PurchaseAddEditDialogState extends State<PurchaseAddEditDialog> {
                         return DropdownMenuItem<int>(
                           value: pid,
                           child: Text(
-                            '${p['name'] ?? 'Product #$pid'}$unitSummary',
+                            '${CalculationService.formatProductDisplayName(p['name'] ?? 'Product #$pid', product: p)}$unitSummary',
                             overflow: TextOverflow.ellipsis,
                           ),
                         );

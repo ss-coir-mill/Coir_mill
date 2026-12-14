@@ -51,7 +51,7 @@ String generateInvoiceHtml(
         return '''
       <tr>
         <td class="center">${item['s_no'] ?? ''}</td>
-        <td>${item['description'] ?? ''}</td>
+        <td>${CalculationService.formatProductDisplayName(item['description'] ?? '', item: item)}</td>
         <td class="center">${item['hsn'] ?? ''}</td>
         <td class="center">${_fmt(item['qty'])}</td>
         <td class="center">${item['unit'] ?? ''}</td>

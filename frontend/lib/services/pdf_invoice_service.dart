@@ -353,8 +353,11 @@ class PdfInvoiceService {
                   ...items.asMap().entries.map((entry) {
                     final idx = entry.key + 1;
                     final it = entry.value;
-                    final prodName =
-                        it['product']?['name'] ?? it['name'] ?? 'Item $idx';
+                    final prodName = CalculationService.formatProductDisplayName(
+                      it['product']?['name'] ?? it['description'] ?? it['name'] ?? 'Item $idx',
+                      product: it['product'],
+                      item: it,
+                    );
                     final unitType = (it['unit_type'] ?? '').toString();
                     final double q =
                         (it['quantity'] as num?)?.toDouble() ?? 0.0;
@@ -1068,11 +1071,14 @@ class PdfInvoiceService {
                   ...items.asMap().entries.map((entry) {
                     final idx = entry.key + 1;
                     final it = entry.value;
-                    final desc =
-                        it['description'] ??
-                        it['product']?['name'] ??
-                        it['name'] ??
-                        'Item $idx';
+                    final desc = CalculationService.formatProductDisplayName(
+                      it['description'] ??
+                          it['product']?['name'] ??
+                          it['name'] ??
+                          'Item $idx',
+                      item: it,
+                      product: it['product'],
+                    );
                     final hsn = (it['hsn'] ?? it['product']?['hsn'] ?? '')
                         .toString();
                     final double q =
@@ -2232,7 +2238,11 @@ class PdfInvoiceService {
                   ...items.asMap().entries.map((entry) {
                     final idx = entry.key + 1;
                     final it = entry.value;
-                    final desc = (it['description'] ?? 'Material $idx').toString();
+                    final desc = CalculationService.formatProductDisplayName(
+                      it['description'] ?? 'Material $idx',
+                      item: it,
+                      product: it['product'],
+                    );
                     final hsn = (it['hsn'] ?? '').toString();
                     final double pq = (it['primary_qty'] as num?)?.toDouble() ?? 0.0;
                     final double? sq = (it['secondary_qty'] as num?)?.toDouble();

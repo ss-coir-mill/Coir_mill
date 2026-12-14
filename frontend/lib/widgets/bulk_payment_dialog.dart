@@ -223,6 +223,18 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
     }
   }
 
+  void _clearPaymentEntryInputs() {
+    _totalPayCtrl.clear();
+    _totalDiscCtrl.clear();
+    _remarksCtrl.clear();
+    _refNoCtrl.clear();
+    _chequeNoCtrl.clear();
+    _chequeDateCtrl.clear();
+    _globalTargetPay = 0.0;
+    _idempotencyKey = null;
+    _errorMessage = null;
+  }
+
   Future<void> _selectParty(int? partyId) async {
     if (partyId == null) {
       setState(() {
@@ -231,10 +243,7 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
         _eligibleInvoices = [];
         _invAllocatedPay.clear();
         _invAllocatedDisc.clear();
-        _totalPayCtrl.text = '';
-        _totalDiscCtrl.text = '';
-        _globalTargetPay = 0.0;
-        _errorMessage = null;
+        _clearPaymentEntryInputs();
       });
       return;
     }
@@ -850,9 +859,13 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
               ),
               const SizedBox(width: 8),
               OutlinedButton.icon(
+                key: const Key('bulk_next_payment_btn'),
                 onPressed: () async {
                   final pid = _selectedPartyId;
-                  setState(() => _receiptResult = null);
+                  setState(() {
+                    _receiptResult = null;
+                    _clearPaymentEntryInputs();
+                  });
                   await _selectParty(pid);
                 },
                 icon: const Icon(Icons.refresh),
@@ -1438,7 +1451,7 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
                                                       children: [
                                                         Expanded(
                                                           child: Text(
-                                                            '• ${it['description'] ?? 'Item'}',
+                                                            '• ${CalculationService.formatProductDisplayName(it['description'] ?? 'Item', item: it)}',
                                                             style: const TextStyle(fontSize: 12, color: Colors.black87),
                                                             overflow: TextOverflow.ellipsis,
                                                           ),

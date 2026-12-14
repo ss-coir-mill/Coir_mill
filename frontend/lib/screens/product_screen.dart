@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../services/api_service.dart';
+import '../services/calculation_service.dart';
 import '../providers/company_provider.dart';
 import '../widgets/custom_scaffold.dart';
 import '../widgets/contextual_lookup_dropdown.dart';
@@ -15,6 +16,7 @@ class ProductScreen extends StatefulWidget {
 class _ProductScreenState extends State<ProductScreen> {
   List<Map<String, dynamic>> _products = [];
   List<Map<String, dynamic>> _types = [];
+  List<Map<String, dynamic>> _subTypes = [];
   bool _isLoading = true;
 
   List<String> _unitTypes = [];
@@ -50,8 +52,20 @@ class _ProductScreenState extends State<ProductScreen> {
 
   Future<void> _loadProducts() async {
     final api = Provider.of<ApiService>(context, listen: false);
-    final rawProducts = await api.getProducts();
-    var rawTypes = await api.getProductTypes();
+    final results = await Future.wait<dynamic>([
+      api.getProducts(),
+      api.getProductTypes(),
+      api.getProductSubTypes().catchError((_) => <Map<String, dynamic>>[]),
+      api.getAppConfigurations(category: 'Unit of Measurement', status: 'Active'),
+    ]);
+    final rawProducts = (results[0] as List?) ?? [];
+    var rawTypes = (results[1] as List?) ?? [];
+    final preloadedSubs = ((results[2] as List?) ?? [])
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+    final uomConfigs = (results[3] as List?) ?? [];
+
     var types = rawTypes
         .whereType<Map>()
         .map((e) => Map<String, dynamic>.from(e))
@@ -82,7 +96,16 @@ class _ProductScreenState extends State<ProductScreen> {
           .toList();
     }
 
-    final uomConfigs = await api.getAppConfigurations(category: 'Unit of Measurement', status: 'Active');
+    final mergedSubs = <Map<String, dynamic>>[...preloadedSubs];
+    if (mergedSubs.isEmpty) {
+      for (final t in types) {
+        if (t['sub_types'] is List) {
+          for (final st in (t['sub_types'] as List)) {
+            if (st is Map) mergedSubs.add(Map<String, dynamic>.from(st));
+          }
+        }
+      }
+    }
 
     List<String> units = ['None'];
     for (var u in uomConfigs) {
@@ -104,6 +127,7 @@ class _ProductScreenState extends State<ProductScreen> {
           .map((e) => Map<String, dynamic>.from(e))
           .toList();
       _types = types;
+      _subTypes = mergedSubs;
       _unitTypes = units;
       _isLoading = false;
     });
@@ -111,11 +135,14 @@ class _ProductScreenState extends State<ProductScreen> {
 
   Future<List<Map<String, dynamic>>?> _manageSubTypesForType(
     int typeId,
-    String typeName,
-  ) async {
+    String typeName, {
+    List<Map<String, dynamic>>? initialSubTypes,
+  }) async {
     final api = Provider.of<ApiService>(context, listen: false);
-    List<Map<String, dynamic>> subTypes = [];
-    bool loading = true;
+    List<Map<String, dynamic>> subTypes = initialSubTypes != null
+        ? initialSubTypes.map((e) => Map<String, dynamic>.from(e)).toList()
+        : [];
+    bool loading = initialSubTypes == null;
     bool initialized = false;
     String? err;
 
@@ -136,7 +163,9 @@ class _ProductScreenState extends State<ProductScreen> {
             }).catchError((e) {
               if (ctx.mounted) {
                 setDlgState(() {
-                  err = e.toString().replaceFirst('Exception: ', '');
+                  if (subTypes.isEmpty) {
+                    err = e.toString().replaceFirst('Exception: ', '');
+                  }
                   loading = false;
                 });
               }
@@ -351,15 +380,18 @@ class _ProductScreenState extends State<ProductScreen> {
     }
     int? selectedSubType = isEdit ? _toInt(product['sub_type_id']) : null;
 
-    List<Map<String, dynamic>> allSubTypes = [];
-    for (final t in _types) {
-      if (t['sub_types'] is List) {
-        for (final st in (t['sub_types'] as List)) {
-          if (st is Map) allSubTypes.add(Map<String, dynamic>.from(st));
+    List<Map<String, dynamic>> allSubTypes =
+        _subTypes.map((e) => Map<String, dynamic>.from(e)).toList();
+    if (allSubTypes.isEmpty) {
+      for (final t in _types) {
+        if (t['sub_types'] is List) {
+          for (final st in (t['sub_types'] as List)) {
+            if (st is Map) allSubTypes.add(Map<String, dynamic>.from(st));
+          }
         }
       }
     }
-    bool fetchedSubTypes = false;
+    bool fetchedSubTypes = _subTypes.isNotEmpty;
 
     List<Map<String, dynamic>> subTypesFor(int? typeId) {
       if (typeId == null) return [];
@@ -523,10 +555,15 @@ class _ProductScreenState extends State<ProductScreen> {
                           onPressed: () async {
                             final tId = selectedType;
                             if (tId == null) return;
-                            final updatedAll = await _manageSubTypesForType(tId, selectedTypeName);
+                            final updatedAll = await _manageSubTypesForType(
+                              tId,
+                              selectedTypeName,
+                              initialSubTypes: typeSubTypes,
+                            );
                             if (updatedAll != null && context.mounted) {
                               setDialogState(() {
                                 allSubTypes = updatedAll;
+                                _subTypes = updatedAll;
                                 final freshForType = subTypesFor(selectedType);
                                 if (!freshForType.any((s) => _toInt(s['id']) == selectedSubType)) {
                                   selectedSubType = null;
@@ -831,7 +868,7 @@ class _ProductScreenState extends State<ProductScreen> {
                         ),
                         child: ListTile(
                           title: Text(
-                            p['name']?.toString() ?? '',
+                            CalculationService.formatProductDisplayName(p['name'], product: p),
                             style: const TextStyle(
                               fontWeight: FontWeight.bold,
                               fontSize: 16,

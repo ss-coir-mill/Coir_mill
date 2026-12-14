@@ -346,26 +346,31 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
   Future<void> _initData() async {
     try {
       final api = Provider.of<ApiService>(context, listen: false);
-      await _loadActiveBuyerCompanyProfile();
-      _paymentAccounts = await api.getAppConfigurations(category: 'Payment Account', status: 'Active');
-      try {
-        final ledgerAccs = await TransactionService().getAccountsWithBalances();
-        final seen = _paymentAccounts
-            .map((a) => (a['name'] ?? '').toString().trim().toLowerCase())
-            .where((n) => n.isNotEmpty)
-            .toSet();
-        for (final acc in ledgerAccs) {
-          final name = (acc['name'] ?? '').toString().trim();
-          if (name.isNotEmpty && !seen.contains(name.toLowerCase())) {
-            seen.add(name.toLowerCase());
-            _paymentAccounts = [..._paymentAccounts, acc];
-          }
+      final initResults = await Future.wait<dynamic>([
+        _loadActiveBuyerCompanyProfile().catchError((_) {}),
+        api.getAppConfigurations(category: 'Payment Account', status: 'Active').catchError((_) => <Map<String, dynamic>>[]),
+        TransactionService().getAccountsWithBalances().catchError((_) => <Map<String, dynamic>>[]),
+        api.getAppConfigurations(category: 'Payment Mode', status: 'Active').catchError((_) => <Map<String, dynamic>>[]),
+        api.getProductSubTypes().catchError((_) => <Map<String, dynamic>>[]),
+      ]);
+      _paymentAccounts = (initResults[1] as List<dynamic>?) ?? [];
+      final ledgerAccs = (initResults[2] as List<dynamic>?) ?? [];
+      final seen = _paymentAccounts
+          .map((a) => (a['name'] ?? '').toString().trim().toLowerCase())
+          .where((n) => n.isNotEmpty)
+          .toSet();
+      for (final acc in ledgerAccs) {
+        final name = (acc['name'] ?? '').toString().trim();
+        if (name.isNotEmpty && !seen.contains(name.toLowerCase())) {
+          seen.add(name.toLowerCase());
+          _paymentAccounts = [..._paymentAccounts, acc];
         }
-      } catch (_) {}
-      _paymentModes = await api.getAppConfigurations(category: 'Payment Mode', status: 'Active');
-      try {
-        _allSubTypes = await api.getProductSubTypes();
-      } catch (_) {}
+      }
+      _paymentModes = (initResults[3] as List<dynamic>?) ?? [];
+      _allSubTypes = ((initResults[4] as List?) ?? [])
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
     } catch (_) {}
 
     if (widget.editInvoiceId != null) {
@@ -1813,7 +1818,10 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                         .map(
                           (p) => DropdownMenuItem<int?>(
                             value: _toInt(p['id']),
-                            child: Text((p['name'] ?? '').toString(), overflow: TextOverflow.ellipsis),
+                            child: Text(
+                              CalculationService.formatProductDisplayName(p['name'] ?? '', product: p),
+                              overflow: TextOverflow.ellipsis,
+                            ),
                           ),
                         )
                         .toList();

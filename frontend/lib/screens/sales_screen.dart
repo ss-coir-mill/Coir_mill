@@ -338,7 +338,15 @@ class _SalesListTabState extends State<SalesListTab> {
                       padding: const EdgeInsets.symmetric(vertical: 4.0),
                       child: Row(
                         children: [
-                          Expanded(child: Text(p['name'])),
+                          Expanded(
+                            child: Text(
+                              CalculationService.formatProductDisplayName(
+                                p['name'],
+                                product: p,
+                                item: item,
+                              ),
+                            ),
+                          ),
                           Text(
                             "${item['quantity']} ${item['unit_type'] ?? ''}${secStr.isNotEmpty ? ' $secStr' : ''} x ₹${item['price_per_unit']} = ",
                           ),
@@ -1522,11 +1530,14 @@ class _SalesInvoicesTabState extends State<SalesInvoicesTab> {
                 ...items.asMap().entries.map((entry) {
                   final idx = entry.key;
                   final it = entry.value;
-                  final prodName =
-                      it['product']?['name']?.toString() ??
-                      it['description']?.toString() ??
-                      it['name']?.toString() ??
-                      'Item ${idx + 1}';
+                  final prodName = CalculationService.formatProductDisplayName(
+                    it['product']?['name'] ??
+                        it['description'] ??
+                        it['name'] ??
+                        'Item ${idx + 1}',
+                    product: it['product'],
+                    item: it,
+                  );
                   final hsn = it['product']?['hsn_code']?.toString() ??
                       it['product']?['hsn']?.toString() ??
                       it['hsn']?.toString() ??
@@ -2621,6 +2632,17 @@ class _SalesOrderDialogState extends State<SalesOrderDialog> {
   @override
   void initState() {
     super.initState();
+    final seenSubIds = <dynamic>{};
+    for (final pr in widget.products) {
+      final pt = pr['product_type'];
+      if (pt is Map && pt['sub_types'] is List) {
+        for (final st in (pt['sub_types'] as List)) {
+          if (st is Map && seenSubIds.add(st['id'])) {
+            _allSubTypes.add(Map<String, dynamic>.from(st));
+          }
+        }
+      }
+    }
     try {
       Provider.of<ApiService>(context, listen: false).getProductSubTypes().then((rows) {
         if (mounted && rows.isNotEmpty) {
@@ -3121,7 +3143,10 @@ class _SalesOrderDialogState extends State<SalesOrderDialog> {
                         (prod) => DropdownMenuItem<int>(
                           value: prod['id'] as int,
                           child: Text(
-                            prod['name']?.toString() ?? 'Product #${prod['id']}',
+                            CalculationService.formatProductDisplayName(
+                              prod['name'] ?? 'Product #${prod['id']}',
+                              product: prod,
+                            ),
                             overflow: TextOverflow.ellipsis,
                           ),
                         ),

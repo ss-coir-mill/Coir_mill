@@ -632,6 +632,8 @@ def resolve_eligible_purchase_invoices(
                     {
                         "id": it.id,
                         "description": it.description or "Raw Material",
+                        "sub_type_id": getattr(it, "sub_type_id", None),
+                        "sub_type_name": getattr(it, "sub_type_name", None),
                         "amount": round(float(it.amount or 0.0), 2),
                         "qty": it.primary_qty,
                         "unit": it.primary_unit or "",
@@ -804,6 +806,8 @@ def resolve_eligible_sales_invoices(
                     {
                         "id": it.id,
                         "description": it.description or "Item",
+                        "sub_type_id": getattr(it, "sub_type_id", None),
+                        "sub_type_name": getattr(it, "sub_type_name", None),
                         "amount": round(float(it.amount or 0.0), 2),
                         "qty": it.qty,
                         "unit": it.unit or "",

@@ -297,7 +297,7 @@ def test_03_bulk_payment_exclusion_discount_separation_and_remarks(test_env):
             "discount": 0.0,
             "remarks": "Initial note 1",
             "items": [
-                {"description": "Coir Fiber", "primary_qty": 10.0, "primary_unit": "KG", "price_per_primary": 100.0, "amount": 1000.0}
+                {"description": "Coir Fiber", "sub_type_name": "Brown Husk", "primary_qty": 10.0, "primary_unit": "KG", "price_per_primary": 100.0, "amount": 1000.0}
             ],
         },
         headers=hdr,
@@ -324,6 +324,12 @@ def test_03_bulk_payment_exclusion_discount_separation_and_remarks(test_env):
     )
     assert inv2.status_code == 200, inv2.text
     inv2_id = inv2.json()["id"]
+
+    # Eligible invoices endpoint exposes sub_type_name on items for Bulk Payment display
+    elig = client.get(f"/inventory/vendors/{test_env['vendor_id']}/eligible-purchase-invoices", headers=hdr)
+    assert elig.status_code == 200, elig.text
+    elig_invs = {i["invoice_no"]: i for i in elig.json()["invoices"]}
+    assert elig_invs["PINV-ENH-001"]["items"][0]["sub_type_name"] == "Brown Husk"
 
     # Bulk payment ONLY allocating inv1 (inv2 unchecked/excluded in UI!)
     bp = client.post(

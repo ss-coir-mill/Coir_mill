@@ -551,32 +551,35 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
   }
 
   Future<void> _init() async {
-    try {
-      _customers = await _svc.getGstCustomers();
-    } catch (_) {
-      _customers = [];
-    }
-    if (!mounted) return;
     final api = Provider.of<ApiService>(context, listen: false);
-    Map<String, dynamic>? company;
-    List<Map<String, dynamic>> pAccs = [];
-    List<Map<String, dynamic>> pModes = [];
-    try {
-      company = await api.getCompanyProfile();
-    } catch (_) {}
-    try {
-      pAccs = await api.getAppConfigurations(category: 'Payment Account', status: 'Active');
-    } catch (_) {}
-    try {
-      pModes = await api.getAppConfigurations(category: 'Payment Mode', status: 'Active');
-    } catch (_) {}
-    try {
-      final rawProds = await api.getProducts();
-      _products = rawProds.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
-    } catch (_) {}
-    try {
-      _allSubTypes = await api.getProductSubTypes();
-    } catch (_) {}
+    final initResults = await Future.wait<dynamic>([
+      _svc.getGstCustomers().catchError((_) => <dynamic>[]),
+      api.getCompanyProfile().catchError((_) => null),
+      api.getAppConfigurations(category: 'Payment Account', status: 'Active').catchError((_) => <Map<String, dynamic>>[]),
+      api.getAppConfigurations(category: 'Payment Mode', status: 'Active').catchError((_) => <Map<String, dynamic>>[]),
+      api.getProducts().catchError((_) => <dynamic>[]),
+      api.getProductSubTypes().catchError((_) => <Map<String, dynamic>>[]),
+    ]);
+    if (!mounted) return;
+    _customers = ((initResults[0] as List?) ?? [])
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+    final Map<String, dynamic>? company = initResults[1] as Map<String, dynamic>?;
+    final List<Map<String, dynamic>> pAccs = ((initResults[2] as List?) ?? [])
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+    final List<Map<String, dynamic>> pModes = ((initResults[3] as List?) ?? [])
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+    final rawProds = (initResults[4] as List?) ?? [];
+    _products = rawProds.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+    _allSubTypes = ((initResults[5] as List?) ?? [])
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
     if (mounted) {
       setState(() {
         _paymentAccounts = pAccs;
@@ -1877,7 +1880,10 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                             const DropdownMenuItem<int?>(value: null, child: Text('Custom / Manual Item')),
                             ..._products.map((p) => DropdownMenuItem<int?>(
                                   value: _toIntVal(p['id']),
-                                  child: Text((p['name'] ?? '').toString(), overflow: TextOverflow.ellipsis),
+                                  child: Text(
+                                    CalculationService.formatProductDisplayName(p['name'] ?? '', product: p),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
                                 )),
                           ],
                           onChanged: (pid) {
@@ -2991,7 +2997,10 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
                           children: [
                             Expanded(
                               child: Text(
-                                it['description'] ?? 'Item',
+                                CalculationService.formatProductDisplayName(
+                                  it['description'] ?? 'Item',
+                                  item: it,
+                                ),
                                 style: const TextStyle(fontSize: 13),
                               ),
                             ),

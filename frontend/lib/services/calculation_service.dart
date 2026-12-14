@@ -771,4 +771,29 @@ class CalculationService {
     }
     return out;
   }
+
+  /// Formats a product or line-item display label to include its Sub-Type when present.
+  static String formatProductDisplayName(
+    dynamic baseName, {
+    dynamic subTypeName,
+    dynamic product,
+    dynamic item,
+  }) {
+    final base = (baseName ?? product?['name'] ?? item?['description'] ?? '').toString().trim();
+    if (base.isEmpty) return '';
+    final resolvedSub = (subTypeName ??
+            item?['sub_type_name'] ??
+            (item?['sub_type'] is Map ? item['sub_type']['name'] : null) ??
+            product?['sub_type_name'] ??
+            (product?['sub_type'] is Map ? product['sub_type']['name'] : null) ??
+            '')
+        .toString()
+        .trim();
+    if (resolvedSub.isEmpty) return base;
+    if (base.toLowerCase().contains('($resolvedSub)'.toLowerCase()) ||
+        base.toLowerCase().contains('- $resolvedSub'.toLowerCase())) {
+      return base;
+    }
+    return '$base ($resolvedSub)';
+  }
 }

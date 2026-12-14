@@ -30,7 +30,9 @@ class ApiService {
 
   static String _baseUrl = defaultBaseUrl;
 
-
+  List<Map<String, dynamic>>? _cachedSubTypes;
+  int? _cachedSubTypesCompanyId;
+  DateTime? _cachedSubTypesTime;
 
   String get baseUrl => _baseUrl;
 
@@ -11257,7 +11259,39 @@ class ApiService {
 
   // --- Product Sub-Types ---
 
-  Future<List<Map<String, dynamic>>> getProductSubTypes({int? typeId}) async {
+  void _invalidateSubTypesCache() {
+    _cachedSubTypes = null;
+    _cachedSubTypesCompanyId = null;
+    _cachedSubTypesTime = null;
+  }
+
+  void _storeSubTypesInCache(int? compId, List<Map<String, dynamic>> rows, {bool mergeByType = false}) {
+    final now = DateTime.now();
+    if (mergeByType && _cachedSubTypes != null && _cachedSubTypesCompanyId == compId) {
+      final incomingIds = rows.map((e) => e['id']).toSet();
+      final merged = _cachedSubTypes!.where((e) => !incomingIds.contains(e['id'])).toList()..addAll(rows);
+      _cachedSubTypes = merged;
+    } else {
+      _cachedSubTypes = rows.map((e) => Map<String, dynamic>.from(e)).toList();
+    }
+    _cachedSubTypesCompanyId = compId;
+    _cachedSubTypesTime = now;
+  }
+
+  Future<List<Map<String, dynamic>>> getProductSubTypes({int? typeId, bool forceRefresh = false}) async {
+    final compId = await _getCompanyId();
+    if (!forceRefresh &&
+        _cachedSubTypes != null &&
+        _cachedSubTypesCompanyId == compId &&
+        _cachedSubTypesTime != null &&
+        DateTime.now().difference(_cachedSubTypesTime!).inSeconds < 60) {
+      final cached = _cachedSubTypes!;
+      if (typeId == null) return cached.map((e) => Map<String, dynamic>.from(e)).toList();
+      final byType = cached.where((e) => e['product_type_id']?.toString() == typeId.toString()).toList();
+      if (byType.isNotEmpty) {
+        return byType.map((e) => Map<String, dynamic>.from(e)).toList();
+      }
+    }
     try {
       await initBaseUrl();
       final headers = await _getHeaders();
@@ -11268,7 +11302,9 @@ class ApiService {
       if (res.statusCode == 200) {
         final decoded = jsonDecode(res.body);
         if (decoded is List) {
-          return decoded.map((e) => Map<String, dynamic>.from(e)).toList();
+          final rows = decoded.map((e) => Map<String, dynamic>.from(e)).toList();
+          _storeSubTypesInCache(compId, rows, mergeByType: typeId != null);
+          return rows;
         }
       }
     } catch (e) {
@@ -11278,7 +11314,11 @@ class ApiService {
       final rows = typeId != null
           ? await _db.query('product_sub_types', where: 'product_type_id = ?', whereArgs: [typeId])
           : await _db.queryAll('product_sub_types');
-      return rows.map((e) => Map<String, dynamic>.from(e)).toList();
+      final list = rows.map((e) => Map<String, dynamic>.from(e)).toList();
+      if (list.isNotEmpty) {
+        _storeSubTypesInCache(compId, list, mergeByType: typeId != null);
+      }
+      return list;
     } catch (_) {
       return [];
     }
@@ -11298,6 +11338,7 @@ class ApiService {
       }),
     ).timeout(const Duration(seconds: 15));
     if (res.statusCode == 200 || res.statusCode == 201) {
+      _invalidateSubTypesCache();
       return Map<String, dynamic>.from(jsonDecode(res.body));
     }
     String msg = 'Failed to add sub-type';
@@ -11318,6 +11359,7 @@ class ApiService {
       body: jsonEncode(data),
     ).timeout(const Duration(seconds: 15));
     if (res.statusCode == 200) {
+      _invalidateSubTypesCache();
       return Map<String, dynamic>.from(jsonDecode(res.body));
     }
     String msg = 'Failed to update sub-type';
@@ -11333,7 +11375,10 @@ class ApiService {
     final headers = await _getHeaders();
     final uri = Uri.parse('$_baseUrl/config/product_types/subtypes/$subtypeId');
     final res = await http.delete(uri, headers: headers).timeout(const Duration(seconds: 15));
-    if (res.statusCode == 200) return true;
+    if (res.statusCode == 200) {
+      _invalidateSubTypesCache();
+      return true;
+    }
     String msg = 'Failed to delete sub-type';
     try {
       final err = jsonDecode(res.body);
@@ -11358,6 +11403,17 @@ class ApiService {
         final decoded = jsonDecode(res.body);
         if (decoded is List) {
           types = decoded.map((e) => Map<String, dynamic>.from(e)).toList();
+          final embeddedSubs = <Map<String, dynamic>>[];
+          for (final t in types) {
+            if (t['sub_types'] is List) {
+              for (final st in (t['sub_types'] as List)) {
+                if (st is Map) embeddedSubs.add(Map<String, dynamic>.from(st));
+              }
+            }
+          }
+          if (embeddedSubs.isNotEmpty) {
+            _storeSubTypesInCache(compId, embeddedSubs);
+          }
         }
       }
     } catch (e) {

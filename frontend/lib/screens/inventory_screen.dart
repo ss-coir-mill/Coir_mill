@@ -136,7 +136,7 @@ class _StockTabState extends State<StockTab> {
           : '$pDisplay $primaryUnit';
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Stock updated for ${product['name']} to $summary'),
+          content: Text('Stock updated for ${CalculationService.formatProductDisplayName(product['name'], product: product)} to $summary'),
           backgroundColor: Colors.green,
         ),
       );
@@ -197,7 +197,7 @@ class _StockTabState extends State<StockTab> {
                 color: isNegative ? Colors.red : Colors.blue,
               ),
               title: Text(
-                p['name'],
+                CalculationService.formatProductDisplayName(p['name'], product: p),
                 style: const TextStyle(fontWeight: FontWeight.bold),
               ),
               subtitle: isNegative
@@ -544,7 +544,7 @@ class _AdjustStockDialogState extends State<AdjustStockDialog> {
         : '$currentPriStr $_primaryUnit';
 
     return AlertDialog(
-      title: Text('Adjust Stock: ${widget.product['name']}'),
+      title: Text('Adjust Stock: ${CalculationService.formatProductDisplayName(widget.product['name'], product: widget.product)}'),
       content: SingleChildScrollView(
         child: Form(
           key: _formKey,

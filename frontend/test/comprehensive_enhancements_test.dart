@@ -33,7 +33,7 @@ class _EnhancementFakeApi extends ApiService {
       'status': 'Unpaid',
       'remarks': 'Urgent delivery\nCheck weight',
       'items': [
-        {'description': 'Raw Husk', 'amount': 1000.0},
+        {'description': 'Raw Husk', 'sub_type_name': 'Brown Grade', 'amount': 1000.0},
       ],
     },
     {
@@ -149,7 +149,7 @@ class _EnhancementFakeApi extends ApiService {
       ];
 
   @override
-  Future<List<Map<String, dynamic>>> getProductSubTypes({int? typeId}) async {
+  Future<List<Map<String, dynamic>>> getProductSubTypes({int? typeId, bool forceRefresh = false}) async {
     if (typeId == null) return List<Map<String, dynamic>>.from(_subTypes);
     return _subTypes.where((s) => s['product_type_id'] == typeId).toList();
   }
@@ -293,9 +293,15 @@ void main() {
       await tester.tap(find.text('Test Vendor').last);
       await tester.pumpAndSettle();
 
-      // Initially both checkboxes selected (Select All active) -> Grand total ₹1500
+      // Initially both checkboxes selected (Select All active) -> Sub-Type shown alongside item name
       expect(find.byKey(const Key('bulk_inv_0_checkbox')), findsOneWidget);
       expect(find.byKey(const Key('bulk_inv_1_checkbox')), findsOneWidget);
+      expect(find.text('• Raw Husk (Brown Grade)'), findsOneWidget);
+
+      // Enter remark before submitting to verify Next Payment clears it
+      await tester.ensureVisible(find.byKey(const Key('bulk_remarks_field')));
+      await tester.enterText(find.byKey(const Key('bulk_remarks_field')), 'First batch settled');
+      await tester.pumpAndSettle();
 
       // Uncheck first invoice (PINV-101 ₹1000) so ONLY PINV-102 (₹500) remains selected
       await tester.ensureVisible(find.byKey(const Key('bulk_inv_0_checkbox')));
@@ -320,6 +326,14 @@ void main() {
       expect(allocations.length, 1);
       expect(allocations.first['invoice_id'], 102);
       expect(allocations.first['amount'], 500.0);
+      expect(api.capturedBulkPayload!['remarks'], 'First batch settled');
+
+      // Click Next Payment and verify Remark field is cleared cleanly
+      await tester.ensureVisible(find.byKey(const Key('bulk_next_payment_btn')));
+      await tester.tap(find.byKey(const Key('bulk_next_payment_btn')));
+      await tester.pumpAndSettle();
+      final remField = tester.widget<TextFormField>(find.byKey(const Key('bulk_remarks_field')));
+      expect(remField.controller?.text, isEmpty);
 
       // Verify History tab renders batch entry & point-wise invoice remarks
       await tester.pumpWidget(
@@ -437,6 +451,18 @@ void main() {
       expect(find.text('New Purchase'), findsOneWidget);
       expect(find.byKey(const Key('pur_material_dropdown')), findsOneWidget);
       expect(tester.takeException(), isNull);
+    });
+
+    test('CalculationService.formatProductDisplayName formats Sub-Type without duplication', () {
+      expect(
+        CalculationService.formatProductDisplayName('Raw Husk', subTypeName: 'Grade A'),
+        'Raw Husk (Grade A)',
+      );
+      expect(
+        CalculationService.formatProductDisplayName('Raw Husk (Grade A)', subTypeName: 'Grade A'),
+        'Raw Husk (Grade A)',
+      );
+      expect(CalculationService.formatProductDisplayName('Raw Husk'), 'Raw Husk');
     });
   });
 }
