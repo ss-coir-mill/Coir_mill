@@ -477,6 +477,9 @@ class Product(Base):
     secondary_unit = Column(String(255), nullable=True)
     conversion_factor = Column(Float, default=1.0) # 1 Secondary = X Primary
     stock_primary = Column(Float, default=0.0)
+    stock_secondary = Column(Float, nullable=True)
+    opening_stock_primary = Column(Float, default=0.0)
+    opening_stock_secondary = Column(Float, nullable=True)
     hsn_code = Column(String(255), nullable=True)
     gst_rate = Column(Float, default=0.0)
     default_selling_price = Column(Float, default=0.0)

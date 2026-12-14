@@ -7476,6 +7476,30 @@ class ApiService {
 
 
   Future<bool> deleteRawMaterial(int id) async {
+    bool hasApiError = false;
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/inventory/raw_materials/$id');
+      final res = await http.delete(uri, headers: headers).timeout(const Duration(seconds: 20));
+      if (res.statusCode == 200) {
+        SyncService.notifyDataChanged();
+        return true;
+      } else if (res.statusCode >= 400 && res.statusCode < 500 && res.statusCode != 404 && res.statusCode != 405) {
+        hasApiError = true;
+        String detail = 'Failed to delete purchase (${res.statusCode})';
+        try {
+          final err = jsonDecode(res.body);
+          if (err is Map && err['detail'] != null) {
+            detail = err['detail'].toString();
+          }
+        } catch (_) {}
+        throw Exception(detail);
+      }
+    } catch (e) {
+      if (hasApiError) rethrow;
+      debugPrint('[ApiService] deleteRawMaterial REST fallback: $e');
+    }
 
     final db = await _db.database;
 
@@ -8440,6 +8464,9 @@ class ApiService {
     double newStockPrimary,
     String reason, {
     double? newStockSecondary,
+    double? openingStockPrimary,
+    double? openingStockSecondary,
+    bool allowIndependentSecondary = false,
     String? lastEditedUnit,
     String? idempotencyKey,
   }) async {
@@ -8448,6 +8475,12 @@ class ApiService {
     }
     if (newStockSecondary != null && (!newStockSecondary.isFinite || newStockSecondary < 0)) {
       throw Exception('Secondary stock quantity cannot be negative.');
+    }
+    if (openingStockPrimary != null && (!openingStockPrimary.isFinite || openingStockPrimary < 0)) {
+      throw Exception('Opening stock quantity cannot be negative.');
+    }
+    if (openingStockSecondary != null && (!openingStockSecondary.isFinite || openingStockSecondary < 0)) {
+      throw Exception('Opening secondary stock quantity cannot be negative.');
     }
 
     bool hasApiError = false;
@@ -8459,6 +8492,9 @@ class ApiService {
         'new_stock_primary': newStockPrimary,
         'reason': reason,
         if (newStockSecondary != null) 'new_stock_secondary': newStockSecondary,
+        if (openingStockPrimary != null) 'opening_stock_primary': openingStockPrimary,
+        if (openingStockSecondary != null) 'opening_stock_secondary': openingStockSecondary,
+        if (allowIndependentSecondary) 'allow_independent_secondary': true,
         if (lastEditedUnit != null && lastEditedUnit.isNotEmpty)
           'last_edited_unit': lastEditedUnit,
         if (idempotencyKey != null && idempotencyKey.isNotEmpty)
@@ -8493,7 +8529,7 @@ class ApiService {
     final convFactor = (prodRow['conversion_factor'] as num?)?.toDouble() ?? 1.0;
     final secUnit = prodRow['secondary_unit']?.toString().trim() ?? '';
     final hasSecondary = secUnit.isNotEmpty && secUnit.toLowerCase() != 'none';
-    if (newStockSecondary != null && (!convFactor.isFinite || convFactor <= 0)) {
+    if (!allowIndependentSecondary && newStockSecondary != null && (!convFactor.isFinite || convFactor <= 0)) {
       throw Exception('Invalid product conversion ratio: conversion_factor must be greater than 0.');
     }
 
@@ -8520,9 +8556,17 @@ class ApiService {
         : 'Stock Adjustment: $reason ($newStockPrimary $pUnit)';
     final String notes = rawNotes.length > 255 ? rawNotes.substring(0, 255) : rawNotes;
 
+    final prodUpdates = <String, dynamic>{
+      'stock_primary': double.parse(newStockPrimary.toStringAsFixed(4)),
+      if (effectiveSec != null) 'stock_secondary': effectiveSec,
+      if (openingStockPrimary != null)
+        'opening_stock_primary': double.parse(openingStockPrimary.toStringAsFixed(4)),
+      if (openingStockSecondary != null)
+        'opening_stock_secondary': double.parse(openingStockSecondary.toStringAsFixed(4)),
+    };
     await db.update(
       'products',
-      {'stock_primary': double.parse(newStockPrimary.toStringAsFixed(4))},
+      prodUpdates,
       where: 'id = ?',
       whereArgs: [productId],
     );

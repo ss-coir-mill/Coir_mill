@@ -488,3 +488,77 @@ def test_validation_and_duplicate_prevention_and_rbac(inv_adjust_env):
         json={"new_stock_primary": 1, "new_stock_secondary": 10},
     )
     assert res_forbidden.status_code == 403
+
+
+def test_opening_stock_primary_secondary_and_reconcile(inv_adjust_env):
+    headers = inv_adjust_env["mgr_headers"]
+    db = inv_adjust_env["db"]
+    pid_d = inv_adjust_env["prod_d"]
+
+    # Create a product with auto_convert=False, secondary unit Bags, initial stock 10 KG
+    prod = models.Product(
+        company_id=9601,
+        name="Opening Manual Coir",
+        primary_unit="KG",
+        secondary_unit="Bags",
+        conversion_factor=30.0,
+        auto_convert=False,
+        stock_primary=10.0,
+        stock_secondary=1.0,
+        opening_stock_primary=0.0,
+        opening_stock_secondary=0.0,
+    )
+    db.add(prod)
+    db.commit()
+    db.refresh(prod)
+
+    # Set opening stock (100 KG / 4 Bags) and current stock (110 KG / 5 Bags) independently
+    res = client.post(
+        f"/inventory/products/{prod.id}/adjust-stock",
+        headers=headers,
+        json={
+            "opening_stock_primary": 100.0,
+            "opening_stock_secondary": 4.0,
+            "new_stock_primary": 110.0,
+            "new_stock_secondary": 5.0,
+            "allow_independent_secondary": True,
+            "reason": "Opening Stock Setup",
+            "idempotency_key": "open-manual-1",
+        },
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["opening_stock_primary"] == 100.0
+    assert body["opening_stock_secondary"] == 4.0
+    assert body["stock_primary"] == 110.0
+    assert body["stock_secondary"] == 5.0
+
+    # Add a 25 KG purchase and run force_from_bills reconcile -> 100 opening + 25 purchase = 125 KG!
+    pur = models.RawMaterialPurchase(
+        company_id=9601,
+        product_id=prod.id,
+        unit_type="KG",
+        quantity_primary=25.0,
+        date=datetime.utcnow(),
+    )
+    db.add(pur)
+    db.commit()
+    rec = client.post("/inventory/stock/reconcile?force_from_bills=true", headers=headers)
+    assert rec.status_code == 200, rec.text
+    matched = next(p for p in rec.json()["products"] if p["id"] == prod.id)
+    assert matched["stock_primary"] == 125.0
+
+    # Single-unit product opening_stock_primary without new_stock_primary shifts current stock by delta
+    res_shift = client.post(
+        f"/inventory/products/{pid_d}/adjust-stock",
+        headers=headers,
+        json={
+            "opening_stock_primary": 15.0,
+            "reason": "Opening Only Delta",
+            "idempotency_key": "open-delta-1",
+        },
+    )
+    assert res_shift.status_code == 200, res_shift.text
+    # Reconcile set pid_d (0 opening, 0 bills) to 0.0; setting opening_stock_primary=15 shifts pid_d to 15.0
+    assert res_shift.json()["opening_stock_primary"] == 15.0
+    assert res_shift.json()["stock_primary"] == 15.0

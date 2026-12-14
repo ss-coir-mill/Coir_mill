@@ -658,11 +658,12 @@ def delete_table_records(
 
             if rec_id:
                 try:
-                    VerificationLockGuard.check_deletion_allowed(
+                    VerificationLockGuard.check_mutation_allowed(
                         db=db,
                         current_user=current_user,
                         entity_type=target_table,
-                        entity_id=int(rec_id)
+                        entity_id=int(rec_id),
+                        is_delete=True,
                     )
                 except HTTPException as he:
                     if he.status_code in (403, 423):
@@ -696,6 +697,9 @@ def delete_table_records(
                 if target_table == "employees" and rec_id:
                     from services.hr_calculation_service import cleanup_employee_fk_references
                     cleanup_employee_fk_references(db, int(rec_id))
+                elif target_table == "raw_material_purchases" and rec_id:
+                    from routers.inventory_router import cleanup_raw_material_purchase_dependents
+                    cleanup_raw_material_purchase_dependents(db, company_id, int(rec_id))
                 if has_company_id:
                     sql = f"DELETE FROM `{target_table}` WHERE (company_id = :comp OR company_id IS NULL) AND ({cond})"
                 else:

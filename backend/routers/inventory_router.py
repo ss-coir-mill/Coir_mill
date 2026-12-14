@@ -245,7 +245,15 @@ def _resolve_adjusted_stock_quantities(product: models.Product, payload: dict):
     if new_primary is None and new_secondary is None:
         raise HTTPException(status_code=400, detail="Missing 'new_stock_primary' or 'new_stock_secondary'.")
 
-    if has_secondary or new_secondary is not None:
+    allow_independent = bool(payload.get("allow_independent_secondary")) or (
+        not bool(getattr(product, "auto_convert", False))
+        and (
+            payload.get("opening_stock_primary") is not None
+            or payload.get("opening_stock_secondary") is not None
+        )
+    )
+
+    if (has_secondary or new_secondary is not None) and not allow_independent:
         if not math.isfinite(conv_factor) or conv_factor <= 0:
             raise HTTPException(
                 status_code=400,
@@ -253,7 +261,7 @@ def _resolve_adjusted_stock_quantities(product: models.Product, payload: dict):
             )
 
     last_edited = str(payload.get("last_edited_unit") or "").strip().lower()
-    if new_primary is not None and new_secondary is not None:
+    if new_primary is not None and new_secondary is not None and not allow_independent:
         expected_primary = new_secondary * conv_factor
         tolerance = max(0.01, abs(conv_factor) * 0.00051)
         if abs(new_primary - expected_primary) > tolerance:
@@ -264,6 +272,15 @@ def _resolve_adjusted_stock_quantities(product: models.Product, payload: dict):
                     f"({round(new_secondary, 4)}) do not match conversion ratio {conv_factor}."
                 ),
             )
+
+    if allow_independent:
+        final_primary = round(new_primary, 4) if new_primary is not None else (
+            round(new_secondary * conv_factor, 4) if (new_secondary is not None and conv_factor > 0) else 0.0
+        )
+        final_secondary = round(new_secondary, 4) if (has_secondary and new_secondary is not None) else (
+            round(final_primary / conv_factor, 4) if (has_secondary and conv_factor > 0) else None
+        )
+        return final_primary, final_secondary, conv_factor, has_secondary
 
     if new_primary is not None and (last_edited != "secondary" or new_secondary is None):
         final_primary = round(new_primary, 4)
@@ -320,7 +337,57 @@ def adjust_product_stock(
     if not product:
         raise HTTPException(status_code=404, detail="Product not found.")
 
-    final_primary, final_secondary, conv_factor, has_secondary = _resolve_adjusted_stock_quantities(product, payload)
+    opening_pri_raw = _parse_non_negative_stock_qty(payload.get("opening_stock_primary"), "opening_stock_primary")
+    opening_sec_raw = _parse_non_negative_stock_qty(payload.get("opening_stock_secondary"), "opening_stock_secondary")
+
+    # Allow opening-stock-only calls by shifting current stock by the opening-stock delta
+    effective_payload = dict(payload)
+    if effective_payload.get("new_stock_primary") is None and effective_payload.get("new_stock_secondary") is None and (
+        opening_pri_raw is not None or opening_sec_raw is not None
+    ):
+        old_op_pri = float(getattr(product, "opening_stock_primary", 0.0) or 0.0)
+        new_op_pri_calc = round(opening_pri_raw, 4) if opening_pri_raw is not None else old_op_pri
+        delta_op_pri = new_op_pri_calc - old_op_pri
+        cur_p_calc = max(0.0, round(float(product.stock_primary or 0.0) + delta_op_pri, 4))
+        effective_payload["new_stock_primary"] = cur_p_calc
+        if opening_sec_raw is not None and _has_secondary_unit(product):
+            old_op_sec = float(getattr(product, "opening_stock_secondary", 0.0) or 0.0)
+            old_cur_sec = getattr(product, "stock_secondary", None)
+            if old_cur_sec is None:
+                c = float(getattr(product, "conversion_factor", 1.0) or 1.0)
+                old_cur_sec = round(float(product.stock_primary or 0.0) / c, 4) if c > 0 else 0.0
+            effective_payload["new_stock_secondary"] = max(0.0, round(float(old_cur_sec) + (opening_sec_raw - old_op_sec), 4))
+
+    final_primary, final_secondary, conv_factor, has_secondary = _resolve_adjusted_stock_quantities(product, effective_payload)
+
+    new_opening_pri = None
+    new_opening_sec = None
+    opening_changed = False
+    if opening_pri_raw is not None or opening_sec_raw is not None:
+        old_op_pri = round(float(getattr(product, "opening_stock_primary", 0.0) or 0.0), 4)
+        old_op_sec = getattr(product, "opening_stock_secondary", None)
+        if opening_pri_raw is not None:
+            new_opening_pri = round(opening_pri_raw, 4)
+        elif opening_sec_raw is not None and conv_factor > 0 and bool(getattr(product, "auto_convert", False)):
+            new_opening_pri = round(opening_sec_raw * conv_factor, 4)
+        else:
+            new_opening_pri = old_op_pri
+
+        if has_secondary:
+            if opening_sec_raw is not None:
+                new_opening_sec = round(opening_sec_raw, 4)
+            elif bool(getattr(product, "auto_convert", False)) and conv_factor > 0:
+                new_opening_sec = round(new_opening_pri / conv_factor, 4)
+            else:
+                new_opening_sec = old_op_sec
+        opening_changed = (
+            abs((new_opening_pri or 0.0) - old_op_pri) > 1e-6
+            or (
+                has_secondary
+                and new_opening_sec is not None
+                and abs(float(new_opening_sec) - float(old_op_sec or 0.0)) > 1e-6
+            )
+        )
 
     if idempotency_key:
         existing_idempotent = db.query(models.InventoryLedger).filter(
@@ -332,11 +399,17 @@ def adjust_product_stock(
         ).first()
         if existing_idempotent:
             cur_primary = round(float(product.stock_primary or 0.0), 4)
-            cur_secondary = round(cur_primary / conv_factor, 4) if (has_secondary and conv_factor > 0) else None
+            cur_secondary = (
+                round(float(product.stock_secondary), 4)
+                if getattr(product, "stock_secondary", None) is not None
+                else (round(cur_primary / conv_factor, 4) if (has_secondary and conv_factor > 0) else None)
+            )
             return {
                 "id": product.id,
                 "stock_primary": cur_primary,
                 "stock_secondary": cur_secondary,
+                "opening_stock_primary": round(float(getattr(product, "opening_stock_primary", 0.0) or 0.0), 4),
+                "opening_stock_secondary": getattr(product, "opening_stock_secondary", None),
                 "conversion_factor": conv_factor,
                 "diff": 0.0,
                 "diff_secondary": 0.0 if cur_secondary is not None else None,
@@ -345,7 +418,11 @@ def adjust_product_stock(
 
     current_stock = float(product.stock_primary or 0.0)
     diff = round(final_primary - current_stock, 4)
-    current_secondary = round(current_stock / conv_factor, 4) if (has_secondary and conv_factor > 0) else None
+    current_secondary = (
+        round(float(product.stock_secondary), 4)
+        if getattr(product, "stock_secondary", None) is not None
+        else (round(current_stock / conv_factor, 4) if (has_secondary and conv_factor > 0) else None)
+    )
     diff_secondary = (
         round(final_secondary - current_secondary, 4)
         if (final_secondary is not None and current_secondary is not None)
@@ -359,7 +436,7 @@ def adjust_product_stock(
     else:
         notes = f"Stock Adjustment: {reason} ({final_primary:g} {p_unit})"[:255]
 
-    if abs(diff) < 1e-6:
+    if abs(diff) < 1e-6 and not opening_changed and (diff_secondary is None or abs(diff_secondary) < 1e-6):
         latest_adj = (
             db.query(models.InventoryLedger)
             .filter(
@@ -380,6 +457,8 @@ def adjust_product_stock(
                         "id": product.id,
                         "stock_primary": round(current_stock, 4),
                         "stock_secondary": final_secondary,
+                        "opening_stock_primary": round(float(getattr(product, "opening_stock_primary", 0.0) or 0.0), 4),
+                        "opening_stock_secondary": getattr(product, "opening_stock_secondary", None),
                         "conversion_factor": conv_factor,
                         "diff": 0.0,
                         "diff_secondary": 0.0 if final_secondary is not None else None,
@@ -389,6 +468,12 @@ def adjust_product_stock(
                 pass
 
     product.stock_primary = final_primary
+    if has_secondary:
+        product.stock_secondary = final_secondary
+    if new_opening_pri is not None:
+        product.opening_stock_primary = new_opening_pri
+    if has_secondary and (opening_sec_raw is not None or opening_changed):
+        product.opening_stock_secondary = new_opening_sec
 
     ledger = models.InventoryLedger(
         company_id=company_id,
@@ -409,7 +494,9 @@ def adjust_product_stock(
     return {
         "id": product.id,
         "stock_primary": product.stock_primary,
-        "stock_secondary": final_secondary,
+        "stock_secondary": getattr(product, "stock_secondary", None) if getattr(product, "stock_secondary", None) is not None else final_secondary,
+        "opening_stock_primary": round(float(getattr(product, "opening_stock_primary", 0.0) or 0.0), 4),
+        "opening_stock_secondary": getattr(product, "opening_stock_secondary", None),
         "conversion_factor": conv_factor,
         "diff": diff,
         "diff_secondary": diff_secondary,
@@ -457,8 +544,8 @@ def _calc_invoice_item_primary_qty(item, prod) -> float:
 
 
 def _compute_company_stock_from_bills(db: Session, company_id: int, prod_map: dict):
-    """Calculates each product's net stock from Purchases + Production - Ratio/Manual RM Consumption - Sales."""
-    stock_map = {pid: 0.0 for pid in prod_map}
+    """Calculates each product's net stock from Opening Stock + Purchases + Production - Ratio/Manual RM Consumption - Sales."""
+    stock_map = {pid: float(getattr(prod_map[pid], "opening_stock_primary", 0.0) or 0.0) for pid in prod_map}
     comp_filter = lambda col: (col == company_id) | (col.is_(None))
 
     purchases = db.query(models.RawMaterialPurchase).filter(comp_filter(models.RawMaterialPurchase.company_id)).all()
@@ -808,13 +895,88 @@ def update_raw_material(
     db.refresh(db_purchase)
     return db_purchase
 
+def cleanup_raw_material_purchase_dependents(
+    db: Session,
+    eff_cid: Optional[int],
+    purchase_id: int,
+):
+    """Removes linked Daily Ledger entries, InvoicePayments, PurchaseInvoiceItems, and PurchaseInvoices for a Purchase before deleting the parent purchase row."""
+    from services.ledger_cascade_service import delete_linked_ledger_transactions, recalculate_account_balance
+
+    delete_linked_ledger_transactions(
+        db,
+        eff_cid,
+        source_modules=("PURCHASE", "RAW_MATERIAL_PURCHASE"),
+        record_ids=[purchase_id],
+        module_names=("Purchase",),
+    )
+
+    pinv_ids: list[int] = []
+    if inspect(db.get_bind()).has_table("purchase_invoices"):
+        linked_pinvs = db.query(models.PurchaseInvoice).filter(
+            models.PurchaseInvoice.purchase_id == purchase_id
+        ).all()
+        pinv_ids = [pi.id for pi in linked_pinvs]
+        if pinv_ids:
+            delete_linked_ledger_transactions(
+                db,
+                eff_cid,
+                source_modules=("PURCHASE_INVOICE",),
+                record_ids=pinv_ids,
+                module_names=("Purchase",),
+            )
+
+        if inspect(db.get_bind()).has_table("invoice_payments"):
+            pay_filters = [models.InvoicePayment.source_order_id == purchase_id]
+            if pinv_ids:
+                pay_filters.append(
+                    (models.InvoicePayment.invoice_type == "purchase_invoice")
+                    & (models.InvoicePayment.invoice_id.in_(pinv_ids))
+                )
+            from sqlalchemy import or_ as sa_or
+            linked_pays = db.query(models.InvoicePayment).filter(sa_or(*pay_filters)).all()
+            if linked_pays:
+                affected_accounts: set[tuple[Optional[int], Optional[str]]] = set()
+                txn_ids = [p.ledger_transaction_id for p in linked_pays if p.ledger_transaction_id]
+                off_ids = [f"INVPAY_{p.id}" for p in linked_pays]
+                for p in linked_pays:
+                    if p.payment_account_id or (p.payment_account or "").strip():
+                        affected_accounts.add((p.payment_account_id, p.payment_account))
+                matched_txns = db.query(models.Transaction).filter(
+                    sa_or(
+                        models.Transaction.id.in_(txn_ids) if txn_ids else False,
+                        models.Transaction.offline_id.in_(off_ids),
+                    )
+                ).all()
+                for t in matched_txns:
+                    if t.payment_account_id or (t.payment_account or "").strip():
+                        affected_accounts.add((t.payment_account_id, t.payment_account))
+                    db.delete(t)
+                for p in linked_pays:
+                    db.delete(p)
+                db.flush()
+                for acc_id, acc_name in affected_accounts:
+                    recalculate_account_balance(db, eff_cid, account_name=acc_name, account_id=acc_id)
+
+        if pinv_ids:
+            if inspect(db.get_bind()).has_table("purchase_invoice_items"):
+                db.query(models.PurchaseInvoiceItem).filter(
+                    models.PurchaseInvoiceItem.purchase_invoice_id.in_(pinv_ids)
+                ).delete(synchronize_session=False)
+            for pi in linked_pinvs:
+                db.delete(pi)
+        db.flush()
+
+
 @router.delete("/raw_materials/{purchase_id}")
 def delete_raw_material(
     purchase_id: int,
     company_id: int = Depends(auth.get_current_company_id),
-    current_user: models.User = Depends(require_permission("purchases", "delete")),
+    current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db),
     db: Session = Depends(get_tenant_db)
 ):
+    _require_purchase_invoice_perm(reg_db, current_user, company_id, "delete")
     # Level 1 Entity Lock
     db_purchase = LockManager.acquire_level1_entity(db, models.RawMaterialPurchase, purchase_id)
     if not db_purchase:
@@ -844,37 +1006,12 @@ def delete_raw_material(
         models.Product.id == db_purchase.product_id
     ).first()
     if product:
-        product.stock_primary -= db_purchase.quantity_primary
+        product.stock_primary = round(
+            float(product.stock_primary or 0.0) - float(db_purchase.quantity_primary or 0.0), 4
+        )
         
-    # Delete linked Daily Ledger transactions for this purchase (and its invoices) & recalculate account balances
-    from services.ledger_cascade_service import delete_linked_ledger_transactions
-
     eff_cid = db_purchase.company_id or company_id
-    delete_linked_ledger_transactions(
-        db,
-        eff_cid,
-        source_modules=("PURCHASE", "RAW_MATERIAL_PURCHASE"),
-        record_ids=[purchase_id],
-        module_names=("Purchase",),
-    )
-    if inspect(db.bind).has_table("purchase_invoices"):
-        linked_pinvs = db.query(models.PurchaseInvoice).filter(
-            models.PurchaseInvoice.purchase_id == purchase_id
-        ).all()
-        pinv_ids = [pi.id for pi in linked_pinvs]
-        if pinv_ids:
-            delete_linked_ledger_transactions(
-                db,
-                eff_cid,
-                source_modules=("PURCHASE_INVOICE",),
-                record_ids=pinv_ids,
-                module_names=("Purchase",),
-            )
-            db.query(models.PurchaseInvoiceItem).filter(
-                models.PurchaseInvoiceItem.purchase_invoice_id.in_(pinv_ids)
-            ).delete(synchronize_session=False)
-            for pi in linked_pinvs:
-                db.delete(pi)
+    cleanup_raw_material_purchase_dependents(db, eff_cid, purchase_id)
 
     db.delete(db_purchase)
 

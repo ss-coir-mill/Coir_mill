@@ -142,6 +142,7 @@ def pay_env():
                 "purchases.orders.view",
                 "purchases.orders.create",
                 "purchases.orders.edit",
+                "purchases.orders.cancel",
                 "purchases.payments.disburse",
                 "sales.invoices.view",
                 "sales.invoices.create",
@@ -922,3 +923,95 @@ def test_bulk_discount_allocation_last_eligible_and_full_payment_rejection(pay_e
     assert entries_by_no["PINV-D-001"]["discount_applied"] == 0.0
     assert entries_by_no["PINV-D-002"]["discount_applied"] == 0.0
     assert entries_by_no["PINV-D-003"]["discount_applied"] == 2000.0
+
+
+def test_delete_purchase_with_linked_invoice_and_payments(pay_env):
+    """
+    Verifies deleting a RawMaterialPurchase that has a linked PurchaseInvoice,
+    PurchaseInvoiceItem, and InvoicePayment succeeds cleanly via BOTH REST DELETE
+    and /sync/delete/raw_material_purchases without FK constraint failures,
+    and reverses product stock & account balance accurately.
+    """
+    headers = pay_env["mgr_headers"]
+    db = pay_env["db"]
+    v1 = pay_env["v1"]
+    cash_acc = pay_env["cash_acc"]
+
+    prod = models.Product(
+        company_id=9411,
+        name="Husk Delete Test",
+        primary_unit="KG",
+        stock_primary=50.0,
+    )
+    db.add(prod)
+    db.commit()
+    db.refresh(prod)
+
+    def _create_purchase_with_paid_invoice(inv_no: str, idem: str):
+        pur = models.RawMaterialPurchase(
+            company_id=9411,
+            product_id=prod.id,
+            vendor_id=v1.id,
+            supplier=v1.name,
+            quantity_primary=100.0,
+            unit_type="KG",
+            price_per_unit=10.0,
+            cost=1000.0,
+            paid_amount=0.0,
+            payment_status="Unpaid",
+        )
+        prod.stock_primary += 100.0
+        db.add(pur)
+        db.commit()
+        db.refresh(pur)
+
+        res_inv = client.post(
+            "/inventory/purchase-invoices",
+            headers=headers,
+            json={
+                "purchase_id": pur.id,
+                "invoice_no": inv_no,
+                "invoice_date": "14/12/2026",
+                "vendor_id": v1.id,
+                "subtotal": 1000.0,
+                "grand_total": 1000.0,
+                "paid_amount": 0.0,
+                "items": [{"product_id": prod.id, "description": prod.name, "primary_qty": 100.0, "price_per_primary": 10.0, "amount": 1000.0}],
+            },
+        )
+        assert res_inv.status_code == 200, res_inv.text
+        pinv_id = res_inv.json()["id"]
+
+        res_pay = client.post(
+            f"/inventory/purchase-invoices/{pinv_id}/payments",
+            headers={**headers, "X-Idempotency-Key": idem},
+            json={"amount": 400.0, "payment_date": "2026-12-14", "payment_account": cash_acc.name, "payment_mode": "Cash"},
+        )
+        assert res_pay.status_code == 200, res_pay.text
+        return pur.id, pinv_id
+
+    db.expire_all()
+    bal_initial = db.query(models.Account).filter(models.Account.id == cash_acc.id).first().current_balance
+    pur1_id, pinv1_id = _create_purchase_with_paid_invoice("PINV-DEL-1", "del-test-p1")
+    db.expire_all()
+    assert round(db.query(models.Account).filter(models.Account.id == cash_acc.id).first().current_balance, 2) == round(bal_initial - 400.0, 2)
+
+    # 1. REST DELETE /inventory/raw_materials/{id} cascades invoice, items, payment & restores stock + balance
+    del1 = client.delete(f"/inventory/raw_materials/{pur1_id}", headers=headers)
+    assert del1.status_code == 200, del1.text
+    assert del1.json()["status"] == "deleted"
+    db.expire_all()
+    assert db.query(models.RawMaterialPurchase).filter(models.RawMaterialPurchase.id == pur1_id).first() is None
+    assert db.query(models.PurchaseInvoice).filter(models.PurchaseInvoice.id == pinv1_id).first() is None
+    assert db.query(models.InvoicePayment).filter(models.InvoicePayment.invoice_id == pinv1_id).count() == 0
+    assert round(db.query(models.Product).filter(models.Product.id == prod.id).first().stock_primary, 2) == 50.0
+    assert round(db.query(models.Account).filter(models.Account.id == cash_acc.id).first().current_balance, 2) == round(bal_initial, 2)
+
+    # 2. Sync delete /sync/delete/raw_material_purchases also cascades dependents cleanly without FK errors
+    pur2_id, pinv2_id = _create_purchase_with_paid_invoice("PINV-DEL-2", "del-test-p2")
+    del2 = client.post("/sync/delete/raw_material_purchases", headers=headers, json=[{"id": pur2_id}])
+    assert del2.status_code == 200, del2.text
+    assert del2.json()["deleted"] == 1
+    db.expire_all()
+    assert db.query(models.PurchaseInvoice).filter(models.PurchaseInvoice.id == pinv2_id).first() is None
+    assert round(db.query(models.Account).filter(models.Account.id == cash_acc.id).first().current_balance, 2) == round(bal_initial, 2)

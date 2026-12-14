@@ -109,15 +109,23 @@ class _StockTabState extends State<StockTab> {
         onSave: ({
           required double primaryQty,
           double? secondaryQty,
+          double? openingPrimaryQty,
+          double? openingSecondaryQty,
           required String reason,
           required String lastEditedUnit,
           required String idempotencyKey,
         }) async {
+          final isAutoConv = product['auto_convert'] == null
+              ? true
+              : CalculationService.isProductAutoConvert(product);
           await api.adjustStock(
             pid,
             primaryQty,
             reason,
             newStockSecondary: secondaryQty,
+            openingStockPrimary: openingPrimaryQty,
+            openingStockSecondary: openingSecondaryQty,
+            allowIndependentSecondary: !isAutoConv,
             lastEditedUnit: lastEditedUnit,
             idempotencyKey: idempotencyKey,
           );
@@ -181,7 +189,10 @@ class _StockTabState extends State<StockTab> {
         groupedProducts[category]!.map((p) {
           final double pStock = (p['stock_primary'] as num? ?? 0.0).toDouble();
           final double convFactor = (p['conversion_factor'] as num? ?? 1.0).toDouble();
-          final double sStock = convFactor > 0 ? (pStock / convFactor) : pStock;
+          final double? savedSecStock = (p['stock_secondary'] as num?)?.toDouble();
+          final double sStock = savedSecStock ?? (convFactor > 0 ? (pStock / convFactor) : pStock);
+          final double openPri = (p['opening_stock_primary'] as num?)?.toDouble() ?? 0.0;
+          final double? openSec = (p['opening_stock_secondary'] as num?)?.toDouble();
           final String sUnit = p['secondary_unit']?.toString() ?? '';
           final bool isNegative = pStock < 0;
 
@@ -201,10 +212,24 @@ class _StockTabState extends State<StockTab> {
                 CalculationService.formatProductDisplayName(p['name'], product: p),
                 style: const TextStyle(fontWeight: FontWeight.bold),
               ),
-              subtitle: isNegative
-                  ? Text(
-                      'Negative stock: requires purchase or stock adjustment',
-                      style: TextStyle(color: Colors.red.shade700, fontSize: 11),
+              subtitle: (isNegative || openPri > 0 || (openSec ?? 0) > 0)
+                  ? Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (openPri > 0 || (openSec ?? 0) > 0)
+                          Text(
+                            sUnit.isNotEmpty && sUnit.toLowerCase() != 'none'
+                                ? 'Opening: ${CalculationService.formatStockQuantity(openPri)} ${p['primary_unit']} / ${CalculationService.formatStockQuantity(openSec ?? (convFactor > 0 ? openPri / convFactor : 0.0))} $sUnit'
+                                : 'Opening: ${CalculationService.formatStockQuantity(openPri)} ${p['primary_unit']}',
+                            style: TextStyle(color: Colors.teal.shade700, fontSize: 11),
+                          ),
+                        if (isNegative)
+                          Text(
+                            'Negative stock: requires purchase or stock adjustment',
+                            style: TextStyle(color: Colors.red.shade700, fontSize: 11),
+                          ),
+                      ],
                     )
                   : null,
               trailing: Row(
@@ -356,12 +381,14 @@ class _StockTabState extends State<StockTab> {
 typedef AdjustStockSaveCallback = Future<void> Function({
   required double primaryQty,
   double? secondaryQty,
+  double? openingPrimaryQty,
+  double? openingSecondaryQty,
   required String reason,
   required String lastEditedUnit,
   required String idempotencyKey,
 });
 
-/// Dialog allowing physical stock reconciliation via either Primary or Secondary unit.
+/// Dialog allowing physical stock & opening stock adjustment via Primary and Secondary units.
 class AdjustStockDialog extends StatefulWidget {
   final Map<String, dynamic> product;
   final AdjustStockSaveCallback onSave;
@@ -378,6 +405,8 @@ class AdjustStockDialog extends StatefulWidget {
 
 class _AdjustStockDialogState extends State<AdjustStockDialog> {
   final _formKey = GlobalKey<FormState>();
+  late final TextEditingController _openingPrimaryCtrl;
+  late final TextEditingController _openingSecondaryCtrl;
   late final TextEditingController _primaryCtrl;
   late final TextEditingController _secondaryCtrl;
   late final TextEditingController _reasonCtrl;
@@ -387,8 +416,12 @@ class _AdjustStockDialogState extends State<AdjustStockDialog> {
   late final bool _hasSecondary;
   late final double _convFactor;
   late final bool _hasValidConv;
+  late final bool _autoSyncUnits;
   late final double _currentPrimary;
   late final double? _currentSecondary;
+  late final double _initialOpeningPrimary;
+  double _prevOpeningPrimary = 0.0;
+  double _prevOpeningSecondary = 0.0;
   late final String _idempotencyKey;
 
   bool _isUpdating = false;
@@ -405,12 +438,36 @@ class _AdjustStockDialogState extends State<AdjustStockDialog> {
     _secondaryUnit = _hasSecondary ? rawSec! : '';
     _convFactor = (widget.product['conversion_factor'] as num?)?.toDouble() ?? 1.0;
     _hasValidConv = CalculationService.isValidConversionFactor(_convFactor);
+    final rawAc = widget.product['auto_convert'];
+    _autoSyncUnits = rawAc == null ? true : CalculationService.isProductAutoConvert(widget.product);
+
+    _initialOpeningPrimary = (widget.product['opening_stock_primary'] as num?)?.toDouble() ?? 0.0;
+    final rawOpenSec = (widget.product['opening_stock_secondary'] as num?)?.toDouble();
+    final openSec = _hasSecondary
+        ? (rawOpenSec ??
+            (_hasValidConv
+                ? CalculationService.convertPrimaryToSecondary(_initialOpeningPrimary, _convFactor)
+                : 0.0))
+        : null;
+    _prevOpeningPrimary = _initialOpeningPrimary;
+    _prevOpeningSecondary = openSec ?? 0.0;
+
     _currentPrimary = (widget.product['stock_primary'] as num? ?? 0.0).toDouble();
-    final curSec = (_hasSecondary && _hasValidConv)
-        ? CalculationService.convertPrimaryToSecondary(_currentPrimary, _convFactor)
+    final rawCurSec = (widget.product['stock_secondary'] as num?)?.toDouble();
+    final curSec = _hasSecondary
+        ? (rawCurSec ??
+            (_hasValidConv
+                ? CalculationService.convertPrimaryToSecondary(_currentPrimary, _convFactor)
+                : null))
         : null;
     _currentSecondary = curSec;
 
+    _openingPrimaryCtrl = TextEditingController(
+      text: CalculationService.formatStockQuantity(_initialOpeningPrimary),
+    );
+    _openingSecondaryCtrl = TextEditingController(
+      text: openSec != null ? CalculationService.formatStockQuantity(openSec) : '',
+    );
     _primaryCtrl = TextEditingController(
       text: CalculationService.formatStockQuantity(_currentPrimary),
     );
@@ -424,10 +481,74 @@ class _AdjustStockDialogState extends State<AdjustStockDialog> {
 
   @override
   void dispose() {
+    _openingPrimaryCtrl.dispose();
+    _openingSecondaryCtrl.dispose();
     _primaryCtrl.dispose();
     _secondaryCtrl.dispose();
     _reasonCtrl.dispose();
     super.dispose();
+  }
+
+  void _setCtrlText(TextEditingController ctrl, String text) {
+    ctrl.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: text.length),
+    );
+  }
+
+  void _onOpeningQuantityChanged(String rawValue, {required bool fromPrimary}) {
+    if (_isUpdating) return;
+    if (_submitError != null) {
+      setState(() => _submitError = null);
+    }
+    final trimmed = rawValue.trim();
+    final parsed = trimmed.isEmpty ? 0.0 : double.tryParse(trimmed);
+    if (parsed == null || !parsed.isFinite || parsed < 0) return;
+
+    _isUpdating = true;
+    try {
+      if (_autoSyncUnits && _hasSecondary && _hasValidConv) {
+        final newOpenPri = fromPrimary
+            ? parsed
+            : CalculationService.convertSecondaryToPrimary(parsed, _convFactor);
+        final newOpenSec = fromPrimary
+            ? CalculationService.convertPrimaryToSecondary(parsed, _convFactor)
+            : parsed;
+        if (trimmed.isEmpty) {
+          (fromPrimary ? _openingSecondaryCtrl : _openingPrimaryCtrl).clear();
+        } else {
+          _setCtrlText(
+            fromPrimary ? _openingSecondaryCtrl : _openingPrimaryCtrl,
+            CalculationService.formatStockQuantity(fromPrimary ? newOpenSec : newOpenPri),
+          );
+        }
+        final deltaPri = newOpenPri - _prevOpeningPrimary;
+        _prevOpeningPrimary = newOpenPri;
+        _prevOpeningSecondary = newOpenSec;
+
+        final oldCurPri = double.tryParse(_primaryCtrl.text.trim()) ?? _currentPrimary;
+        final nextCurPri = (oldCurPri + deltaPri).clamp(0.0, double.infinity);
+        final nextCurSec = CalculationService.convertPrimaryToSecondary(nextCurPri, _convFactor);
+        _setCtrlText(_primaryCtrl, CalculationService.formatStockQuantity(nextCurPri));
+        _setCtrlText(_secondaryCtrl, CalculationService.formatStockQuantity(nextCurSec));
+      } else {
+        if (fromPrimary) {
+          final deltaPri = parsed - _prevOpeningPrimary;
+          _prevOpeningPrimary = parsed;
+          final oldCurPri = double.tryParse(_primaryCtrl.text.trim()) ?? _currentPrimary;
+          final nextCurPri = (oldCurPri + deltaPri).clamp(0.0, double.infinity);
+          _setCtrlText(_primaryCtrl, CalculationService.formatStockQuantity(nextCurPri));
+        } else {
+          final deltaSec = parsed - _prevOpeningSecondary;
+          _prevOpeningSecondary = parsed;
+          final oldCurSec = double.tryParse(_secondaryCtrl.text.trim()) ?? (_currentSecondary ?? 0.0);
+          final nextCurSec = (oldCurSec + deltaSec).clamp(0.0, double.infinity);
+          _setCtrlText(_secondaryCtrl, CalculationService.formatStockQuantity(nextCurSec));
+        }
+      }
+    } finally {
+      _isUpdating = false;
+    }
   }
 
   void _onQuantityChanged(String rawValue, {required bool fromPrimary}) {
@@ -436,7 +557,7 @@ class _AdjustStockDialogState extends State<AdjustStockDialog> {
     if (_submitError != null) {
       setState(() => _submitError = null);
     }
-    if (!_hasSecondary || !_hasValidConv) return;
+    if (!_autoSyncUnits || !_hasSecondary || !_hasValidConv) return;
 
     final targetCtrl = fromPrimary ? _secondaryCtrl : _primaryCtrl;
     _isUpdating = true;
@@ -452,10 +573,7 @@ class _AdjustStockDialogState extends State<AdjustStockDialog> {
           ? CalculationService.convertPrimaryToSecondary(parsed, _convFactor)
           : CalculationService.convertSecondaryToPrimary(parsed, _convFactor);
       final formatted = CalculationService.formatStockQuantity(converted);
-      targetCtrl.value = TextEditingValue(
-        text: formatted,
-        selection: TextSelection.collapsed(offset: formatted.length),
-      );
+      _setCtrlText(targetCtrl, formatted);
     } finally {
       _isUpdating = false;
     }
@@ -472,7 +590,7 @@ class _AdjustStockDialogState extends State<AdjustStockDialog> {
 
   Future<void> _handleSave() async {
     if (_isSubmitting) return;
-    if (_hasSecondary && !_hasValidConv) {
+    if (_autoSyncUnits && _hasSecondary && !_hasValidConv) {
       setState(() {
         _submitError =
             'Invalid product conversion ratio ($_convFactor). Configure a valid conversion factor before adjusting stock.';
@@ -481,29 +599,36 @@ class _AdjustStockDialogState extends State<AdjustStockDialog> {
     }
     if (!(_formKey.currentState?.validate() ?? false)) return;
 
+    final rawOpenPri = double.tryParse(_openingPrimaryCtrl.text.trim()) ?? 0.0;
+    final rawOpenSec = _hasSecondary ? (double.tryParse(_openingSecondaryCtrl.text.trim()) ?? 0.0) : null;
     final rawPri = double.parse(_primaryCtrl.text.trim());
     double finalPrimary;
     double? finalSecondary;
 
     if (_hasSecondary) {
       final rawSec = double.parse(_secondaryCtrl.text.trim());
-      if (!CalculationService.areStockQuantitiesConsistent(
-        primaryQty: rawPri,
-        secondaryQty: rawSec,
-        conversionFactor: _convFactor,
-      )) {
-        setState(() {
-          _submitError =
-              'Primary and Secondary quantities do not match the configured conversion ratio.';
-        });
-        return;
-      }
-      if (_lastEditedUnit == 'secondary') {
-        finalSecondary = CalculationService.roundStockQuantity(rawSec);
-        finalPrimary = CalculationService.convertSecondaryToPrimary(rawSec, _convFactor);
+      if (_autoSyncUnits) {
+        if (!CalculationService.areStockQuantitiesConsistent(
+          primaryQty: rawPri,
+          secondaryQty: rawSec,
+          conversionFactor: _convFactor,
+        )) {
+          setState(() {
+            _submitError =
+                'Primary and Secondary quantities do not match the configured conversion ratio.';
+          });
+          return;
+        }
+        if (_lastEditedUnit == 'secondary') {
+          finalSecondary = CalculationService.roundStockQuantity(rawSec);
+          finalPrimary = CalculationService.convertSecondaryToPrimary(rawSec, _convFactor);
+        } else {
+          finalPrimary = CalculationService.roundStockQuantity(rawPri);
+          finalSecondary = CalculationService.convertPrimaryToSecondary(rawPri, _convFactor);
+        }
       } else {
         finalPrimary = CalculationService.roundStockQuantity(rawPri);
-        finalSecondary = CalculationService.convertPrimaryToSecondary(rawPri, _convFactor);
+        finalSecondary = CalculationService.roundStockQuantity(rawSec);
       }
     } else {
       finalPrimary = CalculationService.roundStockQuantity(rawPri);
@@ -519,6 +644,8 @@ class _AdjustStockDialogState extends State<AdjustStockDialog> {
       await widget.onSave(
         primaryQty: finalPrimary,
         secondaryQty: finalSecondary,
+        openingPrimaryQty: CalculationService.roundStockQuantity(rawOpenPri),
+        openingSecondaryQty: rawOpenSec != null ? CalculationService.roundStockQuantity(rawOpenSec) : null,
         reason: _reasonCtrl.text.trim().isEmpty
             ? 'Physical Stock Reconciliation'
             : _reasonCtrl.text.trim(),
@@ -618,6 +745,47 @@ class _AdjustStockDialogState extends State<AdjustStockDialog> {
                 ),
               ],
               const SizedBox(height: 16),
+              const Text(
+                'Opening Stock (Editable)',
+                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+              ),
+              const SizedBox(height: 8),
+              TextFormField(
+                key: const Key('adjust_opening_primary_field'),
+                controller: _openingPrimaryCtrl,
+                enabled: !_isSubmitting,
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                decoration: InputDecoration(
+                  labelText: 'Opening Primary Stock ($_primaryUnit)',
+                  border: const OutlineInputBorder(),
+                  isDense: true,
+                  helperText: 'Updates Current Stock automatically when changed',
+                ),
+                onChanged: (val) => _onOpeningQuantityChanged(val, fromPrimary: true),
+                validator: (val) => _validateQuantity(val, 'Opening $_primaryUnit'),
+              ),
+              if (_hasSecondary) ...[
+                const SizedBox(height: 10),
+                TextFormField(
+                  key: const Key('adjust_opening_secondary_field'),
+                  controller: _openingSecondaryCtrl,
+                  enabled: !_isSubmitting && (!_autoSyncUnits || _hasValidConv),
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: InputDecoration(
+                    labelText: 'Opening Secondary Stock ($_secondaryUnit)',
+                    border: const OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                  onChanged: (val) => _onOpeningQuantityChanged(val, fromPrimary: false),
+                  validator: (val) => _validateQuantity(val, 'Opening $_secondaryUnit'),
+                ),
+              ],
+              const SizedBox(height: 16),
+              const Text(
+                'Current Stock (Editable)',
+                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+              ),
+              const SizedBox(height: 8),
               TextFormField(
                 key: const Key('adjust_primary_field'),
                 controller: _primaryCtrl,
@@ -626,7 +794,7 @@ class _AdjustStockDialogState extends State<AdjustStockDialog> {
                 decoration: InputDecoration(
                   labelText: 'Primary Quantity ($_primaryUnit)',
                   border: const OutlineInputBorder(),
-                  helperText: _hasSecondary
+                  helperText: _hasSecondary && _autoSyncUnits
                       ? 'Enter $_primaryUnit count to auto-calculate $_secondaryUnit'
                       : 'Enter physical warehouse stock count',
                 ),
@@ -638,12 +806,14 @@ class _AdjustStockDialogState extends State<AdjustStockDialog> {
                 TextFormField(
                   key: const Key('adjust_secondary_field'),
                   controller: _secondaryCtrl,
-                  enabled: !_isSubmitting && _hasValidConv,
+                  enabled: !_isSubmitting && (!_autoSyncUnits || _hasValidConv),
                   keyboardType: const TextInputType.numberWithOptions(decimal: true),
                   decoration: InputDecoration(
                     labelText: 'Secondary Quantity ($_secondaryUnit)',
                     border: const OutlineInputBorder(),
-                    helperText: 'Enter $_secondaryUnit count to auto-calculate $_primaryUnit',
+                    helperText: _autoSyncUnits
+                        ? 'Enter $_secondaryUnit count to auto-calculate $_primaryUnit'
+                        : 'Enter manual $_secondaryUnit count',
                   ),
                   onChanged: (val) => _onQuantityChanged(val, fromPrimary: false),
                   validator: (val) => _validateQuantity(val, _secondaryUnit),

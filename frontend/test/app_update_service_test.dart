@@ -53,9 +53,9 @@ void main() {
         expect(request.url.path, endsWith('/app/version'));
         return http.Response(
           jsonEncode({
-            'latest_version': '1.0.10',
-            'build_number': 11,
-            'tag': 'v1.0.10',
+            'latest_version': '9.9.9',
+            'build_number': 999,
+            'tag': 'v9.9.9',
             'release_notes': 'Auto-updater improvements',
             'mandatory': false,
             'apk_url': 'https://coir-mill.onrender.com/app/download-apk',
@@ -67,8 +67,8 @@ void main() {
 
       final info = await AppUpdateService.checkForUpdate(force: true, client: mockClient);
       expect(info, isNotNull);
-      expect(info!.latestVersion, equals('1.0.10'));
-      expect(AppUpdateService.availableUpdate.value?.tag, equals('v1.0.10'));
+      expect(info!.latestVersion, equals('9.9.9'));
+      expect(AppUpdateService.availableUpdate.value?.tag, equals('v9.9.9'));
     });
 
     test('returns null when installed version matches remote version', () async {

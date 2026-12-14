@@ -25,6 +25,9 @@ class _FakeInventoryApiService extends ApiService {
     double newStockPrimary,
     String reason, {
     double? newStockSecondary,
+    double? openingStockPrimary,
+    double? openingStockSecondary,
+    bool allowIndependentSecondary = false,
     String? lastEditedUnit,
     String? idempotencyKey,
   }) async {
@@ -32,6 +35,9 @@ class _FakeInventoryApiService extends ApiService {
       'product_id': productId,
       'primary': newStockPrimary,
       'secondary': newStockSecondary,
+      'opening_primary': openingStockPrimary,
+      'opening_secondary': openingStockSecondary,
+      'allow_independent_secondary': allowIndependentSecondary,
       'reason': reason,
       'last_edited_unit': lastEditedUnit,
       'idempotency_key': idempotencyKey,
@@ -41,6 +47,9 @@ class _FakeInventoryApiService extends ApiService {
         productsData[i] = {
           ...productsData[i],
           'stock_primary': newStockPrimary,
+          if (newStockSecondary != null) 'stock_secondary': newStockSecondary,
+          if (openingStockPrimary != null) 'opening_stock_primary': openingStockPrimary,
+          if (openingStockSecondary != null) 'opening_stock_secondary': openingStockSecondary,
         };
       }
     }
@@ -129,6 +138,8 @@ void main() {
             onSave: ({
               required double primaryQty,
               double? secondaryQty,
+              double? openingPrimaryQty,
+              double? openingSecondaryQty,
               required String reason,
               required String lastEditedUnit,
               required String idempotencyKey,
@@ -213,6 +224,8 @@ void main() {
           onSave: ({
             required double primaryQty,
             double? secondaryQty,
+            double? openingPrimaryQty,
+            double? openingSecondaryQty,
             required String reason,
             required String lastEditedUnit,
             required String idempotencyKey,
@@ -240,6 +253,8 @@ void main() {
           onSave: ({
             required double primaryQty,
             double? secondaryQty,
+            double? openingPrimaryQty,
+            double? openingSecondaryQty,
             required String reason,
             required String lastEditedUnit,
             required String idempotencyKey,
@@ -266,6 +281,8 @@ void main() {
           onSave: ({
             required double primaryQty,
             double? secondaryQty,
+            double? openingPrimaryQty,
+            double? openingSecondaryQty,
             required String reason,
             required String lastEditedUnit,
             required String idempotencyKey,
@@ -348,6 +365,74 @@ void main() {
       expect(fakeApi.adjustCalls.first['secondary'], 3.5);
       expect(find.text('175 KG'), findsOneWidget);
       expect(find.text('3.5 Bag'), findsOneWidget);
+    });
+
+    testWidgets('Opening Stock (Primary & Secondary) updates Current Stock and both remain editable', (tester) async {
+      Map<String, dynamic>? saved;
+      final manualProduct = {
+        'id': 31,
+        'name': 'Manual Fibre',
+        'primary_unit': 'KG',
+        'secondary_unit': 'Bundles',
+        'conversion_factor': 30.0,
+        'auto_convert': false,
+        'opening_stock_primary': 0.0,
+        'opening_stock_secondary': 0.0,
+        'stock_primary': 10.0,
+        'stock_secondary': 1.0,
+      };
+
+      await tester.pumpWidget(
+        _wrapWithDialog(
+          product: manualProduct,
+          onSave: ({
+            required double primaryQty,
+            double? secondaryQty,
+            double? openingPrimaryQty,
+            double? openingSecondaryQty,
+            required String reason,
+            required String lastEditedUnit,
+            required String idempotencyKey,
+          }) async {
+            saved = {
+              'primary': primaryQty,
+              'secondary': secondaryQty,
+              'opening_primary': openingPrimaryQty,
+              'opening_secondary': openingSecondaryQty,
+            };
+          },
+        ),
+      );
+
+      final openPri = find.byKey(const Key('adjust_opening_primary_field'));
+      final openSec = find.byKey(const Key('adjust_opening_secondary_field'));
+      final curPri = find.byKey(const Key('adjust_primary_field'));
+      final curSec = find.byKey(const Key('adjust_secondary_field'));
+
+      // Enter Opening Primary = 100 -> Current Primary updates from 10 to 110 cleanly, Opening Secondary stays 0
+      await tester.enterText(openPri, '100');
+      await tester.pump();
+      expect(tester.widget<TextFormField>(curPri).controller!.text, '110');
+      expect(tester.widget<TextFormField>(openSec).controller!.text, '0');
+
+      // Enter Opening Secondary = 4 -> Current Secondary updates from 1 to 5, Current Primary stays 110
+      await tester.enterText(openSec, '4');
+      await tester.pump();
+      expect(tester.widget<TextFormField>(curSec).controller!.text, '5');
+      expect(tester.widget<TextFormField>(curPri).controller!.text, '110');
+
+      // User can still directly edit Current Stock Secondary independently
+      await tester.enterText(curSec, '6');
+      await tester.pump();
+
+      await tester.tap(find.byKey(const Key('adjust_save_button')));
+      await tester.pumpAndSettle();
+
+      expect(saved, isNotNull);
+      expect(saved!['opening_primary'], 100.0);
+      expect(saved!['opening_secondary'], 4.0);
+      expect(saved!['primary'], 110.0);
+      expect(saved!['secondary'], 6.0);
     });
   });
 }

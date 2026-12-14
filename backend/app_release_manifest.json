@@ -1,9 +1,9 @@
 {
-  "latest_version": "1.0.11",
-  "build_number": 12,
-  "tag": "v1.0.11",
-  "release_notes": "Billing Purchases/Sales/Invoices detail & auto-editable invoice number fixes, Inter-Company Transfers within the same Organization with account privacy, Daily Ledger Download All filter options, Settings -> Daily Ledger -> General Transactions lookups, Default Payment Account across modules & balance view, updated Role Permission Tree for Org/Company admins, and fixed Global Home vs Super Admin Command Center navigation.",
-  "apk_url": "https://github.com/ss-coir-mill/Coir_mill/releases/download/v1.0.11/SSMS_Account_Manager.apk",
+  "latest_version": "1.0.12",
+  "build_number": 13,
+  "tag": "v1.0.12",
+  "release_notes": "Inventory Status Opening & Current Stock editing for both Primary and Secondary units, fixed deletion of Purchases linked to Purchase Invoices and payments, Bulk Payment discount allocation priority to last remaining-balance invoice, Auto Convert OFF manual price/quantity independence across Purchases, Sales, and Invoices, and organization Date/Currency format settings.",
+  "apk_url": "https://github.com/ss-coir-mill/Coir_mill/releases/download/v1.0.12/SSMS_Account_Manager.apk",
   "repo_releases_url": "https://github.com/ss-coir-mill/Coir_mill/releases",
   "mandatory": false
 }

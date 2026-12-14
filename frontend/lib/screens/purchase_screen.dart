@@ -107,7 +107,7 @@ Future<bool> _confirmAndDeletePurchase(BuildContext context, int id) async {
     builder: (context) => AlertDialog(
       title: const Text("Confirm Delete"),
       content: const Text(
-        "Are you sure? This will reverse the stock addition.",
+        "Are you sure? This will reverse stock and remove any linked purchase invoices and ledger entries.",
       ),
       actions: [
         TextButton(
@@ -126,9 +126,23 @@ Future<bool> _confirmAndDeletePurchase(BuildContext context, int id) async {
     ),
   );
   if (confirm == true && context.mounted) {
-    await Provider.of<ApiService>(context, listen: false).deleteRawMaterial(id);
-    PurchaseTab.purchaseUpdateNotifier.value++;
-    return true;
+    try {
+      await Provider.of<ApiService>(context, listen: false).deleteRawMaterial(id);
+      PurchaseTab.purchaseUpdateNotifier.value++;
+      PurchaseInvoiceService.purchaseInvoiceUpdateNotifier.value++;
+      return true;
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Failed to delete purchase: ${e.toString().replaceAll('Exception:', '').trim()}',
+            ),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+    }
   }
   return false;
 }
@@ -716,7 +730,10 @@ class _PurchaseListTabState extends State<PurchaseListTab> {
                                   title: Text("Add Payment"),
                                 ),
                               ),
-                            if (company.isSuperAdmin || company.hasPermission('purchases', 'delete'))
+                            if (company.isSuperAdmin ||
+                                company.hasPermission('purchases.orders', 'cancel') ||
+                                company.hasPermission('purchases.orders', 'delete') ||
+                                company.hasPermission('purchases', 'delete'))
                               const PopupMenuItem(
                                 value: 'delete',
                                 child: ListTile(

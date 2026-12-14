@@ -66,14 +66,22 @@ def _read_db_release_config(db: Session) -> Optional[dict[str, Any]]:
     return None
 
 
-def _fetch_github_latest_release() -> Optional[dict[str, Any]]:
+def _fetch_github_latest_release(target_tag: Optional[str] = None) -> Optional[dict[str, Any]]:
     token = (os.getenv("GITHUB_TOKEN") or "").strip()
     now = time.time()
-    if _GITHUB_CACHE["data"] is not None and (now - _GITHUB_CACHE["ts"]) < _GITHUB_CACHE_TTL_SEC:
+    cache_tag = _GITHUB_CACHE.get("tag")
+    if (
+        _GITHUB_CACHE["data"] is not None
+        and (now - _GITHUB_CACHE["ts"]) < _GITHUB_CACHE_TTL_SEC
+        and (not target_tag or cache_tag == target_tag)
+    ):
         return _GITHUB_CACHE["data"]
 
     repo = os.getenv("GITHUB_REPO", DEFAULT_REPO).strip()
-    api_url = f"https://api.github.com/repos/{repo}/releases/latest"
+    endpoints = []
+    if target_tag:
+        endpoints.append(f"https://api.github.com/repos/{repo}/releases/tags/{target_tag}")
+    endpoints.append(f"https://api.github.com/repos/{repo}/releases/latest")
     headers = {
         "Accept": "application/vnd.github+json",
         "User-Agent": "SSMS-Account-Manager-Updater/1.0",
@@ -81,31 +89,33 @@ def _fetch_github_latest_release() -> Optional[dict[str, Any]]:
     if token:
         headers["Authorization"] = f"Bearer {token}"
 
-    req = urllib.request.Request(api_url, headers=headers)
-    try:
-        with urllib.request.urlopen(req, timeout=8) as resp:
-            if resp.status == 200:
-                data = json.loads(resp.read().decode("utf-8"))
-                assets = data.get("assets") or []
-                apk_asset = next(
-                    (a for a in assets if str(a.get("name", "")).lower().endswith(".apk")),
-                    None,
-                )
-                tag = str(data.get("tag_name") or "").strip()
-                ver = tag.lstrip("vV") or "1.0.8"
-                resolved = {
-                    "latest_version": ver,
-                    "tag": tag or f"v{ver}",
-                    "release_notes": str(data.get("body") or "").strip(),
-                    "github_asset_api_url": apk_asset.get("url") if apk_asset else None,
-                    "browser_download_url": apk_asset.get("browser_download_url") if apk_asset else None,
-                    "html_url": data.get("html_url") or DEFAULT_RELEASES_URL,
-                }
-                _GITHUB_CACHE["ts"] = now
-                _GITHUB_CACHE["data"] = resolved
-                return resolved
-    except Exception:
-        return None
+    for api_url in endpoints:
+        req = urllib.request.Request(api_url, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                if resp.status == 200:
+                    data = json.loads(resp.read().decode("utf-8"))
+                    assets = data.get("assets") or []
+                    apk_asset = next(
+                        (a for a in assets if str(a.get("name", "")).lower().endswith(".apk")),
+                        None,
+                    )
+                    tag = str(data.get("tag_name") or "").strip()
+                    ver = tag.lstrip("vV") or "1.0.8"
+                    resolved = {
+                        "latest_version": ver,
+                        "tag": tag or f"v{ver}",
+                        "release_notes": str(data.get("body") or "").strip(),
+                        "github_asset_api_url": apk_asset.get("url") if apk_asset else None,
+                        "browser_download_url": apk_asset.get("browser_download_url") if apk_asset else None,
+                        "html_url": data.get("html_url") or DEFAULT_RELEASES_URL,
+                    }
+                    _GITHUB_CACHE["ts"] = now
+                    _GITHUB_CACHE["tag"] = target_tag or resolved["tag"]
+                    _GITHUB_CACHE["data"] = resolved
+                    return resolved
+        except Exception:
+            continue
     return None
 
 
@@ -131,7 +141,7 @@ def _resolve_release_metadata(db: Session) -> dict[str, Any]:
     if os.getenv("APP_UPDATE_MANDATORY"):
         meta["mandatory"] = os.getenv("APP_UPDATE_MANDATORY", "").strip().lower() in ("1", "true", "yes")
 
-    gh_meta = _fetch_github_latest_release()
+    gh_meta = _fetch_github_latest_release(meta.get("tag"))
     if gh_meta:
         if not db_meta and not os.getenv("APP_LATEST_VERSION"):
             meta["latest_version"] = gh_meta["latest_version"]

@@ -100,10 +100,16 @@ def delete_linked_ledger_transactions(
             c = and_(c, models.Transaction.source_transaction_type.in_(txn_types))
         match_clauses.append(c)
     if mod_names:
+        legacy_filter = or_(
+            models.Transaction.source_module.is_(None),
+            models.Transaction.source_module == "",
+            models.Transaction.source_module.in_(src_mods) if src_mods else False,
+        )
         match_clauses.append(
             and_(
                 models.Transaction.module.in_(mod_names),
                 models.Transaction.related_record_id.in_(ids),
+                legacy_filter,
             )
         )
     if not match_clauses:

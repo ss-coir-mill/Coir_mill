@@ -227,6 +227,9 @@ class ProductBase(BaseModel):
     secondary_unit: Optional[str] = None
     conversion_factor: float = 1.0
     stock_primary: float = 0.0
+    stock_secondary: Optional[float] = None
+    opening_stock_primary: Optional[float] = 0.0
+    opening_stock_secondary: Optional[float] = None
     hsn_code: Optional[str] = None
     gst_rate: float = 0.0
     default_selling_price: float = 0.0
