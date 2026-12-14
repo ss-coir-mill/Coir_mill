@@ -700,7 +700,7 @@ class _GeneralTransactionScreenState extends State<GeneralTransactionScreen> {
         labelText: 'Amount (${FormatService.currencySymbol}) *',
         hintText: '0.00',
         border: const OutlineInputBorder(),
-        prefixIcon: const Icon(Icons.payments_outlined),
+        prefixIcon: Icon(FormatService.currencyIcon),
       ),
       validator: (val) {
         if (val == null || val.trim().isEmpty) {

@@ -26,7 +26,6 @@ class _AssetDetailScreenState extends State<AssetDetailScreen> {
         symbol: FormatService.currencySymbol,
         decimalDigits: 2,
       );
-  final DateFormat _dateFormat = DateFormat('yyyy-MM-dd');
 
   bool _isLoading = true;
   bool _isSystemAdmin = false;
@@ -310,7 +309,7 @@ class _AssetDetailScreenState extends State<AssetDetailScreen> {
                 child: _buildMetricTile(
                   'Acquisition Cost',
                   _currencyFormat.format(cost),
-                  Icons.currency_rupee,
+                  FormatService.currencyIcon,
                   Colors.green,
                 ),
               ),
@@ -376,7 +375,7 @@ class _AssetDetailScreenState extends State<AssetDetailScreen> {
                   _buildUnifiedDetailRow(
                     'Purchase Date',
                     _asset!['purchase_date'] != null
-                        ? _dateFormat.format(DateTime.parse(_asset!['purchase_date']))
+                        ? FormatService.formatDate(_asset!['purchase_date'])
                         : '—',
                     source: 'Core',
                   ),
@@ -453,7 +452,7 @@ class _AssetDetailScreenState extends State<AssetDetailScreen> {
             else
               ..._documents.map((doc) {
                 final isExpired = doc['is_expired'] == true;
-                final expiry = doc['expiry_date'] != null ? _dateFormat.format(DateTime.parse(doc['expiry_date'])) : 'No Expiry';
+                final expiry = doc['expiry_date'] != null ? FormatService.formatDate(doc['expiry_date']) : 'No Expiry';
                 final docNumber = doc['document_number'] != null ? 'Ref: ${doc['document_number']}' : '';
                 return Container(
                   margin: const EdgeInsets.only(bottom: 8),

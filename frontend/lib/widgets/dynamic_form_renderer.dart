@@ -1,6 +1,5 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
-import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import '../providers/company_provider.dart';
 import '../services/format_service.dart';
@@ -31,8 +30,6 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
   final Map<int, dynamic> _values = {};
   final Map<int, TextEditingController> _controllers = {};
   final Map<int, FocusNode> _focusNodes = {};
-  final DateFormat _dateFormat = DateFormat('yyyy-MM-dd');
-  final DateFormat _dateTimeFormat = DateFormat('yyyy-MM-dd HH:mm');
 
   TextEditingController _getController(int fieldId, dynamic initialVal) {
     if (!_controllers.containsKey(fieldId)) {
@@ -532,7 +529,7 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
                   children: [
                     Expanded(
                       child: Text(
-                        parsedDate != null ? _dateFormat.format(parsedDate) : 'Select Date',
+                        parsedDate != null ? FormatService.formatDate(parsedDate) : 'Select Date',
                         style: TextStyle(color: parsedDate != null ? Colors.black87 : Colors.grey.shade600),
                       ),
                     ),
@@ -604,7 +601,7 @@ class DynamicFormRendererState extends State<DynamicFormRenderer> {
                 suffixIcon: const Icon(Icons.access_time),
               ),
               child: Text(
-                parsedDt != null ? _dateTimeFormat.format(parsedDt) : 'Select Date & Time',
+                parsedDt != null ? FormatService.formatDateTime(parsedDt) : 'Select Date & Time',
                 style: TextStyle(color: parsedDt != null ? Colors.black87 : Colors.grey.shade600),
               ),
             ),

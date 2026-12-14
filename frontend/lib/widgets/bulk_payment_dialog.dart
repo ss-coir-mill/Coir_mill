@@ -1263,7 +1263,7 @@ class _BulkPaymentDialogState extends State<BulkPaymentDialog> {
                                                   child: TextFormField(
                                                     key: const Key('bulk_cheque_date_field'),
                                                     controller: _chequeDateCtrl,
-                                                    decoration: const InputDecoration(labelText: 'Cheque Date', border: OutlineInputBorder(), isDense: true),
+                                                    decoration: InputDecoration(labelText: 'Cheque Date (${FormatService.datePlaceholder})', hintText: FormatService.datePlaceholder, border: const OutlineInputBorder(), isDense: true),
                                                   ),
                                                 ),
                                               ],

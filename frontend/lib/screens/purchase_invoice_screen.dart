@@ -2674,7 +2674,7 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                                   child: TextFormField(
                                     key: const Key('pinv_cheque_date_field'),
                                     controller: _chequeDateCtrl,
-                                    decoration: const InputDecoration(labelText: 'Cheque Date (DD/MM/YYYY)', border: OutlineInputBorder(), isDense: true),
+                                    decoration: InputDecoration(labelText: 'Cheque Date (${FormatService.datePlaceholder})', hintText: FormatService.datePlaceholder, border: const OutlineInputBorder(), isDense: true),
                                   ),
                                 ),
                               ],

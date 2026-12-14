@@ -1,4 +1,4 @@
-import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -43,8 +43,18 @@ class FormatService extends ChangeNotifier {
   int? get currentOrgId => _orgId;
 
   static String get dateFormat => instance._dateFormat;
+  static String get datePlaceholder => instance._dateFormat.toUpperCase();
   static String get currencySymbol => instance._currencySymbol;
   static String get currencyCode => instance._currencyCode;
+
+  static IconData get currencyIcon {
+    final sym = instance._currencySymbol;
+    if (sym == '₹' || sym == 'Rs.') return Icons.currency_rupee;
+    if (sym == r'$' || sym == r'S$') return Icons.attach_money;
+    if (sym == '€') return Icons.euro;
+    if (sym == '£') return Icons.currency_pound;
+    return Icons.payments_outlined;
+  }
 
   /// PDF fonts like Helvetica lack the Unicode Rupee glyph (₹), so fallback to 'Rs.' when INR/₹ is selected.
   static String get pdfCurrencySymbol {
@@ -138,13 +148,33 @@ class FormatService extends ChangeNotifier {
     final isoParsed = DateTime.tryParse(raw);
     if (isoParsed != null) return isoParsed;
 
-    // Handle 'yyyy-MM-dd HH:mm:ss' or 'yyyy/MM/dd'
-    for (final p in const ['yyyy-MM-dd', 'yyyy/MM/dd', 'dd/MM/yyyy', 'MM/dd/yyyy', 'dd-MM-yyyy', 'dd MMM yyyy']) {
+    // Prioritize ISO (unambiguous 4-digit year first) then active organization pattern
+    final candidates = <String>{
+      'yyyy-MM-dd',
+      instance._dateFormat,
+      'yyyy/MM/dd',
+      'dd/MM/yyyy',
+      'MM/dd/yyyy',
+      'dd-MM-yyyy',
+      'dd MMM yyyy',
+    };
+    final firstToken = raw.split(' ').first;
+    for (final p in candidates) {
       try {
-        return DateFormat(p).parseStrict(raw.length > p.length && p == 'dd/MM/yyyy' ? raw.split(' ').first : raw);
+        if (p == 'dd MMM yyyy') {
+          return DateFormat(p).parseStrict(raw);
+        }
+        return DateFormat(p).parseStrict(firstToken);
       } catch (_) {}
     }
     return null;
+  }
+
+  static String toIsoDate(dynamic input) {
+    if (input == null) return '';
+    final dt = tryParseDate(input);
+    if (dt == null) return input.toString().trim();
+    return DateFormat('yyyy-MM-dd').format(dt.toLocal());
   }
 
   static String formatDate(dynamic input, {String? overrideFormat}) {

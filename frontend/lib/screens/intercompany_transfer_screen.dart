@@ -495,7 +495,7 @@ class _IntercompanyTransferScreenState
                                   decoration: InputDecoration(
                                     labelText: 'Amount (${FormatService.currencySymbol}) *',
                                     border: const OutlineInputBorder(),
-                                    prefixIcon: const Icon(Icons.payments_outlined),
+                                    prefixIcon: Icon(FormatService.currencyIcon),
                                     hintText: 'Enter amount to transfer',
                                   ),
                                   validator: (v) {

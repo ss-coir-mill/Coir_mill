@@ -649,7 +649,7 @@ class _MaintenanceFormDialogState extends State<MaintenanceFormDialog> {
                           },
                           child: InputDecorator(
                             decoration: const InputDecoration(labelText: 'Effective Date', isDense: true, border: OutlineInputBorder()),
-                            child: Text(effDate != null ? _dateFormat.format(effDate!) : 'Select Date', style: const TextStyle(fontSize: 12)),
+                            child: Text(effDate != null ? FormatService.formatDate(effDate!) : 'Select Date', style: const TextStyle(fontSize: 12)),
                           ),
                         ),
                       ),
@@ -668,7 +668,7 @@ class _MaintenanceFormDialogState extends State<MaintenanceFormDialog> {
                             },
                             child: InputDecorator(
                               decoration: const InputDecoration(labelText: 'Expiry Date', isDense: true, border: OutlineInputBorder()),
-                              child: Text(expDate != null ? _dateFormat.format(expDate!) : 'Select Date', style: const TextStyle(fontSize: 12)),
+                              child: Text(expDate != null ? FormatService.formatDate(expDate!) : 'Select Date', style: const TextStyle(fontSize: 12)),
                             ),
                           ),
                         ),
@@ -1137,7 +1137,7 @@ class _MaintenanceFormDialogState extends State<MaintenanceFormDialog> {
                       : const Icon(Icons.calendar_today, size: 16),
                 ),
                 child: Text(
-                  parsed != null ? _dateFormat.format(parsed) : 'Select $fName',
+                  parsed != null ? FormatService.formatDate(parsed) : 'Select $fName',
                   style: TextStyle(fontSize: 12, color: parsed != null ? Colors.black87 : Colors.grey.shade600),
                 ),
               ),
@@ -1512,7 +1512,7 @@ class _MaintenanceFormDialogState extends State<MaintenanceFormDialog> {
                                           },
                                           child: InputDecorator(
                                             decoration: const InputDecoration(labelText: 'Maintenance Date *', isDense: true, border: OutlineInputBorder()),
-                                            child: Text(_dateFormat.format(_maintDate), style: const TextStyle(fontSize: 12)),
+                                            child: Text(FormatService.formatDate(_maintDate), style: const TextStyle(fontSize: 12)),
                                           ),
                                         ),
                                       ),
@@ -2320,7 +2320,7 @@ class _MaintenanceFormDialogState extends State<MaintenanceFormDialog> {
                                             prefixIcon: Icon(Icons.calendar_today, size: 18),
                                           ),
                                           child: Text(
-                                            _dateFormat.format(_payDate),
+                                            FormatService.formatDate(_payDate),
                                             style: const TextStyle(fontSize: 12),
                                           ),
                                         ),

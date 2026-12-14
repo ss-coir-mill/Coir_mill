@@ -480,7 +480,9 @@ class _EmployeesTabState extends State<EmployeesTab> {
                           suffixIcon: Icon(Icons.calendar_today),
                         ),
                         child: Text(
-                          joiningDateCtrl.text.trim().isEmpty ? 'Select Date' : joiningDateCtrl.text.trim(),
+                          joiningDateCtrl.text.trim().isEmpty
+                              ? 'Select Date'
+                              : FormatService.formatDate(joiningDateCtrl.text.trim()),
                         ),
                       ),
                     ),
@@ -1499,7 +1501,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                 const SizedBox(height: 12),
                 ListTile(
                   contentPadding: EdgeInsets.zero,
-                  title: Text('Date: ${pickedDate.toIso8601String().split('T').first}'),
+                  title: Text('Date: ${FormatService.formatDate(pickedDate)}'),
                   trailing: const Icon(Icons.calendar_today),
                   onTap: () async {
                     final d = await showDatePicker(
@@ -1734,7 +1736,9 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                     suffixIcon: Icon(Icons.calendar_today),
                   ),
                   child: Text(
-                    _joiningDateCtrl.text.trim().isEmpty ? 'Select Date' : _joiningDateCtrl.text.trim(),
+                    _joiningDateCtrl.text.trim().isEmpty
+                        ? 'Select Date'
+                        : FormatService.formatDate(_joiningDateCtrl.text.trim()),
                   ),
                 ),
               ),
@@ -2270,7 +2274,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                           onPressed: _selectAdvanceDate,
                           icon: const Icon(Icons.calendar_today, size: 18),
                           label: Text(
-                            _selectedAdvanceDate.toIso8601String().split('T').first,
+                            FormatService.formatDate(_selectedAdvanceDate),
                           ),
                         ),
                       ],

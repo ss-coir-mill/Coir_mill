@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import '../../services/api_service.dart';
+import '../../services/format_service.dart';
 import '../../providers/company_provider.dart';
 import '../../widgets/custom_scaffold.dart';
 
@@ -924,7 +925,7 @@ class _UserRoleAssignmentScreenState extends State<UserRoleAssignmentScreen> {
                                 border: OutlineInputBorder(),
                                 contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 10),
                               ),
-                              child: Text(_dateFormat.format(startDate), style: const TextStyle(fontSize: 13)),
+                              child: Text(FormatService.formatDate(startDate), style: const TextStyle(fontSize: 13)),
                             ),
                           ),
                         ),
@@ -956,7 +957,7 @@ class _UserRoleAssignmentScreenState extends State<UserRoleAssignmentScreen> {
                                 contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
                               ),
                               child: Text(
-                                endDate != null ? _dateFormat.format(endDate!) : 'Indefinite',
+                                endDate != null ? FormatService.formatDate(endDate!) : 'Indefinite',
                                 style: TextStyle(
                                   fontSize: 13,
                                   color: endDate != null ? Colors.black87 : Colors.grey.shade600,
@@ -1436,9 +1437,9 @@ class _UserRoleAssignmentScreenState extends State<UserRoleAssignmentScreen> {
                                 String dateText = 'Indefinite';
                                 if (a['start_date'] != null) {
                                   try {
-                                    final st = _dateFormat.format(DateTime.parse(a['start_date'].toString()));
+                                    final st = FormatService.formatDate(a['start_date'].toString());
                                     if (a['end_date'] != null) {
-                                      final ed = _dateFormat.format(DateTime.parse(a['end_date'].toString()));
+                                      final ed = FormatService.formatDate(a['end_date'].toString());
                                       dateText = '$st to $ed';
                                     } else {
                                       dateText = 'From $st';

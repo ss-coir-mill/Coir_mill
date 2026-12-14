@@ -904,8 +904,8 @@ class _WagesTabState extends State<WagesTab> {
 
     DateTime fromDate = DateTime.now().subtract(const Duration(days: 30));
     DateTime toDate = DateTime.now();
-    final fromCtrl = TextEditingController(text: fromDate.toIso8601String().split('T').first);
-    final toCtrl = TextEditingController(text: toDate.toIso8601String().split('T').first);
+    final fromCtrl = TextEditingController(text: FormatService.formatDate(fromDate));
+    final toCtrl = TextEditingController(text: FormatService.formatDate(toDate));
     final payrollRemarkCtrl = TextEditingController();
 
     Set<String> selectedWageTypes = {'Hourly', 'Daily', 'Weekly', 'Monthly'};
@@ -954,8 +954,8 @@ class _WagesTabState extends State<WagesTab> {
               });
               try {
                 final res = await api.previewPayroll(
-                  fromCtrl.text,
-                  toCtrl.text,
+                  FormatService.toIsoDate(fromCtrl.text),
+                  FormatService.toIsoDate(toCtrl.text),
                   selectedWageTypes.toList(),
                   selectedEmployeeIds.toList(),
                 );
@@ -1091,7 +1091,7 @@ class _WagesTabState extends State<WagesTab> {
                                 if (date != null) {
                                   setDialogState(() {
                                     fromDate = date;
-                                    fromCtrl.text = date.toIso8601String().split('T').first;
+                                    fromCtrl.text = FormatService.formatDate(date);
                                     previewData = null;
                                   });
                                 }
@@ -1109,7 +1109,7 @@ class _WagesTabState extends State<WagesTab> {
                                 if (date != null) {
                                   setDialogState(() {
                                     toDate = date;
-                                    toCtrl.text = date.toIso8601String().split('T').first;
+                                    toCtrl.text = FormatService.formatDate(date);
                                     previewData = null;
                                   });
                                 }
@@ -1269,8 +1269,8 @@ class _WagesTabState extends State<WagesTab> {
                     Navigator.pop(dialogCtx);
                     try {
                       final count = await api.createPayroll(
-                        fromCtrl.text,
-                        toCtrl.text,
+                        FormatService.toIsoDate(fromCtrl.text),
+                        FormatService.toIsoDate(toCtrl.text),
                         selectedWageTypes.toList(),
                         selectedEmployeeIds.toList(),
                         remarks: payrollRemarkCtrl.text.trim(),
@@ -2562,7 +2562,7 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                             children: [
                               const Icon(Icons.calendar_today, size: 16, color: Colors.amber),
                               const SizedBox(width: 8),
-                              Text(dateStr, style: const TextStyle(fontWeight: FontWeight.bold)),
+                              Text(FormatService.formatDate(selectedDate), style: const TextStyle(fontWeight: FontWeight.bold)),
                               const Spacer(),
                               const Icon(Icons.edit_calendar, size: 16, color: Colors.grey),
                             ],
@@ -3691,7 +3691,7 @@ class _JobWorkTabState extends State<JobWorkTab> {
     final priceCtrl = TextEditingController();
     final qtyCtrl = TextEditingController(text: '1');
     DateTime selectedDate = DateTime.now();
-    final dateCtrl = TextEditingController(text: selectedDate.toIso8601String().split('T').first);
+    final dateCtrl = TextEditingController(text: FormatService.formatDate(selectedDate));
     final List<Map<String, dynamic>> selectedEmployees = [];
 
     showDialog(
@@ -3760,7 +3760,7 @@ class _JobWorkTabState extends State<JobWorkTab> {
                           if (date != null) {
                             setDialogState(() {
                               selectedDate = date;
-                              dateCtrl.text = date.toIso8601String().split('T').first;
+                              dateCtrl.text = FormatService.formatDate(date);
                             });
                           }
                         },
@@ -3872,7 +3872,7 @@ class _JobWorkTabState extends State<JobWorkTab> {
                         jobType: selectedJobType,
                         pricePerUnit: price,
                         quantity: qty,
-                        date: dateCtrl.text,
+                        date: FormatService.toIsoDate(dateCtrl.text),
                         selectedEmployees: selectedEmployees,
                       );
                       if (mounted) {

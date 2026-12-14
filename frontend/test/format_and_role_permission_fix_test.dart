@@ -8,6 +8,7 @@ import 'package:frontend/screens/admin/role_permission_screen.dart';
 import 'package:frontend/screens/config_screen.dart';
 import 'package:frontend/services/api_service.dart';
 import 'package:frontend/services/format_service.dart';
+import 'package:frontend/widgets/dynamic_form_renderer.dart';
 
 class _SuperInCompanyProvider extends CompanyProvider {
   _SuperInCompanyProvider() {
@@ -154,17 +155,24 @@ void main() {
 
       await FormatService.instance.applySettings(orgId: 1, dateFormat: 'MM/dd/yyyy', currencySymbol: r'$', currencyCode: 'USD');
       expect(FormatService.formatDate(dt), '12/14/2026');
+      expect(FormatService.datePlaceholder, 'MM/DD/YYYY');
+      expect(FormatService.currencyIcon, Icons.attach_money);
+      expect(FormatService.formatDate('01/02/2026'), '01/02/2026');
+      expect(FormatService.toIsoDate('01/02/2026'), '2026-01-02');
       expect(FormatService.formatCurrency(1250.5), r'$1250.50');
       expect(FormatService.formatCurrency(-42.1), r'-$42.10');
       expect(FormatService.pdfCurrencySymbol, r'$');
 
       await FormatService.instance.applySettings(orgId: 1, dateFormat: 'yyyy/MM/dd', currencySymbol: '€', currencyCode: 'EUR');
       expect(FormatService.formatDate(dt), '2026/12/14');
+      expect(FormatService.currencyIcon, Icons.euro);
       expect(FormatService.formatCurrency(99), '€99.00');
       expect(FormatService.pdfCurrencySymbol, 'EUR ');
 
       await FormatService.instance.applySettings(orgId: 1, dateFormat: 'dd MMM yyyy', currencySymbol: '₹', currencyCode: 'INR');
       expect(FormatService.formatDate(dt), '14 Dec 2026');
+      expect(FormatService.toIsoDate('14 Dec 2026'), '2026-12-14');
+      expect(FormatService.currencyIcon, Icons.currency_rupee);
       expect(FormatService.pdfCurrencySymbol, 'Rs.');
     });
 
@@ -318,6 +326,63 @@ void main() {
       expect(api.lastSavedFormat?['currency_code'], 'USD');
       expect(FormatService.dateFormat, 'yyyy-MM-dd');
       expect(FormatService.currencySymbol, r'$');
+    });
+
+    testWidgets('Input fields (DynamicFormRenderer date, datetime, currency) reflect active organization format', (tester) async {
+      await FormatService.instance.applySettings(
+        orgId: 100000,
+        dateFormat: 'MM/dd/yyyy',
+        currencySymbol: r'$',
+        currencyCode: 'USD',
+      );
+      final cp = _SuperInCompanyProvider();
+
+      await tester.pumpWidget(
+        ChangeNotifierProvider<CompanyProvider>.value(
+          value: cp,
+          child: const MaterialApp(
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: DynamicFormRenderer(
+                  embedInCard: false,
+                  schema: {
+                    'unsectioned_fields': [
+                      {
+                        'id': 1,
+                        'field_code': 'insp_date',
+                        'field_name': 'Inspection Date',
+                        'field_type': 'date',
+                        'is_active': true,
+                      },
+                      {
+                        'id': 2,
+                        'field_code': 'maint_cost',
+                        'field_name': 'Maintenance Cost',
+                        'field_type': 'currency',
+                        'unit': '₹',
+                        'is_active': true,
+                      },
+                    ],
+                  },
+                  initialValues: {
+                    1: '2026-12-14',
+                    2: '450.00',
+                  },
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Date input displays MM/dd/yyyy ('12/14/2026'), NOT '2026-12-14'
+      expect(find.text('12/14/2026'), findsOneWidget);
+      expect(find.text('2026-12-14'), findsNothing);
+
+      // Currency input uses '$' prefix instead of static '₹'
+      final tf = tester.widget<TextField>(find.byType(TextField));
+      expect(tf.decoration?.prefixText, r'$ ');
     });
   });
 }

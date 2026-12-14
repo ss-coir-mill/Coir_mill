@@ -851,8 +851,8 @@ class _VehicleManagementScreenState extends State<VehicleManagementScreen>
                                 (v['purchase_cost'] as num) > 0) ...[
                               const SizedBox(height: 8),
                               Chip(
-                                avatar: const Icon(
-                                  Icons.currency_rupee,
+                                avatar: Icon(
+                                  FormatService.currencyIcon,
                                   size: 14,
                                 ),
                                 label: Text(
@@ -1167,7 +1167,7 @@ class _VehicleManagementScreenState extends State<VehicleManagementScreen>
                     },
                     icon: const Icon(Icons.date_range, size: 18),
                     label: Text(
-                      "From: ${_reportStartDate?.toIso8601String().split('T').first ?? 'Start'}",
+                      "From: ${_reportStartDate != null ? FormatService.formatDate(_reportStartDate) : 'Start'}",
                     ),
                   ),
                   OutlinedButton.icon(
@@ -1185,7 +1185,7 @@ class _VehicleManagementScreenState extends State<VehicleManagementScreen>
                     },
                     icon: const Icon(Icons.date_range, size: 18),
                     label: Text(
-                      "To: ${_reportEndDate?.toIso8601String().split('T').first ?? 'End'}",
+                      "To: ${_reportEndDate != null ? FormatService.formatDate(_reportEndDate) : 'End'}",
                     ),
                   ),
                   DropdownButton<String>(

@@ -813,9 +813,10 @@ class _InvoicePaymentDialogState extends State<InvoicePaymentDialog> {
                                       child: TextFormField(
                                         key: const Key('inv_pay_cheque_date_field'),
                                         controller: _chequeDateCtrl,
-                                        decoration: const InputDecoration(
-                                          labelText: 'Cheque Date (DD/MM/YYYY)',
-                                          border: OutlineInputBorder(),
+                                        decoration: InputDecoration(
+                                          labelText: 'Cheque Date (${FormatService.datePlaceholder})',
+                                          hintText: FormatService.datePlaceholder,
+                                          border: const OutlineInputBorder(),
                                           isDense: true,
                                         ),
                                       ),

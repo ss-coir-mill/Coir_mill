@@ -483,7 +483,7 @@ class _AssetFormScreenState extends State<AssetFormScreen> {
                           },
                           child: InputDecorator(
                             decoration: const InputDecoration(labelText: 'Effective Date', isDense: true, border: OutlineInputBorder()),
-                            child: Text(effDate != null ? _dateFormat.format(effDate!) : 'Select Date', style: const TextStyle(fontSize: 12)),
+                            child: Text(effDate != null ? FormatService.formatDate(effDate!) : 'Select Date', style: const TextStyle(fontSize: 12)),
                           ),
                         ),
                       ),
@@ -502,7 +502,7 @@ class _AssetFormScreenState extends State<AssetFormScreen> {
                             },
                             child: InputDecorator(
                               decoration: const InputDecoration(labelText: 'Expiry Date *', isDense: true, border: OutlineInputBorder()),
-                              child: Text(expDate != null ? _dateFormat.format(expDate!) : 'Select Date', style: const TextStyle(fontSize: 12)),
+                              child: Text(expDate != null ? FormatService.formatDate(expDate!) : 'Select Date', style: const TextStyle(fontSize: 12)),
                             ),
                           ),
                         ),
@@ -795,7 +795,7 @@ class _AssetFormScreenState extends State<AssetFormScreen> {
                       Column(
                         children: attachedDocs.map((doc) {
                           final docNum = doc['document_number'] != null ? ' • Ref: ${doc['document_number']}' : '';
-                          final expStr = doc['expiry_date'] != null ? ' • Expires: ${_dateFormat.format(doc['expiry_date'])}' : '';
+                          final expStr = doc['expiry_date'] != null ? ' • Expires: ${FormatService.formatDate(doc['expiry_date'])}' : '';
                           return Container(
                             margin: const EdgeInsets.only(bottom: 6),
                             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
@@ -1061,7 +1061,7 @@ class _AssetFormScreenState extends State<AssetFormScreen> {
                                               child: Row(
                                                 children: [
                                                   Expanded(
-                                                    child: Text(_purchaseDate != null ? _dateFormat.format(_purchaseDate!) : 'Select Date'),
+                                                    child: Text(_purchaseDate != null ? FormatService.formatDate(_purchaseDate!) : 'Select Date'),
                                                   ),
                                                   if (isExpiry)
                                                     Container(

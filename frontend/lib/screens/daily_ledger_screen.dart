@@ -2237,7 +2237,7 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text(selectedDate == null ? label : selectedDate.toIso8601String().split('T')[0]),
+            Text(selectedDate == null ? label : FormatService.formatDate(selectedDate)),
             const SizedBox(width: 8),
             const Icon(Icons.calendar_today, size: 16, color: Colors.grey),
           ],
@@ -3311,7 +3311,7 @@ class _TransactionDialogState extends State<TransactionDialog> {
                 decoration: InputDecoration(
                   labelText: _isWorkerFood ? 'Total Amount (${FormatService.currencySymbol}) [Auto calculated]' : 'Amount (${FormatService.currencySymbol}) *',
                   border: const OutlineInputBorder(),
-                  prefixIcon: const Icon(Icons.currency_rupee),
+                  prefixIcon: Icon(FormatService.currencyIcon),
                   fillColor: _isWorkerFood ? Colors.grey.shade100 : null,
                   filled: _isWorkerFood,
                 ),

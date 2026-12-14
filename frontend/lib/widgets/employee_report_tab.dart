@@ -162,7 +162,7 @@ class _EmployeeReportTabState extends State<EmployeeReportTab> {
   int _intVal(dynamic v) => (v as num?)?.toInt() ?? int.tryParse('$v') ?? 0;
 
   String _rs(dynamic v) => '${FormatService.currencySymbol}${_numVal(v).toStringAsFixed(2)}';
-  String _pdfRs(dynamic v) => 'Rs ${_numVal(v).toStringAsFixed(2)}';
+  String _pdfRs(dynamic v) => '${FormatService.pdfCurrencySymbol} ${_numVal(v).toStringAsFixed(2)}';
 
   List<Map<String, dynamic>> _listOfMaps(String key) {
     final raw = _report?[key];
@@ -498,12 +498,12 @@ class _EmployeeReportTabState extends State<EmployeeReportTab> {
                   OutlinedButton.icon(
                     onPressed: () => _pickCustomDate(isFrom: true),
                     icon: const Icon(Icons.date_range, size: 16),
-                    label: Text(_fromDate ?? 'From Date', style: const TextStyle(fontSize: 12)),
+                    label: Text(_fromDate != null ? FormatService.formatDate(_fromDate) : 'From Date', style: const TextStyle(fontSize: 12)),
                   ),
                   OutlinedButton.icon(
                     onPressed: () => _pickCustomDate(isFrom: false),
                     icon: const Icon(Icons.date_range, size: 16),
-                    label: Text(_toDate ?? 'To Date', style: const TextStyle(fontSize: 12)),
+                    label: Text(_toDate != null ? FormatService.formatDate(_toDate) : 'To Date', style: const TextStyle(fontSize: 12)),
                   ),
                   IconButton(
                     icon: const Icon(Icons.refresh),
@@ -613,7 +613,7 @@ class _EmployeeReportTabState extends State<EmployeeReportTab> {
                         // 2. Advances & Deductions
                         _sectionTile(
                           title: 'Advances & Deductions',
-                          icon: Icons.currency_rupee,
+                          icon: FormatService.currencyIcon,
                           color: Colors.orange.shade800,
                           count: advances.length,
                           trailingTotal: 'Bal: ${_rs(sum['current_advance_balance'])}',
