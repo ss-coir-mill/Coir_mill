@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/painting.dart';
 
 import 'package:http/http.dart' as http;
 
@@ -5442,33 +5443,51 @@ class ApiService {
   // --- Config (Company) ---
 
   Future<Map<String, dynamic>?> getCompanyProfile() async {
+    final compId = await _getCompanyId();
+    if (compId == null) return null;
+
+    // Fetch authoritative profile from backend so logo and details sync across all connected devices
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final res = await http
+          .get(Uri.parse('$_baseUrl/config/company'), headers: headers)
+          .timeout(const Duration(seconds: 8));
+      if (res.statusCode == 200 && res.body.isNotEmpty) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is Map<String, dynamic>) {
+          decoded['company_name'] = decoded['company_name'] ?? decoded['name'] ?? '';
+          try {
+            final dbData = <String, dynamic>{
+              'name': decoded['company_name'],
+              'address': decoded['address'] ?? '',
+              'phone': decoded['phone'] ?? '',
+              'gst': decoded['gst'] ?? '',
+              'email': decoded['email'] ?? '',
+              'owner': decoded['owner'] ?? '',
+              if (decoded['logo_filename'] != null) 'logo_filename': decoded['logo_filename'],
+            };
+            await _db.update('companies', dbData, compId);
+          } catch (_) {}
+          return decoded;
+        }
+      }
+    } catch (e) {
+      debugPrint('[ApiService] getCompanyProfile cloud fetch note: $e');
+    }
 
     try {
-
-      final compId = await _getCompanyId();
-
-      if (compId == null) return null;
-
       final comp = await _db.queryById('companies', compId);
-
       if (comp != null) {
-
         final row = Map<String, dynamic>.from(comp);
-
         row['company_name'] = row['company_name'] ?? row['name'] ?? '';
-
         return row;
-
       }
-
     } catch (e) {
-
       debugPrint('[ApiService] getCompanyProfile query note: $e');
-
     }
 
     return null;
-
   }
 
 
@@ -5520,18 +5539,49 @@ class ApiService {
 
 
   Future<bool> uploadLogo(String filePath) async {
+    try {
+      final file = File(filePath);
+      if (!file.existsSync()) return false;
 
-    final compId = await _getCompanyId() ?? 1;
+      await initBaseUrl();
+      final uri = Uri.parse('$_baseUrl/config/company/logo');
+      final prefs = await SharedPreferences.getInstance();
+      final token = prefs.getString('jwt_token') ?? '';
+      final compId = await _getCompanyId() ?? 1;
 
-    await _db.update('companies', {'logo_filename': filePath}, compId);
+      final request = http.MultipartRequest('POST', uri);
+      if (token.isNotEmpty) {
+        request.headers['Authorization'] = 'Bearer $token';
+      }
+      request.headers['X-Company-ID'] = compId.toString();
+      request.files.add(await http.MultipartFile.fromPath('file', filePath));
 
-    return true;
+      final streamedRes = await request.send().timeout(const Duration(seconds: 45));
+      final res = await http.Response.fromStream(streamedRes);
 
+      if (res.statusCode == 200 || res.statusCode == 201) {
+        String? serverLogoUrl;
+        try {
+          final decoded = jsonDecode(res.body);
+          if (decoded is Map<String, dynamic>) {
+            serverLogoUrl = (decoded['file_url'] ?? decoded['logo_filename'])?.toString();
+          }
+        } catch (_) {}
+
+        final resolvedLogo = (serverLogoUrl != null && serverLogoUrl.isNotEmpty) ? serverLogoUrl : filePath;
+        await _db.update('companies', {'logo_filename': resolvedLogo}, compId);
+        return true;
+      }
+      debugPrint('[ApiService] uploadLogo failed: ${res.statusCode} ${res.body}');
+    } catch (e) {
+      debugPrint('[ApiService] uploadLogo error: $e');
+    }
+    return false;
   }
 
 
 
-  /// Resolves any relative media URL (like /uploads/avatars/...) to an absolute URL using current _baseUrl.
+  /// Resolves any relative media URL (like /auth/profile/picture/... or /config/company/logo/...) to an absolute URL.
 
   String resolveMediaUrl(String? path) {
 
@@ -5545,10 +5595,56 @@ class ApiService {
 
     }
 
+    if (trimmed.startsWith('/auth/') ||
+        trimmed.startsWith('/config/') ||
+        trimmed.startsWith('/uploads/') ||
+        trimmed.startsWith('/documents/') ||
+        trimmed.startsWith('/organisations/') ||
+        trimmed.startsWith('/organizations/')) {
+      return '$_baseUrl$trimmed';
+    }
+
+    if (trimmed.startsWith('uploads/') ||
+        trimmed.startsWith('documents/') ||
+        trimmed.startsWith('auth/') ||
+        trimmed.startsWith('config/')) {
+      return '$_baseUrl/$trimmed';
+    }
+
+    // Ignore local device filesystem paths (e.g. C:\..., /storage/..., /data/...)
+    if (RegExp(r'^[A-Za-z]:[\\/]').hasMatch(trimmed) ||
+        trimmed.startsWith('/storage/') ||
+        trimmed.startsWith('/data/') ||
+        trimmed.startsWith('/Users/') ||
+        trimmed.startsWith('/home/') ||
+        trimmed.startsWith('/var/')) {
+      return trimmed;
+    }
+
+    // Legacy bare filename stored for company logo -> resolve via company logo endpoint
+    if (!trimmed.contains('/') && !trimmed.contains('\\')) {
+      return '$_baseUrl/config/company/logo/$trimmed';
+    }
+
     final cleanPath = trimmed.startsWith('/') ? trimmed : '/$trimmed';
 
     return '$_baseUrl$cleanPath';
 
+  }
+
+  /// Resolves an ImageProvider cleanly across Web, Desktop, and Mobile without crashing on stale local paths.
+  ImageProvider? buildMediaImageProvider(String? rawPath) {
+    if (rawPath == null || rawPath.trim().isEmpty) return null;
+    final trimmed = rawPath.trim();
+    final resolved = resolveMediaUrl(trimmed);
+    if (resolved.startsWith('http://') || resolved.startsWith('https://')) {
+      return NetworkImage(resolved);
+    }
+    try {
+      final f = File(trimmed);
+      if (f.existsSync()) return FileImage(f);
+    } catch (_) {}
+    return null;
   }
 
 
@@ -5813,7 +5909,11 @@ class ApiService {
 
         downloadUrl = trimmed;
 
-      } else if (trimmed.startsWith('/documents/download/')) {
+      } else if (trimmed.startsWith('/documents/download/') ||
+          trimmed.startsWith('/auth/profile/picture/') ||
+          trimmed.startsWith('/config/company/logo/') ||
+          trimmed.startsWith('/organisations/logo/') ||
+          trimmed.startsWith('/organizations/logo/')) {
 
         downloadUrl = '$_baseUrl$trimmed';
 
@@ -18584,6 +18684,235 @@ class ApiService {
     return Map<String, dynamic>.from(decoded as Map);
   }
 
+  // ── Financial Period-Based Opening & Closing Balance Management ──
+
+  Future<Map<String, dynamic>> getSuggestedFinancialPeriod({int fyStartMonth = 4}) async {
+    await initBaseUrl();
+    var headers = await _getAuthHeadersWithCompany();
+    final uri = Uri.parse('$_baseUrl/financial-periods/suggest-default?fy_start_month=$fyStartMonth');
+    var res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
+    if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+      headers = await _getAuthHeadersWithCompany();
+      res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
+    }
+    if (res.statusCode >= 400) {
+      throw Exception(_extractApiError(res, 'Failed to get default FY dates', uri: uri));
+    }
+    return Map<String, dynamic>.from(jsonDecode(res.body) as Map);
+  }
+
+  Future<List<Map<String, dynamic>>> getFinancialPeriods() async {
+    await initBaseUrl();
+    var headers = await _getAuthHeadersWithCompany();
+    final uri = Uri.parse('$_baseUrl/financial-periods');
+    var res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
+    if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+      headers = await _getAuthHeadersWithCompany();
+      res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
+    }
+    if (res.statusCode >= 400) {
+      throw Exception(_extractApiError(res, 'Failed to load financial periods', uri: uri));
+    }
+    final decoded = jsonDecode(res.body) as List<dynamic>;
+    return decoded.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+  }
+
+  Future<Map<String, dynamic>> createFinancialPeriod({
+    required String name,
+    required String startDate,
+    required String endDate,
+    int fyStartMonth = 4,
+    String? notes,
+    bool autoCarryForward = true,
+  }) async {
+    await initBaseUrl();
+    var headers = await _getAuthHeadersWithCompany();
+    final uri = Uri.parse('$_baseUrl/financial-periods');
+    final body = jsonEncode({
+      'name': name,
+      'start_date': startDate,
+      'end_date': endDate,
+      'fy_start_month': fyStartMonth,
+      'notes': notes,
+      'auto_carry_forward': autoCarryForward,
+    });
+    var res = await http.post(uri, headers: headers, body: body).timeout(const Duration(seconds: 25));
+    if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+      headers = await _getAuthHeadersWithCompany();
+      res = await http.post(uri, headers: headers, body: body).timeout(const Duration(seconds: 25));
+    }
+    if (res.statusCode >= 400) {
+      throw Exception(_extractApiError(res, 'Failed to create financial period', uri: uri));
+    }
+    return Map<String, dynamic>.from(jsonDecode(res.body) as Map);
+  }
+
+  Future<Map<String, dynamic>> getPeriodBalances({
+    required int periodId,
+    String? entityType,
+    int? entityId,
+    String? fromDate,
+    String? toDate,
+    bool includeTransactions = false,
+  }) async {
+    await initBaseUrl();
+    var headers = await _getAuthHeadersWithCompany();
+    final qp = <String, String>{
+      if (entityType != null && entityType.isNotEmpty) 'entity_type': entityType,
+      if (entityId != null) 'entity_id': '$entityId',
+      if (fromDate != null && fromDate.isNotEmpty) 'from_date': fromDate,
+      if (toDate != null && toDate.isNotEmpty) 'to_date': toDate,
+      if (includeTransactions) 'include_transactions': 'true',
+    };
+    final uri = Uri.parse('$_baseUrl/financial-periods/$periodId/balances')
+        .replace(queryParameters: qp.isNotEmpty ? qp : null);
+    var res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 25));
+    if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+      headers = await _getAuthHeadersWithCompany();
+      res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 25));
+    }
+    if (res.statusCode >= 400) {
+      throw Exception(_extractApiError(res, 'Failed to load period balances', uri: uri));
+    }
+    return Map<String, dynamic>.from(jsonDecode(res.body) as Map);
+  }
+
+  Future<Map<String, dynamic>> getEntityPeriodLedger({
+    required int periodId,
+    required String entityType,
+    required int entityId,
+    String? fromDate,
+    String? toDate,
+  }) async {
+    await initBaseUrl();
+    var headers = await _getAuthHeadersWithCompany();
+    final qp = <String, String>{
+      if (fromDate != null && fromDate.isNotEmpty) 'from_date': fromDate,
+      if (toDate != null && toDate.isNotEmpty) 'to_date': toDate,
+    };
+    final uri = Uri.parse('$_baseUrl/financial-periods/$periodId/ledger/$entityType/$entityId')
+        .replace(queryParameters: qp.isNotEmpty ? qp : null);
+    var res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 25));
+    if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+      headers = await _getAuthHeadersWithCompany();
+      res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 25));
+    }
+    if (res.statusCode >= 400) {
+      throw Exception(_extractApiError(res, 'Failed to load entity period ledger', uri: uri));
+    }
+    return Map<String, dynamic>.from(jsonDecode(res.body) as Map);
+  }
+
+  Future<Map<String, dynamic>> upsertPeriodOpeningBalance({
+    required int periodId,
+    required String entityType,
+    required int entityId,
+    required double openingBalance,
+    required String balanceDirection,
+    String? openingDate,
+    String? reference,
+    String? remarks,
+    String? reason,
+    bool allowAdjustment = false,
+  }) async {
+    await initBaseUrl();
+    var headers = await _getAuthHeadersWithCompany();
+    final uri = Uri.parse('$_baseUrl/financial-periods/$periodId/opening-balances');
+    final body = jsonEncode({
+      'entity_type': entityType,
+      'entity_id': entityId,
+      'opening_balance': openingBalance,
+      'balance_direction': balanceDirection,
+      if (openingDate != null && openingDate.isNotEmpty) 'opening_date': openingDate,
+      if (reference != null && reference.isNotEmpty) 'reference': reference,
+      if (remarks != null && remarks.isNotEmpty) 'remarks': remarks,
+      if (reason != null && reason.isNotEmpty) 'reason': reason,
+      'allow_adjustment': allowAdjustment,
+    });
+    var res = await http.post(uri, headers: headers, body: body).timeout(const Duration(seconds: 25));
+    if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+      headers = await _getAuthHeadersWithCompany();
+      res = await http.post(uri, headers: headers, body: body).timeout(const Duration(seconds: 25));
+    }
+    if (res.statusCode >= 400) {
+      throw Exception(_extractApiError(res, 'Failed to save opening balance', uri: uri));
+    }
+    SyncService.notifyDataChanged();
+    return Map<String, dynamic>.from(jsonDecode(res.body) as Map);
+  }
+
+  Future<Map<String, dynamic>> importAccountOpeningBalances(int periodId) async {
+    await initBaseUrl();
+    var headers = await _getAuthHeadersWithCompany();
+    final uri = Uri.parse('$_baseUrl/financial-periods/$periodId/import-account-openings');
+    var res = await http.post(uri, headers: headers).timeout(const Duration(seconds: 25));
+    if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+      headers = await _getAuthHeadersWithCompany();
+      res = await http.post(uri, headers: headers).timeout(const Duration(seconds: 25));
+    }
+    if (res.statusCode >= 400) {
+      throw Exception(_extractApiError(res, 'Failed to import payment account opening balances', uri: uri));
+    }
+    SyncService.notifyDataChanged();
+    return Map<String, dynamic>.from(jsonDecode(res.body) as Map);
+  }
+
+  Future<Map<String, dynamic>> closeFinancialPeriod(
+    int periodId, {
+    bool createNextPeriod = true,
+    String? nextPeriodName,
+  }) async {
+    await initBaseUrl();
+    var headers = await _getAuthHeadersWithCompany();
+    final uri = Uri.parse('$_baseUrl/financial-periods/$periodId/close');
+    final body = jsonEncode({
+      'create_next_period': createNextPeriod,
+      if (nextPeriodName != null && nextPeriodName.trim().isNotEmpty) 'next_period_name': nextPeriodName.trim(),
+    });
+    var res = await http.post(uri, headers: headers, body: body).timeout(const Duration(seconds: 30));
+    if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+      headers = await _getAuthHeadersWithCompany();
+      res = await http.post(uri, headers: headers, body: body).timeout(const Duration(seconds: 30));
+    }
+    if (res.statusCode >= 400) {
+      throw Exception(_extractApiError(res, 'Failed to close financial period', uri: uri));
+    }
+    SyncService.notifyDataChanged();
+    return Map<String, dynamic>.from(jsonDecode(res.body) as Map);
+  }
+
+  Future<Map<String, dynamic>> reopenFinancialPeriod(int periodId, {required String reason}) async {
+    await initBaseUrl();
+    var headers = await _getAuthHeadersWithCompany();
+    final uri = Uri.parse('$_baseUrl/financial-periods/$periodId/reopen');
+    final body = jsonEncode({'reason': reason});
+    var res = await http.post(uri, headers: headers, body: body).timeout(const Duration(seconds: 25));
+    if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+      headers = await _getAuthHeadersWithCompany();
+      res = await http.post(uri, headers: headers, body: body).timeout(const Duration(seconds: 25));
+    }
+    if (res.statusCode >= 400) {
+      throw Exception(_extractApiError(res, 'Failed to reopen financial period', uri: uri));
+    }
+    SyncService.notifyDataChanged();
+    return Map<String, dynamic>.from(jsonDecode(res.body) as Map);
+  }
+
+  Future<Map<String, dynamic>> recalculatePeriodCascade(int periodId) async {
+    await initBaseUrl();
+    var headers = await _getAuthHeadersWithCompany();
+    final uri = Uri.parse('$_baseUrl/financial-periods/$periodId/recalculate');
+    var res = await http.post(uri, headers: headers).timeout(const Duration(seconds: 30));
+    if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+      headers = await _getAuthHeadersWithCompany();
+      res = await http.post(uri, headers: headers).timeout(const Duration(seconds: 30));
+    }
+    if (res.statusCode >= 400) {
+      throw Exception(_extractApiError(res, 'Failed to recalculate financial periods', uri: uri));
+    }
+    SyncService.notifyDataChanged();
+    return Map<String, dynamic>.from(jsonDecode(res.body) as Map);
+  }
 }
 
 

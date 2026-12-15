@@ -3,7 +3,7 @@ import json
 import datetime
 from typing import List, Optional, Dict, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Header, status, Body, UploadFile, File
+from fastapi import APIRouter, Depends, HTTPException, Header, status, Body, UploadFile, File, Response
 
 from sqlalchemy import text, inspect, or_
 
@@ -24,6 +24,7 @@ from rbac import RBACService, invalidate_permissions_cache
 from audit_service import AuditService
 
 import permission_registry
+from services.media_storage_service import get_media_blob, upsert_media_blob
 
 
 
@@ -843,21 +844,36 @@ async def upload_organisation_logo(
     safe_name = os.path.basename(file.filename)
     unique_name = f"org_{int(time.time())}_{uuid.uuid4().hex[:8]}{ext}"
 
-    target_dir = os.path.join("uploads", "logos")
-    os.makedirs(target_dir, exist_ok=True)
-    target_path = os.path.join(target_dir, unique_name)
-
-    total_size = 0
+    raw_chunks = bytearray()
     max_size = 10 * 1024 * 1024  # 10 MB limit
-    with open(target_path, "wb") as out_file:
-        while chunk := await file.read(1024 * 64):
-            total_size += len(chunk)
-            if total_size > max_size:
-                out_file.close()
-                if os.path.exists(target_path):
-                    os.remove(target_path)
-                raise HTTPException(status_code=413, detail="Logo file size exceeds 10 MB limit.")
-            out_file.write(chunk)
+    while chunk := await file.read(1024 * 64):
+        raw_chunks.extend(chunk)
+        if len(raw_chunks) > max_size:
+            raise HTTPException(status_code=413, detail="Logo file size exceeds 10 MB limit.")
+
+    if not raw_chunks:
+        raise HTTPException(status_code=400, detail="Logo file cannot be empty.")
+
+    raw_bytes = bytes(raw_chunks)
+    upsert_media_blob(
+        reg_db,
+        media_category="org_logo",
+        storage_key=unique_name,
+        original_filename=safe_name,
+        content_type=file.content_type,
+        blob_data=raw_bytes,
+        user_id=current_user.id,
+    )
+    reg_db.commit()
+
+    target_dir = os.path.join("uploads", "logos")
+    target_path = os.path.join(target_dir, unique_name)
+    try:
+        os.makedirs(target_dir, exist_ok=True)
+        with open(target_path, "wb") as out_file:
+            out_file.write(raw_bytes)
+    except Exception:
+        pass
 
     static_url = f"/uploads/logos/{unique_name}"
     return {
@@ -867,8 +883,34 @@ async def upload_organisation_logo(
         "file_url": static_url,
         "logo_filename": static_url,
         "storage_path": target_path.replace("\\", "/"),
-        "file_size": total_size,
+        "file_size": len(raw_bytes),
     }
+
+
+@router.get("/uploads/logos/{filename}")
+@router.get("/organisations/logo/{filename}")
+@router.get("/organizations/logo/{filename}")
+def get_organisation_logo(
+    filename: str,
+    reg_db: Session = Depends(get_registry_db),
+):
+    """Streams persisted organisation logo binary from the registry DB (with disk fallback)."""
+    safe_name = os.path.basename(filename)
+    found = get_media_blob(reg_db, storage_key=safe_name, media_category="org_logo")
+    if not found:
+        found = get_media_blob(reg_db, storage_key=safe_name)
+    if found:
+        data_bytes, media_type, _ = found
+        return Response(
+            content=data_bytes,
+            media_type=media_type,
+            headers={"Cache-Control": "public, max-age=3600"},
+        )
+    disk_path = os.path.join("uploads", "logos", safe_name)
+    if os.path.isfile(disk_path):
+        from fastapi.responses import FileResponse
+        return FileResponse(disk_path)
+    raise HTTPException(status_code=404, detail="Organisation logo not found")
 
 
 

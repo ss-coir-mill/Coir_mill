@@ -1,4 +1,5 @@
-from sqlalchemy import Column, Integer, String, Float, ForeignKey, DateTime, Boolean, Text, UniqueConstraint, BigInteger, Numeric, Date, SmallInteger, JSON, Enum
+from sqlalchemy import Column, Integer, String, Float, ForeignKey, DateTime, Boolean, Text, UniqueConstraint, BigInteger, Numeric, Date, SmallInteger, JSON, Enum, LargeBinary
+from sqlalchemy.dialects.mysql import LONGBLOB
 from sqlalchemy.orm import relationship, synonym, validates
 from sqlalchemy.ext.hybrid import hybrid_property
 from database import Base
@@ -1537,6 +1538,128 @@ class VerificationPolicyVerifier: pass
 class VerificationPolicyHistory: pass
 class RecordVerificationApproval: pass
 class RecordEditDeleteRequest: pass
+
+
+class StoredMediaBlob(Base):
+    """Persistent DB binary store for user avatars, org/company logos, and uploaded documents."""
+    __tablename__ = "stored_media_blobs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(Integer, nullable=True, index=True)
+    organisation_id = Column(Integer, nullable=True, index=True)
+    user_id = Column(Integer, nullable=True, index=True)
+    media_category = Column(String(50), nullable=False, index=True)  # avatar, company_logo, org_logo, document
+    storage_key = Column(String(255), unique=True, nullable=False, index=True)
+    original_filename = Column(String(255), nullable=False)
+    content_type = Column(String(120), nullable=True)
+    file_size = Column(Integer, default=0, nullable=False)
+    blob_data = Column(LargeBinary().with_variant(LONGBLOB, "mysql"), nullable=False)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
+
+
+class FinancialPeriod(Base):
+    """Company-scoped Financial / Accounting Period (e.g. FY 2026-27)."""
+    __tablename__ = "financial_periods"
+
+    id = Column(Integer, primary_key=True, index=True)
+    organisation_id = Column(Integer, nullable=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id", ondelete="RESTRICT"), nullable=False, index=True)
+    name = Column(String(100), nullable=False)
+    start_date = Column(String(20), nullable=False, index=True)  # YYYY-MM-DD
+    end_date = Column(String(20), nullable=False, index=True)    # YYYY-MM-DD
+    status = Column(String(20), default="Open", nullable=False, index=True)  # Open | Closed
+    is_initial = Column(Boolean, default=False, nullable=False)
+    previous_period_id = Column(Integer, ForeignKey("financial_periods.id", ondelete="SET NULL"), nullable=True, index=True)
+    fy_start_month = Column(Integer, default=4, nullable=False)
+    notes = Column(Text, nullable=True)
+    closed_at = Column(DateTime, nullable=True)
+    closed_by = Column(Integer, nullable=True)
+    reopened_at = Column(DateTime, nullable=True)
+    reopened_by = Column(Integer, nullable=True)
+    created_by = Column(Integer, nullable=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("company_id", "name", name="uq_fin_period_company_name"),
+        UniqueConstraint("company_id", "start_date", "end_date", name="uq_fin_period_company_dates"),
+    )
+
+
+class PeriodOpeningBalance(Base):
+    """Unified Period Opening Balance across Employee Advance, Client, Vendor & Payment Account."""
+    __tablename__ = "period_opening_balances"
+
+    id = Column(Integer, primary_key=True, index=True)
+    organisation_id = Column(Integer, nullable=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id", ondelete="RESTRICT"), nullable=False, index=True)
+    period_id = Column(Integer, ForeignKey("financial_periods.id", ondelete="CASCADE"), nullable=False, index=True)
+    entity_type = Column(String(40), nullable=False, index=True)  # employee_advance | client | vendor | payment_account
+    entity_id = Column(Integer, nullable=False, index=True)
+    entity_name = Column(String(255), nullable=True)
+    opening_balance = Column(Numeric(15, 2), default=0.00, nullable=False)
+    balance_direction = Column(String(16), default="debit", nullable=False)  # debit | credit
+    opening_date = Column(String(20), nullable=False)
+    source_type = Column(String(30), default="manual", nullable=False)  # manual | carry_forward | adjustment
+    source_period_id = Column(Integer, nullable=True)
+    reference = Column(String(120), nullable=True)
+    remarks = Column(Text, nullable=True)
+    is_locked = Column(Boolean, default=False, nullable=False)
+    created_by = Column(Integer, nullable=True)
+    updated_by = Column(Integer, nullable=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("company_id", "period_id", "entity_type", "entity_id", name="uq_period_opening_entity"),
+    )
+
+
+class PeriodClosingSnapshot(Base):
+    """Derived rebuildable closing summary persisted on period close/recalculation."""
+    __tablename__ = "period_closing_snapshots"
+
+    id = Column(Integer, primary_key=True, index=True)
+    organisation_id = Column(Integer, nullable=True, index=True)
+    company_id = Column(Integer, ForeignKey("companies.id", ondelete="RESTRICT"), nullable=False, index=True)
+    period_id = Column(Integer, ForeignKey("financial_periods.id", ondelete="CASCADE"), nullable=False, index=True)
+    entity_type = Column(String(40), nullable=False, index=True)
+    entity_id = Column(Integer, nullable=False, index=True)
+    entity_name = Column(String(255), nullable=True)
+    opening_signed = Column(Numeric(15, 2), default=0.00, nullable=False)
+    total_increases = Column(Numeric(15, 2), default=0.00, nullable=False)
+    total_decreases = Column(Numeric(15, 2), default=0.00, nullable=False)
+    closing_signed = Column(Numeric(15, 2), default=0.00, nullable=False)
+    closing_balance = Column(Numeric(15, 2), default=0.00, nullable=False)
+    closing_direction = Column(String(16), default="debit", nullable=False)
+    computed_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+    computed_by = Column(Integer, nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint("company_id", "period_id", "entity_type", "entity_id", name="uq_period_closing_entity"),
+    )
+
+
+class PeriodOpeningBalanceAudit(Base):
+    """Immutable audit log of opening balance changes, adjustments, and carry-forwards."""
+    __tablename__ = "period_opening_balance_audits"
+
+    id = Column(Integer, primary_key=True, index=True)
+    opening_balance_id = Column(Integer, nullable=True, index=True)
+    company_id = Column(Integer, nullable=False, index=True)
+    period_id = Column(Integer, nullable=False, index=True)
+    entity_type = Column(String(40), nullable=False, index=True)
+    entity_id = Column(Integer, nullable=False, index=True)
+    action = Column(String(40), nullable=False)  # CREATE | ADJUST | CARRY_FORWARD | RECALCULATE
+    old_amount = Column(Numeric(15, 2), nullable=True)
+    old_direction = Column(String(16), nullable=True)
+    new_amount = Column(Numeric(15, 2), nullable=False)
+    new_direction = Column(String(16), nullable=False)
+    reason = Column(Text, nullable=True)
+    changed_by = Column(Integer, nullable=True)
+    changed_by_username = Column(String(120), nullable=True)
+    changed_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
 
 
 

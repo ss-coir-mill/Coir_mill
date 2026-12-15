@@ -1,14 +1,17 @@
 import shutil
 import os
+import time
+import uuid
 from typing import Optional
 from datetime import datetime
-from fastapi import APIRouter, Body, Depends, UploadFile, File, HTTPException
+from fastapi import APIRouter, Body, Depends, UploadFile, File, HTTPException, Response
 from sqlalchemy import func, inspect, or_, text
 from sqlalchemy.orm import Session
 import models, schemas, database, auth
 import registry_schemas as reg_schemas
 from tenant_db_manager import get_tenant_db, get_registry_db
 from rbac import require_permission, RBACService
+from services.media_storage_service import delete_media_blob, get_media_blob, upsert_media_blob
 
 DEFAULT_PAYMENT_MODES = [
     {"name": "Cash", "sort_order": 1, "description": "Physical cash payment"},
@@ -219,64 +222,168 @@ router = APIRouter(prefix="/config", tags=["config"])
 
 # --- Company Profile ---
 @router.post("/company/logo")
-def upload_logo(file: UploadFile = File(...), company_id: int = Depends(auth.get_current_company_id), db: Session = Depends(get_tenant_db)):
-    # Save the file locally
-    file_location = f"uploads/{file.filename}"
-    with open(file_location, "wb+") as file_object:
-        shutil.copyfileobj(file.file, file_object)
-    
-    # Update DB
+async def upload_logo(
+    file: UploadFile = File(...),
+    company_id: int = Depends(auth.get_current_company_id),
+    db: Session = Depends(get_tenant_db),
+    reg_db: Session = Depends(get_registry_db),
+):
+    """Uploads and persists company logo in the database so all connected devices can view it."""
+    orig_name = os.path.basename(file.filename or "company_logo.png")
+    _, ext = os.path.splitext(orig_name)
+    ext = ext.lower()
+    allowed_exts = {".png", ".jpg", ".jpeg", ".webp", ".svg", ".bmp", ".ico", ".gif"}
+    if ext not in allowed_exts:
+        ext = ".png"
+
+    raw_bytes = await file.read()
+    if not raw_bytes:
+        raise HTTPException(status_code=400, detail="Logo file cannot be empty")
+    if len(raw_bytes) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Logo file size exceeds 10 MB limit")
+
+    unique_name = f"comp_{company_id}_{int(time.time())}_{uuid.uuid4().hex[:6]}{ext}"
+
+    # Remove old company logo blob if replacing
+    reg_comp = reg_db.query(models.Company).filter(models.Company.id == company_id).first()
+    old_logo = (getattr(reg_comp, "logo_filename", None) or "").strip() if reg_comp else ""
+    if old_logo:
+        delete_media_blob(reg_db, storage_key=os.path.basename(old_logo), media_category="company_logo")
+
+    upsert_media_blob(
+        reg_db,
+        media_category="company_logo",
+        storage_key=unique_name,
+        original_filename=orig_name,
+        content_type=file.content_type,
+        blob_data=raw_bytes,
+        company_id=company_id,
+    )
+
+    logo_url = f"/config/company/logo/{unique_name}"
+    if reg_comp:
+        reg_comp.logo_filename = logo_url
+    reg_db.commit()
+
     comp = db.query(models.Company).filter(models.Company.id == company_id).first()
     if comp:
-        comp.logo_filename = file.filename
+        comp.logo_filename = logo_url
         db.commit()
-    return {"info": f"file '{file.filename}' saved at '{file_location}'"}
+
+    try:
+        os.makedirs(os.path.join("uploads", "company_logos"), exist_ok=True)
+        with open(os.path.join("uploads", "company_logos", unique_name), "wb+") as file_object:
+            file_object.write(raw_bytes)
+    except Exception:
+        pass
+
+    return {
+        "status": "success",
+        "logo_filename": logo_url,
+        "file_url": logo_url,
+        "info": f"file '{orig_name}' stored persistently in database",
+    }
+
+
+@router.get("/company/logo/{filename}")
+def get_company_logo(
+    filename: str,
+    reg_db: Session = Depends(get_registry_db),
+):
+    """Streams persisted company logo from DB (with disk fallback)."""
+    safe_name = os.path.basename(filename)
+    found = get_media_blob(reg_db, storage_key=safe_name, media_category="company_logo")
+    if not found:
+        found = get_media_blob(reg_db, storage_key=safe_name)
+    if found:
+        data_bytes, media_type, _ = found
+        return Response(
+            content=data_bytes,
+            media_type=media_type,
+            headers={"Cache-Control": "public, max-age=3600"},
+        )
+    for disk_path in (
+        os.path.join("uploads", "company_logos", safe_name),
+        os.path.join("uploads", safe_name),
+    ):
+        if os.path.isfile(disk_path):
+            from fastapi.responses import FileResponse
+            return FileResponse(disk_path)
+    raise HTTPException(status_code=404, detail="Company logo not found")
+
 
 @router.post("/company", response_model=schemas.CompanyProfile)
-def create_or_update_company(profile: schemas.CompanyProfileBase, company_id: int = Depends(auth.get_current_company_id), db: Session = Depends(get_tenant_db)):
+def create_or_update_company(
+    profile: schemas.CompanyProfileBase,
+    company_id: int = Depends(auth.get_current_company_id),
+    db: Session = Depends(get_tenant_db),
+    reg_db: Session = Depends(get_registry_db),
+):
     comp = db.query(models.Company).filter(models.Company.id == company_id).first()
-    if comp:
-        update_data = profile.dict(exclude_unset=True)
+    reg_comp = reg_db.query(models.Company).filter(models.Company.id == company_id).first()
+    update_data = profile.dict(exclude_unset=True)
+    for target in (comp, reg_comp):
+        if not target:
+            continue
         for key, value in update_data.items():
             if key == "company_name":
-                comp.name = value
+                target.name = value
             elif key == "logo_filename" and value is None:
                 continue
-            elif hasattr(comp, key):
-                setattr(comp, key, value)
+            elif hasattr(target, key):
+                setattr(target, key, value)
+    if comp:
         db.commit()
         db.refresh(comp)
+    if reg_comp:
+        reg_db.commit()
+        reg_db.refresh(reg_comp)
+    src = comp or reg_comp
+    logo_val = (getattr(reg_comp, "logo_filename", None) or (getattr(comp, "logo_filename", None) if comp else None))
     return schemas.CompanyProfile(
-        id=comp.id if comp else company_id,
+        id=src.id if src else company_id,
         company_id=company_id,
-        company_name=comp.name if comp else "",
-        address=comp.address if comp else "",
-        phone=comp.phone if comp else "",
-        gst=comp.gst if comp else "",
-        email=comp.email if comp else "",
-        owner=comp.owner if comp else "",
-        managing_director_name=getattr(comp, 'managing_director_name', None) or (comp.owner if comp else ""),
-        description=getattr(comp, 'description', None) or "",
-        logo_filename=comp.logo_filename if comp else None
+        company_name=src.name if src else "",
+        address=src.address if src else "",
+        phone=src.phone if src else "",
+        gst=src.gst if src else "",
+        email=src.email if src else "",
+        owner=src.owner if src else "",
+        managing_director_name=getattr(src, 'managing_director_name', None) or (src.owner if src else ""),
+        description=getattr(src, 'description', None) or "",
+        logo_filename=logo_val,
     )
 
 @router.get("/company", response_model=schemas.CompanyProfile | None)
-def get_company(company_id: int = Depends(auth.get_current_company_id), db: Session = Depends(get_tenant_db)):
+def get_company(
+    company_id: int = Depends(auth.get_current_company_id),
+    db: Session = Depends(get_tenant_db),
+    reg_db: Session = Depends(get_registry_db),
+):
     comp = db.query(models.Company).filter(models.Company.id == company_id).first()
-    if not comp:
+    reg_comp = reg_db.query(models.Company).filter(models.Company.id == company_id).first()
+    src = comp or reg_comp
+    if not src:
         return None
+    reg_logo = getattr(reg_comp, "logo_filename", None) if reg_comp else None
+    comp_logo = getattr(comp, "logo_filename", None) if comp else None
+    resolved_logo = (
+        reg_logo
+        if (reg_logo and (reg_logo.startswith("/") or reg_logo.startswith("http") or not comp_logo))
+        else (comp_logo or reg_logo)
+    )
     return schemas.CompanyProfile(
-        id=comp.id,
-        company_id=comp.id,
-        company_name=comp.name,
-        address=comp.address,
-        phone=comp.phone,
-        gst=comp.gst,
-        email=comp.email,
-        owner=comp.owner,
-        managing_director_name=getattr(comp, 'managing_director_name', None) or (comp.owner or ""),
-        description=getattr(comp, 'description', None) or "",
-        logo_filename=comp.logo_filename
+        id=src.id,
+        company_id=src.id,
+        company_name=src.name,
+        address=src.address,
+        phone=src.phone,
+        gst=src.gst,
+        email=src.email,
+        owner=src.owner,
+        managing_director_name=getattr(src, 'managing_director_name', None) or (src.owner or ""),
+        description=getattr(src, 'description', None) or "",
+        logo_filename=resolved_logo,
     )
 
 # --- Unit Settings ---

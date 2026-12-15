@@ -19,6 +19,7 @@ import '../services/governance_service.dart';
 import '../widgets/contextual_lookup_dropdown.dart';
 import '../widgets/request_edit_delete_dialog.dart';
 import '../widgets/remark_display.dart';
+import 'financial_period_ledger_screen.dart';
 
 class DailyLedgerScreen extends StatefulWidget {
   final TransactionService? txnService;
@@ -410,6 +411,20 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                                     icon: const Icon(Icons.download_rounded),
                                     label: const Text('Download'),
                                     onPressed: _showDownloadReportDialog,
+                                  ),
+                                  OutlinedButton.icon(
+                                    icon: const Icon(Icons.date_range_outlined),
+                                    label: const Text('Periods & Balances'),
+                                    onPressed: () {
+                                      Navigator.push(
+                                        context,
+                                        MaterialPageRoute(
+                                          builder: (_) => const FinancialPeriodLedgerScreen(
+                                            initialEntityType: 'payment_account',
+                                          ),
+                                        ),
+                                      );
+                                    },
                                   ),
                                   if (_filterAccount != null && _filterAccount!.isNotEmpty)
                                     Chip(

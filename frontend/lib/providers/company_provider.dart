@@ -248,6 +248,11 @@ class CompanyProvider extends ChangeNotifier {
         hasPermission('settings.roles', 'manage') ||
         hasPermission('roles', 'read') ||
         hasPermission('roles', 'manage')) return true;
+    if (hasPermission('settings.preferences', 'view') ||
+        hasPermission('settings.preferences', 'manage') ||
+        hasPermission('settings.global_preferences', 'manage') ||
+        hasPermission('settings.display', 'view') ||
+        hasPermission('settings.display', 'edit')) return true;
     if (hasPermission('system.audit', 'view') ||
         hasPermission('system.audit', 'export') ||
         hasPermission('audit', 'read') ||
@@ -278,6 +283,8 @@ class CompanyProvider extends ChangeNotifier {
     if (hasPermission('sales.customers', 'view') ||
         hasPermission('purchases.vendors', 'view') ||
         hasPermission('ledger.accounts', 'view') ||
+        hasPermission('ledger.periods', 'view') ||
+        hasPermission('ledger.periods', 'manage') ||
         hasPermission('ledger.daily', 'view') ||
         hasPermission('ledger', 'manage') ||
         hasLookupPermission('General Expense Category', 'view') ||

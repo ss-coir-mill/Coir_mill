@@ -13,6 +13,7 @@ import '../providers/company_provider.dart';
 import '../services/database_helper.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'payment_account_screen.dart';
+import 'financial_period_ledger_screen.dart';
 import 'product_screen.dart';
 import 'company_select_screen.dart';
 import 'admin/organization_management_screen.dart';
@@ -206,7 +207,9 @@ class ConfigScreen extends StatelessWidget {
           company.isOrgAdmin ||
           company.isCompanyAdmin ||
           company.hasPermission('settings.organisation', 'manage') ||
+          company.hasPermission('settings.preferences', 'view') ||
           company.hasPermission('settings.preferences', 'manage') ||
+          company.hasPermission('settings.global_preferences', 'manage') ||
           company.hasPermission('config.display_prefs', 'manage'))
         _buildConfigItem(
           'Format & Appearance',
@@ -323,6 +326,19 @@ class ConfigScreen extends StatelessWidget {
     ];
 
     final financeItems = <Widget>[
+      if (isSys || company.hasPermission('ledger.periods', 'view') || company.hasPermission('ledger.daily', 'view') || company.hasPermission('ledger.accounts', 'view') || company.hasPermission('ledger', 'manage'))
+        _buildConfigItem(
+          'Financial Periods & Balances',
+          Icons.calendar_month_outlined,
+          () => Navigator.push(
+            context,
+            MaterialPageRoute(
+              builder: (_) => const FinancialPeriodLedgerScreen(
+                initialEntityType: 'payment_account',
+              ),
+            ),
+          ),
+        ),
       if (isSys || company.hasPermission('ledger.accounts', 'view') || company.hasPermission('ledger.accounts', 'manage') || company.hasPermission('ledger', 'manage'))
         _buildConfigItem(
           'Payment Accounts',
@@ -1432,12 +1448,11 @@ class _CompanyProfileTabState extends State<CompanyProfileTab> {
               onTap: _pickAndUploadLogo,
               child: CircleAvatar(
                 radius: 40,
-                backgroundImage: (logoPath != null && logoPath.isNotEmpty)
-                    ? (logoPath.startsWith('http')
-                          ? NetworkImage(logoPath) as ImageProvider
-                          : FileImage(File(logoPath)))
-                    : null,
-                child: (logoPath == null || logoPath.isEmpty)
+                backgroundImage: Provider.of<ApiService>(context, listen: false)
+                    .buildMediaImageProvider(logoPath),
+                child: Provider.of<ApiService>(context, listen: false)
+                            .buildMediaImageProvider(logoPath) ==
+                        null
                     ? const Icon(Icons.add_a_photo, size: 40)
                     : null,
               ),

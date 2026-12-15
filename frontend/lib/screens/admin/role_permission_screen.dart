@@ -3085,15 +3085,17 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                     'hr_emp_ledger_branch',
                     'Account Ledger',
                     children: [
-                      leaf('hr.advances.view', customTitle: 'View Employee Account Ledger'),
-                      leaf('hr.advances.disburse', customTitle: 'Pay Employee Advance'),
+                      leaf('hr.advances.view', customTitle: 'View Employee Account Ledger & Advances'),
+                      leaf('hr.advances.create', customTitle: 'Add Advance / Account Ledger Entry'),
+                      leaf('hr.advances.disburse', customTitle: 'Disburse / Edit Employee Advance'),
+                      leaf('hr.advances.delete', customTitle: 'Delete Employee Account Ledger / Advance', sensitive: true),
                     ],
                   ),
                   branch(
                     'hr_emp_payroll_hist_branch',
                     'Payroll History',
                     children: [
-                      leaf('hr.payroll.view', customTitle: 'View'),
+                      leaf('hr.payroll.view', customTitle: 'View Payroll & Payment History'),
                     ],
                   ),
                   branch(
@@ -3102,6 +3104,18 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                     children: [
                       leaf('hr.employees.view_sensitive', customTitle: 'View Employee Info', sensitive: true),
                       leaf('hr.employees.edit', customTitle: 'Edit & Update Employee Info'),
+                      leaf('hr.employees.configure_compensation', customTitle: 'Configure Working Hours, Wage Type & Base Salary'),
+                      leaf('hr.employees.override_conversion_rate', customTitle: 'Override Conversion Rate & Allow Zero Wage', sensitive: true),
+                    ],
+                  ),
+                  branch(
+                    'hr_emp_reports_branch',
+                    'Employee Reports',
+                    children: [
+                      leaf(
+                        'hr.employees.reports.view',
+                        customTitle: 'View Report (Attendance & Permissions, Job Work, Advances & Payroll)',
+                      ),
                     ],
                   ),
                 ],
@@ -3126,7 +3140,9 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                 'hr_att_update_branch',
                 'Update Employee Attendance',
                 children: [
-                  leaf('hr.attendance.mark', customTitle: 'Update All Wage Type'),
+                  leaf('hr.attendance.mark', customTitle: 'Mark / Update All Attendance'),
+                  leaf('hr.attendance.permission_entry', customTitle: 'Enter / Edit Permission Hours & Reasons'),
+                  leaf('hr.attendance.adjust_salary', customTitle: 'Adjust Permission Day Salary & Deductions', sensitive: true),
                   leaf('hr.attendance.edit_hourly', customTitle: 'Update Only Hourly Wage Type'),
                   leaf('hr.attendance.edit_daily', customTitle: 'Update Only Daily Wage Type'),
                   leaf('hr.attendance.edit_monthly', customTitle: 'Update Only Monthly Wage Type'),
@@ -3177,12 +3193,14 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
         children: [
           branch(
             'inv_stock_branch',
-            'Stock',
+            'Stock & Reconciliation',
             children: [
-              leaf('inventory.stock.view', customTitle: 'View Current Stock List'),
-              leaf('inventory.movements.view', customTitle: 'View Historical Stock As Of Date'),
-              leaf('inventory.adjustments.create', customTitle: 'Adjust Stock & Reconcile'),
-              leaf('inventory.adjustments.view', customTitle: 'Sync Stock'),
+              leaf('inventory.stock.view', customTitle: 'View Current Stock List (Primary & Secondary)'),
+              leaf('inventory.movements.view', customTitle: 'View Historical Stock As Of Date & Movements'),
+              leaf('inventory.adjustments.view', customTitle: 'View Stock Adjustments & Sync Status'),
+              leaf('inventory.adjustments.create', customTitle: 'Adjust Stock & Reconcile (Opening & Current Stock)'),
+              leaf('inventory.transfers.manage', customTitle: 'Manage Stock Transfers'),
+              leaf('inventory.valuation.view', customTitle: 'View Financial Stock Valuation'),
             ],
           ),
         ],
@@ -3204,20 +3222,21 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                 'Purchases',
                 children: [
                   leaf('purchases.orders.view', customTitle: 'View Purchases List'),
-                  leaf('purchases.orders.create', customTitle: 'Add Purchase Entry'),
+                  leaf('purchases.orders.create', customTitle: 'Add Purchase Entry (Auto Convert & Sub-Type)'),
                   leaf('purchases.details.view', customTitle: 'View Purchase Details'),
                   leaf('purchases.orders.edit', customTitle: 'Edit Purchase Entry'),
-                  leaf('purchases.payments.disburse', customTitle: 'Pay Vendor', sensitive: true),
+                  leaf('purchases.payments.disburse', customTitle: 'Pay Vendor (Individual & Bulk Payment)', sensitive: true),
                   leaf('purchases.orders.cancel', customTitle: 'Delete Purchase Entry', sensitive: true),
                 ],
               ),
               branch(
                 'bill_purch_invoices_branch',
-                'Purchases Invoices',
+                'Purchases Invoices & Bulk Payment',
                 children: [
-                  leaf('purchases.invoices.view', customTitle: 'View Purchase Invoices List'),
+                  leaf('purchases.invoices.view', customTitle: 'View Purchase Invoices List & PDFs'),
+                  leaf('purchases.invoices.create', customTitle: 'Create Purchase Invoice'),
                   leaf('purchases.invoices.view_details', customTitle: 'View Purchase Invoice Details'),
-                  leaf('purchases.invoices.print', customTitle: 'Print/PDF Purchase Invoice'),
+                  leaf('purchases.invoices.print', customTitle: 'Print / PDF Purchase Invoice'),
                   leaf('purchases.invoices.edit', customTitle: 'Edit Purchase Invoice'),
                   leaf('purchases.invoices.delete', customTitle: 'Delete Purchase Invoice', sensitive: true),
                 ],
@@ -3243,6 +3262,7 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
               leaf('production.logs.create', customTitle: 'Add Production Batch Entry'),
               leaf('production.logs.edit', customTitle: 'Edit Production Batch Entry'),
               leaf('production.logs.delete', customTitle: 'Delete Production Batch Entry', sensitive: true),
+              leaf('production.reports.view', customTitle: 'View Production Yield Reports'),
             ],
           ),
           branch(
@@ -3251,19 +3271,19 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
             children: [
               branch(
                 'bill_sales_orders_branch',
-                'Sales Order',
+                'Sales Orders, GST Invoices & Bulk Payment',
                 children: [
-                  leaf('sales.invoices.view', customTitle: 'View Sales Orders List'),
-                  leaf('sales.invoices.create', customTitle: 'Add Sales Entry'),
+                  leaf('sales.invoices.view', customTitle: 'View Sales Orders & Sales Invoices List'),
+                  leaf('sales.invoices.create', customTitle: 'Create Sales Entry / GST Tax Invoice'),
                   leaf('sales.invoice.details.view', customTitle: 'View Sales Details'),
-                  leaf('sales.invoices.edit', customTitle: 'Edit Sales Entry'),
-                  leaf('sales.receipts.collect', customTitle: 'Create GST Invoice'),
-                  leaf('sales.invoices.cancel', customTitle: 'Delete Sales Entry', sensitive: true),
+                  leaf('sales.invoices.edit', customTitle: 'Edit Sales Entry / GST Tax Invoice'),
+                  leaf('sales.receipts.collect', customTitle: 'Collect Customer Payment (Individual & Bulk Payment)', sensitive: true),
+                  leaf('sales.invoices.cancel', customTitle: 'Delete Sales Entry / GST Invoice', sensitive: true),
                 ],
               ),
               branch(
                 'bill_sales_invoices_branch',
-                'Sales Invoices',
+                'Sales Invoices (Legacy Overrides)',
                 children: [
                   leaf('sales.gst_invoices.view', customTitle: 'View Sales Invoices List'),
                   leaf('sales.gst_invoices.print', customTitle: 'View / Print GST Tax Invoice'),
@@ -3279,7 +3299,8 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                   leaf('sales.customers.create', customTitle: 'Add Client'),
                   leaf('sales.customers.view_details', customTitle: 'View Client Info'),
                   leaf('sales.customers.edit', customTitle: 'Edit & Update Client Info'),
-                  leaf('sales.clients.delete', customTitle: 'Delete Client', sensitive: true),
+                  leaf('sales.customers.delete', customTitle: 'Delete Client', sensitive: true),
+                  leaf('sales.clients.delete', customTitle: 'Delete Client (Legacy)', sensitive: true),
                 ],
               ),
             ],
@@ -3349,16 +3370,28 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
         children: [
           branch(
             'ledger_main_branch',
-            'Ledger',
+            'Ledger & Account Transfers',
             children: [
-              leaf('ledger.daily.view', customTitle: 'View Daily Ledger Entries'),
+              leaf('ledger.daily.view', customTitle: 'View Daily Ledger Entries & General Balances'),
               leaf('ledger.vouchers.view', customTitle: 'View Transaction Details'),
               leaf('ledger.vouchers.create', customTitle: 'Add Transaction & Available Transaction Modules Based on Respective Section Permission'),
-              leaf('ledger.transfers.create', customTitle: 'Transfer Between Payment Accounts'),
+              leaf('ledger.transfers.create', customTitle: 'Transfer Between Same Company Payment Accounts'),
               leaf('ledger.intercompany.transfer', customTitle: 'Transaction Between Companies (Same Organization)', sensitive: true),
               leaf('ledger.vouchers.edit', customTitle: 'Edit Transaction'),
               leaf('ledger.vouchers.reverse', customTitle: 'Delete / Reverse Transaction', sensitive: true),
+              leaf('ledger.reconciliation.perform', customTitle: 'Perform Book / Bank Reconciliation', sensitive: true),
+              leaf('ledger.balance.recalculate', customTitle: 'Recalculate Payment Account Balances', sensitive: true),
               leaf('ledger.reports.export', customTitle: 'Download / Export Daily Ledger & Reports'),
+            ],
+          ),
+          branch(
+            'ledger_periods_branch',
+            'Financial Periods & Opening/Closing Balances',
+            children: [
+              leaf('ledger.periods.view', customTitle: 'View Financial Periods, Opening/Closing & As-Of Balances'),
+              leaf('ledger.periods.manage', customTitle: 'Create Financial Periods & Set Initial Opening Balances'),
+              leaf('ledger.periods.close', customTitle: 'Close Financial Period & Carry Forward Balances', sensitive: true),
+              leaf('ledger.periods.reopen', customTitle: 'Reopen Closed Period & Adjust Historical Opening Balances', sensitive: true),
             ],
           ),
         ],
@@ -3441,6 +3474,7 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                 'Audit Trail & Logs',
                 children: [
                   leaf('system.audit.view', customTitle: 'View Audit Trail & Logs'),
+                  leaf('system.audit.export', customTitle: 'Export Security Audit Trail'),
                 ],
               ),
               branch(
@@ -3448,6 +3482,15 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
                 'Switch Company',
                 children: [
                   leaf('settings.companies.switch', customTitle: 'Switch Company'),
+                ],
+              ),
+              branch(
+                'set_format_appearance_branch',
+                'Format & Appearance',
+                children: [
+                  leaf('settings.preferences.view', customTitle: 'View Data, Currency, Font, Colour & Theme Settings'),
+                  leaf('settings.preferences.manage', customTitle: 'Edit Data & Currency Format, Font, Colour, Layout & Dark/Light Mode'),
+                  leaf('settings.global_preferences.manage', customTitle: 'Enforce Global Format & Appearance (System SuperAdmin Only)', sensitive: true),
                 ],
               ),
               branch(
@@ -3472,12 +3515,14 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
               ),
               branch(
                 'set_cloud_sync_branch',
-                'Cloud Database & Sync',
+                'Cloud Database, Backups & Sync',
                 children: [
                   leaf('database.status.view', customTitle: 'View Cloud Database Status'),
                   leaf('sync.status.view', customTitle: 'Test Connection'),
                   leaf('database.provision', customTitle: 'Update Server Base URL', sensitive: true),
                   leaf('sync.manage', customTitle: 'Sync All Data'),
+                  leaf('system.database.backup', customTitle: 'Create Database Snapshot Backup', sensitive: true),
+                  leaf('system.database.restore', customTitle: 'Restore Database Snapshot', sensitive: true),
                 ],
               ),
             ],
@@ -3511,25 +3556,33 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
           ),
           branch(
             'set_product_branch',
-            'Product',
+            'Product & Master Lookups',
             children: [
               branch(
-                'set_product_types_branch',
-                'Product Types',
+                'set_master_lookups_branch',
+                'Master Lookups & Sub-Types',
                 children: [
-                  leaf('lookup.product_type.view', customTitle: 'View Product Types'),
-                  leaf('lookup.product_type.create', customTitle: 'Add Product Type'),
-                  leaf('lookup.product_type.edit', customTitle: 'Edit Product Type'),
-                  leaf('lookup.product_type.delete', customTitle: 'Delete Product Type', sensitive: true),
+                  leaf('settings.lookups.view', customTitle: 'View Master Lookups, Product Types, Sub-Types & Units'),
+                  leaf('settings.lookups.manage', customTitle: 'Add / Edit Master Lookups, Product Sub-Types & Ratios'),
+                ],
+              ),
+              branch(
+                'set_product_types_branch',
+                'Product Types & Sub-Types',
+                children: [
+                  leaf('lookup.product_type.view', customTitle: 'View Product Types & Sub-Types'),
+                  leaf('lookup.product_type.create', customTitle: 'Add Product Type & Sub-Type'),
+                  leaf('lookup.product_type.edit', customTitle: 'Edit Product Type & Sub-Type'),
+                  leaf('lookup.product_type.delete', customTitle: 'Delete Product Type & Sub-Type', sensitive: true),
                 ],
               ),
               branch(
                 'set_products_list_branch',
-                'Products',
+                'Products (Auto Convert ON/OFF)',
                 children: [
                   leaf('inventory.items.view', customTitle: 'View Products List'),
                   leaf('inventory.items.create', customTitle: 'Add Product'),
-                  leaf('inventory.items.manage', customTitle: 'Edit Product'),
+                  leaf('inventory.items.manage', customTitle: 'Add / Edit Products, Auto Convert & Units'),
                   leaf('inventory.items.delete', customTitle: 'Delete Product', sensitive: true),
                 ],
               ),
@@ -3803,8 +3856,12 @@ class _RolePermissionScreenState extends State<RolePermissionScreen>
       'system.database.backup',
       'system.database.restore',
       'company.migration.status.view',
+      'settings.global_preferences.manage',
       'system.notifications.providers.view',
       'system.notifications.providers.manage',
+      'system.notifications.providers.edit',
+      'system.notifications.providers.status',
+      'system.notifications.providers.delete',
       'system.notifications.recovery.manage',
     };
 

@@ -1805,6 +1805,8 @@ def create_purchase_invoice(
         k: v for k, v in payload.items()
         if k not in ("items", "id", "company_id") and hasattr(models.PurchaseInvoice, k)
     }
+    from services.financial_period_service import ensure_period_open_for_date
+    ensure_period_open_for_date(db, company_id, inv_fields.get("invoice_date"), action_label="create purchase invoice")
     raw_freight_by = str(inv_fields.get("freight_paid_by") or "Buyer").strip()
     if raw_freight_by.lower() == "none":
         inv_fields["freight_paid_by"] = "None"
@@ -1991,6 +1993,10 @@ def update_purchase_invoice(
     VerificationLockGuard.check_mutation_allowed(
         db=db, current_user=current_user, entity_type="purchase_invoices", entity_id=invoice_id
     )
+    from services.financial_period_service import ensure_period_open_for_date
+    ensure_period_open_for_date(db, company_id, db_inv.invoice_date, action_label="edit purchase invoice")
+    if payload.get("invoice_date"):
+        ensure_period_open_for_date(db, company_id, payload.get("invoice_date"), action_label="move purchase invoice")
 
     old_purchase_id = db_inv.purchase_id
     old_payment_account = db_inv.payment_account

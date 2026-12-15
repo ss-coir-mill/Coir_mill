@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, status, Body, Query, UploadFile, File
+from fastapi import APIRouter, Depends, HTTPException, status, Body, Query, UploadFile, File, Response
 import os
 import shutil
 import time
@@ -10,6 +10,7 @@ from datetime import timedelta
 import datetime
 import models, schemas, auth, database
 from rbac import invalidate_permissions_cache, RBACService
+from services.media_storage_service import delete_media_blob, get_media_blob, upsert_media_blob
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -546,37 +547,61 @@ def delete_user(
 
 
 @router.post("/profile/picture")
-def upload_profile_picture(
+async def upload_profile_picture(
     file: UploadFile = File(...),
     current_user: models.User = Depends(auth.get_current_user),
     db: Session = Depends(database.get_db)
 ):
     """
-    Uploads and updates the profile picture for the authenticated user.
+    Uploads and stores the profile picture persistently in the database for all connected devices.
     """
     allowed_exts = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
-    _, ext = os.path.splitext(file.filename or "")
+    orig_name = os.path.basename(file.filename or "avatar.jpg")
+    _, ext = os.path.splitext(orig_name)
     ext = ext.lower()
     if ext not in allowed_exts:
         ext = ".jpg"
 
-    os.makedirs("uploads/avatars", exist_ok=True)
+    raw_bytes = await file.read()
+    if not raw_bytes:
+        raise HTTPException(status_code=400, detail="Uploaded profile image is empty")
+    if len(raw_bytes) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Profile picture exceeds 10 MB limit")
+
     filename = f"avatar_{current_user.id}_{int(time.time())}{ext}"
-    file_path = os.path.join("uploads", "avatars", filename)
+    old_pic = (current_user.profile_pic or "").strip()
+    if old_pic:
+        old_key = os.path.basename(old_pic)
+        if old_key:
+            delete_media_blob(db, storage_key=old_key, media_category="avatar")
+        if old_pic.startswith("/uploads/avatars/"):
+            old_path = old_pic.lstrip("/")
+            if os.path.exists(old_path):
+                try:
+                    os.remove(old_path)
+                except Exception:
+                    pass
 
-    # Clean up previous avatar file if exists
-    if current_user.profile_pic and current_user.profile_pic.startswith("/uploads/avatars/"):
-        old_path = current_user.profile_pic.lstrip("/")
-        if os.path.exists(old_path):
-            try:
-                os.remove(old_path)
-            except Exception:
-                pass
+    upsert_media_blob(
+        db,
+        media_category="avatar",
+        storage_key=filename,
+        original_filename=orig_name,
+        content_type=file.content_type,
+        blob_data=raw_bytes,
+        company_id=getattr(current_user, "company_id", None),
+        organisation_id=getattr(current_user, "organization_id", None),
+        user_id=current_user.id,
+    )
 
-    with open(file_path, "wb+") as buffer:
-        shutil.copyfileobj(file.file, buffer)
+    try:
+        os.makedirs("uploads/avatars", exist_ok=True)
+        with open(os.path.join("uploads", "avatars", filename), "wb+") as buffer:
+            buffer.write(raw_bytes)
+    except Exception:
+        pass
 
-    relative_url = f"/uploads/avatars/{filename}"
+    relative_url = f"/auth/profile/picture/{filename}"
     current_user.profile_pic = relative_url
     db.commit()
     db.refresh(current_user)
@@ -588,6 +613,28 @@ def upload_profile_picture(
     }
 
 
+@router.get("/profile/picture/{filename}")
+def get_profile_picture(
+    filename: str,
+    db: Session = Depends(database.get_db),
+):
+    """Streams persisted user profile picture from DB (with disk fallback)."""
+    safe_name = os.path.basename(filename)
+    found = get_media_blob(db, storage_key=safe_name, media_category="avatar")
+    if found:
+        data_bytes, media_type, _ = found
+        return Response(
+            content=data_bytes,
+            media_type=media_type,
+            headers={"Cache-Control": "public, max-age=3600"},
+        )
+    disk_path = os.path.join("uploads", "avatars", safe_name)
+    if os.path.isfile(disk_path):
+        from fastapi.responses import FileResponse
+        return FileResponse(disk_path)
+    raise HTTPException(status_code=404, detail="Profile picture not found")
+
+
 @router.delete("/profile/picture")
 def delete_profile_picture(
     current_user: models.User = Depends(auth.get_current_user),
@@ -596,13 +643,18 @@ def delete_profile_picture(
     """
     Removes the profile picture for the authenticated user.
     """
-    if current_user.profile_pic and current_user.profile_pic.startswith("/uploads/avatars/"):
-        old_path = current_user.profile_pic.lstrip("/")
-        if os.path.exists(old_path):
-            try:
-                os.remove(old_path)
-            except Exception:
-                pass
+    old_pic = (current_user.profile_pic or "").strip()
+    if old_pic:
+        old_key = os.path.basename(old_pic)
+        if old_key:
+            delete_media_blob(db, storage_key=old_key, media_category="avatar")
+        if old_pic.startswith("/uploads/avatars/"):
+            old_path = old_pic.lstrip("/")
+            if os.path.exists(old_path):
+                try:
+                    os.remove(old_path)
+                except Exception:
+                    pass
 
     current_user.profile_pic = None
     db.commit()

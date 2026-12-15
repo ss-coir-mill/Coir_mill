@@ -6,6 +6,7 @@ import '../services/api_service.dart';
 import '../services/format_service.dart';
 import '../services/transaction_service.dart';
 import '../services/sync_service.dart';
+import 'financial_period_ledger_screen.dart';
 
 class PaymentAccountScreen extends StatefulWidget {
   final bool autoOpenAdd;
@@ -270,9 +271,13 @@ class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
       children: [
         Padding(
           padding: const EdgeInsets.all(12),
-          child: Row(
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              Expanded(
+              ConstrainedBox(
+                constraints: const BoxConstraints(minWidth: 200, maxWidth: 320),
                 child: TextField(
                   decoration: const InputDecoration(
                     prefixIcon: Icon(Icons.search),
@@ -283,7 +288,21 @@ class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
                   onChanged: (v) => setState(() => _search = v),
                 ),
               ),
-              const SizedBox(width: 8),
+              OutlinedButton.icon(
+                onPressed: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => const FinancialPeriodLedgerScreen(
+                        initialEntityType: 'payment_account',
+                        screenTitle: 'Payment Account Period Balances',
+                      ),
+                    ),
+                  );
+                },
+                icon: const Icon(Icons.date_range_outlined),
+                label: const Text('Period Balances'),
+              ),
               OutlinedButton.icon(
                 onPressed: _isManualSyncing ? null : _manualSync,
                 icon: _isManualSyncing
@@ -291,7 +310,6 @@ class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
                     : const Icon(Icons.sync),
                 label: const Text('Sync Now'),
               ),
-              const SizedBox(width: 8),
               ElevatedButton.icon(
                 onPressed: () => _showAddEditDialog(),
                 icon: const Icon(Icons.add),
@@ -456,6 +474,23 @@ class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
                                         tooltip: isDefault ? 'Default Payment Account' : 'Set as Default Account',
                                         onPressed: isDefault ? null : () => _setDefaultAccount(item),
                                       ),
+                                    IconButton(
+                                      icon: const Icon(Icons.account_balance, color: Colors.teal),
+                                      tooltip: 'Period Opening / Closing Ledger',
+                                      onPressed: () {
+                                        final aid = item['account_id'] ?? item['id'];
+                                        Navigator.push(
+                                          context,
+                                          MaterialPageRoute(
+                                            builder: (_) => FinancialPeriodLedgerScreen(
+                                              initialEntityType: 'payment_account',
+                                              initialEntityId: aid is int ? aid : int.tryParse(aid?.toString() ?? ''),
+                                              screenTitle: 'Payment Account Period Ledger',
+                                            ),
+                                          ),
+                                        );
+                                      },
+                                    ),
                                     IconButton(
                                       icon: const Icon(Icons.edit, color: Colors.blue),
                                       tooltip: 'Edit Account',

@@ -149,6 +149,24 @@ def reconcile_schema(engine: Engine):
                     except Exception as cfg_err:
                         print(f"[SchemaReconciler] Note widening app_configurations.extra_data: {cfg_err}")
 
+                    for blob_tbl in ("stored_media_blobs", "asset_document_blobs"):
+                        if blob_tbl in existing_tables:
+                            try:
+                                blob_col = conn.execute(
+                                    text(
+                                        "SELECT DATA_TYPE FROM INFORMATION_SCHEMA.COLUMNS "
+                                        "WHERE TABLE_SCHEMA = DATABASE() "
+                                        f"AND TABLE_NAME = '{blob_tbl}' "
+                                        "AND COLUMN_NAME = 'blob_data'"
+                                    )
+                                ).fetchone()
+                                if blob_col and str(blob_col[0] or "").lower() in ("blob", "tinyblob", "mediumblob"):
+                                    print(f"[SchemaReconciler] Widening {blob_tbl}.blob_data to LONGBLOB...")
+                                    conn.execute(text(f"ALTER TABLE `{blob_tbl}` MODIFY COLUMN `blob_data` LONGBLOB NOT NULL"))
+                                    conn.commit()
+                            except Exception as blob_err:
+                                print(f"[SchemaReconciler] Note widening {blob_tbl}.blob_data: {blob_err}")
+
             # Step 3: Ensure at least one default organization exists
             default_org_id = None
             if "organizations" in existing_tables:

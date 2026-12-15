@@ -358,7 +358,7 @@ def get_employee_full_report(
     from_date: Optional[str] = Query(None),
     to_date: Optional[str] = Query(None),
     company: models.Company = Depends(get_current_company),
-    current_user: models.User = Depends(require_permission("hr.employees", "view", fallback="hr.read")),
+    current_user: models.User = Depends(require_permission("hr.employees.reports", "view", fallback="hr.employees.view")),
     db: Session = Depends(get_tenant_db),
     reg_db: Session = Depends(get_registry_db),
 ):
@@ -2059,6 +2059,8 @@ def record_payroll_payment(
         raise HTTPException(status_code=400, detail="Invalid Final Net Salary amount.")
 
     pay_date_str = (req.payment_date or datetime.utcnow().strftime("%Y-%m-%d")).strip()[:10]
+    from services.financial_period_service import ensure_period_open_for_date
+    ensure_period_open_for_date(db, company.id, pay_date_str, action_label="record payroll payment")
     try:
         pay_dt = datetime.strptime(pay_date_str, "%Y-%m-%d")
     except ValueError:
@@ -2939,7 +2941,7 @@ def update_employee_advance(
 def delete_employee_advance(
     wage_id: int,
     company: models.Company = Depends(get_current_company),
-    current_user: models.User = Depends(require_permission("hr.advances", "disburse", fallback="hr.payroll.delete")),
+    current_user: models.User = Depends(require_permission("hr.advances", "delete", fallback="hr.advances.disburse")),
     db: Session = Depends(get_tenant_db),
 ):
     """Deletes an Employee Advance from Employee Account Ledger and its linked Daily Ledger entry."""
@@ -2952,6 +2954,8 @@ def delete_employee_advance(
 
     if (adv.description or "").strip() != "Advance":
         raise HTTPException(status_code=400, detail="Only standalone Advance disbursements can be deleted via this endpoint.")
+    from services.financial_period_service import ensure_period_open_for_date
+    ensure_period_open_for_date(db, company.id, adv.date, action_label="delete employee advance")
 
     from services.ledger_cascade_service import (
         delete_linked_ledger_transactions,

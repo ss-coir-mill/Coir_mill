@@ -520,3 +520,131 @@ def test_global_format_appearance_priority_sync_and_inheritance(db_session):
         org_ids = [org_a.organization_id, org_b.organization_id] + ([created_org_c_id] if created_org_c_id else [])
         db_session.query(models.Organization).filter(models.Organization.organization_id.in_(org_ids)).delete(synchronize_session=False)
         db_session.commit()
+
+
+def test_updated_role_permission_tree_sync_and_orgadmin_get_roles(db_session):
+    """Verify recent permissions (Employee Reports, Advance Delete, Purchase Invoices, Format & Appearance)
+    sync cleanly and OrgAdmin GET /roles works without NameError."""
+    res = permission_registry.sync_permissions(db_session)
+    assert res["active_total"] >= 147
+
+    expected_new_codes = {
+        "hr.employees.reports.view",
+        "hr.advances.delete",
+        "purchases.vendors.delete",
+        "purchases.invoices.view",
+        "purchases.invoices.create",
+        "purchases.invoices.edit",
+        "purchases.invoices.delete",
+        "sales.customers.delete",
+        "settings.preferences.view",
+        "settings.preferences.manage",
+        "settings.global_preferences.manage",
+    }
+    db_codes = {
+        p.permission_code
+        for p in db_session.query(models.Permission)
+        .filter(models.Permission.is_active == True)
+        .all()
+    }
+    assert expected_new_codes.issubset(db_codes), f"Missing: {expected_new_codes - db_codes}"
+
+    val = permission_registry.validate_permissions(db_session)
+    assert val["is_valid"] is True
+    assert len(val["duplicates"]) == 0
+
+    uid = uuid.uuid4().hex[:6]
+    org = models.Organization(org_name=f"RoleListOrg_{uid}", code=f"RLO_{uid}".upper(), is_active=True)
+    db_session.add(org)
+    db_session.commit()
+    db_session.refresh(org)
+
+    comp = models.Company(name=f"RoleListCo_{uid}", organization_id=org.organization_id, status="Active", is_active=True)
+    db_session.add(comp)
+    db_session.commit()
+    db_session.refresh(comp)
+
+    org_role = models.Role(
+        name=f"OrgMgr_{uid}",
+        code=f"ORG_MGR_{uid}".upper(),
+        scope="organisation",
+        organization_id=org.organization_id,
+        is_system_role=False,
+        is_active=True,
+        status="Active",
+    )
+    comp_role = models.Role(
+        name=f"CompStaff_{uid}",
+        code=f"COMP_STAFF_{uid}".upper(),
+        scope="company",
+        organization_id=org.organization_id,
+        is_system_role=False,
+        is_active=True,
+        status="Active",
+    )
+    db_session.add_all([org_role, comp_role])
+    db_session.commit()
+    db_session.refresh(org_role)
+    db_session.refresh(comp_role)
+
+    perm_map = {
+        p.permission_code: p.id
+        for p in db_session.query(models.Permission).all()
+    }
+    for code in ("settings.roles.view", "settings.roles.manage", "settings.preferences.view", "settings.preferences.manage", "hr.employees.reports.view"):
+        db_session.add(models.RolePermission(role_id=org_role.id, permission_id=perm_map[code]))
+
+    org_admin = models.User(
+        username=f"org_list_admin_{uid}",
+        hashed_password="x",
+        role="OrgAdmin",
+        is_global_admin=False,
+        organization_id=org.organization_id,
+        company_id=comp.id,
+        is_active=True,
+        status="Active",
+    )
+    db_session.add(org_admin)
+    db_session.commit()
+    db_session.refresh(org_admin)
+    db_session.add(
+        models.UserRole(
+            user_id=org_admin.id,
+            role_id=org_role.id,
+            organization_id=org.organization_id,
+            company_id=comp.id,
+            is_active=True,
+            status="Active",
+        )
+    )
+    db_session.commit()
+
+    try:
+        headers = {"Authorization": f"Bearer {auth.create_access_token({'sub': org_admin.username})}"}
+        # Previously crashed with NameError: name 'and_' is not defined in GET /roles
+        r_list = client.get("/roles", headers=headers)
+        assert r_list.status_code == 200, r_list.text
+        returned_ids = {r["id"] for r in r_list.json()}
+        assert comp_role.id in returned_ids
+
+        # Update company role permissions using new permission IDs
+        upd = client.put(
+            f"/roles/{comp_role.id}/permissions",
+            json={
+                "permission_ids": [
+                    perm_map["settings.preferences.view"],
+                    perm_map["hr.employees.reports.view"],
+                ]
+            },
+            headers=headers,
+        )
+        assert upd.status_code == 200, upd.text
+        assert upd.json()["permission_count"] == 2
+    finally:
+        db_session.query(models.UserRole).filter(models.UserRole.user_id == org_admin.id).delete(synchronize_session=False)
+        db_session.query(models.RolePermission).filter(models.RolePermission.role_id.in_([org_role.id, comp_role.id])).delete(synchronize_session=False)
+        db_session.query(models.User).filter(models.User.id == org_admin.id).delete(synchronize_session=False)
+        db_session.query(models.Role).filter(models.Role.id.in_([org_role.id, comp_role.id])).delete(synchronize_session=False)
+        db_session.query(models.Company).filter(models.Company.id == comp.id).delete(synchronize_session=False)
+        db_session.query(models.Organization).filter(models.Organization.organization_id == org.organization_id).delete(synchronize_session=False)
+        db_session.commit()

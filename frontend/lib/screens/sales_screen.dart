@@ -6,6 +6,7 @@ import '../widgets/contextual_lookup_dropdown.dart';
 
 import 'dart:convert';
 import 'gst_invoice_screen.dart';
+import 'financial_period_ledger_screen.dart';
 import '../services/invoice_service.dart';
 import '../widgets/invoice_success_dialog.dart';
 import '../services/pdf_invoice_service.dart';
@@ -2367,12 +2368,33 @@ class _ClientsTabState extends State<ClientsTab> {
                 "Total Clients: ${_clients.length}",
                 style: const TextStyle(fontWeight: FontWeight.bold),
               ),
-              if (canCreate)
-                ElevatedButton.icon(
-                  onPressed: () => _showAddEditDialog(),
-                  icon: const Icon(Icons.add),
-                  label: const Text("Add Client"),
-                ),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  OutlinedButton.icon(
+                    onPressed: () {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => const FinancialPeriodLedgerScreen(
+                            initialEntityType: 'client',
+                            screenTitle: 'Client Period Balances & Ledgers',
+                          ),
+                        ),
+                      );
+                    },
+                    icon: const Icon(Icons.account_balance_outlined, size: 18),
+                    label: const Text("Client Ledger"),
+                  ),
+                  if (canCreate)
+                    ElevatedButton.icon(
+                      onPressed: () => _showAddEditDialog(),
+                      icon: const Icon(Icons.add),
+                      label: const Text("Add Client"),
+                    ),
+                ],
+              ),
             ],
           ),
         ),

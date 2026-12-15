@@ -1,4 +1,3 @@
-import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
@@ -254,7 +253,9 @@ class _CustomScaffoldState extends State<CustomScaffold> {
   @override
   Widget build(BuildContext context) {
     final company = Provider.of<CompanyProvider>(context);
+    final api = Provider.of<ApiService>(context, listen: false);
     final logoPath = company.getLogoUrl();
+    final logoImage = api.buildMediaImageProvider(logoPath);
 
     return Scaffold(
       appBar: AppBar(
@@ -265,14 +266,12 @@ class _CustomScaffoldState extends State<CustomScaffold> {
         title: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (logoPath != null && logoPath.isNotEmpty)
+            if (logoImage != null)
               Padding(
                 padding: const EdgeInsets.only(right: 12.0),
                 child: CircleAvatar(
                   radius: 24,
-                  backgroundImage: logoPath.startsWith('http')
-                      ? NetworkImage(logoPath) as ImageProvider
-                      : FileImage(File(logoPath)),
+                  backgroundImage: logoImage,
                   backgroundColor: Theme.of(context).brightness == Brightness.dark
                       ? Colors.white.withValues(alpha: 0.92)
                       : Colors.transparent,
@@ -431,12 +430,10 @@ class _CustomScaffoldState extends State<CustomScaffold> {
                 child: Column(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    if (logoPath != null && logoPath.isNotEmpty)
+                    if (logoImage != null)
                       CircleAvatar(
                         radius: 36,
-                        backgroundImage: logoPath.startsWith('http')
-                            ? NetworkImage(logoPath) as ImageProvider
-                            : FileImage(File(logoPath)),
+                        backgroundImage: logoImage,
                         backgroundColor: Theme.of(context).brightness == Brightness.dark
                             ? Colors.white.withValues(alpha: 0.92)
                             : Colors.transparent,

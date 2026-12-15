@@ -1190,6 +1190,8 @@ def process_individual_payment(
 
     payment_mode = str(payload.get("payment_mode") or "").strip() or None
     payment_date = str(payload.get("payment_date") or datetime.utcnow().strftime("%Y-%m-%d")).strip()
+    from services.financial_period_service import ensure_period_open_for_date
+    ensure_period_open_for_date(db, company_id, payment_date, action_label="record invoice payment")
 
     model_cls = models.PurchaseInvoice if is_purchase else models.GstInvoice
     entity_type = "purchase_invoices" if is_purchase else "gst_invoices"
@@ -1318,6 +1320,13 @@ def process_bulk_payment(
         raise HTTPException(status_code=400, detail="No unpaid or partially paid invoices found for the selected party.")
 
     eligible_by_id = {row["id"]: row for row in eligible_rows}
+    from services.financial_period_service import ensure_period_open_for_date
+    ensure_period_open_for_date(
+        db,
+        company_id,
+        str(payload.get("payment_date") or datetime.utcnow().strftime("%Y-%m-%d")).strip(),
+        action_label="record bulk payment",
+    )
     manual_allocs = payload.get("allocations")
 
     # Determine allocation pairs (invoice_id -> (pay_paise, discount_paise))

@@ -97,7 +97,11 @@ class OrganizationManagementScreen extends StatefulWidget {
             ),
           );
         }
-        if (raw.startsWith('/documents/') || raw.startsWith('/uploads/') || raw.startsWith('uploads/')) {
+        if (raw.startsWith('/documents/') ||
+        raw.startsWith('/uploads/') ||
+        raw.startsWith('uploads/') ||
+        raw.startsWith('/organisations/') ||
+        raw.startsWith('/organizations/')) {
           final clean = raw.startsWith('/') ? raw : '/$raw';
           final fullUrl = '${api.baseUrl}$clean';
           return ClipRRect(
@@ -643,7 +647,11 @@ class _OrganizationManagementScreenState extends State<OrganizationManagementScr
       );
     }
 
-    if (raw.startsWith('/documents/') || raw.startsWith('/uploads/') || raw.startsWith('uploads/')) {
+    if (raw.startsWith('/documents/') ||
+        raw.startsWith('/uploads/') ||
+        raw.startsWith('uploads/') ||
+        raw.startsWith('/organisations/') ||
+        raw.startsWith('/organizations/')) {
       final clean = raw.startsWith('/') ? raw : '/$raw';
       final fullUrl = '${_api.baseUrl}$clean';
       return ClipRRect(

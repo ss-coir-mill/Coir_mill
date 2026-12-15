@@ -7,7 +7,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
-from database import engine, Base, SessionLocal
+from sqlalchemy.orm import Session
+from database import engine, Base, SessionLocal, get_db
 import models
 import auth
 import schema_reconciler
@@ -17,7 +18,7 @@ from routers import (
     vendor_router, product_type_router, ledger_router, sync_router,
     document_router, organisation_router, role_router, audit_router, notification_router,
     asset_config_router, asset_router, asset_maintenance_router, asset_report_router,
-    app_update_router
+    app_update_router, financial_period_router
 )
 
 def init_db_safely():
@@ -90,9 +91,42 @@ app.include_router(asset_router.router)
 app.include_router(asset_maintenance_router.router)
 app.include_router(asset_report_router.router)
 app.include_router(app_update_router.router)
+app.include_router(financial_period_router.router)
 
 
 import os
+from fastapi import Depends, HTTPException, Response
+from fastapi.responses import FileResponse
+from services.media_storage_service import get_media_blob
+
+@app.get("/uploads/avatars/{filename}")
+def serve_legacy_avatar(filename: str, db: Session = Depends(get_db)):
+    safe_name = os.path.basename(filename)
+    found = get_media_blob(db, storage_key=safe_name, media_category="avatar")
+    if not found:
+        found = get_media_blob(db, storage_key=safe_name)
+    if found:
+        data_bytes, media_type, _ = found
+        return Response(content=data_bytes, media_type=media_type, headers={"Cache-Control": "public, max-age=3600"})
+    disk_path = os.path.join("uploads", "avatars", safe_name)
+    if os.path.isfile(disk_path):
+        return FileResponse(disk_path)
+    raise HTTPException(status_code=404, detail="Avatar not found")
+
+@app.get("/uploads/company_logos/{filename}")
+def serve_legacy_company_logo(filename: str, db: Session = Depends(get_db)):
+    safe_name = os.path.basename(filename)
+    found = get_media_blob(db, storage_key=safe_name, media_category="company_logo")
+    if not found:
+        found = get_media_blob(db, storage_key=safe_name)
+    if found:
+        data_bytes, media_type, _ = found
+        return Response(content=data_bytes, media_type=media_type, headers={"Cache-Control": "public, max-age=3600"})
+    disk_path = os.path.join("uploads", "company_logos", safe_name)
+    if os.path.isfile(disk_path):
+        return FileResponse(disk_path)
+    raise HTTPException(status_code=404, detail="Company logo not found")
+
 if not os.path.exists("uploads"):
     os.makedirs("uploads")
 app.mount("/uploads", StaticFiles(directory="uploads"), name="uploads")

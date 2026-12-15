@@ -50,7 +50,9 @@ def sync_transactions(
         LockManager.acquire_level4_accounts_sorted(db, models.Account, account_ids)
 
     synced_txns = []
+    from services.financial_period_service import ensure_period_open_for_date
     for tx_data in transactions:
+        ensure_period_open_for_date(db, company_id, getattr(tx_data, "txn_date", None), action_label="post ledger transaction")
         # Check SoD if this is a reversal or amendment transaction
         tx_type = str(getattr(tx_data, 'source_transaction_type', '')).lower()
         if 'reversal' in tx_type or 'amend' in tx_type:
@@ -341,6 +343,10 @@ def update_transaction(
     )
 
     eff_company_id = txn.company_id or company_id
+    from services.financial_period_service import ensure_period_open_for_date
+    ensure_period_open_for_date(db, eff_company_id, txn.txn_date, action_label="modify ledger transaction")
+    if getattr(tx_update, "txn_date", None):
+        ensure_period_open_for_date(db, eff_company_id, tx_update.txn_date, action_label="move ledger transaction")
     old_account = (txn.payment_account or "").strip()
     before_state = {
         "txn_date": txn.txn_date,
@@ -432,6 +438,8 @@ def delete_transaction(
 
     affected_account = (txn.payment_account or "").strip()
     eff_company_id = txn.company_id or company_id
+    from services.financial_period_service import ensure_period_open_for_date
+    ensure_period_open_for_date(db, eff_company_id, txn.txn_date, action_label="delete ledger transaction")
     before_state = {
         "txn_date": txn.txn_date,
         "txn_type": txn.txn_type,
@@ -778,6 +786,10 @@ def create_intercompany_transfer(
 
     now_str = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
     txn_date = (payload.txn_date or "").strip()[:10] or datetime.utcnow().strftime("%Y-%m-%d")
+    from services.financial_period_service import ensure_period_open_for_date
+    ensure_period_open_for_date(source_db, company.id, txn_date, action_label="record intercompany transfer")
+    if target_company.id != company.id:
+        ensure_period_open_for_date(target_db, target_company.id, txn_date, action_label="receive intercompany transfer")
     transfer_code = (
         (payload.reference or "").strip()
         or (payload.offline_id or "").strip()

@@ -35,6 +35,24 @@ android {
             // TODO: Add your own signing config for the release build.
             // Signing with the debug keys for now, so `flutter run --release` works.
             signingConfig = signingConfigs.getByName("debug")
+            ndk {
+                // Production release APKs target 64-bit ARM64 only (excludes x86_64 & armeabi-v7a)
+                abiFilters.clear()
+                abiFilters += listOf("arm64-v8a")
+            }
+        }
+    }
+
+    if (gradle.startParameter.taskNames.any { it.contains("Release", ignoreCase = true) }) {
+        packaging {
+            jniLibs {
+                excludes += listOf(
+                    "**/armeabi-v7a/**",
+                    "**/armeabi/**",
+                    "**/x86_64/**",
+                    "**/x86/**"
+                )
+            }
         }
     }
 }

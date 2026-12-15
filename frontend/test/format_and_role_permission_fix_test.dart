@@ -773,7 +773,99 @@ void main() {
       );
       expect(tester.takeException(), isNull);
     });
+
+    testWidgets('Role Permission Tree renders recent Format, HR, Stock & Invoice capabilities and prunes global system toggle for non-SuperAdmin', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1400, 1600));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final api = _UpdatedTreeFakeApi();
+
+      // 1. As OrgAdmin (non-SuperAdmin): new company/org nodes visible, global system toggle hidden
+      final orgCp = _OrgAdminUpdatedTreeProvider();
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            Provider<ApiService>.value(value: api),
+            ChangeNotifierProvider<CompanyProvider>.value(value: orgCp),
+          ],
+          child: MaterialApp(
+            home: Scaffold(body: RolePermissionScreen(key: const ValueKey('org_tree'), initialRoleId: 100062, apiService: api)),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle(const Duration(milliseconds: 300));
+      final expandOrg = find.text('Expand All');
+      if (expandOrg.evaluate().isNotEmpty) {
+        await tester.tap(expandOrg);
+        await tester.pumpAndSettle();
+      }
+
+      expect(find.textContaining('View Report (Attendance & Permissions'), findsWidgets);
+      expect(find.textContaining('Adjust Stock & Reconcile'), findsWidgets);
+      expect(find.textContaining('Format & Appearance'), findsWidgets);
+      expect(find.textContaining('Enforce Global Format & Appearance'), findsNothing);
+
+      // 2. As SuperAdmin: global system toggle IS visible
+      final superCp = _SuperInCompanyProvider();
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            Provider<ApiService>.value(value: api),
+            ChangeNotifierProvider<CompanyProvider>.value(value: superCp),
+          ],
+          child: MaterialApp(
+            home: Scaffold(body: RolePermissionScreen(key: const ValueKey('super_tree'), initialRoleId: 100062, apiService: api)),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle(const Duration(milliseconds: 300));
+      final expandSuper = find.text('Expand All');
+      if (expandSuper.evaluate().isNotEmpty) {
+        await tester.tap(expandSuper);
+        await tester.pumpAndSettle();
+      }
+      final searchSuper = find.byType(TextField).first;
+      await tester.enterText(searchSuper, 'Global Format');
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Enforce Global Format & Appearance'), findsWidgets);
+      expect(tester.takeException(), isNull);
+    });
   });
+}
+
+class _OrgAdminUpdatedTreeProvider extends _OrgAdminNonDelegableProvider {
+  _OrgAdminUpdatedTreeProvider() {
+    setAvailableEntities(
+      orgs: const [
+        {'id': 100000, 'organization_id': 100000, 'org_name': 'SS Coir Group'},
+      ],
+      permissions: const [
+        'roles.permissions',
+        'roles.view',
+        'settings.preferences.view',
+        'settings.preferences.manage',
+        'hr.employees.reports.view',
+        'hr.advances.delete',
+        'inventory.adjustments.create',
+        'purchases.invoices.edit',
+        'sales.receipts.collect',
+      ],
+    );
+  }
+}
+
+class _UpdatedTreeFakeApi extends _RoleAndFormatFakeApi {
+  @override
+  Future<List<Map<String, dynamic>>> fetchSystemPermissions() async => const [
+        {'id': 101, 'permission_code': 'settings.preferences.view', 'name': 'View Format & Appearance Settings', 'module': 'settings', 'scope': 'company'},
+        {'id': 102, 'permission_code': 'settings.preferences.manage', 'name': 'Manage Format & Appearance Settings', 'module': 'settings', 'scope': 'company'},
+        {'id': 103, 'permission_code': 'settings.global_preferences.manage', 'name': 'Enforce Global Format & Appearance', 'module': 'settings', 'scope': 'system'},
+        {'id': 104, 'permission_code': 'hr.employees.reports.view', 'name': 'View Employee Consolidated Reports', 'module': 'hr', 'scope': 'company'},
+        {'id': 105, 'permission_code': 'hr.advances.delete', 'name': 'Delete Employee Account Ledger / Advance', 'module': 'hr', 'scope': 'company'},
+        {'id': 106, 'permission_code': 'inventory.adjustments.create', 'name': 'Record Stock Adjustment', 'module': 'inventory', 'scope': 'company'},
+        {'id': 107, 'permission_code': 'purchases.invoices.edit', 'name': 'Edit Purchase Invoice', 'module': 'purchases', 'scope': 'company'},
+        {'id': 108, 'permission_code': 'sales.receipts.collect', 'name': 'Collect Customer Payment Receipt', 'module': 'sales', 'scope': 'company'},
+      ];
 }
 
 class _DarkModeCompanyProvider extends _SuperInCompanyProvider {

@@ -9,6 +9,7 @@ import '../widgets/bulk_payment_dialog.dart';
 import '../widgets/invoice_payment_dialog.dart';
 import '../widgets/remark_display.dart';
 import 'purchase_invoice_screen.dart';
+import 'financial_period_ledger_screen.dart';
 
 import 'dart:convert';
 import '../services/calculation_service.dart';
@@ -2002,10 +2003,31 @@ class _VendorsTabState extends State<VendorsTab> {
                 "Total Vendors: ${_vendors.length}",
                 style: const TextStyle(fontWeight: FontWeight.bold),
               ),
-              ElevatedButton.icon(
-                onPressed: () => _showAddEditDialog(),
-                icon: const Icon(Icons.add),
-                label: const Text("Add Vendor"),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  OutlinedButton.icon(
+                    onPressed: () {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => const FinancialPeriodLedgerScreen(
+                            initialEntityType: 'vendor',
+                            screenTitle: 'Vendor Period Balances & Ledgers',
+                          ),
+                        ),
+                      );
+                    },
+                    icon: const Icon(Icons.account_balance_outlined, size: 18),
+                    label: const Text("Vendor Ledger"),
+                  ),
+                  ElevatedButton.icon(
+                    onPressed: () => _showAddEditDialog(),
+                    icon: const Icon(Icons.add),
+                    label: const Text("Add Vendor"),
+                  ),
+                ],
               ),
             ],
           ),

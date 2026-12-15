@@ -14,6 +14,7 @@ import '../widgets/governance_badge.dart';
 import '../services/governance_service.dart';
 import '../widgets/request_edit_delete_dialog.dart';
 import '../widgets/remark_display.dart';
+import 'financial_period_ledger_screen.dart';
 
 String getWageRateUnit(String wageType) {
   switch (wageType) {
@@ -2220,6 +2221,29 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
       child: Column(
         children: [
           // Balance Card
+          Align(
+            alignment: Alignment.centerRight,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+              child: OutlinedButton.icon(
+                onPressed: () {
+                  final empId = _empData['id'];
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => FinancialPeriodLedgerScreen(
+                        initialEntityType: 'employee_advance',
+                        initialEntityId: empId is int ? empId : int.tryParse(empId?.toString() ?? ''),
+                        screenTitle: 'Employee Advance Period Ledger',
+                      ),
+                    ),
+                  );
+                },
+                icon: const Icon(Icons.date_range_outlined, size: 16),
+                label: const Text('Period Opening & Closing Balances'),
+              ),
+            ),
+          ),
           Row(
             children: [
               Expanded(

@@ -671,6 +671,10 @@ def update_gst_invoice_detail(
     VerificationLockGuard.check_mutation_allowed(
         db=db, current_user=current_user, entity_type="gst_invoices", entity_id=invoice_id
     )
+    from services.financial_period_service import ensure_period_open_for_date
+    ensure_period_open_for_date(db, company_id, gi.date, action_label="edit sales invoice")
+    if payload.get("date"):
+        ensure_period_open_for_date(db, company_id, payload.get("date"), action_label="move sales invoice")
 
     before_state = {
         "invoice_no": gi.invoice_no,

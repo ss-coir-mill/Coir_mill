@@ -1,0 +1,1677 @@
+"""
+Unified Financial Period-Based Opening & Closing Balance Engine
+===============================================================
+Provides period lifecycle management (Open, Close, Reopen), initial & controlled
+opening balances, Decimal-safe closing & as-of balance calculation, automatic
+carry-forward, backdated recalculation cascades, and closed-period mutation guards
+for all four categories:
+  1. employee_advance (HR & Employees - Employee Advance)
+  2. client           (Billing & Operations - Clients)
+  3. vendor           (Billing & Operations - Vendors)
+  4. payment_account  (Settings & Config / Daily Ledger - Payment Accounts)
+"""
+
+from __future__ import annotations
+
+import datetime
+from datetime import date, timedelta
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
+
+from fastapi import HTTPException
+from sqlalchemy import inspect, or_
+from sqlalchemy.orm import Session
+
+import models
+from audit_service import AuditService
+from services.common_account_service import (
+    find_matching_common_account,
+    is_common_org_account,
+    parse_extra_json,
+)
+
+ENTITY_TYPES = ("employee_advance", "client", "vendor", "payment_account")
+
+EXCLUDED_STATUSES = {
+    "draft",
+    "cancelled",
+    "canceled",
+    "void",
+    "reversed",
+    "deleted",
+    "failed",
+    "failed-save",
+    "error",
+    "invalid",
+    "rejected",
+}
+
+CENT = Decimal("0.01")
+
+
+def to_dec(value: Any) -> Decimal:
+    """Converts numbers/strings to a 2-decimal Decimal without float drift."""
+    if value is None:
+        return Decimal("0.00")
+    try:
+        if isinstance(value, Decimal):
+            d = value
+        else:
+            d = Decimal(str(value).strip() or "0")
+        return d.quantize(CENT, rounding=ROUND_HALF_UP)
+    except (InvalidOperation, ValueError, TypeError):
+        return Decimal("0.00")
+
+
+def to_float(value: Decimal) -> float:
+    return float(to_dec(value))
+
+
+def _norm_date_str(val: Any) -> str:
+    if val is None:
+        return ""
+    if isinstance(val, datetime.datetime):
+        return val.date().isoformat()
+    if isinstance(val, date):
+        return val.isoformat()
+    s = str(val).strip()
+    if not s:
+        return ""
+    if len(s) >= 10 and s[4:5] == "-" and s[7:8] == "-":
+        return s[:10]
+    for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%Y/%m/%d", "%m/%d/%Y"):
+        try:
+            return datetime.datetime.strptime(s[:10], fmt).date().isoformat()
+        except ValueError:
+            continue
+    return s[:10]
+
+
+def _parse_iso_date(s: str, field_name: str = "date") -> date:
+    clean = _norm_date_str(s)
+    if not clean or len(clean) != 10:
+        raise HTTPException(status_code=400, detail=f"Invalid {field_name}: '{s}'. Expected YYYY-MM-DD.")
+    try:
+        return datetime.datetime.strptime(clean, "%Y-%m-%d").date()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid {field_name}: '{s}'.") from exc
+
+
+def default_direction_for_entity(entity_type: str) -> str:
+    """Natural positive direction per category."""
+    return "credit" if entity_type == "vendor" else "debit"
+
+
+def signed_from_amount_direction(entity_type: str, amount: Decimal, direction: str) -> Decimal:
+    """Maps non-negative amount + debit/credit direction into canonical signed value.
+
+    Natural-positive conventions:
+      - employee_advance: +debit (recoverable from employee), -credit
+      - client:           +debit (receivable from client), -credit (client advance)
+      - vendor:           +credit (payable to vendor), -debit (vendor advance)
+      - payment_account:  +debit (asset/positive balance), -credit (overdrawn)
+    """
+    mag = abs(to_dec(amount))
+    d = (direction or default_direction_for_entity(entity_type)).strip().lower()
+    if d not in ("debit", "credit"):
+        raise HTTPException(status_code=400, detail=f"Invalid balance_direction '{direction}'. Use 'debit' or 'credit'.")
+    natural = default_direction_for_entity(entity_type)
+    return mag if d == natural else -mag
+
+
+def amount_direction_from_signed(entity_type: str, signed_val: Decimal) -> Tuple[Decimal, str]:
+    val = to_dec(signed_val)
+    natural = default_direction_for_entity(entity_type)
+    opposite = "credit" if natural == "debit" else "debit"
+    if val >= Decimal("0.00"):
+        return val, natural
+    return abs(val), opposite
+
+
+def direction_label(entity_type: str, signed_val: Decimal) -> str:
+    mag, d = amount_direction_from_signed(entity_type, signed_val)
+    if mag == Decimal("0.00"):
+        return "Settled (0.00)"
+    if entity_type == "employee_advance":
+        return "Dr (Recoverable)" if d == "debit" else "Cr (Excess Credit)"
+    if entity_type == "client":
+        return "Dr (Receivable)" if d == "debit" else "Cr (Advance / Payable)"
+    if entity_type == "vendor":
+        return "Cr (Payable)" if d == "credit" else "Dr (Advance / Receivable)"
+    return "Dr (Available)" if d == "debit" else "Cr (Overdrawn)"
+
+
+def ensure_financial_period_tables(db: Session) -> None:
+    bind = db.get_bind()
+    if bind is None:
+        return
+    needed = (
+        "financial_periods",
+        "period_opening_balances",
+        "period_closing_snapshots",
+        "period_opening_balance_audits",
+    )
+    insp = inspect(bind)
+    existing = set(insp.get_table_names())
+    missing = [t for t in needed if t not in existing]
+    if missing:
+        models.Base.metadata.create_all(
+            bind=bind,
+            tables=[models.Base.metadata.tables[t] for t in missing],
+        )
+
+
+def _get_company(db: Session, company_id: int) -> models.Company:
+    comp = db.query(models.Company).filter(models.Company.id == company_id).first()
+    if not comp:
+        raise HTTPException(status_code=404, detail=f"Company {company_id} not found.")
+    return comp
+
+
+def suggest_default_fy_dates(reference_date: Optional[date] = None, fy_start_month: int = 4) -> Tuple[str, str, str]:
+    """Returns (name, start_date, end_date) for standard financial year containing reference_date."""
+    ref = reference_date or date.today()
+    start_m = fy_start_month if 1 <= fy_start_month <= 12 else 4
+    start_yr = ref.year if ref.month >= start_m else ref.year - 1
+    s_date = date(start_yr, start_m, 1)
+    if start_m == 1:
+        e_date = date(start_yr, 12, 31)
+        name = f"CY {start_yr}"
+    else:
+        e_date = date(start_yr + 1, start_m, 1) - timedelta(days=1)
+        name = f"FY {start_yr}-{str(start_yr + 1)[-2:]}"
+    return name, s_date.isoformat(), e_date.isoformat()
+
+
+def list_financial_periods(db: Session, company_id: int) -> List[models.FinancialPeriod]:
+    ensure_financial_period_tables(db)
+    return (
+        db.query(models.FinancialPeriod)
+        .filter(models.FinancialPeriod.company_id == company_id)
+        .order_by(models.FinancialPeriod.start_date.asc(), models.FinancialPeriod.id.asc())
+        .all()
+    )
+
+
+def serialize_period(p: models.FinancialPeriod) -> Dict[str, Any]:
+    return {
+        "id": p.id,
+        "company_id": p.company_id,
+        "organisation_id": p.organisation_id,
+        "name": p.name,
+        "start_date": p.start_date,
+        "end_date": p.end_date,
+        "status": p.status,
+        "is_initial": bool(p.is_initial),
+        "previous_period_id": p.previous_period_id,
+        "fy_start_month": int(p.fy_start_month or 4),
+        "notes": p.notes,
+        "closed_at": p.closed_at.isoformat() if p.closed_at else None,
+        "closed_by": p.closed_by,
+        "reopened_at": p.reopened_at.isoformat() if p.reopened_at else None,
+        "reopened_by": p.reopened_by,
+        "created_by": p.created_by,
+        "created_at": p.created_at.isoformat() if p.created_at else None,
+    }
+
+
+def _check_period_overlap(
+    db: Session,
+    company_id: int,
+    start_iso: str,
+    end_iso: str,
+    *,
+    exclude_period_id: Optional[int] = None,
+) -> None:
+    existing = list_financial_periods(db, company_id)
+    for ep in existing:
+        if exclude_period_id and ep.id == exclude_period_id:
+            continue
+        if not (end_iso < ep.start_date or start_iso > ep.end_date):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Period dates {start_iso}..{end_iso} overlap existing period '{ep.name}' ({ep.start_date}..{ep.end_date}).",
+            )
+
+
+def _find_chronological_neighbors(
+    db: Session, company_id: int, start_iso: str, exclude_id: Optional[int] = None
+) -> Tuple[Optional[models.FinancialPeriod], List[models.FinancialPeriod]]:
+    periods = [p for p in list_financial_periods(db, company_id) if p.id != exclude_id]
+    prev_period = None
+    later_periods: List[models.FinancialPeriod] = []
+    for p in periods:
+        if p.end_date < start_iso:
+            prev_period = p
+        elif p.start_date > start_iso:
+            later_periods.append(p)
+    return prev_period, later_periods
+
+
+def create_financial_period(
+    db: Session,
+    *,
+    company_id: int,
+    name: str,
+    start_date: str,
+    end_date: str,
+    fy_start_month: int = 4,
+    notes: Optional[str] = None,
+    previous_period_id: Optional[int] = None,
+    current_user: Optional[models.User] = None,
+    reg_db: Optional[Session] = None,
+    auto_carry_forward: bool = True,
+) -> models.FinancialPeriod:
+    ensure_financial_period_tables(db)
+    comp = _get_company(db, company_id)
+    clean_name = (name or "").strip()
+    if not clean_name:
+        raise HTTPException(status_code=400, detail="Financial period name is required.")
+
+    s_dt = _parse_iso_date(start_date, "start_date")
+    e_dt = _parse_iso_date(end_date, "end_date")
+    if s_dt > e_dt:
+        raise HTTPException(status_code=400, detail="start_date must be on or before end_date.")
+    s_iso, e_iso = s_dt.isoformat(), e_dt.isoformat()
+
+    dup_name = (
+        db.query(models.FinancialPeriod)
+        .filter(models.FinancialPeriod.company_id == company_id, models.FinancialPeriod.name == clean_name)
+        .first()
+    )
+    if dup_name:
+        raise HTTPException(status_code=400, detail=f"Financial period '{clean_name}' already exists for this company.")
+
+    _check_period_overlap(db, company_id, s_iso, e_iso)
+
+    prev_auto, _ = _find_chronological_neighbors(db, company_id, s_iso)
+    linked_prev_id = previous_period_id
+    if linked_prev_id is not None:
+        prev_obj = (
+            db.query(models.FinancialPeriod)
+            .filter(models.FinancialPeriod.id == linked_prev_id, models.FinancialPeriod.company_id == company_id)
+            .first()
+        )
+        if not prev_obj:
+            raise HTTPException(status_code=404, detail="Previous financial period not found in this company.")
+    elif prev_auto is not None:
+        linked_prev_id = prev_auto.id
+
+    existing_count = (
+        db.query(models.FinancialPeriod).filter(models.FinancialPeriod.company_id == company_id).count()
+    )
+    is_initial = existing_count == 0 or linked_prev_id is None
+
+    period = models.FinancialPeriod(
+        organisation_id=comp.organization_id,
+        company_id=company_id,
+        name=clean_name,
+        start_date=s_iso,
+        end_date=e_iso,
+        status="Open",
+        is_initial=is_initial,
+        previous_period_id=linked_prev_id,
+        fy_start_month=fy_start_month if 1 <= fy_start_month <= 12 else 4,
+        notes=(notes or "").strip() or None,
+        created_by=current_user.id if current_user else None,
+    )
+    db.add(period)
+    db.flush()
+
+    if auto_carry_forward and linked_prev_id is not None:
+        prev_period = db.query(models.FinancialPeriod).filter(models.FinancialPeriod.id == linked_prev_id).first()
+        if prev_period:
+            _propagate_closing_to_next_period(
+                db,
+                source_period=prev_period,
+                target_period=period,
+                current_user=current_user,
+                reg_db=reg_db,
+            )
+
+    AuditService.log(
+        db=reg_db or db,
+        action="CREATE_FINANCIAL_PERIOD",
+        entity_type="financial_periods",
+        entity_id=str(period.id),
+        company_id=company_id,
+        organisation_id=comp.organization_id,
+        user_id=current_user.id if current_user else None,
+        username=current_user.username if current_user else None,
+        details={"name": clean_name, "start_date": s_iso, "end_date": e_iso, "previous_period_id": linked_prev_id},
+    )
+    db.commit()
+    db.refresh(period)
+    return period
+
+
+def find_closed_period_for_date(db: Session, company_id: Optional[int], target_date: Any) -> Optional[models.FinancialPeriod]:
+    if not company_id:
+        return None
+    ds = _norm_date_str(target_date)
+    if not ds or len(ds) != 10:
+        return None
+    ensure_financial_period_tables(db)
+    return (
+        db.query(models.FinancialPeriod)
+        .filter(
+            models.FinancialPeriod.company_id == company_id,
+            models.FinancialPeriod.status == "Closed",
+            models.FinancialPeriod.start_date <= ds,
+            models.FinancialPeriod.end_date >= ds,
+        )
+        .first()
+    )
+
+
+def ensure_period_open_for_date(db: Session, company_id: Optional[int], target_date: Any, *, action_label: str = "record transaction") -> None:
+    """Blocks mutations inside a Closed financial period."""
+    closed_p = find_closed_period_for_date(db, company_id, target_date)
+    if closed_p:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Cannot {action_label} on {_norm_date_str(target_date)}: "
+                f"Financial Period '{closed_p.name}' ({closed_p.start_date} to {closed_p.end_date}) is Closed. "
+                "Reopen the period with authorization first."
+            ),
+        )
+
+
+def _load_entities(db: Session, company_id: int, entity_type: str, entity_id: Optional[int] = None) -> List[Dict[str, Any]]:
+    if entity_type == "employee_advance":
+        q = db.query(models.Employee).filter(models.Employee.company_id == company_id)
+        if entity_id is not None:
+            q = q.filter(models.Employee.id == entity_id)
+        rows = q.order_by(models.Employee.name.asc(), models.Employee.id.asc()).all()
+        return [{"id": int(r.id), "name": r.name or f"Employee #{r.id}", "meta": r.wage_type or ""} for r in rows]
+
+    if entity_type == "client":
+        q = db.query(models.Client).filter((models.Client.company_id == company_id) | (models.Client.company_id.is_(None)))
+        if entity_id is not None:
+            q = q.filter(models.Client.id == entity_id)
+        rows = q.order_by(models.Client.company_name.asc(), models.Client.id.asc()).all()
+        return [{"id": int(r.id), "name": r.company_name or f"Client #{r.id}", "meta": r.gstin or r.phone or ""} for r in rows]
+
+    if entity_type == "vendor":
+        q = db.query(models.Vendor).filter((models.Vendor.company_id == company_id) | (models.Vendor.company_id.is_(None)))
+        if entity_id is not None:
+            q = q.filter(models.Vendor.id == entity_id)
+        rows = q.order_by(models.Vendor.name.asc(), models.Vendor.id.asc()).all()
+        return [{"id": int(r.id), "name": r.name or f"Vendor #{r.id}", "meta": r.gstin or r.phone or ""} for r in rows]
+
+    if entity_type == "payment_account":
+        q = db.query(models.Account).filter(
+            models.Account.company_id == company_id,
+            or_(models.Account.active >= 0, models.Account.active.is_(None)),
+        )
+        if entity_id is not None:
+            q = q.filter(models.Account.id == entity_id)
+        rows = q.order_by(models.Account.name.asc(), models.Account.id.asc()).all()
+        return [
+            {
+                "id": int(r.id),
+                "name": r.name or f"Account #{r.id}",
+                "meta": r.type or "Cash",
+                "obj": r,
+            }
+            for r in rows
+        ]
+
+    raise HTTPException(status_code=400, detail=f"Unsupported entity_type '{entity_type}'.")
+
+
+def _record_opening_audit(
+    db: Session,
+    *,
+    ob: models.PeriodOpeningBalance,
+    action: str,
+    old_amount: Optional[Decimal],
+    old_direction: Optional[str],
+    reason: Optional[str],
+    current_user: Optional[models.User],
+) -> None:
+    db.add(
+        models.PeriodOpeningBalanceAudit(
+            opening_balance_id=ob.id,
+            company_id=ob.company_id,
+            period_id=ob.period_id,
+            entity_type=ob.entity_type,
+            entity_id=ob.entity_id,
+            action=action,
+            old_amount=old_amount,
+            old_direction=old_direction,
+            new_amount=to_dec(ob.opening_balance),
+            new_direction=ob.balance_direction,
+            reason=(reason or "").strip() or None,
+            changed_by=current_user.id if current_user else None,
+            changed_by_username=current_user.username if current_user else None,
+        )
+    )
+
+
+def upsert_opening_balance(
+    db: Session,
+    *,
+    company_id: int,
+    period_id: int,
+    entity_type: str,
+    entity_id: int,
+    amount: float,
+    direction: Optional[str] = None,
+    opening_date: Optional[str] = None,
+    reference: Optional[str] = None,
+    remarks: Optional[str] = None,
+    reason: Optional[str] = None,
+    allow_adjustment: bool = False,
+    current_user: Optional[models.User] = None,
+    reg_db: Optional[Session] = None,
+) -> models.PeriodOpeningBalance:
+    if entity_type not in ENTITY_TYPES:
+        raise HTTPException(status_code=400, detail=f"Invalid entity_type '{entity_type}'.")
+    ensure_financial_period_tables(db)
+    period = (
+        db.query(models.FinancialPeriod)
+        .filter(models.FinancialPeriod.id == period_id, models.FinancialPeriod.company_id == company_id)
+        .first()
+    )
+    if not period:
+        raise HTTPException(status_code=404, detail="Financial period not found.")
+    if period.status == "Closed":
+        raise HTTPException(
+            status_code=400,
+            detail=f"Financial Period '{period.name}' is Closed. Reopen the period before modifying opening balances.",
+        )
+
+    entities = _load_entities(db, company_id, entity_type, entity_id)
+    if not entities:
+        raise HTTPException(status_code=404, detail=f"{entity_type} #{entity_id} not found in company {company_id}.")
+    entity_name = entities[0]["name"]
+
+    amt_dec = to_dec(amount)
+    if amt_dec < Decimal("0.00"):
+        raise HTTPException(status_code=400, detail="Opening balance amount must be non-negative; specify debit/credit direction.")
+
+    clean_dir = (direction or default_direction_for_entity(entity_type)).strip().lower()
+    if clean_dir not in ("debit", "credit"):
+        raise HTTPException(status_code=400, detail="balance_direction must be 'debit' or 'credit'.")
+
+    open_dt_iso = _norm_date_str(opening_date) or period.start_date
+    _parse_iso_date(open_dt_iso, "opening_date")
+
+    existing = (
+        db.query(models.PeriodOpeningBalance)
+        .filter(
+            models.PeriodOpeningBalance.company_id == company_id,
+            models.PeriodOpeningBalance.period_id == period_id,
+            models.PeriodOpeningBalance.entity_type == entity_type,
+            models.PeriodOpeningBalance.entity_id == entity_id,
+        )
+        .first()
+    )
+
+    if not period.is_initial and period.previous_period_id and not allow_adjustment:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Period '{period.name}' inherits carry-forward balances from the previous period. "
+                "Use an authorized opening adjustment with a reason instead of creating a manual initial entry."
+            ),
+        )
+
+    if existing:
+        if not allow_adjustment and not period.is_initial:
+            raise HTTPException(status_code=400, detail="Duplicate opening balance entry for this period and entity.")
+        if existing.is_locked and not allow_adjustment:
+            raise HTTPException(status_code=400, detail="Opening balance is locked. Provide an adjustment reason.")
+        if allow_adjustment and not (reason or "").strip():
+            raise HTTPException(status_code=400, detail="Adjustment reason is required when modifying an opening balance.")
+
+        old_amt = to_dec(existing.opening_balance)
+        old_dir = existing.balance_direction
+        existing.entity_name = entity_name
+        existing.opening_balance = amt_dec
+        existing.balance_direction = clean_dir
+        existing.opening_date = open_dt_iso
+        existing.reference = (reference or "").strip() or existing.reference
+        existing.remarks = (remarks or "").strip() or existing.remarks
+        existing.source_type = "adjustment" if allow_adjustment else existing.source_type
+        existing.updated_by = current_user.id if current_user else None
+        db.flush()
+        _record_opening_audit(
+            db,
+            ob=existing,
+            action="ADJUST",
+            old_amount=old_amt,
+            old_direction=old_dir,
+            reason=reason or remarks,
+            current_user=current_user,
+        )
+        target = existing
+    else:
+        target = models.PeriodOpeningBalance(
+            organisation_id=period.organisation_id,
+            company_id=company_id,
+            period_id=period_id,
+            entity_type=entity_type,
+            entity_id=entity_id,
+            entity_name=entity_name,
+            opening_balance=amt_dec,
+            balance_direction=clean_dir,
+            opening_date=open_dt_iso,
+            source_type="adjustment" if allow_adjustment and not period.is_initial else "manual",
+            reference=(reference or "").strip() or None,
+            remarks=(remarks or "").strip() or None,
+            is_locked=False,
+            created_by=current_user.id if current_user else None,
+            updated_by=current_user.id if current_user else None,
+        )
+        db.add(target)
+        db.flush()
+        _record_opening_audit(
+            db,
+            ob=target,
+            action="CREATE",
+            old_amount=None,
+            old_direction=None,
+            reason=reason or remarks or "Initial period opening balance",
+            current_user=current_user,
+        )
+
+    AuditService.log(
+        db=reg_db or db,
+        action="UPSERT_OPENING_BALANCE",
+        entity_type="period_opening_balances",
+        entity_id=str(target.id),
+        company_id=company_id,
+        organisation_id=period.organisation_id,
+        user_id=current_user.id if current_user else None,
+        username=current_user.username if current_user else None,
+        details={
+            "period_id": period_id,
+            "entity_type": entity_type,
+            "entity_id": entity_id,
+            "opening_balance": float(amt_dec),
+            "balance_direction": clean_dir,
+            "reason": reason,
+        },
+    )
+
+    # Propagate changes forward if later periods exist so carry-forward stays consistent
+    _, later_periods = _find_chronological_neighbors(db, company_id, period.start_date, exclude_id=period.id)
+    if later_periods:
+        _recalculate_chain_from_period(db, start_period=period, current_user=current_user, reg_db=reg_db)
+    db.commit()
+    db.refresh(target)
+    return target
+
+
+def _in_date_window(ds: str, start_iso: str, end_iso: str) -> bool:
+    if not ds or len(ds) != 10:
+        return False
+    return start_iso <= ds <= end_iso
+
+
+def _get_rejected_records(db: Session, target_table: str, ids: Iterable[int]) -> Set[int]:
+    clean_ids = [int(i) for i in ids if i is not None]
+    if not clean_ids:
+        return set()
+    rejected: Set[int] = set()
+    try:
+        bind = db.get_bind()
+        if bind is None or not inspect(bind).has_table("record_verifications"):
+            return rejected
+        if hasattr(models.RecordVerification, "target_table"):
+            rows = (
+                db.query(models.RecordVerification)
+                .filter(
+                    models.RecordVerification.target_table == target_table,
+                    models.RecordVerification.target_record_id.in_(clean_ids),
+                )
+                .all()
+            )
+            for rv in rows:
+                meta = getattr(rv, "verification_metadata", None) or {}
+                if isinstance(meta, dict) and str(meta.get("status", "")).upper() == "REJECTED":
+                    rejected.add(int(rv.target_record_id))
+    except Exception:
+        pass
+    return rejected
+
+
+def _collect_employee_advance_movements(
+    db: Session, company_id: int, entity_id: int, start_iso: str, end_iso: str
+) -> List[Dict[str, Any]]:
+    rows = (
+        db.query(models.WageRecord)
+        .filter(
+            or_(models.WageRecord.company_id == company_id, models.WageRecord.company_id.is_(None)),
+            models.WageRecord.employee_id == entity_id,
+        )
+        .all()
+    )
+    rejected = _get_rejected_records(db, "wage_records", [r.id for r in rows])
+    valid_payroll_ids = {
+        int(p.id)
+        for p in db.query(models.Payroll.id).filter(models.Payroll.company_id == company_id).all()
+    }
+    movements: List[Dict[str, Any]] = []
+    for w in rows:
+        if int(w.id) in rejected:
+            continue
+        desc = (w.description or "").strip()
+        # Ordinary salary 'Payment', 'Daily Wage', etc. NEVER count as advance recovery.
+        if desc not in ("Advance", "Advance Deduction"):
+            continue
+        if desc == "Advance Deduction" and w.payroll_id and int(w.payroll_id) not in valid_payroll_ids:
+            continue
+        ds = _norm_date_str(w.date)
+        if not _in_date_window(ds, start_iso, end_iso):
+            continue
+        amt = to_dec(w.amount)
+        if amt <= Decimal("0.00"):
+            continue
+        if desc == "Advance":
+            movements.append({
+                "date": ds,
+                "source_module": "HR_ADVANCE",
+                "source_id": int(w.id),
+                "reference": f"ADV-{w.id}",
+                "description": "Advance Given",
+                "remarks": (getattr(w, "remarks", None) or "").strip() or None,
+                "direction": "increase",
+                "increase": to_float(amt),
+                "decrease": 0.0,
+                "signed_delta": amt,
+            })
+        else:
+            movements.append({
+                "date": ds,
+                "source_module": "PAYROLL_RECOVERY",
+                "source_id": int(w.id),
+                "reference": f"PR-{w.payroll_id}" if w.payroll_id else f"RECV-{w.id}",
+                "description": "Advance Recovery via Payroll",
+                "remarks": (getattr(w, "remarks", None) or "").strip() or None,
+                "direction": "decrease",
+                "increase": 0.0,
+                "decrease": to_float(amt),
+                "signed_delta": -amt,
+            })
+    movements.sort(key=lambda m: (m["date"], m["source_id"]))
+    return movements
+
+
+def _collect_client_movements(
+    db: Session, company_id: int, entity_id: int, start_iso: str, end_iso: str
+) -> List[Dict[str, Any]]:
+    movements: List[Dict[str, Any]] = []
+    linked_sale_ids: Set[int] = set()
+    gst_with_payment_rows: Set[int] = set()
+    recorded_tx_ids: Set[int] = set()
+
+    has_gst = inspect(db.get_bind()).has_table("gst_invoices")
+    has_ip = inspect(db.get_bind()).has_table("invoice_payments")
+
+    if has_ip:
+        ip_rows = (
+            db.query(models.InvoicePayment)
+            .filter(
+                or_(models.InvoicePayment.company_id == company_id, models.InvoicePayment.company_id.is_(None)),
+                models.InvoicePayment.party_type == "client",
+                models.InvoicePayment.party_id == entity_id,
+            )
+            .all()
+        )
+        for ip in ip_rows:
+            if ip.invoice_type == "gst_invoice" and ip.invoice_id:
+                gst_with_payment_rows.add(int(ip.invoice_id))
+            if ip.ledger_transaction_id:
+                recorded_tx_ids.add(int(ip.ledger_transaction_id))
+            ds = _norm_date_str(ip.payment_date or ip.created_at)
+            if not _in_date_window(ds, start_iso, end_iso):
+                continue
+            total_credit = to_dec(ip.amount) + to_dec(ip.discount_amount)
+            if total_credit <= Decimal("0.00"):
+                continue
+            movements.append({
+                "date": ds,
+                "source_module": "INVOICE_PAYMENT",
+                "source_id": int(ip.id),
+                "reference": ip.bulk_payment_ref or ip.invoice_no or f"RCPT-{ip.id}",
+                "description": (
+                    f"Receipt {ip.invoice_no or ''} ({ip.payment_mode or 'Payment'})"
+                    + (f" + Discount {to_float(to_dec(ip.discount_amount)):.2f}" if to_dec(ip.discount_amount) > 0 else "")
+                ).strip(),
+                "remarks": (ip.remarks or "").strip() or None,
+                "direction": "decrease",
+                "increase": 0.0,
+                "decrease": to_float(total_credit),
+                "signed_delta": -total_credit,
+            })
+
+    if has_gst:
+        gst_rows = (
+            db.query(models.GstInvoice)
+            .filter(
+                (models.GstInvoice.company_id == company_id) | (models.GstInvoice.company_id.is_(None)),
+                models.GstInvoice.customer_id == entity_id,
+            )
+            .all()
+        )
+        rejected_gst = _get_rejected_records(db, "gst_invoices", [g.id for g in gst_rows])
+        for gi in gst_rows:
+            if gi.sale_id:
+                linked_sale_ids.add(int(gi.sale_id))
+            if int(gi.id) in rejected_gst:
+                continue
+            st = (gi.status or "").strip().lower()
+            if st in EXCLUDED_STATUSES:
+                continue
+            ds = _norm_date_str(gi.date or gi.created_at)
+            gt = to_dec(gi.grand_total)
+            if gt > Decimal("0.00") and _in_date_window(ds, start_iso, end_iso):
+                movements.append({
+                    "date": ds,
+                    "source_module": "GST_INVOICE",
+                    "source_id": int(gi.id),
+                    "reference": gi.invoice_no or f"GINV-{gi.id}",
+                    "description": f"Sales / GST Invoice {gi.invoice_no or gi.id}",
+                    "remarks": (gi.remarks or "").strip() or None,
+                    "direction": "increase",
+                    "increase": to_float(gt),
+                    "decrease": 0.0,
+                    "signed_delta": gt,
+                })
+            # Legacy inline receipts when no InvoicePayment rows exist for this GST invoice
+            if int(gi.id) not in gst_with_payment_rows:
+                settled = to_dec(gi.paid_amount) + to_dec(gi.discount)
+                pay_ds = _norm_date_str(gi.date)
+                if settled > Decimal("0.00") and _in_date_window(pay_ds, start_iso, end_iso):
+                    movements.append({
+                        "date": pay_ds,
+                        "source_module": "GST_INVOICE_SETTLEMENT",
+                        "source_id": int(gi.id),
+                        "reference": gi.invoice_no or f"GINV-{gi.id}",
+                        "description": f"Invoice Receipt / Discount ({gi.invoice_no or gi.id})",
+                        "remarks": (gi.remarks or "").strip() or None,
+                        "direction": "decrease",
+                        "increase": 0.0,
+                        "decrease": to_float(settled),
+                        "signed_delta": -settled,
+                    })
+
+    inv_rows = (
+        db.query(models.Invoice)
+        .filter(
+            (models.Invoice.company_id == company_id) | (models.Invoice.company_id.is_(None)),
+            models.Invoice.client_id == entity_id,
+        )
+        .all()
+    )
+    rejected_inv = _get_rejected_records(db, "invoices", [i.id for i in inv_rows])
+    for inv in inv_rows:
+        if int(inv.id) in linked_sale_ids or int(inv.id) in rejected_inv:
+            continue
+        st = (inv.payment_status or "").strip().lower()
+        if st in EXCLUDED_STATUSES:
+            continue
+        ds = _norm_date_str(inv.date)
+        tot = to_dec(inv.total_amount)
+        if tot > Decimal("0.00") and _in_date_window(ds, start_iso, end_iso):
+            movements.append({
+                "date": ds,
+                "source_module": "SALES_ORDER",
+                "source_id": int(inv.id),
+                "reference": f"SO-{inv.id}",
+                "description": f"Sales Order #{inv.id}",
+                "remarks": (inv.additional_notes or "").strip() or None,
+                "direction": "increase",
+                "increase": to_float(tot),
+                "decrease": 0.0,
+                "signed_delta": tot,
+            })
+        settled = to_dec(inv.paid_amount) + to_dec(inv.discount)
+        pay_ds = _norm_date_str(inv.payment_date or inv.date)
+        if settled > Decimal("0.00") and _in_date_window(pay_ds, start_iso, end_iso):
+            movements.append({
+                "date": pay_ds,
+                "source_module": "SALES_ORDER_PAYMENT",
+                "source_id": int(inv.id),
+                "reference": f"SOPAY-{inv.id}",
+                "description": f"Sales Order Payment #{inv.id}",
+                "remarks": (inv.additional_notes or "").strip() or None,
+                "direction": "decrease",
+                "increase": 0.0,
+                "decrease": to_float(settled),
+                "signed_delta": -settled,
+            })
+
+    movements.sort(key=lambda m: (m["date"], m["source_id"]))
+    return movements
+
+
+def _collect_vendor_movements(
+    db: Session, company_id: int, entity_id: int, start_iso: str, end_iso: str
+) -> List[Dict[str, Any]]:
+    movements: List[Dict[str, Any]] = []
+    linked_purchase_ids: Set[int] = set()
+    pinv_with_payment_rows: Set[int] = set()
+
+    has_pinv = inspect(db.get_bind()).has_table("purchase_invoices")
+    has_ip = inspect(db.get_bind()).has_table("invoice_payments")
+
+    if has_ip:
+        ip_rows = (
+            db.query(models.InvoicePayment)
+            .filter(
+                or_(models.InvoicePayment.company_id == company_id, models.InvoicePayment.company_id.is_(None)),
+                models.InvoicePayment.party_type == "vendor",
+                models.InvoicePayment.party_id == entity_id,
+            )
+            .all()
+        )
+        for ip in ip_rows:
+            if ip.invoice_type == "purchase_invoice" and ip.invoice_id:
+                pinv_with_payment_rows.add(int(ip.invoice_id))
+            ds = _norm_date_str(ip.payment_date or ip.created_at)
+            if not _in_date_window(ds, start_iso, end_iso):
+                continue
+            total_paid = to_dec(ip.amount) + to_dec(ip.discount_amount)
+            if total_paid <= Decimal("0.00"):
+                continue
+            movements.append({
+                "date": ds,
+                "source_module": "INVOICE_PAYMENT",
+                "source_id": int(ip.id),
+                "reference": ip.bulk_payment_ref or ip.invoice_no or f"VPAY-{ip.id}",
+                "description": f"Vendor Payment {ip.invoice_no or ''}".strip(),
+                "remarks": (ip.remarks or "").strip() or None,
+                "direction": "decrease",
+                "increase": 0.0,
+                "decrease": to_float(total_paid),
+                "signed_delta": -total_paid,
+            })
+
+    if has_pinv:
+        pinv_rows = (
+            db.query(models.PurchaseInvoice)
+            .filter(
+                (models.PurchaseInvoice.company_id == company_id) | (models.PurchaseInvoice.company_id.is_(None)),
+                models.PurchaseInvoice.vendor_id == entity_id,
+            )
+            .all()
+        )
+        rejected_pinv = _get_rejected_records(db, "purchase_invoices", [p.id for p in pinv_rows])
+        for pi in pinv_rows:
+            if pi.purchase_id:
+                linked_purchase_ids.add(int(pi.purchase_id))
+            if int(pi.id) in rejected_pinv:
+                continue
+            st = (pi.status or "").strip().lower()
+            if st in EXCLUDED_STATUSES:
+                continue
+            ds = _norm_date_str(pi.invoice_date or pi.created_at)
+            gt = to_dec(pi.grand_total)
+            if gt > Decimal("0.00") and _in_date_window(ds, start_iso, end_iso):
+                movements.append({
+                    "date": ds,
+                    "source_module": "PURCHASE_INVOICE",
+                    "source_id": int(pi.id),
+                    "reference": pi.invoice_no or f"PINV-{pi.id}",
+                    "description": f"Purchase Invoice {pi.invoice_no or pi.id}",
+                    "remarks": (pi.remarks or "").strip() or None,
+                    "direction": "increase",
+                    "increase": to_float(gt),
+                    "decrease": 0.0,
+                    "signed_delta": gt,
+                })
+            if int(pi.id) not in pinv_with_payment_rows:
+                settled = to_dec(pi.paid_amount) + to_dec(pi.discount)
+                pay_ds = _norm_date_str(pi.payment_date or pi.invoice_date)
+                if settled > Decimal("0.00") and _in_date_window(pay_ds, start_iso, end_iso):
+                    movements.append({
+                        "date": pay_ds,
+                        "source_module": "PURCHASE_INVOICE_PAYMENT",
+                        "source_id": int(pi.id),
+                        "reference": pi.invoice_no or f"PINV-{pi.id}",
+                        "description": f"Purchase Settlement ({pi.invoice_no or pi.id})",
+                        "remarks": (pi.remarks or "").strip() or None,
+                        "direction": "decrease",
+                        "increase": 0.0,
+                        "decrease": to_float(settled),
+                        "signed_delta": -settled,
+                    })
+
+    rm_rows = (
+        db.query(models.RawMaterialPurchase)
+        .filter(
+            (models.RawMaterialPurchase.company_id == company_id) | (models.RawMaterialPurchase.company_id.is_(None)),
+            models.RawMaterialPurchase.vendor_id == entity_id,
+        )
+        .all()
+    )
+    rejected_rm = _get_rejected_records(db, "raw_material_purchases", [r.id for r in rm_rows])
+    for rm in rm_rows:
+        if int(rm.id) in linked_purchase_ids or int(rm.id) in rejected_rm:
+            continue
+        st = (rm.payment_status or "").strip().lower()
+        if st in EXCLUDED_STATUSES:
+            continue
+        ds = _norm_date_str(rm.date)
+        cost = to_dec(rm.cost)
+        if cost > Decimal("0.00") and _in_date_window(ds, start_iso, end_iso):
+            movements.append({
+                "date": ds,
+                "source_module": "PURCHASE_ORDER",
+                "source_id": int(rm.id),
+                "reference": f"PO-{rm.id}",
+                "description": f"Raw Material Purchase #{rm.id}",
+                "remarks": None,
+                "direction": "increase",
+                "increase": to_float(cost),
+                "decrease": 0.0,
+                "signed_delta": cost,
+            })
+        settled = to_dec(rm.paid_amount) + to_dec(rm.discount)
+        pay_ds = _norm_date_str(rm.payment_date or rm.date)
+        if settled > Decimal("0.00") and _in_date_window(pay_ds, start_iso, end_iso):
+            movements.append({
+                "date": pay_ds,
+                "source_module": "PURCHASE_ORDER_PAYMENT",
+                "source_id": int(rm.id),
+                "reference": f"POPAY-{rm.id}",
+                "description": f"Purchase Payment #{rm.id}",
+                "remarks": None,
+                "direction": "decrease",
+                "increase": 0.0,
+                "decrease": to_float(settled),
+                "signed_delta": -settled,
+            })
+
+    movements.sort(key=lambda m: (m["date"], m["source_id"]))
+    return movements
+
+
+def _collect_payment_account_movements(
+    db: Session,
+    company_id: int,
+    acc_obj: models.Account,
+    start_iso: str,
+    end_iso: str,
+    *,
+    reg_db: Optional[Session] = None,
+) -> List[Dict[str, Any]]:
+    movements: List[Dict[str, Any]] = []
+    seen_tx_keys: Set[Tuple[int, int]] = set()
+    names = {acc_obj.name}
+    ed = parse_extra_json(acc_obj.extra_data)
+    common_key = str(ed.get("common_account_key") or "").strip()
+
+    db_sessions: List[Tuple[int, Session, Set[str]]] = [(company_id, db, names)]
+    if is_common_org_account(acc_obj) and common_key:
+        try:
+            from services.common_account_service import _open_org_company_sessions
+            with _open_org_company_sessions(db, company_id, reg_db=reg_db) as (_org_id, _src, cs_list):
+                for comp, c_db, _is_ext in cs_list:
+                    if comp.id == company_id:
+                        continue
+                    mirror = find_matching_common_account(c_db, comp.id, common_key=common_key)
+                    m_names = {acc_obj.name}
+                    if mirror and mirror.name:
+                        m_names.add(mirror.name)
+                    txns = (
+                        c_db.query(models.Transaction)
+                        .filter(
+                            or_(models.Transaction.company_id == comp.id, models.Transaction.company_id.is_(None)),
+                            models.Transaction.payment_account.in_(list(m_names)),
+                        )
+                        .all()
+                    )
+                    db_ident = id(c_db.bind) if getattr(c_db, "bind", None) is not None else id(c_db)
+                    _append_tx_rows(db_ident, seen_tx_keys, txns, start_iso, end_iso, movements)
+        except Exception:
+            pass
+
+    for cid, c_db, match_names in db_sessions:
+        txns = (
+            c_db.query(models.Transaction)
+            .filter(
+                or_(models.Transaction.company_id == cid, models.Transaction.company_id.is_(None)),
+                models.Transaction.payment_account.in_(list(match_names)),
+            )
+            .all()
+        )
+        db_ident = id(c_db.bind) if getattr(c_db, "bind", None) is not None else id(c_db)
+        _append_tx_rows(db_ident, seen_tx_keys, txns, start_iso, end_iso, movements)
+
+    movements.sort(key=lambda m: (m["date"], m["source_id"]))
+    return movements
+
+
+def _append_tx_rows(
+    db_ident: int,
+    seen_tx_keys: Set[Tuple[int, int]],
+    txns: List[models.Transaction],
+    start_iso: str,
+    end_iso: str,
+    movements: List[Dict[str, Any]],
+) -> None:
+    for tx in txns:
+        key = (db_ident, int(tx.id))
+        if key in seen_tx_keys:
+            continue
+        seen_tx_keys.add(key)
+        ds = _norm_date_str(tx.txn_date or tx.created_at)
+        if not _in_date_window(ds, start_iso, end_iso):
+            continue
+        amt = to_dec(tx.amount)
+        if amt <= Decimal("0.00"):
+            continue
+        t_type = (tx.txn_type or "").strip().lower()
+        mod_u = (tx.module or tx.source_module or "").upper()
+        is_transfer = "TRANSFER" in mod_u or "ACCOUNT TRANSFER" in (tx.category or "").upper()
+        if t_type == "credit":
+            movements.append({
+                "date": ds,
+                "source_module": tx.source_module or tx.module or "LEDGER",
+                "source_id": int(tx.id),
+                "reference": tx.reference or f"TX-{tx.id}",
+                "description": tx.description or tx.category or "Receipt",
+                "remarks": (tx.remarks or "").strip() or None,
+                "is_transfer": is_transfer,
+                "direction": "increase",
+                "increase": to_float(amt),
+                "decrease": 0.0,
+                "signed_delta": amt,
+            })
+        elif t_type == "debit":
+            movements.append({
+                "date": ds,
+                "source_module": tx.source_module or tx.module or "LEDGER",
+                "source_id": int(tx.id),
+                "reference": tx.reference or f"TX-{tx.id}",
+                "description": tx.description or tx.category or "Payment",
+                "remarks": (tx.remarks or "").strip() or None,
+                "is_transfer": is_transfer,
+                "direction": "decrease",
+                "increase": 0.0,
+                "decrease": to_float(amt),
+                "signed_delta": -amt,
+            })
+
+
+def compute_entity_period_statement(
+    db: Session,
+    *,
+    company_id: int,
+    period: models.FinancialPeriod,
+    entity_type: str,
+    entity: Dict[str, Any],
+    from_date: Optional[str] = None,
+    to_date: Optional[str] = None,
+    opening_row: Optional[models.PeriodOpeningBalance] = None,
+    reg_db: Optional[Session] = None,
+) -> Dict[str, Any]:
+    """Computes opening, movements, closing, and optional sub-range / as-of balances."""
+    eff_from = _norm_date_str(from_date) or period.start_date
+    eff_to = _norm_date_str(to_date) or period.end_date
+    if eff_from < period.start_date:
+        eff_from = period.start_date
+    if eff_to > period.end_date:
+        eff_to = period.end_date
+
+    if opening_row is not None:
+        period_open_signed = signed_from_amount_direction(
+            entity_type,
+            to_dec(opening_row.opening_balance),
+            opening_row.balance_direction,
+        )
+        open_source = opening_row.source_type
+        open_ref = opening_row.reference
+        open_remarks = opening_row.remarks
+        open_date = opening_row.opening_date
+        has_explicit_opening = True
+    else:
+        period_open_signed = Decimal("0.00")
+        open_source = "unconfigured"
+        open_ref = None
+        open_remarks = None
+        open_date = period.start_date
+        has_explicit_opening = False
+
+    if eff_to < period.start_date:
+        all_movements: List[Dict[str, Any]] = []
+    else:
+        if entity_type == "employee_advance":
+            all_movements = _collect_employee_advance_movements(db, company_id, entity["id"], period.start_date, eff_to)
+        elif entity_type == "client":
+            all_movements = _collect_client_movements(db, company_id, entity["id"], period.start_date, eff_to)
+        elif entity_type == "vendor":
+            all_movements = _collect_vendor_movements(db, company_id, entity["id"], period.start_date, eff_to)
+        elif entity_type == "payment_account":
+            all_movements = _collect_payment_account_movements(db, company_id, entity["obj"], period.start_date, eff_to, reg_db=reg_db)
+        else:
+            all_movements = []
+
+    pre_window_delta = Decimal("0.00")
+    window_movements: List[Dict[str, Any]] = []
+    tot_inc = Decimal("0.00")
+    tot_dec = Decimal("0.00")
+    running_signed = period_open_signed
+
+    for mv in all_movements:
+        delta = to_dec(mv["signed_delta"])
+        if mv["date"] < eff_from:
+            pre_window_delta += delta
+            running_signed += delta
+        else:
+            running_signed += delta
+            tot_inc += to_dec(mv["increase"])
+            tot_dec += to_dec(mv["decrease"])
+            clean_mv = {k: v for k, v in mv.items() if k != "signed_delta"}
+            mag_r, dir_r = amount_direction_from_signed(entity_type, running_signed)
+            clean_mv["running_balance"] = to_float(mag_r)
+            clean_mv["running_signed"] = to_float(running_signed)
+            clean_mv["running_direction"] = dir_r
+            clean_mv["running_direction_label"] = direction_label(entity_type, running_signed)
+            window_movements.append(clean_mv)
+
+    effective_open_signed = period_open_signed + pre_window_delta
+    closing_signed = effective_open_signed + tot_inc - tot_dec
+
+    open_mag, open_dir = amount_direction_from_signed(entity_type, effective_open_signed)
+    close_mag, close_dir = amount_direction_from_signed(entity_type, closing_signed)
+
+    res: Dict[str, Any] = {
+        "entity_type": entity_type,
+        "entity_id": entity["id"],
+        "entity_name": entity["name"],
+        "entity_meta": entity.get("meta", ""),
+        "period_id": period.id,
+        "period_name": period.name,
+        "from_date": eff_from,
+        "to_date": eff_to,
+        "opening_signed": to_float(effective_open_signed),
+        "opening_balance": to_float(open_mag),
+        "opening_direction": open_dir,
+        "opening_direction_label": direction_label(entity_type, effective_open_signed),
+        "opening_source_type": open_source,
+        "opening_date": open_date,
+        "opening_reference": open_ref,
+        "opening_remarks": open_remarks,
+        "has_explicit_opening": has_explicit_opening,
+        "total_increases": to_float(tot_inc),
+        "total_decreases": to_float(tot_dec),
+        "closing_signed": to_float(closing_signed),
+        "closing_balance": to_float(close_mag),
+        "closing_direction": close_dir,
+        "closing_direction_label": direction_label(entity_type, closing_signed),
+        "as_of_date": eff_to,
+        "as_of_balance": to_float(close_mag),
+        "as_of_signed": to_float(closing_signed),
+        "as_of_direction": close_dir,
+        "transaction_count": len(window_movements),
+        "transactions": window_movements,
+    }
+    if entity_type == "payment_account" and entity.get("obj") is not None:
+        res["legacy_scalar_opening_balance"] = round(float(entity["obj"].opening_balance or 0.0), 2)
+    return res
+
+
+def get_period_balances_summary(
+    db: Session,
+    *,
+    company_id: int,
+    period_id: int,
+    entity_type: Optional[str] = None,
+    entity_id: Optional[int] = None,
+    from_date: Optional[str] = None,
+    to_date: Optional[str] = None,
+    include_transactions: bool = False,
+    reg_db: Optional[Session] = None,
+) -> Dict[str, Any]:
+    ensure_financial_period_tables(db)
+    period = (
+        db.query(models.FinancialPeriod)
+        .filter(models.FinancialPeriod.id == period_id, models.FinancialPeriod.company_id == company_id)
+        .first()
+    )
+    if not period:
+        raise HTTPException(status_code=404, detail="Financial period not found.")
+
+    types = [entity_type] if entity_type else list(ENTITY_TYPES)
+    for t in types:
+        if t not in ENTITY_TYPES:
+            raise HTTPException(status_code=400, detail=f"Invalid entity_type '{t}'.")
+
+    opening_rows = (
+        db.query(models.PeriodOpeningBalance)
+        .filter(
+            models.PeriodOpeningBalance.company_id == company_id,
+            models.PeriodOpeningBalance.period_id == period_id,
+        )
+        .all()
+    )
+    ob_map = {(r.entity_type, int(r.entity_id)): r for r in opening_rows}
+
+    items: List[Dict[str, Any]] = []
+    totals_by_type: Dict[str, Dict[str, float]] = {}
+
+    for etype in types:
+        entities = _load_entities(db, company_id, etype, entity_id=entity_id)
+        t_open = Decimal("0.00")
+        t_inc = Decimal("0.00")
+        t_dec = Decimal("0.00")
+        t_close = Decimal("0.00")
+        for ent in entities:
+            st = compute_entity_period_statement(
+                db,
+                company_id=company_id,
+                period=period,
+                entity_type=etype,
+                entity=ent,
+                from_date=from_date,
+                to_date=to_date,
+                opening_row=ob_map.get((etype, ent["id"])),
+                reg_db=reg_db,
+            )
+            t_open += to_dec(st["opening_signed"])
+            t_inc += to_dec(st["total_increases"])
+            t_dec += to_dec(st["total_decreases"])
+            t_close += to_dec(st["closing_signed"])
+            if not include_transactions:
+                st.pop("transactions", None)
+            items.append(st)
+        totals_by_type[etype] = {
+            "opening_signed": to_float(t_open),
+            "total_increases": to_float(t_inc),
+            "total_decreases": to_float(t_dec),
+            "closing_signed": to_float(t_close),
+        }
+
+    return {
+        "period": serialize_period(period),
+        "entity_type": entity_type,
+        "from_date": _norm_date_str(from_date) or period.start_date,
+        "to_date": _norm_date_str(to_date) or period.end_date,
+        "totals_by_type": totals_by_type,
+        "items": items,
+    }
+
+
+def _persist_closing_snapshots(
+    db: Session,
+    *,
+    period: models.FinancialPeriod,
+    user_id: Optional[int],
+    reg_db: Optional[Session] = None,
+) -> Dict[Tuple[str, int], Tuple[Decimal, str, str]]:
+    summary = get_period_balances_summary(
+        db,
+        company_id=period.company_id,
+        period_id=period.id,
+        include_transactions=False,
+        reg_db=reg_db,
+    )
+    existing = {
+        (s.entity_type, int(s.entity_id)): s
+        for s in db.query(models.PeriodClosingSnapshot)
+        .filter(
+            models.PeriodClosingSnapshot.company_id == period.company_id,
+            models.PeriodClosingSnapshot.period_id == period.id,
+        )
+        .all()
+    }
+    closing_map: Dict[Tuple[str, int], Tuple[Decimal, str, str]] = {}
+    now_dt = datetime.datetime.utcnow()
+
+    for row in summary["items"]:
+        etype = row["entity_type"]
+        eid = int(row["entity_id"])
+        ename = row["entity_name"]
+        c_signed = to_dec(row["closing_signed"])
+        c_mag, c_dir = amount_direction_from_signed(etype, c_signed)
+        closing_map[(etype, eid)] = (c_mag, c_dir, ename)
+
+        snap = existing.get((etype, eid))
+        if snap:
+            snap.entity_name = ename
+            snap.opening_signed = to_dec(row["opening_signed"])
+            snap.total_increases = to_dec(row["total_increases"])
+            snap.total_decreases = to_dec(row["total_decreases"])
+            snap.closing_signed = c_signed
+            snap.closing_balance = c_mag
+            snap.closing_direction = c_dir
+            snap.computed_at = now_dt
+            snap.computed_by = user_id
+        else:
+            db.add(
+                models.PeriodClosingSnapshot(
+                    organisation_id=period.organisation_id,
+                    company_id=period.company_id,
+                    period_id=period.id,
+                    entity_type=etype,
+                    entity_id=eid,
+                    entity_name=ename,
+                    opening_signed=to_dec(row["opening_signed"]),
+                    total_increases=to_dec(row["total_increases"]),
+                    total_decreases=to_dec(row["total_decreases"]),
+                    closing_signed=c_signed,
+                    closing_balance=c_mag,
+                    closing_direction=c_dir,
+                    computed_at=now_dt,
+                    computed_by=user_id,
+                )
+            )
+    db.flush()
+    return closing_map
+
+
+def _propagate_closing_to_next_period(
+    db: Session,
+    *,
+    source_period: models.FinancialPeriod,
+    target_period: models.FinancialPeriod,
+    current_user: Optional[models.User] = None,
+    reg_db: Optional[Session] = None,
+) -> int:
+    closing_map = _persist_closing_snapshots(
+        db,
+        period=source_period,
+        user_id=current_user.id if current_user else None,
+        reg_db=reg_db,
+    )
+    existing_target = {
+        (r.entity_type, int(r.entity_id)): r
+        for r in db.query(models.PeriodOpeningBalance)
+        .filter(
+            models.PeriodOpeningBalance.company_id == target_period.company_id,
+            models.PeriodOpeningBalance.period_id == target_period.id,
+        )
+        .all()
+    }
+
+    updated_count = 0
+    for (etype, eid), (c_mag, c_dir, ename) in closing_map.items():
+        ob = existing_target.get((etype, eid))
+        if ob:
+            # Preserve explicit manual adjustments only if source_type == 'adjustment';
+            # auto carry-forward rows update automatically when prior periods recalculate.
+            if ob.source_type == "adjustment":
+                continue
+            old_amt = to_dec(ob.opening_balance)
+            old_dir = ob.balance_direction
+            if old_amt != c_mag or old_dir != c_dir or ob.source_period_id != source_period.id:
+                ob.entity_name = ename
+                ob.opening_balance = c_mag
+                ob.balance_direction = c_dir
+                ob.opening_date = target_period.start_date
+                ob.source_type = "carry_forward"
+                ob.source_period_id = source_period.id
+                ob.reference = f"CF:{source_period.name}"
+                ob.updated_by = current_user.id if current_user else None
+                db.flush()
+                _record_opening_audit(
+                    db,
+                    ob=ob,
+                    action="RECALCULATE",
+                    old_amount=old_amt,
+                    old_direction=old_dir,
+                    reason=f"Recalculated carry-forward from {source_period.name}",
+                    current_user=current_user,
+                )
+                updated_count += 1
+        else:
+            ob = models.PeriodOpeningBalance(
+                organisation_id=target_period.organisation_id,
+                company_id=target_period.company_id,
+                period_id=target_period.id,
+                entity_type=etype,
+                entity_id=eid,
+                entity_name=ename,
+                opening_balance=c_mag,
+                balance_direction=c_dir,
+                opening_date=target_period.start_date,
+                source_type="carry_forward",
+                source_period_id=source_period.id,
+                reference=f"CF:{source_period.name}",
+                remarks=f"Carried forward from {source_period.name}",
+                is_locked=True,
+                created_by=current_user.id if current_user else None,
+                updated_by=current_user.id if current_user else None,
+            )
+            db.add(ob)
+            db.flush()
+            _record_opening_audit(
+                db,
+                ob=ob,
+                action="CARRY_FORWARD",
+                old_amount=None,
+                old_direction=None,
+                reason=f"Carried forward closing balance from {source_period.name}",
+                current_user=current_user,
+            )
+            updated_count += 1
+    db.flush()
+    return updated_count
+
+
+def _recalculate_chain_from_period(
+    db: Session,
+    *,
+    start_period: models.FinancialPeriod,
+    current_user: Optional[models.User] = None,
+    reg_db: Optional[Session] = None,
+) -> int:
+    periods = list_financial_periods(db, start_period.company_id)
+    idx = next((i for i, p in enumerate(periods) if p.id == start_period.id), -1)
+    if idx < 0:
+        return 0
+    total_updates = 0
+    for i in range(idx, len(periods)):
+        cur_p = periods[i]
+        _persist_closing_snapshots(db, period=cur_p, user_id=current_user.id if current_user else None, reg_db=reg_db)
+        if i + 1 < len(periods):
+            nxt_p = periods[i + 1]
+            if not nxt_p.previous_period_id:
+                nxt_p.previous_period_id = cur_p.id
+            total_updates += _propagate_closing_to_next_period(
+                db,
+                source_period=cur_p,
+                target_period=nxt_p,
+                current_user=current_user,
+                reg_db=reg_db,
+            )
+    return total_updates
+
+
+def close_financial_period(
+    db: Session,
+    *,
+    company_id: int,
+    period_id: int,
+    create_next_period: bool = True,
+    next_period_name: Optional[str] = None,
+    current_user: Optional[models.User] = None,
+    reg_db: Optional[Session] = None,
+) -> Dict[str, Any]:
+    ensure_financial_period_tables(db)
+    period = (
+        db.query(models.FinancialPeriod)
+        .filter(models.FinancialPeriod.id == period_id, models.FinancialPeriod.company_id == company_id)
+        .first()
+    )
+    if not period:
+        raise HTTPException(status_code=404, detail="Financial period not found.")
+    if period.status == "Closed":
+        raise HTTPException(status_code=400, detail=f"Financial Period '{period.name}' is already Closed.")
+
+    # Ensure chronologically earlier period is closed first if present
+    if period.previous_period_id:
+        prev_p = db.query(models.FinancialPeriod).filter(models.FinancialPeriod.id == period.previous_period_id).first()
+        if prev_p and prev_p.status != "Closed":
+            raise HTTPException(
+                status_code=400,
+                detail=f"Close previous Financial Period '{prev_p.name}' before closing '{period.name}'.",
+            )
+
+    closing_map = _persist_closing_snapshots(
+        db,
+        period=period,
+        user_id=current_user.id if current_user else None,
+        reg_db=reg_db,
+    )
+    period.status = "Closed"
+    period.closed_at = datetime.datetime.utcnow()
+    period.closed_by = current_user.id if current_user else None
+
+    # Lock opening balances of the closed period
+    db.query(models.PeriodOpeningBalance).filter(
+        models.PeriodOpeningBalance.company_id == company_id,
+        models.PeriodOpeningBalance.period_id == period.id,
+    ).update({"is_locked": True}, synchronize_session=False)
+
+    all_periods = list_financial_periods(db, company_id)
+    idx = next((i for i, p in enumerate(all_periods) if p.id == period.id), -1)
+    next_period: Optional[models.FinancialPeriod] = all_periods[idx + 1] if 0 <= idx < len(all_periods) - 1 else None
+
+    if next_period is None and create_next_period:
+        end_dt = _parse_iso_date(period.end_date, "end_date")
+        nxt_start = end_dt + timedelta(days=1)
+        auto_name, _, nxt_end_iso = suggest_default_fy_dates(nxt_start, int(period.fy_start_month or 4))
+        clean_next_name = (next_period_name or "").strip() or auto_name
+        # Avoid name collision if custom period names exist
+        if db.query(models.FinancialPeriod).filter(
+            models.FinancialPeriod.company_id == company_id,
+            models.FinancialPeriod.name == clean_next_name,
+        ).first():
+            clean_next_name = f"{clean_next_name} ({nxt_start.isoformat()})"
+        next_period = models.FinancialPeriod(
+            organisation_id=period.organisation_id,
+            company_id=company_id,
+            name=clean_next_name,
+            start_date=nxt_start.isoformat(),
+            end_date=nxt_end_iso,
+            status="Open",
+            is_initial=False,
+            previous_period_id=period.id,
+            fy_start_month=period.fy_start_month,
+            created_by=current_user.id if current_user else None,
+        )
+        db.add(next_period)
+        db.flush()
+
+    carried_count = 0
+    if next_period is not None:
+        if not next_period.previous_period_id:
+            next_period.previous_period_id = period.id
+        carried_count = _propagate_closing_to_next_period(
+            db,
+            source_period=period,
+            target_period=next_period,
+            current_user=current_user,
+            reg_db=reg_db,
+        )
+        # Recompute any downstream periods beyond next_period too
+        _recalculate_chain_from_period(db, start_period=next_period, current_user=current_user, reg_db=reg_db)
+
+    AuditService.log(
+        db=reg_db or db,
+        action="CLOSE_FINANCIAL_PERIOD",
+        entity_type="financial_periods",
+        entity_id=str(period.id),
+        company_id=company_id,
+        organisation_id=period.organisation_id,
+        user_id=current_user.id if current_user else None,
+        username=current_user.username if current_user else None,
+        details={
+            "period_name": period.name,
+            "entities_snapshotted": len(closing_map),
+            "next_period_id": next_period.id if next_period else None,
+            "carried_forward_entries": carried_count,
+        },
+    )
+    db.commit()
+    db.refresh(period)
+    return {
+        "status": "Closed",
+        "period": serialize_period(period),
+        "next_period": serialize_period(next_period) if next_period else None,
+        "carried_forward_count": carried_count,
+    }
+
+
+def reopen_financial_period(
+    db: Session,
+    *,
+    company_id: int,
+    period_id: int,
+    reason: str,
+    current_user: Optional[models.User] = None,
+    reg_db: Optional[Session] = None,
+) -> Dict[str, Any]:
+    ensure_financial_period_tables(db)
+    if not (reason or "").strip():
+        raise HTTPException(status_code=400, detail="A clear reason is required to reopen a closed financial period.")
+    period = (
+        db.query(models.FinancialPeriod)
+        .filter(models.FinancialPeriod.id == period_id, models.FinancialPeriod.company_id == company_id)
+        .first()
+    )
+    if not period:
+        raise HTTPException(status_code=404, detail="Financial period not found.")
+    if period.status != "Closed":
+        raise HTTPException(status_code=400, detail=f"Financial Period '{period.name}' is already Open.")
+
+    period.status = "Open"
+    period.reopened_at = datetime.datetime.utcnow()
+    period.reopened_by = current_user.id if current_user else None
+    db.flush()
+
+    AuditService.log(
+        db=reg_db or db,
+        action="REOPEN_FINANCIAL_PERIOD",
+        entity_type="financial_periods",
+        entity_id=str(period.id),
+        company_id=company_id,
+        organisation_id=period.organisation_id,
+        user_id=current_user.id if current_user else None,
+        username=current_user.username if current_user else None,
+        details={"period_name": period.name, "reason": reason.strip()},
+    )
+    db.commit()
+    db.refresh(period)
+    return {"status": "Open", "period": serialize_period(period)}
+
+
+def recalculate_period_cascade(
+    db: Session,
+    *,
+    company_id: int,
+    period_id: int,
+    current_user: Optional[models.User] = None,
+    reg_db: Optional[Session] = None,
+) -> Dict[str, Any]:
+    ensure_financial_period_tables(db)
+    period = (
+        db.query(models.FinancialPeriod)
+        .filter(models.FinancialPeriod.id == period_id, models.FinancialPeriod.company_id == company_id)
+        .first()
+    )
+    if not period:
+        raise HTTPException(status_code=404, detail="Financial period not found.")
+
+    updated = _recalculate_chain_from_period(db, start_period=period, current_user=current_user, reg_db=reg_db)
+    AuditService.log(
+        db=reg_db or db,
+        action="RECALCULATE_PERIOD_CASCADE",
+        entity_type="financial_periods",
+        entity_id=str(period.id),
+        company_id=company_id,
+        organisation_id=period.organisation_id,
+        user_id=current_user.id if current_user else None,
+        username=current_user.username if current_user else None,
+        details={"start_period_id": period_id, "updated_carry_forward_entries": updated},
+    )
+    db.commit()
+    return {"status": "ok", "start_period_id": period_id, "updated_carry_forward_entries": updated}
