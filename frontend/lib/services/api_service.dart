@@ -6472,6 +6472,23 @@ class ApiService {
     throw Exception(_parseApiError(res, 'Failed to delete payroll record'));
   }
 
+  /// Delete a payroll settlement (Payment / Advance Deduction) from Employee Account Ledger & Daily Ledger,
+  /// recalculating payment account balances and resetting the Payroll to Unpaid unless verified/locked.
+  Future<bool> deletePayrollSettlement(int payrollId) async {
+    var headers = await _getAuthHeadersWithCompany();
+    final uri = Uri.parse('$_baseUrl/hr/payroll/$payrollId/payment');
+    var res = await http.delete(uri, headers: headers).timeout(const Duration(seconds: 25));
+    if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+      headers = await _getAuthHeadersWithCompany();
+      res = await http.delete(uri, headers: headers).timeout(const Duration(seconds: 25));
+    }
+    if (res.statusCode >= 400) {
+      throw Exception(_extractApiError(res, 'Failed to delete payroll settlement', uri: uri));
+    }
+    SyncService.notifyDataChanged();
+    return true;
+  }
+
   /// Delete a single payroll batch (all payroll rows with matching from/to/create dates).
   /// Re-opens attendance records, removes payroll settlement & Daily Ledger entries (updating Account Ledger),
   /// and unlinks Job Work & Employee Advance records.
@@ -6814,6 +6831,17 @@ class ApiService {
 
     final batches = await db.rawQuery('''
       SELECT from_date, to_date, create_date,
+             MAX(COALESCE(
+               (SELECT t.txn_date FROM transactions t
+                WHERE t.source_module = 'HR_PAYROLL'
+                  AND t.source_record_id = payrolls.id
+                  AND t.source_transaction_type = 'PAYROLL_PAYMENT'
+                ORDER BY t.id DESC LIMIT 1),
+               (SELECT SUBSTR(w.date, 1, 10) FROM wage_records w
+                WHERE w.payroll_id = payrolls.id
+                  AND w.description = 'Payment'
+                ORDER BY w.id DESC LIMIT 1)
+             )) as payment_date,
              COUNT(*) as employee_count,
              SUM(gross_salary) as total_gross,
              SUM(net_salary) as total_net,
@@ -6821,7 +6849,7 @@ class ApiService {
       FROM payrolls
       $whereClause
       GROUP BY from_date, to_date, create_date
-      ORDER BY create_date DESC, from_date DESC
+      ORDER BY COALESCE(payment_date, create_date) DESC, create_date DESC, from_date DESC
     ''', args);
 
     return batches.map((b) => Map<String, dynamic>.from(b)).toList();
@@ -6844,7 +6872,16 @@ class ApiService {
 
     final records = await db.rawQuery('''
       SELECT payrolls.*, employees.name as employee_name, employees.designation,
-             employees.wage_type as emp_wage_type, employees.wage_rate as emp_wage_rate
+             employees.wage_type as emp_wage_type, employees.wage_rate as emp_wage_rate,
+             (SELECT t.txn_date FROM transactions t
+              WHERE t.source_module = 'HR_PAYROLL'
+                AND t.source_record_id = payrolls.id
+                AND t.source_transaction_type = 'PAYROLL_PAYMENT'
+              ORDER BY t.id DESC LIMIT 1) as ledger_payment_date,
+             (SELECT SUBSTR(w.date, 1, 10) FROM wage_records w
+              WHERE w.payroll_id = payrolls.id
+                AND w.description IN ('Payment', 'Advance Deduction')
+              ORDER BY w.id DESC LIMIT 1) as wr_payment_date
       FROM payrolls
       JOIN employees ON payrolls.employee_id = employees.id
       WHERE payrolls.from_date = ? AND payrolls.to_date = ? AND (payrolls.create_date = ? OR (? = '' AND payrolls.create_date IS NULL))
@@ -7134,6 +7171,8 @@ class ApiService {
     int? accountId,
     bool forcePaidWhenZeroBalance = false,
     String? remarks,
+    double? netSalary,
+    double? permissionDeduction,
   }) async {
     await initBaseUrl();
     final headers = await _getHeaders();
@@ -7145,6 +7184,8 @@ class ApiService {
             'advance_deduction': newAdvanceDeduction,
             'paid_amount': newPaidAmount,
             'payment_date': date.split('T').first,
+            if (netSalary != null) 'net_salary': netSalary,
+            if (permissionDeduction != null) 'permission_deduction': permissionDeduction,
             if (accountId != null) 'payment_account_id': accountId,
             if (paymentAccount != null && paymentAccount.trim().isNotEmpty)
               'payment_account': paymentAccount.trim(),
@@ -11433,6 +11474,50 @@ class ApiService {
 
   // --- Organization Date & Currency Format Settings ---
 
+  Future<Map<String, dynamic>> getGlobalFormatSettings() async {
+    await initBaseUrl();
+    final headers = await _getHeaders();
+    final uri = Uri.parse('$_baseUrl/global-format-settings');
+    final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 15));
+    if (res.statusCode == 200) {
+      return Map<String, dynamic>.from(jsonDecode(res.body));
+    }
+    throw Exception('Failed to load global format settings (HTTP ${res.statusCode})');
+  }
+
+  Future<Map<String, dynamic>> updateGlobalFormatSettings({
+    required String dateFormat,
+    required String currencySymbol,
+    required String currencyCode,
+    Map<String, dynamic>? preferences,
+    bool resetToDefault = false,
+  }) async {
+    await initBaseUrl();
+    final headers = await _getHeaders();
+    final uri = Uri.parse('$_baseUrl/global-format-settings');
+    final bodyMap = <String, dynamic>{
+      'date_format': dateFormat,
+      'currency_symbol': currencySymbol,
+      'currency_code': currencyCode,
+      'reset_to_default': resetToDefault,
+      if (preferences != null) 'preferences': preferences,
+    };
+    final res = await http.put(
+      uri,
+      headers: headers,
+      body: jsonEncode(bodyMap),
+    ).timeout(const Duration(seconds: 15));
+    if (res.statusCode == 200) {
+      return Map<String, dynamic>.from(jsonDecode(res.body));
+    }
+    String msg = 'Failed to update global format settings (HTTP ${res.statusCode})';
+    try {
+      final err = jsonDecode(res.body);
+      if (err is Map && err['detail'] != null) msg = err['detail'].toString();
+    } catch (_) {}
+    throw Exception(msg);
+  }
+
   Future<Map<String, dynamic>> getOrganizationFormatSettings(int orgId) async {
     await initBaseUrl();
     final headers = await _getHeaders();
@@ -11449,18 +11534,23 @@ class ApiService {
     required String dateFormat,
     required String currencySymbol,
     required String currencyCode,
+    Map<String, dynamic>? preferences,
+    bool applyGlobally = false,
   }) async {
     await initBaseUrl();
     final headers = await _getHeaders();
     final uri = Uri.parse('$_baseUrl/organisations/$orgId/format-settings');
+    final bodyMap = <String, dynamic>{
+      'date_format': dateFormat,
+      'currency_symbol': currencySymbol,
+      'currency_code': currencyCode,
+      if (preferences != null) 'preferences': preferences,
+      if (applyGlobally) 'apply_globally': true,
+    };
     final res = await http.put(
       uri,
       headers: headers,
-      body: jsonEncode({
-        'date_format': dateFormat,
-        'currency_symbol': currencySymbol,
-        'currency_code': currencyCode,
-      }),
+      body: jsonEncode(bodyMap),
     ).timeout(const Duration(seconds: 15));
     if (res.statusCode == 200) {
       return Map<String, dynamic>.from(jsonDecode(res.body));

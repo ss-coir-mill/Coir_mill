@@ -1,8 +1,7 @@
 import os
-
+import json
 import datetime
-
-from typing import List, Optional
+from typing import List, Optional, Dict, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Header, status, Body, UploadFile, File
 
@@ -29,6 +28,270 @@ import permission_registry
 
 
 router = APIRouter(prefix="", tags=["organisations & companies"])
+
+
+ALLOWED_DATE_FORMATS = {
+    "dd/MM/yyyy",
+    "MM/dd/yyyy",
+    "yyyy-MM-dd",
+    "yyyy/MM/dd",
+    "dd-MM-yyyy",
+    "dd MMM yyyy",
+}
+GLOBAL_FORMAT_CONFIG_CATEGORY = "GLOBAL_FORMAT_APPEARANCE"
+GLOBAL_FORMAT_CONFIG_NAME = "Global Data & Appearance"
+
+DEFAULT_FORMAT_PREFERENCES: Dict[str, Any] = {
+    "date_format": "dd/MM/yyyy",
+    "time_format": "12h",
+    "currency_symbol": "₹",
+    "currency_code": "INR",
+    "currency_position": "before",
+    "number_format": "indian",
+    "decimal_precision": 2,
+    "thousand_separator": "",
+    "negative_number_format": "-1,000",
+    "weight_unit": "kg",
+    "quantity_unit": "Nos",
+    "quantity_decimal_precision": 2,
+    "use_default_theme": True,
+    "font_family": "Roboto",
+    "font_size": "Medium",
+    "font_weight": "Regular",
+    "font_style": "Normal",
+    "font_color": "#111827",
+    "background_color": "#FEF7FF",
+    "primary_color": "#009688",
+    "secondary_color": "#26A69A",
+    "accent_color": "#009688",
+    "button_color": "#009688",
+    "border_color": "#D1D5DB",
+    "input_field_background": "#FFFFFF",
+    "table_header_background": "#E0F2F1",
+    "table_row_background": "#FFFFFF",
+    "selected_row_color": "#B2DFDB",
+    "hover_color": "#F1F5F9",
+    "sidebar_width": 260,
+    "table_density": "Comfortable",
+    "table_row_height": 48,
+    "button_size": "Medium",
+    "input_field_size": "Medium",
+    "border_radius": 10,
+    "content_spacing": 16,
+    "table_alternating_rows": True,
+    "sticky_table_headers": True,
+    "theme_mode": "Light Mode",
+    "high_contrast_mode": False,
+    "tooltip_enabled": True,
+    "reduced_motion": False,
+    "larger_text_mode": False,
+}
+
+
+def _parse_json_dict(raw: Any) -> Dict[str, Any]:
+    if isinstance(raw, dict):
+        return dict(raw)
+    if isinstance(raw, str) and raw.strip():
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict):
+                return parsed
+        except Exception:
+            pass
+    return {}
+
+
+def _clamp_int(val: Any, default_val: int, min_val: int, max_val: int) -> int:
+    try:
+        v = int(round(float(val)))
+        return max(min_val, min(max_val, v))
+    except Exception:
+        return default_val
+
+
+def _as_bool(val: Any, default_val: bool) -> bool:
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, str):
+        v = val.strip().lower()
+        if v in ("true", "1", "yes", "on"):
+            return True
+        if v in ("false", "0", "no", "off"):
+            return False
+    if isinstance(val, (int, float)):
+        return bool(val)
+    return default_val
+
+
+def _normalize_format_preferences(
+    raw_prefs: Any = None,
+    date_format: Optional[str] = None,
+    currency_symbol: Optional[str] = None,
+    currency_code: Optional[str] = None,
+    strict_validate: bool = False,
+) -> Dict[str, Any]:
+    merged: Dict[str, Any] = dict(DEFAULT_FORMAT_PREFERENCES)
+    incoming = _parse_json_dict(raw_prefs)
+    for k, v in incoming.items():
+        if k in DEFAULT_FORMAT_PREFERENCES and v is not None:
+            merged[k] = v
+
+    if date_format is not None:
+        merged["date_format"] = str(date_format).strip()
+    fmt = str(merged.get("date_format") or "dd/MM/yyyy").strip()
+    if fmt not in ALLOWED_DATE_FORMATS:
+        if strict_validate:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unsupported date format '{fmt}'. Supported: {', '.join(sorted(ALLOWED_DATE_FORMATS))}",
+            )
+        fmt = "dd/MM/yyyy"
+    merged["date_format"] = fmt
+
+    if currency_symbol is not None:
+        merged["currency_symbol"] = str(currency_symbol).strip()
+    sym = str(merged.get("currency_symbol") or "").strip()
+    if not sym:
+        if strict_validate:
+            raise HTTPException(status_code=400, detail="Currency symbol cannot be empty.")
+        sym = "₹"
+    merged["currency_symbol"] = sym
+
+    if currency_code is not None:
+        merged["currency_code"] = str(currency_code).strip().upper()
+    code = str(merged.get("currency_code") or "INR").strip().upper() or "INR"
+    merged["currency_code"] = code
+
+    merged["decimal_precision"] = _clamp_int(merged.get("decimal_precision"), 2, 0, 6)
+    merged["quantity_decimal_precision"] = _clamp_int(merged.get("quantity_decimal_precision"), 2, 0, 4)
+    merged["sidebar_width"] = _clamp_int(merged.get("sidebar_width"), 260, 180, 400)
+    merged["table_row_height"] = _clamp_int(merged.get("table_row_height"), 48, 32, 72)
+    merged["border_radius"] = _clamp_int(merged.get("border_radius"), 10, 0, 24)
+    merged["content_spacing"] = _clamp_int(merged.get("content_spacing"), 16, 4, 32)
+    merged["table_alternating_rows"] = _as_bool(merged.get("table_alternating_rows"), True)
+    merged["sticky_table_headers"] = _as_bool(merged.get("sticky_table_headers"), True)
+    merged["high_contrast_mode"] = _as_bool(merged.get("high_contrast_mode"), False)
+    merged["tooltip_enabled"] = _as_bool(merged.get("tooltip_enabled"), True)
+    merged["reduced_motion"] = _as_bool(merged.get("reduced_motion"), False)
+    merged["larger_text_mode"] = _as_bool(merged.get("larger_text_mode"), False)
+    return merged
+
+
+def _get_global_format_config(reg_db: Session) -> Optional[Dict[str, Any]]:
+    row = (
+        reg_db.query(models.AppConfiguration)
+        .filter(
+            models.AppConfiguration.scope == "global",
+            models.AppConfiguration.category == GLOBAL_FORMAT_CONFIG_CATEGORY,
+            models.AppConfiguration.name == GLOBAL_FORMAT_CONFIG_NAME,
+            models.AppConfiguration.status == "Active",
+        )
+        .order_by(models.AppConfiguration.id.desc())
+        .first()
+    )
+    if not row:
+        return None
+    raw = _parse_json_dict(getattr(row, "extra_data", None))
+    if not raw or raw.get("global_enforced") is False:
+        return None
+    normalized = _normalize_format_preferences(raw)
+    normalized["global_enforced"] = True
+    return normalized
+
+
+def _save_global_format_config(
+    reg_db: Session,
+    normalized: Dict[str, Any],
+    current_user: models.User,
+) -> int:
+    payload_to_store = dict(normalized)
+    payload_to_store["global_enforced"] = True
+    now = datetime.datetime.now(datetime.timezone.utc)
+
+    row = (
+        reg_db.query(models.AppConfiguration)
+        .filter(
+            models.AppConfiguration.scope == "global",
+            models.AppConfiguration.category == GLOBAL_FORMAT_CONFIG_CATEGORY,
+            models.AppConfiguration.name == GLOBAL_FORMAT_CONFIG_NAME,
+        )
+        .order_by(models.AppConfiguration.id.desc())
+        .first()
+    )
+    if not row:
+        row = models.AppConfiguration(
+            scope="global",
+            category=GLOBAL_FORMAT_CONFIG_CATEGORY,
+            name=GLOBAL_FORMAT_CONFIG_NAME,
+            status="Active",
+            description="Global Data, Currency Format and Application Appearance settings",
+            created_at=now,
+        )
+        reg_db.add(row)
+    row.status = "Active"
+    row.extra_data = json.dumps(payload_to_store)
+    row.updated_at = now
+
+    prefs_json = json.dumps(normalized)
+    orgs = reg_db.query(models.Organisation).all()
+    for org in orgs:
+        org.date_format = normalized["date_format"]
+        org.currency_symbol = normalized["currency_symbol"]
+        org.currency_code = normalized["currency_code"]
+        org.format_preferences_json = prefs_json
+        org.updated_at = now
+
+    reg_db.commit()
+
+    AuditService.log(
+        db=reg_db,
+        action="UPDATE_GLOBAL_FORMAT_SETTINGS",
+        entity_type="app_configuration",
+        entity_id=str(getattr(row, "id", "")),
+        user_id=current_user.id,
+        username=current_user.username,
+        details={
+            "date_format": normalized["date_format"],
+            "currency_symbol": normalized["currency_symbol"],
+            "currency_code": normalized["currency_code"],
+            "updated_organisations_count": len(orgs),
+        },
+    )
+    return len(orgs)
+
+
+def _serialize_org_out(
+    org: models.Organisation,
+    global_cfg: Optional[Dict[str, Any]] = None,
+) -> schemas.OrganisationOut:
+    org_prefs = _normalize_format_preferences(
+        getattr(org, "format_preferences_json", None),
+        date_format=getattr(org, "date_format", None) or "dd/MM/yyyy",
+        currency_symbol=getattr(org, "currency_symbol", None) or "₹",
+        currency_code=getattr(org, "currency_code", None) or "INR",
+    )
+    global_enforced = global_cfg is not None
+    effective = dict(global_cfg) if global_cfg is not None else org_prefs
+    effective.pop("global_enforced", None)
+    return schemas.OrganisationOut(
+        id=org.id,
+        name=org.name,
+        code=org.code,
+        founder_name=org.founder_name,
+        logo_filename=org.logo_filename,
+        description=org.description,
+        phone=org.phone,
+        email=org.email,
+        address=org.address,
+        status=org.status or "Active",
+        date_format=effective["date_format"],
+        currency_symbol=effective["currency_symbol"],
+        currency_code=effective["currency_code"],
+        format_preferences=effective,
+        global_format_enforced=global_enforced,
+        created_at=org.created_at,
+        updated_at=org.updated_at,
+    )
 
 
 
@@ -470,6 +733,17 @@ def get_current_user_profile(
         user_perms_set.add("*:*")
         user_perms_set.add("*")
 
+    global_cfg = _get_global_format_config(reg_db)
+    global_payload = None
+    if global_cfg is not None:
+        global_payload = {
+            "global_enforced": True,
+            "date_format": global_cfg["date_format"],
+            "currency_symbol": global_cfg["currency_symbol"],
+            "currency_code": global_cfg["currency_code"],
+            "preferences": {k: v for k, v in global_cfg.items() if k != "global_enforced"},
+        }
+
     return schemas.UserProfileOut(
         id=current_user.id,
         username=current_user.username,
@@ -480,9 +754,10 @@ def get_current_user_profile(
         profile_pic=getattr(current_user, 'profile_pic', None),
         role=effective_profile_role,
         is_global_admin=is_verified_super,
-        organisations=[schemas.OrganisationOut.from_orm(o) for o in organisations],
+        organisations=[_serialize_org_out(o, global_cfg) for o in organisations],
         companies=company_details,
         permissions=list(user_perms_set),
+        global_format_settings=global_payload,
     )
 
 
@@ -517,27 +792,19 @@ def list_organisations(
 
     )
 
+    global_cfg = _get_global_format_config(reg_db)
     if is_verified_super:
-
-        return reg_db.query(models.Organisation).all()
-
-    
+        return [_serialize_org_out(o, global_cfg) for o in reg_db.query(models.Organisation).all()]
 
     target_org_id = getattr(current_user, "organization_id", None)
-
     if not target_org_id and current_user.company_id:
-
         user_comp = reg_db.query(models.Company).filter(models.Company.id == current_user.company_id).first()
-
         if user_comp:
-
             target_org_id = user_comp.organisation_id
 
-
-
     if target_org_id:
-
-        return reg_db.query(models.Organisation).filter(models.Organisation.id == target_org_id).all()
+        orgs = reg_db.query(models.Organisation).filter(models.Organisation.id == target_org_id).all()
+        return [_serialize_org_out(o, global_cfg) for o in orgs]
 
     return []
 
@@ -650,64 +917,52 @@ def create_organisation(
 
 
     now = datetime.datetime.now(datetime.timezone.utc)
+    global_cfg = _get_global_format_config(reg_db)
+    initial_prefs = (
+        {k: v for k, v in global_cfg.items() if k != "global_enforced"}
+        if global_cfg is not None
+        else _normalize_format_preferences(
+            getattr(org_in, "format_preferences", None),
+            date_format=getattr(org_in, "date_format", None) or "dd/MM/yyyy",
+            currency_symbol=getattr(org_in, "currency_symbol", None) or "₹",
+            currency_code=getattr(org_in, "currency_code", None) or "INR",
+        )
+    )
 
     org = models.Organisation(
-
         name=org_in.name,
-
         code=clean_code,
-
         founder_name=org_in.founder_name,
-
         logo_filename=org_in.logo_filename,
-
         description=org_in.description,
-
         phone=org_in.phone,
-
         email=org_in.email,
-
         address=org_in.address,
-
+        date_format=initial_prefs["date_format"],
+        currency_symbol=initial_prefs["currency_symbol"],
+        currency_code=initial_prefs["currency_code"],
+        format_preferences_json=json.dumps(initial_prefs),
         status="Active",
-
         created_at=now,
-
-        updated_at=now
-
+        updated_at=now,
     )
 
     reg_db.add(org)
-
     reg_db.commit()
-
     reg_db.refresh(org)
 
-
-
     AuditService.log(
-
         db=reg_db,
-
         action="CREATE_ORGANISATION",
-
         entity_type="organisation",
-
         entity_id=str(org.id),
-
         organisation_id=org.id,
-
         user_id=current_user.id,
-
         username=current_user.username,
-
         details={"name": org.name, "code": org.code, "founder_name": org.founder_name}
-
     )
 
-
-
-    return org
+    return _serialize_org_out(org, global_cfg)
 
 
 
@@ -741,10 +996,9 @@ def get_organisation(
     org = reg_db.query(models.Organisation).filter(models.Organisation.id == org_id).first()
 
     if not org:
-
         raise HTTPException(status_code=404, detail="Organisation not found.")
 
-    return org
+    return _serialize_org_out(org, _get_global_format_config(reg_db))
 
 
 
@@ -849,10 +1103,76 @@ def update_organisation(
         username=current_user.username,
 
         details={"name": org.name, "status": org.status, "founder_name": org.founder_name}
-
     )
 
-    return org
+    return _serialize_org_out(org, _get_global_format_config(reg_db))
+
+
+@router.get("/global-format-settings")
+def get_global_format_settings(
+    current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db),
+):
+    global_cfg = _get_global_format_config(reg_db)
+    if global_cfg is not None:
+        prefs = {k: v for k, v in global_cfg.items() if k != "global_enforced"}
+        return {
+            "global_enforced": True,
+            "date_format": prefs["date_format"],
+            "currency_symbol": prefs["currency_symbol"],
+            "currency_code": prefs["currency_code"],
+            "preferences": prefs,
+        }
+    return {
+        "global_enforced": False,
+        "date_format": DEFAULT_FORMAT_PREFERENCES["date_format"],
+        "currency_symbol": DEFAULT_FORMAT_PREFERENCES["currency_symbol"],
+        "currency_code": DEFAULT_FORMAT_PREFERENCES["currency_code"],
+        "preferences": dict(DEFAULT_FORMAT_PREFERENCES),
+    }
+
+
+@router.put("/global-format-settings")
+def update_global_format_settings(
+    payload: schemas.GlobalFormatSettingsUpdate,
+    current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db),
+):
+    is_sys = RBACService.is_system_admin_user(reg_db, current_user) or bool(
+        getattr(current_user, "is_global_admin", False)
+        and (getattr(current_user, "role", "") in ("SuperAdmin", "Admin"))
+    )
+    if not is_sys:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Permission denied: Only System Administrators can update Global Format & Appearance settings.",
+        )
+
+    if getattr(payload, "reset_to_default", False):
+        normalized = dict(DEFAULT_FORMAT_PREFERENCES)
+    else:
+        existing_global = _get_global_format_config(reg_db) or dict(DEFAULT_FORMAT_PREFERENCES)
+        merged_input = dict(existing_global)
+        if isinstance(getattr(payload, "preferences", None), dict):
+            merged_input.update(payload.preferences)
+        normalized = _normalize_format_preferences(
+            merged_input,
+            date_format=payload.date_format,
+            currency_symbol=payload.currency_symbol,
+            currency_code=payload.currency_code,
+            strict_validate=True,
+        )
+
+    updated_count = _save_global_format_config(reg_db, normalized, current_user)
+    return {
+        "status": "success",
+        "global_enforced": True,
+        "updated_organisations_count": updated_count,
+        "date_format": normalized["date_format"],
+        "currency_symbol": normalized["currency_symbol"],
+        "currency_code": normalized["currency_code"],
+        "preferences": normalized,
+    }
 
 
 @router.get("/organisations/{org_id}/format-settings")
@@ -873,12 +1193,34 @@ def get_organisation_format_settings(
     org = reg_db.query(models.Organisation).filter(models.Organisation.id == org_id).first()
     if not org:
         raise HTTPException(status_code=404, detail="Organisation not found.")
+
+    global_cfg = _get_global_format_config(reg_db)
+    if global_cfg is not None:
+        prefs = {k: v for k, v in global_cfg.items() if k != "global_enforced"}
+        return {
+            "organisation_id": org.id,
+            "organisation_name": org.name,
+            "date_format": prefs["date_format"],
+            "currency_symbol": prefs["currency_symbol"],
+            "currency_code": prefs["currency_code"],
+            "global_enforced": True,
+            "preferences": prefs,
+        }
+
+    org_prefs = _normalize_format_preferences(
+        getattr(org, "format_preferences_json", None),
+        date_format=getattr(org, "date_format", None) or "dd/MM/yyyy",
+        currency_symbol=getattr(org, "currency_symbol", None) or "₹",
+        currency_code=getattr(org, "currency_code", None) or "INR",
+    )
     return {
         "organisation_id": org.id,
         "organisation_name": org.name,
-        "date_format": getattr(org, "date_format", None) or "dd/MM/yyyy",
-        "currency_symbol": getattr(org, "currency_symbol", None) or "₹",
-        "currency_code": getattr(org, "currency_code", None) or "INR",
+        "date_format": org_prefs["date_format"],
+        "currency_symbol": org_prefs["currency_symbol"],
+        "currency_code": org_prefs["currency_code"],
+        "global_enforced": False,
+        "preferences": org_prefs,
     }
 
 
@@ -894,7 +1236,10 @@ def update_organisation_format_settings(
     if not org:
         raise HTTPException(status_code=404, detail="Organisation not found.")
 
-    is_sys = RBACService.is_system_admin_user(reg_db, current_user)
+    is_sys = RBACService.is_system_admin_user(reg_db, current_user) or bool(
+        getattr(current_user, "is_global_admin", False)
+        and (getattr(current_user, "role", "") in ("SuperAdmin", "Admin"))
+    )
     caller_org = current_user.organization_id or getattr(current_user, "organisation_id", None)
     if not caller_org and current_user.company_id:
         u_comp = reg_db.query(models.Company).filter(models.Company.id == current_user.company_id).first()
@@ -910,19 +1255,55 @@ def update_organisation_format_settings(
     if not can_manage:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Permission denied: You cannot modify organisation format settings.")
 
-    allowed_date_formats = {"dd/MM/yyyy", "MM/dd/yyyy", "yyyy-MM-dd", "yyyy/MM/dd", "dd-MM-yyyy", "dd MMM yyyy"}
-    fmt = payload.date_format.strip()
-    if fmt not in allowed_date_formats:
-        raise HTTPException(status_code=400, detail=f"Unsupported date format '{fmt}'. Supported: {', '.join(sorted(allowed_date_formats))}")
+    apply_globally = bool(getattr(payload, "apply_globally", False))
+    if apply_globally and not is_sys:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Permission denied: Only System Administrators can apply settings globally.",
+        )
 
-    sym = payload.currency_symbol.strip()
-    if not sym:
-        raise HTTPException(status_code=400, detail="Currency symbol cannot be empty.")
+    global_cfg = _get_global_format_config(reg_db)
+    if global_cfg is not None and not is_sys:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Global Format & Appearance settings are enforced by System Administrator across all organizations.",
+        )
 
-    code = (payload.currency_code or "INR").strip().upper()
-    org.date_format = fmt
-    org.currency_symbol = sym
-    org.currency_code = code
+    existing_org_prefs = _normalize_format_preferences(
+        getattr(org, "format_preferences_json", None),
+        date_format=getattr(org, "date_format", None) or "dd/MM/yyyy",
+        currency_symbol=getattr(org, "currency_symbol", None) or "₹",
+        currency_code=getattr(org, "currency_code", None) or "INR",
+    )
+    if isinstance(getattr(payload, "preferences", None), dict):
+        existing_org_prefs.update(payload.preferences)
+
+    normalized = _normalize_format_preferences(
+        existing_org_prefs,
+        date_format=payload.date_format,
+        currency_symbol=payload.currency_symbol,
+        currency_code=payload.currency_code,
+        strict_validate=True,
+    )
+
+    if apply_globally:
+        updated_count = _save_global_format_config(reg_db, normalized, current_user)
+        return {
+            "status": "success",
+            "organisation_id": org.id,
+            "organisation_name": org.name,
+            "global_enforced": True,
+            "updated_organisations_count": updated_count,
+            "date_format": normalized["date_format"],
+            "currency_symbol": normalized["currency_symbol"],
+            "currency_code": normalized["currency_code"],
+            "preferences": normalized,
+        }
+
+    org.date_format = normalized["date_format"]
+    org.currency_symbol = normalized["currency_symbol"]
+    org.currency_code = normalized["currency_code"]
+    org.format_preferences_json = json.dumps(normalized)
     org.updated_at = datetime.datetime.now(datetime.timezone.utc)
     reg_db.commit()
     reg_db.refresh(org)
@@ -935,15 +1316,21 @@ def update_organisation_format_settings(
         organisation_id=org.id,
         user_id=current_user.id,
         username=current_user.username,
-        details={"date_format": fmt, "currency_symbol": sym, "currency_code": code},
+        details={
+            "date_format": normalized["date_format"],
+            "currency_symbol": normalized["currency_symbol"],
+            "currency_code": normalized["currency_code"],
+        },
     )
     return {
         "status": "success",
         "organisation_id": org.id,
         "organisation_name": org.name,
+        "global_enforced": global_cfg is not None,
         "date_format": org.date_format,
         "currency_symbol": org.currency_symbol,
         "currency_code": org.currency_code,
+        "preferences": normalized,
     }
 
 

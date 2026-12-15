@@ -314,6 +314,32 @@ class CalculationService {
     return baseWage + holidayAdditionalPay + jobworkSalary + previousArrears;
   }
 
+  /// Rounds `value` down toward -infinity to a multiple of 5 (5s and 10s, ending in 5 or 0).
+  static double floorTo5And10(double value) {
+    if (!value.isFinite) return 0.0;
+    final double cleaned = double.parse(value.toStringAsFixed(4));
+    final int scaled = (cleaned * 10000).round();
+    const int step = 50000;
+    final int resScaled = scaled >= 0
+        ? (scaled ~/ step) * step
+        : -(((-scaled + step - 1) ~/ step) * step);
+    final double res = resScaled / 10000.0;
+    return res == 0.0 ? 0.0 : res;
+  }
+
+  /// Rounds `value` up toward +infinity to a multiple of 5 (5s and 10s, ending in 5 or 0).
+  static double ceilTo5And10(double value) {
+    if (!value.isFinite) return 0.0;
+    final double cleaned = double.parse(value.toStringAsFixed(4));
+    final int scaled = (cleaned * 10000).round();
+    const int step = 50000;
+    final int resScaled = scaled >= 0
+        ? ((scaled + step - 1) ~/ step) * step
+        : -((-scaled ~/ step) * step);
+    final double res = resScaled / 10000.0;
+    return res == 0.0 ? 0.0 : res;
+  }
+
   static double calculateNetSalary({
     required double grossSalary,
     double advanceDeduction = 0.0,

@@ -7,7 +7,9 @@ import 'package:frontend/screens/employees_screen.dart';
 import 'package:frontend/screens/hr_screen.dart';
 import 'package:frontend/services/api_service.dart';
 import 'package:frontend/services/calculation_service.dart';
+import 'package:frontend/services/format_service.dart';
 import 'package:frontend/services/sync_service.dart';
+import 'package:frontend/widgets/employee_report_tab.dart';
 
 class _FakeHrEnhApiService extends ApiService {
   bool previewCalled = false;
@@ -86,8 +88,11 @@ class _FakeHrEnhApiService extends ApiService {
     return [];
   }
 
+  Map<int, List<Map<String, dynamic>>> fakeDetailsByPayrollId = {};
+
   @override
-  Future<List<Map<String, dynamic>>> getPayrollDetail(int payrollId) async => [];
+  Future<List<Map<String, dynamic>>> getPayrollDetail(int payrollId) async =>
+      (fakeDetailsByPayrollId[payrollId] ?? const []).map((e) => Map<String, dynamic>.from(e)).toList();
 
   @override
   Future<double> getEmployeeAdvanceBalanceTillDate(int employeeId, String toDate) async => 500.0;
@@ -102,6 +107,8 @@ class _FakeHrEnhApiService extends ApiService {
     int? accountId,
     bool forcePaidWhenZeroBalance = false,
     String? remarks,
+    double? netSalary,
+    double? permissionDeduction,
   }) async {
     lastPayrollPaymentCall = {
       'payroll_id': payrollId,
@@ -110,6 +117,8 @@ class _FakeHrEnhApiService extends ApiService {
       'payment_date': date,
       'payment_account': paymentAccount,
       'account_id': accountId,
+      if (netSalary != null) 'net_salary': netSalary,
+      if (permissionDeduction != null) 'permission_deduction': permissionDeduction,
       if (remarks != null) 'remarks': remarks,
     };
     return true;
@@ -160,6 +169,32 @@ class _FakeHrEnhApiService extends ApiService {
   List<Map<String, dynamic>> fakeEmployeePayrolls = [];
   double fakeAdvanceBalance = 0.0;
   List<int> deletedPayrollIds = [];
+  List<int> deletedSettlementPayrollIds = [];
+  List<int> deletedAdvanceWageIds = [];
+  Map<String, dynamic> fakeReportPayload = {};
+
+  @override
+  Future<Map<String, dynamic>> getEmployeeFullReport(
+    int employeeId, {
+    String? fromDate,
+    String? toDate,
+  }) async =>
+      Map<String, dynamic>.from(fakeReportPayload);
+
+  @override
+  Future<void> deleteEmployeeAdvance(int wageId) async {
+    deletedAdvanceWageIds.add(wageId);
+    fakeAccountHistory.removeWhere((w) => w['id'] == wageId);
+  }
+
+  @override
+  Future<bool> deletePayrollSettlement(int payrollId) async {
+    deletedSettlementPayrollIds.add(payrollId);
+    fakeAccountHistory.removeWhere(
+      (w) => w['payroll_id'] == payrollId && (w['description'] == 'Payment' || w['description'] == 'Advance Deduction'),
+    );
+    return true;
+  }
 
   @override
   Future<void> deletePayroll(int payrollId) async {
@@ -751,6 +786,7 @@ void main() {
           ],
           child: MaterialApp(
             key: UniqueKey(),
+            localizationsDelegates: FormatService.instance.localizationsDelegates,
             home: Scaffold(
               body: Builder(
                 builder: (ctx) => ElevatedButton(
@@ -1141,5 +1177,333 @@ void main() {
     expect(find.text('₹1000.00'), findsOneWidget);
     expect(find.textContaining('Purpose: Payment & Advance'), findsNothing);
     expect(find.textContaining('Purpose: Advance'), findsOneWidget);
+  });
+
+  test('CalculationService rounds Permission Deduction (Floor) and Final Net Salary (Ceiling) to 5s & 10s', () {
+    expect(CalculationService.floorTo5And10(123.0), 120.0);
+    expect(CalculationService.floorTo5And10(127.8), 125.0);
+    expect(CalculationService.floorTo5And10(125.0), 125.0);
+    expect(CalculationService.floorTo5And10(120.0), 120.0);
+    expect(CalculationService.floorTo5And10(4.99), 0.0);
+    expect(CalculationService.floorTo5And10(0.0), 0.0);
+    expect(CalculationService.floorTo5And10(-2.0), -5.0);
+
+    expect(CalculationService.ceilTo5And10(123.0), 125.0);
+    expect(CalculationService.ceilTo5And10(126.2), 130.0);
+    expect(CalculationService.ceilTo5And10(125.0), 125.0);
+    expect(CalculationService.ceilTo5And10(120.0), 120.0);
+    expect(CalculationService.ceilTo5And10(0.01), 5.0);
+    expect(CalculationService.ceilTo5And10(0.0), 0.0);
+    expect(CalculationService.ceilTo5And10(-2.0), 0.0);
+    expect(CalculationService.ceilTo5And10(-7.0), -5.0);
+  });
+
+  testWidgets('PayslipScreen floors Permission Deduction to 5s/10s, ceils Final Net Salary to 5s/10s, and saves manual edits', (tester) async {
+    final api = _FakeHrEnhApiService()
+      ..fakePaymentAccounts = [
+        {'id': 42, 'name': 'Main Cash', 'status': 'Active', 'extra_data': '{"account_type":"Cash"}'},
+      ];
+    final cp = CompanyProvider()..isGlobalAdmin = true;
+
+    final payrollPayload = <String, dynamic>{
+      'id': 88,
+      'employee_id': 1,
+      'employee_name': 'Rounding Tester',
+      'from_date': '2026-12-01',
+      'to_date': '2026-12-06',
+      'wage_type': 'Daily',
+      'daily_working_hours': 8.0,
+      'effective_conversion_rate': 63.0,
+      'attendance_salary': 2422.0,
+      'jobwork_salary': 0.0,
+      'gross_salary': 2422.0,
+      'net_salary': 2422.0,
+      'permission_hours': 2.0,
+      'permission_deduction': 123.7,
+      'advance_deduction': 0.0,
+      'paid_amount': 0.0,
+      'status': 'Unpaid',
+      'calculation_breakdown': '{"attendance_salary_is_final_payable":true}',
+    };
+
+    Future<void> openPayslip(Map<String, dynamic> pData) async {
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            Provider<ApiService>.value(value: api),
+            ChangeNotifierProvider<CompanyProvider>.value(value: cp),
+          ],
+          child: MaterialApp(
+            key: UniqueKey(),
+            localizationsDelegates: FormatService.instance.localizationsDelegates,
+            home: Scaffold(
+              body: Builder(
+                builder: (ctx) => ElevatedButton(
+                  onPressed: () {
+                    Navigator.push(
+                      ctx,
+                      MaterialPageRoute(
+                        builder: (_) => PayslipScreen(payroll: pData, onUpdated: () {}),
+                      ),
+                    );
+                  },
+                  child: const Text('Open Payslip'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Open Payslip'));
+      await tester.pumpAndSettle();
+    }
+
+    await openPayslip(payrollPayload);
+
+    // Permission Deduction: 123.7 floored to 5s/10s -> 120
+    expect(find.text('₹120'), findsOneWidget);
+
+    // Final Net Salary starts editable and ceiled to 5s/10s: ceil(2422) = 2425
+    final netFinder = find.byKey(const Key('payslip_final_net_salary_field'));
+    expect(netFinder, findsOneWidget);
+    expect(tester.widget<TextField>(netFinder).controller?.text, '2425');
+
+    // Total Advance Balance starts at ₹500
+    expect(find.text('₹500'), findsOneWidget);
+
+    // Changing Advance Deduction auto-recalculates ceiling Final Net Salary (ceil(2422 - 100) = 2325)
+    // AND updates Total Advance Balance live (500 - 100 = ₹400)
+    await tester.ensureVisible(find.widgetWithText(TextField, 'Advance Deduction'));
+    await tester.enterText(find.widgetWithText(TextField, 'Advance Deduction'), '100');
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(netFinder).controller?.text, '2325');
+    expect(find.text('₹400'), findsOneWidget);
+
+    // Manually editing Final Net Salary updates Balance Due live and overrides auto-calc on save
+    await tester.ensureVisible(netFinder);
+    await tester.enterText(netFinder, '2500');
+    await tester.pumpAndSettle();
+    expect(find.text('₹2500'), findsOneWidget); // Balance Due reflects ₹2500
+    expect(find.text('₹400'), findsOneWidget); // Total Advance Balance stays ₹400
+
+    await tester.ensureVisible(find.widgetWithText(TextField, 'Payment Paid'));
+    await tester.enterText(find.widgetWithText(TextField, 'Payment Paid'), '2000');
+    await tester.pumpAndSettle();
+    expect(find.text('₹500'), findsWidgets); // Balance Due: 2500 - 2000 = 500
+
+    final accDropdown = find.byType(DropdownButtonFormField<int>);
+    await tester.ensureVisible(accDropdown);
+    await tester.pumpAndSettle();
+    await tester.tap(accDropdown);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Main Cash (Cash)').last);
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(find.text('Update & Save'));
+    await tester.tap(find.text('Update & Save'));
+    await tester.pumpAndSettle();
+
+    expect(api.lastPayrollPaymentCall?['net_salary'], closeTo(2500.0, 0.01));
+    expect(api.lastPayrollPaymentCall?['permission_deduction'], closeTo(120.0, 0.01));
+    expect(api.lastPayrollPaymentCall?['paid_amount'], closeTo(2000.0, 0.01));
+
+    // Reopening with saved custom net_salary=2500 preserves manual override instead of snapping back
+    await openPayslip({
+      ...payrollPayload,
+      'advance_deduction': 100.0,
+      'permission_deduction': 120.0,
+      'net_salary': 2500.0,
+      'paid_amount': 2000.0,
+      'status': 'Partial',
+    });
+    expect(
+      tester.widget<TextField>(find.byKey(const Key('payslip_final_net_salary_field'))).controller?.text,
+      '2500',
+    );
+
+    // Payment Date field defaults cleanly and submits user-selected Payment Date (instead of create_date / hardcoded now)
+    final payDateFinder = find.byKey(const Key('payslip_payment_date_field'));
+    expect(payDateFinder, findsOneWidget);
+    await tester.ensureVisible(payDateFinder);
+    await tester.tap(payDateFinder);
+    await tester.pumpAndSettle();
+    // Switch Calendar to manual entry mode and enter 10/12/2026 -> ISO 2026-12-10
+    await tester.tap(find.byIcon(Icons.edit_outlined));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextFormField).last, '10/12/2026');
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('10/12/2026'), findsOneWidget);
+    final accDropdown2 = find.byType(DropdownButtonFormField<int>);
+    await tester.ensureVisible(accDropdown2);
+    await tester.pumpAndSettle();
+    await tester.tap(accDropdown2);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Main Cash (Cash)').last);
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(find.text('Update & Save'));
+    await tester.tap(find.text('Update & Save'));
+    await tester.pumpAndSettle();
+    expect(api.lastPayrollPaymentCall?['payment_date'], '2026-12-10');
+
+    // Reopening a Paid payroll shows Payment Date row
+    await openPayslip({
+      ...payrollPayload,
+      'advance_deduction': 100.0,
+      'permission_deduction': 120.0,
+      'net_salary': 2500.0,
+      'paid_amount': 2500.0,
+      'payment_date': '2026-12-10',
+      'status': 'Paid',
+    });
+    expect(find.text('Payment Date'), findsOneWidget);
+    expect(find.text('10/12/2026'), findsOneWidget);
+  });
+
+  testWidgets('PayslipScreen TRANSACTIONS allow deleting linked Account Ledger settlement entry', (tester) async {
+    final api = _FakeHrEnhApiService()
+      ..fakePaymentAccounts = [
+        {'id': 1, 'name': 'Main Cash', 'status': 'Active', 'extra_data': '{"account_type":"Cash"}'},
+      ]
+      ..fakeDetailsByPayrollId = {
+        77: [
+          {'id': 501, 'date': '2026-12-10', 'description': 'Payment', 'amount': 2000.0},
+          {'id': 502, 'date': '2026-12-10', 'description': 'Advance', 'amount': 300.0},
+        ],
+      };
+
+    final cp = CompanyProvider()..isGlobalAdmin = true;
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          Provider<ApiService>.value(value: api),
+          ChangeNotifierProvider<CompanyProvider>.value(value: cp),
+        ],
+        child: MaterialApp(
+          localizationsDelegates: FormatService.instance.localizationsDelegates,
+          home: PayslipScreen(
+            payroll: {
+              'id': 77,
+              'employee_id': 1,
+              'employee_name': 'Siva',
+              'from_date': '2026-12-01',
+              'to_date': '2026-12-10',
+              'wage_type': 'Daily',
+              'attendance_salary': 2400.0,
+              'jobwork_salary': 0.0,
+              'gross_salary': 2400.0,
+              'advance_deduction': 0.0,
+              'permission_hours': 0.0,
+              'permission_deduction': 0.0,
+              'net_salary': 2400.0,
+              'paid_amount': 2000.0,
+              'balance': 400.0,
+              'status': 'Partial',
+            },
+            onUpdated: () {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Delete Advance row (#502) and Payment settlement (#501 -> Payroll #77)
+    final advDelBtn = find.byKey(const Key('payslip_txn_delete_502'));
+    await tester.ensureVisible(advDelBtn);
+    await tester.tap(advDelBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete').last);
+    await tester.pumpAndSettle();
+    expect(api.deletedAdvanceWageIds, contains(502));
+  });
+
+  testWidgets('EmployeeReportTab Attendance & Permissions shows Permission Reason and net pay instead of full payment', (tester) async {
+    final api = _FakeHrEnhApiService()
+      ..fakeReportPayload = {
+        'employee': {'id': 1, 'name': 'Arun', 'designation': 'Operator', 'wage_type': 'Daily'},
+        'summary': {
+          'present_days': 1,
+          'half_days': 0,
+          'absent_days': 0,
+          'total_hours_worked': 8.0,
+          'total_permission_hours': 2.0,
+          'total_attendance_salary': 600.0,
+          'salary_wages_total': 0.0,
+          'current_advance_balance': 0.0,
+          'period_advance_taken': 0.0,
+          'period_advance_deducted': 0.0,
+          'payroll_net_salary': 0.0,
+          'job_work_total': 0.0,
+          'payroll_balance_due': 0.0,
+          'payroll_paid_amount': 0.0,
+        },
+        'attendances': [
+          {
+            'id': 10,
+            'date': '2026-12-10',
+            'status': 'Present',
+            'hours_worked': 8.0,
+            'permission_hours': 2.0,
+            'permission_status': 'Approved',
+            'permission_type': 'Salary Deductible',
+            'permission_reason': 'Clinic Visit',
+            'permission_deduction': 200.0,
+            'applicable_deduction': 200.0,
+            'daily_salary_before_permission': 800.0,
+            'calculated_daily_salary': 800.0,
+            'final_payable_salary': 600.0,
+            'holiday_additional_pay': 0.0,
+            'is_closed': false,
+          },
+          {
+            'id': 11,
+            'date': '2026-12-09',
+            'status': 'Present',
+            'hours_worked': 8.0,
+            'permission_hours': 1.0,
+            'permission_status': 'Rejected',
+            'permission_type': 'Rejected (No Deduction)',
+            'permission_reason': 'Personal leave rejected',
+            'permission_deduction': 0.0,
+            'applicable_deduction': 0.0,
+            'daily_salary_before_permission': 800.0,
+            'calculated_daily_salary': 800.0,
+            'final_payable_salary': 800.0,
+            'holiday_additional_pay': 0.0,
+            'is_closed': false,
+          },
+        ],
+        'salary_wages': [],
+        'advances': [],
+        'job_works': [],
+        'payrolls': [],
+      };
+
+    await tester.pumpWidget(
+      Provider<ApiService>.value(
+        value: api,
+        child: const MaterialApp(
+          home: Scaffold(
+            body: EmployeeReportTab(
+              employee: {'id': 1, 'name': 'Arun'},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('Permission Reason: Clinic Visit'), findsOneWidget);
+    expect(find.textContaining('Salary Deductible'), findsOneWidget);
+    expect(find.textContaining('Day Salary: ₹800.00 • Deduction: -₹200.00 • Final Payable: ₹600.00'), findsOneWidget);
+    expect(find.text('₹600.00'), findsWidgets);
+    expect(find.text('Day: ₹800.00'), findsOneWidget);
+    // Rejected permission retains full Day Salary with zero deduction
+    expect(find.textContaining('[Rejected]'), findsOneWidget);
+    expect(find.textContaining('Deduction: ₹0.00 (Rejected)'), findsOneWidget);
+    expect(find.text('₹800.00'), findsWidgets);
   });
 }

@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 from datetime import datetime, timedelta, date
 from typing import Optional
 import json
+import math
 import models, schemas, database, auth
 from tenant_db_manager import get_tenant_db, get_registry_db, get_current_company
 from rbac import require_permission, RBACService
@@ -13,8 +14,10 @@ from services.tenant_guard import TenantGuard
 from services.governance_guard import (
     VerificationLockGuard,
     GovernanceAuditHook,
-    SoDGuard
+    SoDGuard,
+    governance_registry,
 )
+from services.governance_state import VerificationStatus
 from services.hr_calculation_service import (
     calculate_daily_attendance_compensation,
     calculate_employee_period_payroll,
@@ -24,6 +27,7 @@ from services.hr_calculation_service import (
     load_hr_schedule_settings,
     normalize_wage_type,
     parse_date_only,
+    resolve_attendance_day_financials,
     resolve_effective_conversion_rate,
     resolve_employee_daily_hours,
     resolve_payroll_payment_settlement,
@@ -204,7 +208,7 @@ def _resolve_employee_conversion_rate_input(
         or (
             pr_provided
             and submitted_pr is not None
-            and normalized_mode != "auto"
+            and req_mode != "auto"
             and pr_val > 0
             and abs(pr_val - auto_rate) > 0.01
             and (current_mode != "manual" or abs(pr_val - current_pr) > 0.01)
@@ -320,19 +324,49 @@ def get_employee(employee_id: int, company_id: int = Depends(auth.get_current_co
     return emp
 
 
+def _get_rejected_attendance_ids(db: Session, att_ids: list[int]) -> set[int]:
+    """Identifies attendance records whose permission/entry was rejected in governance verification."""
+    rejected: set[int] = set()
+    clean_ids = [int(aid) for aid in att_ids if aid is not None]
+    if not clean_ids:
+        return rejected
+    for aid in clean_ids:
+        try:
+            st = governance_registry._states.get(("attendances", aid))
+            if st is not None and st.verification_status == VerificationStatus.REJECTED:
+                rejected.add(aid)
+        except Exception:
+            pass
+    try:
+        if hasattr(models.RecordVerification, "target_table"):
+            rvs = db.query(models.RecordVerification).filter(
+                models.RecordVerification.target_table == "attendances",
+                models.RecordVerification.target_record_id.in_(clean_ids),
+            ).all()
+            for rv in rvs:
+                meta = getattr(rv, "verification_metadata", None) or {}
+                if isinstance(meta, dict) and str(meta.get("status", "")).upper() == "REJECTED":
+                    rejected.add(int(rv.target_record_id))
+    except Exception:
+        pass
+    return rejected
+
+
 @router.get("/employees/{employee_id}/report")
 def get_employee_full_report(
     employee_id: int,
     from_date: Optional[str] = Query(None),
     to_date: Optional[str] = Query(None),
-    company_id: int = Depends(auth.get_current_company_id),
+    company: models.Company = Depends(get_current_company),
     current_user: models.User = Depends(require_permission("hr.employees", "view", fallback="hr.read")),
     db: Session = Depends(get_tenant_db),
+    reg_db: Session = Depends(get_registry_db),
 ):
     """
     Returns a consolidated employee report covering Attendance, Salary & Wage items,
     Advances & Deductions, Job Work entries, and Payroll history (with optional date filter).
     """
+    company_id = company.id
     emp = db.query(models.Employee).filter(
         models.Employee.company_id == company_id,
         models.Employee.id == employee_id,
@@ -369,11 +403,44 @@ def get_employee_full_report(
             return False
         return True
 
-    # 1. Attendance
+    # 1. Attendance & Permissions
+    settings = load_hr_schedule_settings(db, company_id)
     raw_att = db.query(models.Attendance).filter(
         or_(models.Attendance.company_id == company_id, models.Attendance.company_id.is_(None)),
         models.Attendance.employee_id == employee_id,
     ).all()
+
+    filtered_att_pairs = []
+    for a in raw_att:
+        ds = _to_date_str(a.date)
+        if _in_range(ds):
+            filtered_att_pairs.append((a, ds))
+
+    filtered_att_pairs.sort(key=lambda pair: (pair[1], getattr(pair[0], "id", 0) or 0))
+    att_ids = [int(a.id) for a, _ in filtered_att_pairs if getattr(a, "id", None) is not None]
+    rejected_att_ids = _get_rejected_attendance_ids(db, att_ids)
+
+    hol_dates: set[date] = set()
+    if filtered_att_pairs:
+        date_objs = [
+            a.date.date() if hasattr(a.date, "date") else parse_date_only(ds)
+            for a, ds in filtered_att_pairs
+        ]
+        valid_dates = [d for d in date_objs if d is not None]
+        if valid_dates:
+            _, hol_dates = _get_holiday_dates_for_company(
+                reg_db,
+                company,
+                current_user,
+                min(valid_dates).isoformat(),
+                max(valid_dates).isoformat(),
+            )
+
+    # Group attendance records by date so multiple permissions on the same day never double-count base pay or deductions
+    grouped_att_by_date: dict[str, list[models.Attendance]] = {}
+    for a, ds in filtered_att_pairs:
+        grouped_att_by_date.setdefault(ds, []).append(a)
+
     attendances = []
     present_count = 0
     half_day_count = 0
@@ -381,13 +448,21 @@ def get_employee_full_report(
     holiday_count = 0
     total_hours = 0.0
     total_perm_hours = 0.0
+    total_perm_deduction = 0.0
+    total_applicable_deduction = 0.0
+    total_gross_att_salary = 0.0
     total_att_salary = 0.0
     total_hol_pay = 0.0
-    for a in raw_att:
-        ds = _to_date_str(a.date)
-        if not _in_range(ds):
-            continue
-        st = (a.status or "Present").strip()
+    emp_dh = resolve_employee_daily_hours(emp, settings)
+
+    for ds, day_rows in grouped_att_by_date.items():
+        # Primary attendance row for the date: prefer closed/non-absent or latest record
+        non_rejected_primary = [
+            r for r in day_rows
+            if not (getattr(r, "id", None) is not None and int(r.id) in rejected_att_ids)
+        ]
+        primary_a = (non_rejected_primary[-1] if non_rejected_primary else day_rows[-1])
+        st = (primary_a.status or "Present").strip()
         st_l = st.lower()
         if st_l == "absent":
             absent_count += 1
@@ -398,26 +473,105 @@ def get_employee_full_report(
         else:
             present_count += 1
 
-        hrs = round(float(a.hours_worked or 0.0), 2)
-        ph = round(float(a.permission_hours or 0.0), 2)
-        calc_sal = round(float(getattr(a, "calculated_daily_salary", 0.0) or 0.0), 2)
-        hol_pay = round(float(getattr(a, "holiday_additional_pay", 0.0) or 0.0), 2)
+        hrs = round(float(primary_a.hours_worked or 0.0), 2)
+        hol_pay = round(float(getattr(primary_a, "holiday_additional_pay", 0.0) or 0.0), 2)
+        att_d = primary_a.date.date() if hasattr(primary_a.date, "date") else (parse_date_only(ds) or date.today())
+        is_hol = att_d in hol_dates
+
+        # Consolidate permissions on this day cleanly across same-day records
+        raw_perm_total = 0.0
+        approved_perm_total = 0.0
+        rejected_perm_total = 0.0
+        reasons: list[str] = []
+        notes_list: list[str] = []
+        for r in day_rows:
+            rp = round(max(0.0, float(getattr(r, "permission_hours", 0.0) or 0.0)), 2)
+            r_id = getattr(r, "id", None)
+            r_st_l = (getattr(r, "status", None) or "").strip().lower()
+            is_rej = (r_id is not None and int(r_id) in rejected_att_ids) or ("reject" in r_st_l)
+            if rp > 0:
+                raw_perm_total += rp
+                if is_rej:
+                    rejected_perm_total += rp
+                else:
+                    approved_perm_total += rp
+            rr = (getattr(r, "permission_reason", None) or "").strip()
+            if rr and rr not in reasons:
+                reasons.append(rr)
+            rn = (getattr(r, "notes", None) or "").strip()
+            if rn and rn not in notes_list:
+                notes_list.append(rn)
+
+        elig_cap = get_eligible_working_hours(st, hrs, emp_dh)
+        eff_approved_perm = round(min(approved_perm_total, elig_cap) if elig_cap > 0 else 0.0, 2)
+        is_perm_rejected = raw_perm_total > 0 and approved_perm_total <= 0.001
+        display_perm_hrs = round(min(raw_perm_total, elig_cap) if (is_perm_rejected and elig_cap > 0) else (rejected_perm_total if is_perm_rejected else eff_approved_perm), 2)
+
+        resolved = resolve_attendance_day_financials(
+            emp=emp,
+            att_date=att_d,
+            status=st,
+            hours_worked=hrs,
+            permission_hours=display_perm_hrs if is_perm_rejected else eff_approved_perm,
+            saved_calculated_daily_salary=getattr(primary_a, "calculated_daily_salary", None),
+            saved_holiday_additional_pay=hol_pay,
+            is_holiday=is_hol,
+            settings=settings,
+            is_permission_rejected=is_perm_rejected,
+        )
+
+        gross_daily_sal = round(float(resolved["calculated_daily_salary"]), 2)
+        before_perm_sal = round(float(resolved["daily_salary_before_permission"]), 2)
+        eff_hol_pay = round(float(resolved["holiday_additional_pay"]), 2)
+        perm_ded = round(float(resolved["permission_deduction"]), 2)
+        applicable_ded = round(float(resolved["applicable_deduction"]), 2)
+        final_payable_sal = round(float(resolved["final_payable_salary"]), 2)
+
+        exp_hrs = float(resolved.get("daily_working_hours") or 0.0)
+        perm_status = None
+        perm_type = None
+        if display_perm_hrs > 0:
+            if is_perm_rejected:
+                perm_status = "Rejected"
+                perm_type = "Rejected (No Deduction)"
+            else:
+                perm_status = "Approved"
+                if perm_ded > 0:
+                    perm_type = "Salary Deductible"
+                elif hrs > 0 and exp_hrs > 0 and hrs < exp_hrs - 0.01:
+                    perm_type = "Adjusted in Worked Hours"
+                else:
+                    perm_type = "No Salary Deduction"
+
+        perm_reason = "; ".join(reasons) or None
+        combined_notes = "; ".join(notes_list) or primary_a.notes
         total_hours += hrs
-        total_perm_hours += ph
-        total_att_salary += calc_sal
-        total_hol_pay += hol_pay
+        total_perm_hours += display_perm_hrs
+        total_perm_deduction += perm_ded
+        total_applicable_deduction += applicable_ded
+        total_gross_att_salary += gross_daily_sal
+        total_att_salary += final_payable_sal
+        total_hol_pay += eff_hol_pay
         attendances.append({
-            "id": a.id,
+            "id": primary_a.id,
             "date": ds,
             "status": st,
             "hours_worked": hrs,
-            "permission_hours": ph,
-            "permission_reason": a.permission_reason,
-            "calculated_daily_salary": calc_sal,
-            "holiday_additional_pay": hol_pay,
-            "notes": a.notes,
-            "payroll_id": a.payroll_id,
-            "is_closed": bool((a.is_closed or 0) == 1 or (a.payroll_id or 0) > 0),
+            "expected_hours": exp_hrs,
+            "permission_hours": display_perm_hrs,
+            "permission_status": perm_status,
+            "permission_reason": perm_reason,
+            "permission_type": perm_type,
+            "permission_deduction": perm_ded,
+            "applicable_deduction": applicable_ded,
+            "daily_salary_before_permission": before_perm_sal,
+            "calculated_daily_salary": gross_daily_sal,
+            "final_payable_salary": final_payable_sal,
+            "holiday_additional_pay": eff_hol_pay,
+            "notes": combined_notes,
+            "payroll_id": primary_a.payroll_id,
+            "is_closed": any(bool((getattr(r, "is_closed", 0) or 0) == 1 or (getattr(r, "payroll_id", 0) or 0) > 0) for r in day_rows),
+            "permission_entries_count": sum(1 for r in day_rows if (getattr(r, "permission_hours", 0.0) or 0.0) > 0),
         })
     attendances.sort(key=lambda r: (r["date"], r["id"]), reverse=True)
 
@@ -592,6 +746,7 @@ def get_employee_full_report(
             "from_date": p.from_date,
             "to_date": p.to_date,
             "create_date": p.create_date,
+            "payment_date": getattr(p, "payment_date", None),
             "wage_type": p.wage_type,
             "wage_rate": round(float(p.wage_rate or 0.0), 2),
             "payable_days": round(float(p.payable_days or 0.0), 2),
@@ -634,6 +789,9 @@ def get_employee_full_report(
             "holiday_days": holiday_count,
             "total_hours_worked": round(total_hours, 2),
             "total_permission_hours": round(total_perm_hours, 2),
+            "total_permission_deduction": round(total_perm_deduction, 2),
+            "total_applicable_deduction": round(total_applicable_deduction, 2),
+            "total_gross_attendance_salary": round(total_gross_att_salary, 2),
             "total_attendance_salary": round(total_att_salary, 2),
             "total_holiday_pay": round(total_hol_pay, 2),
             "salary_wages_count": len(salary_wages),
@@ -1161,7 +1319,7 @@ def create_attendance(
             models.WageRecord.date >= day_start,
             models.WageRecord.date < day_end,
         ).first()
-        wage_amt = round(comp["calculated_daily_salary"] + comp["holiday_additional_pay"], 2)
+        wage_amt = round(max(0.0, float(comp["final_payable_salary"])), 2)
         if wage_amt > 0:
             desc = (
                 f"Hourly Wage: {hours_worked:.1f} hrs @ ₹{emp.wage_rate}/hr ({date_fmt})"
@@ -1242,6 +1400,9 @@ def _ensure_payroll_payment_columns(db: Session):
             db.commit()
         if "payment_account" not in cols:
             db.execute(text("ALTER TABLE payrolls ADD COLUMN payment_account VARCHAR(255)"))
+            db.commit()
+        if "payment_date" not in cols:
+            db.execute(text("ALTER TABLE payrolls ADD COLUMN payment_date VARCHAR(255)"))
             db.commit()
         for tbl_name in ("payrolls", "wage_records", "transactions"):
             if tbl_name in tables:
@@ -1371,6 +1532,7 @@ def _build_company_payroll_previews(
             ).all()
         )
 
+        rejected_att_ids = _get_rejected_attendance_ids(db, [a.id for a in attendances if a.id is not None])
         calc = calculate_employee_period_payroll(
             emp=emp,
             from_date=d_from,
@@ -1383,6 +1545,7 @@ def _build_company_payroll_previews(
             previous_unpaid_balance=prev_unpaid,
             advance_deduction_rows=deduction_rows,
             payment_rows=payment_rows,
+            rejected_attendance_ids=rejected_att_ids,
         )
         calc["link_wage_record_ids"] = [
             w.id for w in (job_work_rows + advance_rows + deduction_rows + payment_rows) if w.id is not None
@@ -1761,6 +1924,108 @@ def update_payroll_remarks(
     return p
 
 
+@router.delete("/payroll/{payroll_id}/payment", response_model=schemas.Payroll)
+def delete_payroll_settlement(
+    payroll_id: int,
+    company: models.Company = Depends(get_current_company),
+    current_user: models.User = Depends(require_permission("hr.payroll", "delete", fallback="hr.payroll.disburse")),
+    db: Session = Depends(get_tenant_db),
+):
+    """
+    Deletes a Payroll payment / advance-deduction settlement from Employee Account Ledger
+    and Daily Ledger without deleting the underlying Payroll batch record, enforcing verification locks
+    and recalculating payment account balances.
+    """
+    _ensure_payroll_payment_columns(db)
+    p = db.query(models.Payroll).filter(
+        or_(models.Payroll.company_id == company.id, models.Payroll.company_id.is_(None)),
+        models.Payroll.id == payroll_id,
+    ).first()
+    if not p:
+        raise HTTPException(status_code=404, detail="Payroll record not found")
+
+    VerificationLockGuard.check_mutation_allowed(
+        db=db,
+        current_user=current_user,
+        entity_type="payrolls",
+        entity_id=payroll_id,
+    )
+
+    from services.ledger_cascade_service import delete_linked_ledger_transactions
+
+    settlement_rows = db.query(models.WageRecord).filter(
+        or_(models.WageRecord.company_id == company.id, models.WageRecord.company_id.is_(None)),
+        models.WageRecord.payroll_id == payroll_id,
+        models.WageRecord.description.in_(["Payment", "Advance Deduction"]),
+    ).all()
+    for sr in settlement_rows:
+        db.delete(sr)
+
+    delete_linked_ledger_transactions(
+        db,
+        company.id,
+        source_modules=("HR_PAYROLL",),
+        record_ids=[payroll_id],
+        module_names=("HR", "Payroll", "HR & Payroll"),
+        source_txn_types=("PAYROLL_PAYMENT",),
+    )
+
+    is_final_att_sal = False
+    if p.calculation_breakdown:
+        try:
+            bd = json.loads(p.calculation_breakdown)
+            is_final_att_sal = bool(bd.get("attendance_salary_is_final_payable"))
+        except Exception:
+            is_final_att_sal = False
+
+    gross = float(p.gross_salary or 0.0)
+    perm_ded = float(p.permission_deduction or 0.0)
+    net_sal, total_deductions, balance, new_status = resolve_payroll_payment_settlement(
+        gross=gross,
+        perm_ded=perm_ded,
+        is_final_att_sal=is_final_att_sal,
+        adv_ded=0.0,
+        paid_amt=0.0,
+    )
+
+    before_state = {
+        "paid_amount": p.paid_amount,
+        "advance_deduction": p.advance_deduction,
+        "payment_date": getattr(p, "payment_date", None),
+        "payment_account": p.payment_account,
+        "status": p.status,
+    }
+    p.advance_deduction = 0.0
+    p.deductions = total_deductions
+    p.net_salary = net_sal
+    p.paid_amount = 0.0
+    p.balance = balance
+    p.status = new_status
+    p.payment_date = None
+    p.payment_account_id = None
+    p.payment_account = None
+
+    GovernanceAuditHook.record_audit(
+        db=db,
+        actor=current_user,
+        action="PAYROLL_SETTLEMENT_DELETED",
+        entity_type="payrolls",
+        entity_id=payroll_id,
+        company_id=company.id,
+        organisation_id=getattr(current_user, "organization_id", None),
+        before_state=before_state,
+        after_state={
+            "paid_amount": 0.0,
+            "advance_deduction": 0.0,
+            "balance": balance,
+            "status": new_status,
+        },
+    )
+    db.commit()
+    db.refresh(p)
+    return p
+
+
 @router.post("/payroll/{payroll_id}/payment", response_model=schemas.Payroll)
 def record_payroll_payment(
     payroll_id: int,
@@ -1788,6 +2053,10 @@ def record_payroll_payment(
     paid_amt = float(req.paid_amount or 0.0)
     if adv_ded < 0 or paid_amt < 0:
         raise HTTPException(status_code=400, detail="Deduction and paid amounts cannot be negative.")
+    if getattr(req, "permission_deduction", None) is not None and float(req.permission_deduction) < 0:
+        raise HTTPException(status_code=400, detail="Permission deduction cannot be negative.")
+    if getattr(req, "net_salary", None) is not None and not math.isfinite(float(req.net_salary)):
+        raise HTTPException(status_code=400, detail="Invalid Final Net Salary amount.")
 
     pay_date_str = (req.payment_date or datetime.utcnow().strftime("%Y-%m-%d")).strip()[:10]
     try:
@@ -1825,6 +2094,10 @@ def record_payroll_payment(
             is_final_att_sal = False
 
     gross = float(p.gross_salary or 0.0)
+    if getattr(req, "permission_deduction", None) is not None:
+        if not math.isfinite(float(req.permission_deduction)):
+            raise HTTPException(status_code=400, detail="Invalid Permission Deduction amount.")
+        p.permission_deduction = round(float(req.permission_deduction), 2)
     perm_ded = float(p.permission_deduction or 0.0)
     net_sal, total_deductions, balance, new_status = resolve_payroll_payment_settlement(
         gross=gross,
@@ -1832,6 +2105,7 @@ def record_payroll_payment(
         is_final_att_sal=is_final_att_sal,
         adv_ded=adv_ded,
         paid_amt=paid_amt,
+        net_salary_override=getattr(req, "net_salary", None),
     )
 
     p.advance_deduction = round(adv_ded, 2)
@@ -1840,6 +2114,9 @@ def record_payroll_payment(
     p.paid_amount = round(paid_amt, 2)
     p.balance = balance
     p.status = new_status
+    p.payment_date = pay_date_str if (paid_amt > 0 or adv_ded > 0) else getattr(p, "payment_date", None)
+    if paid_amt == 0 and adv_ded == 0:
+        p.payment_date = None
     if selected_acc is not None:
         p.payment_account_id = selected_acc.id
         p.payment_account = selected_acc.name
@@ -2003,8 +2280,111 @@ def record_payroll_payment(
             "paid_amount": p.paid_amount,
             "balance": p.balance,
             "status": p.status,
+            "payment_date": p.payment_date,
             "payment_account_id": p.payment_account_id,
             "payment_account": p.payment_account,
+        },
+    )
+    db.commit()
+    db.refresh(p)
+    return p
+
+
+@router.delete("/payroll/{payroll_id}/payment", response_model=schemas.Payroll)
+def delete_payroll_settlement(
+    payroll_id: int,
+    company: models.Company = Depends(get_current_company),
+    current_user: models.User = Depends(require_permission("hr.payroll", "delete", fallback="hr.payroll.disburse")),
+    db: Session = Depends(get_tenant_db),
+):
+    """
+    Deletes a Payroll payment / advance-deduction settlement from Employee Account Ledger
+    and Daily Ledger without deleting the underlying Payroll batch record, enforcing verification locks
+    and recalculating payment account balances.
+    """
+    _ensure_payroll_payment_columns(db)
+    p = db.query(models.Payroll).filter(
+        or_(models.Payroll.company_id == company.id, models.Payroll.company_id.is_(None)),
+        models.Payroll.id == payroll_id,
+    ).first()
+    if not p:
+        raise HTTPException(status_code=404, detail="Payroll record not found")
+
+    VerificationLockGuard.check_mutation_allowed(
+        db=db,
+        current_user=current_user,
+        entity_type="payrolls",
+        entity_id=payroll_id,
+    )
+
+    from services.ledger_cascade_service import delete_linked_ledger_transactions
+
+    settlement_rows = db.query(models.WageRecord).filter(
+        or_(models.WageRecord.company_id == company.id, models.WageRecord.company_id.is_(None)),
+        models.WageRecord.payroll_id == payroll_id,
+        models.WageRecord.description.in_(["Payment", "Advance Deduction"]),
+    ).all()
+    for sr in settlement_rows:
+        db.delete(sr)
+
+    delete_linked_ledger_transactions(
+        db,
+        company.id,
+        source_modules=("HR_PAYROLL",),
+        record_ids=[payroll_id],
+        module_names=("HR", "Payroll", "HR & Payroll"),
+        source_txn_types=("PAYROLL_PAYMENT",),
+    )
+
+    is_final_att_sal = False
+    if p.calculation_breakdown:
+        try:
+            bd = json.loads(p.calculation_breakdown)
+            is_final_att_sal = bool(bd.get("attendance_salary_is_final_payable"))
+        except Exception:
+            is_final_att_sal = False
+
+    gross = float(p.gross_salary or 0.0)
+    perm_ded = float(p.permission_deduction or 0.0)
+    net_sal, total_deductions, balance, new_status = resolve_payroll_payment_settlement(
+        gross=gross,
+        perm_ded=perm_ded,
+        is_final_att_sal=is_final_att_sal,
+        adv_ded=0.0,
+        paid_amt=0.0,
+    )
+
+    before_state = {
+        "paid_amount": p.paid_amount,
+        "advance_deduction": p.advance_deduction,
+        "payment_date": getattr(p, "payment_date", None),
+        "payment_account": p.payment_account,
+        "status": p.status,
+    }
+    p.advance_deduction = 0.0
+    p.deductions = total_deductions
+    p.net_salary = net_sal
+    p.paid_amount = 0.0
+    p.balance = balance
+    p.status = new_status
+    p.payment_date = None
+    p.payment_account_id = None
+    p.payment_account = None
+
+    GovernanceAuditHook.record_audit(
+        db=db,
+        actor=current_user,
+        action="PAYROLL_SETTLEMENT_DELETED",
+        entity_type="payrolls",
+        entity_id=payroll_id,
+        company_id=company.id,
+        organisation_id=getattr(current_user, "organization_id", None),
+        before_state=before_state,
+        after_state={
+            "paid_amount": 0.0,
+            "advance_deduction": 0.0,
+            "balance": balance,
+            "status": new_status,
         },
     )
     db.commit()
@@ -2573,15 +2953,12 @@ def delete_employee_advance(
     if (adv.description or "").strip() != "Advance":
         raise HTTPException(status_code=400, detail="Only standalone Advance disbursements can be deleted via this endpoint.")
 
-    if adv.payroll_id and int(adv.payroll_id) > 0:
-        existing_payroll = db.query(models.Payroll).filter(models.Payroll.id == int(adv.payroll_id)).first()
-        if existing_payroll:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=f"Cannot delete this Advance because it is settled inside Payroll #{existing_payroll.id}. Delete the Payroll first.",
-            )
+    from services.ledger_cascade_service import (
+        delete_linked_ledger_transactions,
+        validate_and_unlink_advance_from_payroll,
+    )
 
-    from services.ledger_cascade_service import delete_linked_ledger_transactions
+    validate_and_unlink_advance_from_payroll(db, current_user, adv)
 
     deleted_txn_ids = delete_linked_ledger_transactions(
         db,

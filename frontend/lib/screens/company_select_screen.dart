@@ -754,11 +754,17 @@ class _CompanySelectScreenState extends State<CompanySelectScreen> {
 
                       if (canAddCompany) ...[
                         Card(
-                          color: Colors.teal.shade50,
+                          color: Theme.of(context).brightness == Brightness.dark
+                              ? Colors.teal.withValues(alpha: 0.16)
+                              : Colors.teal.shade50,
                           elevation: 0,
                           shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(10),
-                            side: BorderSide(color: Colors.teal.shade300),
+                            side: BorderSide(
+                              color: Theme.of(context).brightness == Brightness.dark
+                                  ? Colors.tealAccent.withValues(alpha: 0.4)
+                                  : Colors.teal.shade300,
+                            ),
                           ),
                           child: ListTile(
                             leading: CircleAvatar(

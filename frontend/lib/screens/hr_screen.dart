@@ -1389,6 +1389,7 @@ class _WagesTabState extends State<WagesTab> {
                     final fromDate = batch['from_date']?.toString() ?? '';
                     final toDate = batch['to_date']?.toString() ?? '';
                     final createDate = batch['create_date']?.toString() ?? '';
+                    final paymentDate = batch['payment_date']?.toString().trim() ?? '';
                     final empCount = (batch['employee_count'] as num? ?? 0).toInt();
                     final totalGross = ((batch['total_gross'] as num?) ?? 0).toDouble();
                     final totalNet = ((batch['total_net'] as num?) ?? 0).toDouble();
@@ -1572,7 +1573,9 @@ class _WagesTabState extends State<WagesTab> {
                               ),
                               const SizedBox(height: 6),
                               Text(
-                                'Created: $createDate',
+                                paymentDate.isNotEmpty
+                                    ? 'Payment Date: ${FormatService.formatDate(paymentDate)}'
+                                    : 'Payment Date: Not Paid',
                                 style: TextStyle(fontSize: 11, color: Colors.grey.shade600),
                               ),
                             ],
@@ -2921,7 +2924,7 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
                         keyboardType: const TextInputType.numberWithOptions(decimal: true),
                       ),
                     ],
-                    if (!isUnworked && wageType != 'Hourly' && wageType != 'Hour') ...[
+                    if (!isUnworked) ...[
                       const SizedBox(height: 10),
                       Text(
                         'Permission / Less Time Worked (Conv. Rate: ${FormatService.currencySymbol}${effectivePermRate.toStringAsFixed(2)}/hr)',
@@ -4207,14 +4210,17 @@ class _PayrollBatchScreenState extends State<PayrollBatchScreen> {
       attIncludesPermAndAdj = rawBd['attendance_salary_is_final_payable'] == true;
     }
 
-    final double? uiBalance = gross > 0
+    final double flooredPermDed = CalculationService.floorTo5And10(permDed);
+    final double formulaNet = CalculationService.calculateNetSalary(
+      grossSalary: gross,
+      advanceDeduction: advDed,
+      permissionDeduction: attIncludesPermAndAdj ? 0.0 : flooredPermDed,
+      salaryAdjustment: 0.0,
+    );
+    final double effectiveNet = emp['net_salary'] != null ? netSal : formulaNet;
+    final double? uiBalance = (gross > 0 || emp['net_salary'] != null)
         ? CalculationService.calculatePayrollBalance(
-            netSalary: CalculationService.calculateNetSalary(
-              grossSalary: gross,
-              advanceDeduction: advDed,
-              permissionDeduction: attIncludesPermAndAdj ? 0.0 : permDed,
-              salaryAdjustment: 0.0,
-            ),
+            netSalary: effectiveNet,
             paidAmount: paid,
           )
         : null;
@@ -4331,6 +4337,13 @@ class _PayrollBatchScreenState extends State<PayrollBatchScreen> {
                                     Text(emp['employee_name'] ?? '', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 16)),
                                     const SizedBox(height: 4),
                                     Text(emp['designation'] ?? '', style: TextStyle(fontSize: 13, color: Colors.grey[600])),
+                                    if (((emp['payment_date'] ?? emp['ledger_payment_date'] ?? emp['wr_payment_date'])?.toString().trim() ?? '').isNotEmpty) ...[
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        'Payment Date: ${FormatService.formatDate(emp['payment_date'] ?? emp['ledger_payment_date'] ?? emp['wr_payment_date'])}',
+                                        style: TextStyle(fontSize: 11.5, color: Colors.teal.shade700, fontWeight: FontWeight.w500),
+                                      ),
+                                    ],
                                     RemarkDisplayWidget(remarks: emp['remarks'], dense: true),
                                   ],
                                 ),
@@ -4415,13 +4428,49 @@ class _PayslipScreenState extends State<PayslipScreen> {
   String? _selectedPaymentAccountName;
 
   late TextEditingController _deductionCtrl;
+  late TextEditingController _netSalaryCtrl;
   late TextEditingController _paidCtrl;
   late TextEditingController _remarkCtrl;
+  late DateTime _paymentDate;
+  bool _netSalaryManuallyEdited = false;
 
   late double attendanceSalary;
   late double jobworkSalary;
   late double grossSalary;
   late double advanceReceived;
+
+  bool _isAttendanceIncludesPermAndAdj() {
+    final rawBd = widget.payroll['calculation_breakdown'];
+    if (rawBd is String && rawBd.trim().isNotEmpty) {
+      try {
+        final dec = jsonDecode(rawBd);
+        if (dec is Map) return dec['attendance_salary_is_final_payable'] == true;
+      } catch (_) {}
+    } else if (rawBd is Map) {
+      return rawBd['attendance_salary_is_final_payable'] == true;
+    }
+    return false;
+  }
+
+  double _rawPermissionDeduction() =>
+      ((widget.payroll['permission_deduction'] as num?) ?? 0).toDouble();
+
+  double _flooredPermissionDeduction() =>
+      CalculationService.floorTo5And10(_rawPermissionDeduction());
+
+  double _computeAutoNetSalary(double advanceDeduction) {
+    final bool attIncl = _isAttendanceIncludesPermAndAdj();
+    final double flooredPerm = _flooredPermissionDeduction();
+    final double rawNet = grossSalary - advanceDeduction - (attIncl ? 0.0 : flooredPerm);
+    return CalculationService.ceilTo5And10(rawNet);
+  }
+
+  String _formatEditableNetSalary(double value) {
+    final double cleaned = double.parse(value.toStringAsFixed(2));
+    return cleaned == cleaned.roundToDouble()
+        ? cleaned.toStringAsFixed(0)
+        : cleaned.toStringAsFixed(2);
+  }
 
   @override
   void initState() {
@@ -4433,14 +4482,31 @@ class _PayslipScreenState extends State<PayslipScreen> {
 
     final deduction = ((widget.payroll['advance_deduction'] as num?) ?? 0).toDouble();
     final paid = ((widget.payroll['paid_amount'] as num?) ?? 0).toDouble();
+    final bool attIncl = _isAttendanceIncludesPermAndAdj();
+    final double unroundedFormulaNet = grossSalary - deduction - (attIncl ? 0.0 : _rawPermissionDeduction());
+    final double autoInitialNet = _computeAutoNetSalary(deduction);
+    final double? savedNet = (widget.payroll['net_salary'] as num?)?.toDouble();
+
+    double initialNet = autoInitialNet;
+    if (savedNet != null && (savedNet - unroundedFormulaNet).abs() > 0.01) {
+      initialNet = savedNet;
+      _netSalaryManuallyEdited = (savedNet - autoInitialNet).abs() > 0.01;
+    }
 
     _deductionCtrl = TextEditingController(
       text: deduction > 0 ? deduction.toStringAsFixed(deduction == deduction.roundToDouble() ? 0 : 2) : '',
     );
+    _netSalaryCtrl = TextEditingController(text: _formatEditableNetSalary(initialNet));
     _paidCtrl = TextEditingController(
       text: paid > 0 ? paid.toStringAsFixed(paid == paid.roundToDouble() ? 0 : 2) : '',
     );
     _remarkCtrl = TextEditingController();
+    _paymentDate = FormatService.tryParseDate(
+          widget.payroll['payment_date'] ??
+              widget.payroll['ledger_payment_date'] ??
+              widget.payroll['wr_payment_date'],
+        ) ??
+        DateTime.now();
 
     _loadData();
   }
@@ -4448,6 +4514,7 @@ class _PayslipScreenState extends State<PayslipScreen> {
   @override
   void dispose() {
     _deductionCtrl.dispose();
+    _netSalaryCtrl.dispose();
     _paidCtrl.dispose();
     _remarkCtrl.dispose();
     super.dispose();
@@ -4533,13 +4600,39 @@ class _PayslipScreenState extends State<PayslipScreen> {
       }
     } catch (_) {}
 
+    double alreadyCountedDed = 0.0;
+    DateTime? inferredPaymentDate;
+    for (final d in details) {
+      final dDesc = d['description']?.toString() ?? '';
+      if (dDesc == 'Advance Deduction') {
+        final dDate = (d['date']?.toString() ?? '').split('T').first;
+        if (dDate.isEmpty || toDate.isEmpty || dDate.compareTo(toDate) <= 0) {
+          alreadyCountedDed += (d['amount'] as num?)?.toDouble() ?? 0.0;
+        }
+      }
+      if ((dDesc == 'Payment' || dDesc == 'Advance Deduction') && inferredPaymentDate == null) {
+        inferredPaymentDate = FormatService.tryParseDate(d['date']);
+      }
+    }
+
+    final explicitSavedDate = FormatService.tryParseDate(
+      widget.payroll['payment_date'] ??
+          widget.payroll['ledger_payment_date'] ??
+          widget.payroll['wr_payment_date'],
+    );
+
     if (!mounted) return;
     setState(() {
       _details = details;
-      _advanceBalance = bal;
+      _advanceBalance = double.parse((bal + alreadyCountedDed).toStringAsFixed(2));
       _paymentAccountOptions = loadedOptions;
       _selectedPaymentAccountId = chosenId;
       _selectedPaymentAccountName = chosenName;
+      if (explicitSavedDate != null) {
+        _paymentDate = explicitSavedDate;
+      } else if (inferredPaymentDate != null) {
+        _paymentDate = inferredPaymentDate;
+      }
       _isLoading = false;
     });
   }
@@ -4573,6 +4666,15 @@ class _PayslipScreenState extends State<PayslipScreen> {
       return;
     }
 
+    final rawNetText = _netSalaryCtrl.text.trim();
+    final editedNetSalary = double.tryParse(rawNetText);
+    if (rawNetText.isEmpty || editedNetSalary == null || !editedNetSalary.isFinite) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Please enter a valid Final Net Salary amount.'), backgroundColor: Colors.red),
+      );
+      return;
+    }
+
     if (paid > 0 && (_paymentAccountOptions.isEmpty || _selectedPaymentAccountId == null)) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -4589,31 +4691,12 @@ class _PayslipScreenState extends State<PayslipScreen> {
 
     setState(() => _isLoading = true);
     final api = Provider.of<ApiService>(context, listen: false);
-    final date = DateTime.now().toIso8601String().split('T').first;
+    final date = FormatService.toIsoDate(_paymentDate);
 
-    Map<String, dynamic> bdMap = {};
-    final rawBd = widget.payroll['calculation_breakdown'];
-    if (rawBd is String && rawBd.trim().isNotEmpty) {
-      try {
-        final dec = jsonDecode(rawBd);
-        if (dec is Map) bdMap = Map<String, dynamic>.from(dec);
-      } catch (_) {}
-    } else if (rawBd is Map) {
-      bdMap = Map<String, dynamic>.from(rawBd);
-    }
-    final bool attendanceIncludesPermAndAdj = bdMap['attendance_salary_is_final_payable'] == true;
-    final double permDeduction = (widget.payroll['permission_deduction'] as num? ?? 0).toDouble();
-    final double netSalary = CalculationService.calculateNetSalary(
-      grossSalary: grossSalary,
-      advanceDeduction: deduction,
-      permissionDeduction: attendanceIncludesPermAndAdj ? 0.0 : permDeduction,
-      salaryAdjustment: 0.0,
-    );
-    final double uiBalance = CalculationService.calculatePayrollBalance(
-      netSalary: netSalary,
-      paidAmount: paid,
-    );
-    final bool isSettledToZero = uiBalance.abs() < 0.5 && (paid > 0 || deduction > 0 || netSalary <= 0.5);
+    final double flooredPermDeduction = _flooredPermissionDeduction();
+    final double netSalary = double.parse(editedNetSalary.toStringAsFixed(2));
+    final double uiBalance = double.parse((netSalary - paid).toStringAsFixed(2));
+    final bool isSettledToZero = uiBalance.abs() < 0.5 && (paid > 0 || deduction > 0 || netSalary.abs() <= 0.5);
 
     try {
       await api.updatePayrollPayment(
@@ -4625,6 +4708,8 @@ class _PayslipScreenState extends State<PayslipScreen> {
         accountId: _selectedPaymentAccountId,
         forcePaidWhenZeroBalance: isSettledToZero,
         remarks: _remarkCtrl.text.trim(),
+        netSalary: netSalary,
+        permissionDeduction: flooredPermDeduction,
       );
       widget.onUpdated();
 
@@ -4652,7 +4737,7 @@ class _PayslipScreenState extends State<PayslipScreen> {
     final wageType = widget.payroll['wage_type']?.toString() ?? '';
     final hourlyRate = (widget.payroll['hourly_based_salary'] as num? ?? 0).toDouble();
     final totalPermHours = (widget.payroll['permission_hours'] as num? ?? 0).toDouble();
-    final permDeduction = (widget.payroll['permission_deduction'] as num? ?? 0).toDouble();
+    final permDeduction = _flooredPermissionDeduction();
     final dailyWorkingHrs = (widget.payroll['daily_working_hours'] as num? ?? 8).toDouble();
     final effConvRate = (widget.payroll['effective_conversion_rate'] as num? ?? hourlyRate).toDouble();
     final eligDays = (widget.payroll['eligible_working_days'] as num? ?? widget.payroll['payable_days'] as num? ?? 0).toDouble();
@@ -4675,17 +4760,11 @@ class _PayslipScreenState extends State<PayslipScreen> {
 
     final currentDeduction = double.tryParse(_deductionCtrl.text) ?? 0;
     final currentPaid = double.tryParse(_paidCtrl.text) ?? 0;
-    // Prevent double-deducting permission / double-counting salary adjustment when already included in Attendance Salary
-    final netSalary = CalculationService.calculateNetSalary(
-      grossSalary: grossSalary,
-      advanceDeduction: currentDeduction,
-      permissionDeduction: attendanceIncludesPermAndAdj ? 0.0 : permDeduction,
-      salaryAdjustment: 0.0,
-    );
-    final currentBalance = CalculationService.calculatePayrollBalance(
-      netSalary: netSalary,
-      paidAmount: currentPaid,
-    );
+    final double currentAdvanceBalance =
+        double.parse((_advanceBalance - currentDeduction).toStringAsFixed(2));
+    final double autoNetSalary = _computeAutoNetSalary(currentDeduction);
+    final double netSalary = double.tryParse(_netSalaryCtrl.text.trim()) ?? autoNetSalary;
+    final double currentBalance = double.parse((netSalary - currentPaid).toStringAsFixed(2));
 
     final bool hasMatchingDropdownId = _selectedPaymentAccountId != null &&
         _paymentAccountOptions.any((a) => int.tryParse(a['id'].toString()) == _selectedPaymentAccountId);
@@ -4762,7 +4841,12 @@ class _PayslipScreenState extends State<PayslipScreen> {
                     Colors.red.shade700,
                   ),
                   const SizedBox(height: 8),
-                  _payslipRow('Total Advance Balance', _advanceBalance, _advanceBalance > 0 ? Colors.red.shade700 : Colors.green.shade700, bold: true),
+                  _payslipRow(
+                    'Total Advance Balance',
+                    currentAdvanceBalance,
+                    currentAdvanceBalance > 0 ? Colors.red.shade700 : Colors.green.shade700,
+                    bold: true,
+                  ),
                   const SizedBox(height: 8),
 
                   if (widget.payroll['status'] == 'Paid')
@@ -4776,18 +4860,85 @@ class _PayslipScreenState extends State<PayslipScreen> {
                         prefixText: '${FormatService.currencySymbol} ',
                       ),
                       keyboardType: TextInputType.number,
-                      onChanged: (v) => setState(() {}),
+                      onChanged: (v) {
+                        final newDed = double.tryParse(v.trim()) ?? 0.0;
+                        setState(() {
+                          if (!_netSalaryManuallyEdited) {
+                            _netSalaryCtrl.text = _formatEditableNetSalary(_computeAutoNetSalary(newDed));
+                          }
+                        });
+                      },
                     ),
                   const SizedBox(height: 24),
 
                   const Text('SUMMARY & PAYMENT ACCOUNT', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, letterSpacing: 1)),
                   const Divider(height: 16),
-                  _payslipRow('Final Net Salary', netSalary, Colors.green.shade800, bold: true, fontSize: 16),
+                  if (widget.payroll['status'] == 'Paid')
+                    _payslipRow('Final Net Salary', netSalary, Colors.green.shade800, bold: true, fontSize: 16)
+                  else
+                    TextField(
+                      key: const Key('payslip_final_net_salary_field'),
+                      controller: _netSalaryCtrl,
+                      decoration: InputDecoration(
+                        labelText: 'Final Net Salary',
+                        border: const OutlineInputBorder(),
+                        prefixText: '${FormatService.currencySymbol} ',
+                        helperText: _netSalaryManuallyEdited
+                            ? 'Manual override (auto: ${FormatService.currencySymbol}${_formatEditableNetSalary(autoNetSalary)})'
+                            : 'Auto-rounded up to 5s & 10s (Ceiling) • Editable',
+                        suffixIcon: _netSalaryManuallyEdited
+                            ? IconButton(
+                                icon: const Icon(Icons.refresh, size: 18),
+                                tooltip: 'Reset to auto-calculated Final Net Salary',
+                                onPressed: () {
+                                  setState(() {
+                                    _netSalaryManuallyEdited = false;
+                                    _netSalaryCtrl.text = _formatEditableNetSalary(autoNetSalary);
+                                  });
+                                },
+                              )
+                            : null,
+                      ),
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 16,
+                        color: Colors.green.shade800,
+                      ),
+                      keyboardType: const TextInputType.numberWithOptions(decimal: true, signed: true),
+                      onChanged: (_) => setState(() => _netSalaryManuallyEdited = true),
+                    ),
                   const SizedBox(height: 12),
                   if (widget.payroll['status'] == 'Paid') ...[
+                    _payslipRow('Payment Date', 0, Colors.grey.shade700, customValue: FormatService.formatDate(_paymentDate)),
                     _payslipRow('Payment Paid', double.tryParse(_paidCtrl.text) ?? 0, Colors.blue.shade700),
                     _payslipRow('Payment Account', 0, Colors.grey.shade700, customValue: paidAccountDisplay),
                   ] else ...[
+                    InkWell(
+                      key: const Key('payslip_payment_date_field'),
+                      onTap: () async {
+                        final picked = await showDatePicker(
+                          context: context,
+                          initialDate: _paymentDate,
+                          firstDate: DateTime(2000),
+                          lastDate: DateTime(2100),
+                        );
+                        if (picked != null && mounted) {
+                          setState(() => _paymentDate = picked);
+                        }
+                      },
+                      child: InputDecorator(
+                        decoration: const InputDecoration(
+                          labelText: 'Payment Date',
+                          border: OutlineInputBorder(),
+                          suffixIcon: Icon(Icons.calendar_today, size: 18),
+                        ),
+                        child: Text(
+                          FormatService.formatDate(_paymentDate),
+                          style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w500),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
                     if (_paymentAccountOptions.isEmpty)
                       Container(
                         width: double.infinity,
@@ -4888,8 +5039,21 @@ class _PayslipScreenState extends State<PayslipScreen> {
                       itemBuilder: (context, idx) {
                         final item = _details[idx];
                         final double amt = (item['amount'] as num? ?? 0).toDouble();
-                        final String desc = item['description'] ?? '';
+                        final String desc = (item['description'] ?? '').toString().trim();
                         final String date = item['date'] ?? '';
+                        final int? wageId = (item['id'] as num?)?.toInt();
+                        final int pid = widget.payroll['id'] as int;
+                        final bool isSettlement = desc == 'Payment' || desc == 'Advance Deduction';
+                        final bool isAdvance = desc == 'Advance';
+                        final cp = Provider.of<CompanyProvider>(context, listen: false);
+                        final bool canDel = !cp.isReadOnly && (
+                          cp.isSuperAdmin ||
+                          cp.isCompanyAdmin ||
+                          cp.hasPermission('hr', 'delete') ||
+                          cp.hasPermission('hr.payroll', 'delete') ||
+                          cp.hasPermission('hr.payroll', 'disburse') ||
+                          cp.hasPermission('hr.advances', 'delete')
+                        );
                         return Padding(
                           padding: const EdgeInsets.symmetric(vertical: 6),
                           child: Row(
@@ -4900,11 +5064,70 @@ class _PayslipScreenState extends State<PayslipScreen> {
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
                                     Text(desc, style: const TextStyle(fontSize: 14)),
-                                    Text(date, style: TextStyle(fontSize: 12, color: Colors.grey.shade600)),
+                                    Text(FormatService.formatDate(date, fallback: date), style: TextStyle(fontSize: 12, color: Colors.grey.shade600)),
                                   ],
                                 ),
                               ),
                               Text('${FormatService.currencySymbol}${amt.toStringAsFixed(0)}', style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+                              if (canDel && (isSettlement || (isAdvance && wageId != null && wageId > 0))) ...[
+                                const SizedBox(width: 4),
+                                IconButton(
+                                  key: Key('payslip_txn_delete_${wageId ?? idx}'),
+                                  icon: const Icon(Icons.delete_outline, color: Colors.red, size: 19),
+                                  tooltip: isAdvance ? 'Delete Advance Ledger Entry' : 'Delete Payroll Settlement Entry',
+                                  onPressed: () async {
+                                    final confirm = await showDialog<bool>(
+                                      context: context,
+                                      builder: (ctx) => AlertDialog(
+                                        title: Text(isAdvance ? 'Delete Advance Entry?' : 'Delete Settlement Entry?'),
+                                        content: Text(
+                                          isAdvance
+                                              ? 'Delete this Advance entry from Account Ledger & Daily Ledger?\n(Blocked if Payroll is Paid/Deducted or Verified/Locked.)'
+                                              : 'Delete this Payroll $desc settlement from Employee Account Ledger & Daily Ledger and reset Payroll #$pid to Unpaid?\n(Blocked if Payroll is Verified/Locked.)',
+                                        ),
+                                        actions: [
+                                          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+                                          FilledButton(
+                                            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+                                            onPressed: () => Navigator.pop(ctx, true),
+                                            child: const Text('Delete'),
+                                          ),
+                                        ],
+                                      ),
+                                    );
+                                    if (confirm != true || !mounted) return;
+                                    final api = Provider.of<ApiService>(context, listen: false);
+                                    try {
+                                      if (isAdvance && wageId != null) {
+                                        await api.deleteEmployeeAdvance(wageId);
+                                        await _loadData();
+                                        widget.onUpdated();
+                                      } else if (isSettlement) {
+                                        await api.deletePayrollSettlement(pid);
+                                        widget.onUpdated();
+                                        if (mounted) Navigator.pop(context);
+                                      }
+                                      if (mounted) {
+                                        ScaffoldMessenger.of(context).showSnackBar(
+                                          SnackBar(
+                                            content: const Text('Account Ledger detail deleted and balances updated.'),
+                                            backgroundColor: Colors.green.shade700,
+                                          ),
+                                        );
+                                      }
+                                    } catch (e) {
+                                      if (mounted) {
+                                        ScaffoldMessenger.of(context).showSnackBar(
+                                          SnackBar(
+                                            content: Text('Cannot delete entry: ${e.toString().replaceFirst('Exception: ', '')}'),
+                                            backgroundColor: Colors.red.shade700,
+                                          ),
+                                        );
+                                      }
+                                    }
+                                  },
+                                ),
+                              ],
                             ],
                           ),
                         );

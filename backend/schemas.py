@@ -469,6 +469,7 @@ class PayrollBase(BaseModel):
     calculation_breakdown: Optional[str] = None
     payment_account_id: Optional[int] = None
     payment_account: Optional[str] = None
+    payment_date: Optional[str] = None
     remarks: Optional[str] = None
 
 class PayrollCreate(BaseModel):
@@ -482,6 +483,8 @@ class PayrollCreate(BaseModel):
 class PayrollPaymentRequest(BaseModel):
     advance_deduction: float = 0.0
     paid_amount: float = 0.0
+    net_salary: Optional[float] = None
+    permission_deduction: Optional[float] = None
     payment_date: Optional[str] = None
     payment_account_id: Optional[int] = None
     payment_account: Optional[str] = None

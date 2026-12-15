@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 import '../services/api_service.dart';
+import '../services/format_service.dart';
 import '../services/app_update_service.dart';
 import '../services/sync_service.dart';
 import 'app_update_dialog.dart';
@@ -188,13 +189,17 @@ class _CustomScaffoldState extends State<CustomScaffold> {
             Container(
               padding: const EdgeInsets.all(20),
               decoration: BoxDecoration(
-                color: Colors.red.shade50,
+                color: theme.brightness == Brightness.dark
+                    ? Colors.red.withValues(alpha: 0.18)
+                    : Colors.red.shade50,
                 shape: BoxShape.circle,
               ),
               child: Icon(
                 Icons.shield_outlined,
                 size: 64,
-                color: Colors.red.shade700,
+                color: theme.brightness == Brightness.dark
+                    ? Colors.red.shade300
+                    : Colors.red.shade700,
               ),
             ),
             const SizedBox(height: 24),
@@ -202,7 +207,7 @@ class _CustomScaffoldState extends State<CustomScaffold> {
               "Access Restricted",
               style: theme.textTheme.headlineSmall?.copyWith(
                 fontWeight: FontWeight.bold,
-                color: Colors.grey.shade900,
+                color: theme.colorScheme.onSurface,
               ),
               textAlign: TextAlign.center,
             ),
@@ -210,7 +215,9 @@ class _CustomScaffoldState extends State<CustomScaffold> {
             Text(
               "Your active role '${company.currentRole ?? "User"}' does not have sufficient permissions to access ${widget.title} in ${company.companyName}.",
               style: theme.textTheme.bodyMedium?.copyWith(
-                color: Colors.grey.shade600,
+                color: theme.brightness == Brightness.dark
+                    ? Colors.grey.shade300
+                    : Colors.grey.shade600,
                 height: 1.5,
               ),
               textAlign: TextAlign.center,
@@ -266,7 +273,9 @@ class _CustomScaffoldState extends State<CustomScaffold> {
                   backgroundImage: logoPath.startsWith('http')
                       ? NetworkImage(logoPath) as ImageProvider
                       : FileImage(File(logoPath)),
-                  backgroundColor: Colors.transparent,
+                  backgroundColor: Theme.of(context).brightness == Brightness.dark
+                      ? Colors.white.withValues(alpha: 0.92)
+                      : Colors.transparent,
                 ),
               ),
             Flexible(
@@ -314,7 +323,7 @@ class _CustomScaffoldState extends State<CustomScaffold> {
                       height: 20,
                       child: CircularProgressIndicator(
                         strokeWidth: 2,
-                        valueColor: AlwaysStoppedAnimation<Color>(Colors.teal.shade700),
+                        valueColor: AlwaysStoppedAnimation<Color>(Colors.tealAccent.shade200),
                       ),
                     ),
                   ),
@@ -340,7 +349,7 @@ class _CustomScaffoldState extends State<CustomScaffold> {
                 case SyncStatus.idle:
                 default:
                   icon = Icons.cloud_done;
-                  color = Colors.teal;
+                  color = Colors.tealAccent.shade200;
                   tooltip = "Cloud database connected. Tap to test connection.";
                   break;
               }
@@ -412,6 +421,7 @@ class _CustomScaffoldState extends State<CustomScaffold> {
         bottom: widget.bottom,
       ),
       drawer: Drawer(
+        width: FormatService.instance.sidebarWidth.clamp(180.0, MediaQuery.of(context).size.width * 0.85),
         child: ListView(
           padding: EdgeInsets.zero,
           children: [
@@ -427,7 +437,9 @@ class _CustomScaffoldState extends State<CustomScaffold> {
                         backgroundImage: logoPath.startsWith('http')
                             ? NetworkImage(logoPath) as ImageProvider
                             : FileImage(File(logoPath)),
-                        backgroundColor: Colors.transparent,
+                        backgroundColor: Theme.of(context).brightness == Brightness.dark
+                            ? Colors.white.withValues(alpha: 0.92)
+                            : Colors.transparent,
                       ),
                     const SizedBox(height: 8),
                     Text(
@@ -607,7 +619,9 @@ class _CustomScaffoldState extends State<CustomScaffold> {
       bottomNavigationBar: BottomAppBar(
         height: 62,
         padding: EdgeInsets.zero,
-        color: Theme.of(context).primaryColor,
+        color: Theme.of(context).brightness == Brightness.dark
+            ? Theme.of(context).appBarTheme.backgroundColor ?? const Color(0xFF0F172A)
+            : Theme.of(context).primaryColor,
         child: Row(
           mainAxisAlignment: MainAxisAlignment.spaceEvenly,
           children: [
@@ -738,10 +752,26 @@ class _CustomScaffoldState extends State<CustomScaffold> {
     required VoidCallback onTap,
     Color? color,
   }) {
-    return ListTile(
-      leading: Icon(icon, color: color),
-      title: Text(label, style: color != null ? TextStyle(color: color) : null),
-      onTap: onTap,
+    return Builder(
+      builder: (ctx) {
+        final theme = Theme.of(ctx);
+        final isDark = theme.brightness == Brightness.dark;
+        Color? effectiveColor = color;
+        if (isDark && color != null) {
+          final hsl = HSLColor.fromColor(color);
+          effectiveColor = hsl.lightness < 0.72
+              ? hsl.withLightness(0.75).toColor()
+              : color;
+        }
+        return ListTile(
+          leading: Icon(icon, color: effectiveColor ?? theme.iconTheme.color),
+          title: Text(
+            label,
+            style: TextStyle(color: effectiveColor ?? theme.colorScheme.onSurface),
+          ),
+          onTap: onTap,
+        );
+      },
     );
   }
 

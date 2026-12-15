@@ -90,10 +90,17 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
               : ((company.currentOrgName != null && company.currentOrgName!.trim().isNotEmpty)
                   ? company.currentOrgName!
                   : 'Account Manager'),
-          theme: ThemeData(
-            colorScheme: ColorScheme.fromSeed(seedColor: Colors.teal),
-            useMaterial3: true,
-          ),
+          theme: format.buildTheme(isDark: false),
+          darkTheme: format.buildTheme(isDark: true),
+          themeMode: format.themeMode,
+          localizationsDelegates: format.localizationsDelegates,
+          builder: (context, child) {
+            if (child == null) return const SizedBox.shrink();
+            return TooltipVisibility(
+              visible: format.tooltipEnabled,
+              child: child,
+            );
+          },
           home: apiService.token == null
               ? const LoginScreen()
               : ((company.isSystemLevelScope && company.hasSuperAdminAuthority)

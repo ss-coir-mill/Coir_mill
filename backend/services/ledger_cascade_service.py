@@ -427,6 +427,50 @@ def _sync_asset_maintenance_totals(db: Session, maint_id: int) -> None:
         maint.payment_status = "PARTIALLY PAID"
 
 
+def validate_and_unlink_advance_from_payroll(
+    db: Session,
+    current_user: Optional[Any],
+    adv_row: models.WageRecord,
+) -> Optional[models.Payroll]:
+    """
+    Validates whether an Advance WageRecord linked to a Payroll may be deleted:
+    - Always enforces VerificationLockGuard if the linked Payroll is verified/locked.
+    - Blocks deletion if the Payroll already finalized/settled Advance Deduction or is Paid/Carried Forward.
+    - Allows deletion when Payroll is only created (Unpaid/Partial with advance_deduction == 0)
+      and adjusts Payroll.advance_received consistently.
+    """
+    pid = int(adv_row.payroll_id or 0) if getattr(adv_row, "payroll_id", None) else 0
+    if pid <= 0:
+        return None
+    existing_p = db.query(models.Payroll).filter(models.Payroll.id == pid).first()
+    if not existing_p:
+        return None
+
+    VerificationLockGuard.check_mutation_allowed(
+        db=db,
+        current_user=current_user,
+        entity_type="payrolls",
+        entity_id=existing_p.id,
+    )
+
+    p_status = (existing_p.status or "").strip()
+    settled_ded = float(getattr(existing_p, "advance_deduction", 0.0) or 0.0)
+    if p_status in ("Paid", "Carried Forward") or settled_ded > 0.01:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"Cannot delete this Advance because Payroll #{existing_p.id} "
+                f"({existing_p.from_date} to {existing_p.to_date}) is {p_status}"
+                f"{f' with Advance Deduction of ₹{settled_ded:.2f} settled' if settled_ded > 0.01 else ''}. "
+                f"Delete the Payroll settlement first."
+            ),
+        )
+
+    adv_amt = float(getattr(adv_row, "amount", 0.0) or 0.0)
+    existing_p.advance_received = round(max(0.0, float(existing_p.advance_received or 0.0) - adv_amt), 2)
+    return existing_p
+
+
 def cascade_delete_from_transaction(
     db: Session,
     txn: models.Transaction,
@@ -459,13 +503,7 @@ def cascade_delete_from_transaction(
                 or_(models.WageRecord.company_id == eff_cid, models.WageRecord.company_id.is_(None)),
             ).first()
             if adv_row:
-                if adv_row.payroll_id and int(adv_row.payroll_id) > 0:
-                    existing_p = db.query(models.Payroll).filter(models.Payroll.id == int(adv_row.payroll_id)).first()
-                    if existing_p:
-                        raise HTTPException(
-                            status_code=status.HTTP_409_CONFLICT,
-                            detail=f"This Employee Advance is already settled in Payroll #{existing_p.id}. Delete the Payroll record instead.",
-                        )
+                validate_and_unlink_advance_from_payroll(db, current_user, adv_row)
                 db.delete(adv_row)
                 result["cascaded_module"] = "HR_ADVANCE"
             return result

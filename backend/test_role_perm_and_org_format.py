@@ -360,3 +360,163 @@ def test_org_format_settings_crud_validation_and_auth_me(db_session):
         db_session.query(models.Company).filter(models.Company.id == comp.id).delete()
         db_session.query(models.Organization).filter(models.Organization.organization_id == org.organization_id).delete()
         db_session.commit()
+
+
+def test_global_format_appearance_priority_sync_and_inheritance(db_session):
+    """
+    System SuperAdmin updating /global-format-settings must:
+    - Reject non-system admins (403)
+    - Store expanded Data, Currency & Appearance preferences
+    - Propagate automatically to ALL existing organisations
+    - Override conflicting org-level updates while global_enforced is True
+    - Automatically be inherited by newly created organisations
+    - Appear in /auth/me (global_format_settings and organisations list)
+    """
+    uid = uuid.uuid4().hex[:6]
+    org_a = models.Organization(org_name=f"OrgA {uid}", code=f"ORGA{uid}".upper(), is_active=True)
+    org_b = models.Organization(org_name=f"OrgB {uid}", code=f"ORGB{uid}".upper(), is_active=True, date_format="MM/dd/yyyy", currency_symbol="$", currency_code="USD")
+    db_session.add_all([org_a, org_b])
+    db_session.commit()
+    db_session.refresh(org_a)
+    db_session.refresh(org_b)
+
+    sa_headers = _superadmin_headers(db_session)
+    org_admin = models.User(
+        username=f"org_adm_g_{uid}",
+        hashed_password="x",
+        role="OrgAdmin",
+        organization_id=org_a.organization_id,
+        is_global_admin=False,
+        status="Active",
+        is_active=True,
+    )
+    db_session.add(org_admin)
+    db_session.commit()
+    db_session.refresh(org_admin)
+    org_headers = {"Authorization": f"Bearer {auth.create_access_token(data={'sub': org_admin.username})}"}
+
+    created_org_c_id = None
+    existing_global = db_session.query(models.AppConfiguration).filter(
+        models.AppConfiguration.scope == "global",
+        models.AppConfiguration.category == "GLOBAL_FORMAT_APPEARANCE",
+    ).all()
+    snapshot_global = [(r.status, r.extra_data) for r in existing_global]
+
+    try:
+        # 1. OrgAdmin cannot update global settings
+        denied = client.put(
+            "/global-format-settings",
+            json={"date_format": "yyyy-MM-dd", "currency_symbol": "€", "currency_code": "EUR"},
+            headers=org_headers,
+        )
+        assert denied.status_code == 403
+
+        # 2. SuperAdmin saves expanded Global Data, Currency & Appearance settings
+        prefs_payload = {
+            "time_format": "24h",
+            "currency_position": "after",
+            "number_format": "international",
+            "decimal_precision": 3,
+            "thousand_separator": ",",
+            "negative_number_format": "(1,000)",
+            "weight_unit": "ton",
+            "quantity_unit": "Bags",
+            "quantity_decimal_precision": 1,
+            "font_family": "Poppins",
+            "font_size": "Large",
+            "font_weight": "Semi-Bold",
+            "font_style": "Italic",
+            "primary_color": "#0F766E",
+            "background_color": "#FFFBEB",
+            "sidebar_width": 300,
+            "table_density": "Compact",
+            "theme_mode": "Dark Mode",
+            "high_contrast_mode": True,
+            "tooltip_enabled": False,
+            "reduced_motion": True,
+            "larger_text_mode": True,
+        }
+        g_upd = client.put(
+            "/global-format-settings",
+            json={
+                "date_format": "dd-MM-yyyy",
+                "currency_symbol": "€",
+                "currency_code": "EUR",
+                "preferences": prefs_payload,
+            },
+            headers=sa_headers,
+        )
+        assert g_upd.status_code == 200, g_upd.text
+        g_body = g_upd.json()
+        assert g_body["global_enforced"] is True
+        assert g_body["date_format"] == "dd-MM-yyyy"
+        assert g_body["currency_symbol"] == "€"
+        assert g_body["preferences"]["font_family"] == "Poppins"
+        assert g_body["preferences"]["theme_mode"] == "Dark Mode"
+        assert g_body["preferences"]["sidebar_width"] == 300
+
+        # 3. Both existing organizations received the global settings
+        for oid in (org_a.organization_id, org_b.organization_id):
+            ores = client.get(f"/organisations/{oid}/format-settings", headers=sa_headers)
+            assert ores.status_code == 200, ores.text
+            oj = ores.json()
+            assert oj["global_enforced"] is True
+            assert oj["date_format"] == "dd-MM-yyyy"
+            assert oj["currency_symbol"] == "€"
+            assert oj["preferences"]["time_format"] == "24h"
+            assert oj["preferences"]["font_family"] == "Poppins"
+
+        # 4. OrgAdmin cannot overwrite global-enforced settings at org level
+        org_try = client.put(
+            f"/organisations/{org_a.organization_id}/format-settings",
+            json={"date_format": "MM/dd/yyyy", "currency_symbol": "$", "currency_code": "USD"},
+            headers=org_headers,
+        )
+        assert org_try.status_code == 403
+
+        # 5. /auth/me delivers global_format_settings to org users
+        me_res = client.get("/auth/me", headers=org_headers)
+        assert me_res.status_code == 200, me_res.text
+        me_json = me_res.json()
+        assert me_json["global_format_settings"]["global_enforced"] is True
+        assert me_json["global_format_settings"]["date_format"] == "dd-MM-yyyy"
+        assert me_json["global_format_settings"]["preferences"]["high_contrast_mode"] is True
+
+        # 6. Newly created organisation automatically inherits global settings
+        c_res = client.post(
+            "/organisations",
+            json={"name": f"OrgC {uid}", "code": f"ORGC{uid}".upper(), "founder_name": "F3"},
+            headers=sa_headers,
+        )
+        assert c_res.status_code in (200, 201), c_res.text
+        c_body = c_res.json()
+        created_org_c_id = c_body["id"]
+        assert c_body["date_format"] == "dd-MM-yyyy"
+        assert c_body["currency_symbol"] == "€"
+        assert c_body["global_format_enforced"] is True
+        assert c_body["format_preferences"]["font_family"] == "Poppins"
+
+        # 7. Global Reset to Default propagates across orgs
+        rst = client.put("/global-format-settings", json={"reset_to_default": True}, headers=sa_headers)
+        assert rst.status_code == 200, rst.text
+        assert rst.json()["date_format"] == "dd/MM/yyyy"
+        assert rst.json()["currency_symbol"] == "₹"
+        assert rst.json()["preferences"]["theme_mode"] == "Light Mode"
+    finally:
+        if snapshot_global:
+            rows = db_session.query(models.AppConfiguration).filter(
+                models.AppConfiguration.scope == "global",
+                models.AppConfiguration.category == "GLOBAL_FORMAT_APPEARANCE",
+            ).all()
+            for idx, r in enumerate(rows):
+                if idx < len(snapshot_global):
+                    r.status, r.extra_data = snapshot_global[idx]
+        else:
+            db_session.query(models.AppConfiguration).filter(
+                models.AppConfiguration.scope == "global",
+                models.AppConfiguration.category == "GLOBAL_FORMAT_APPEARANCE",
+            ).delete(synchronize_session=False)
+        db_session.query(models.User).filter(models.User.id == org_admin.id).delete(synchronize_session=False)
+        org_ids = [org_a.organization_id, org_b.organization_id] + ([created_org_c_id] if created_org_c_id else [])
+        db_session.query(models.Organization).filter(models.Organization.organization_id.in_(org_ids)).delete(synchronize_session=False)
+        db_session.commit()

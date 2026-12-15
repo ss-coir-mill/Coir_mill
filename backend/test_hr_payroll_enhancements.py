@@ -2504,6 +2504,604 @@ def test_21_zero_rate_hours_conversion_and_employee_info_preservation(hr_env):
     assert prev_zero.json()["conversion_rate"] == pytest.approx(0.0)
 
 
+def test_payroll_5_and_10_rounding_and_editable_final_net_salary(hr_env):
+    from services.hr_calculation_service import ceil_to_5_and_10, floor_to_5_and_10
+
+    # Floor to 5s & 10s (toward -infinity)
+    assert floor_to_5_and_10(123.0) == pytest.approx(120.0)
+    assert floor_to_5_and_10(127.8) == pytest.approx(125.0)
+    assert floor_to_5_and_10(125.0) == pytest.approx(125.0)
+    assert floor_to_5_and_10(120.0) == pytest.approx(120.0)
+    assert floor_to_5_and_10(4.99) == pytest.approx(0.0)
+    assert floor_to_5_and_10(0.0) == pytest.approx(0.0)
+    assert floor_to_5_and_10(-2.0) == pytest.approx(-5.0)
+    assert floor_to_5_and_10(-5.0) == pytest.approx(-5.0)
+
+    # Ceiling to 5s & 10s (toward +infinity)
+    assert ceil_to_5_and_10(123.0) == pytest.approx(125.0)
+    assert ceil_to_5_and_10(126.2) == pytest.approx(130.0)
+    assert ceil_to_5_and_10(125.0) == pytest.approx(125.0)
+    assert ceil_to_5_and_10(120.0) == pytest.approx(120.0)
+    assert ceil_to_5_and_10(0.01) == pytest.approx(5.0)
+    assert ceil_to_5_and_10(0.0) == pytest.approx(0.0)
+    assert ceil_to_5_and_10(-2.0) == pytest.approx(0.0)
+    assert ceil_to_5_and_10(-7.0) == pytest.approx(-5.0)
+
+    hdrs = hr_env["admin_hdrs"]
+    db = database.SessionLocal()
+    try:
+        emp = models.Employee(
+            company_id=9901,
+            name="Rounding Worker",
+            designation="Operator",
+            wage_type="Daily",
+            wage_rate=808.0,
+            daily_working_hours=8.0,
+            permission_rate=101.0,
+            permission_rate_mode="manual",
+        )
+        db.add(emp)
+        db.flush()
+        acc = db.query(models.Account).filter(models.Account.company_id == 9901).first()
+        if not acc:
+            acc = models.Account(
+                company_id=9901,
+                name="Payroll Cash",
+                type="Cash",
+                opening_balance=10000.0,
+                current_balance=10000.0,
+                active=1,
+            )
+            db.add(acc)
+            db.flush()
+        acc_id, acc_name = acc.id, acc.name
+        db.commit()
+        emp_id = emp.id
+    finally:
+        db.close()
+
+    att_res = client.post(
+        "/hr/attendance",
+        json={
+            "employee_id": emp_id,
+            "date": "2026-12-08T09:00:00",
+            "status": "Present",
+            "hours_worked": 8.0,
+            "permission_hours": 1.2,
+            "permission_reason": "5-and-10 floor test",
+        },
+        headers=hdrs,
+    )
+    assert att_res.status_code == 200, att_res.text
+
+    calc = client.post(
+        "/hr/payroll/calculate",
+        json={"from_date": "2026-12-08", "to_date": "2026-12-08", "employee_ids": [emp_id]},
+        headers=hdrs,
+    )
+    assert calc.status_code == 200, calc.text
+    pid = calc.json()[0]["id"]
+
+    # Reject negative permission_deduction
+    bad_perm = client.post(
+        f"/hr/payroll/{pid}/payment",
+        json={"advance_deduction": 0.0, "paid_amount": 0.0, "permission_deduction": -5.0},
+        headers=hdrs,
+    )
+    assert bad_perm.status_code == 400
+
+    # Save edited Final Net Salary (e.g. manual override 750.0) & floored permission deduction (120.0)
+    partial = client.post(
+        f"/hr/payroll/{pid}/payment",
+        json={
+            "advance_deduction": 0.0,
+            "paid_amount": 500.0,
+            "net_salary": 750.0,
+            "permission_deduction": floor_to_5_and_10(121.2),
+            "payment_date": "2026-12-09",
+            "payment_account_id": acc_id,
+            "payment_account": acc_name,
+        },
+        headers=hdrs,
+    )
+    assert partial.status_code == 200, partial.text
+    p_json = partial.json()
+    assert p_json["permission_deduction"] == pytest.approx(120.0)
+    assert p_json["net_salary"] == pytest.approx(750.0)
+    assert p_json["balance"] == pytest.approx(250.0)
+    assert p_json["status"] == "Partial"
+
+    # Full settlement against the edited Final Net Salary
+    settled = client.post(
+        f"/hr/payroll/{pid}/payment",
+        json={
+            "advance_deduction": 0.0,
+            "paid_amount": 750.0,
+            "net_salary": 750.0,
+            "permission_deduction": 120.0,
+            "payment_date": "2026-12-09",
+            "payment_account_id": acc_id,
+            "payment_account": acc_name,
+        },
+        headers=hdrs,
+    )
+    assert settled.status_code == 200, settled.text
+    s_json = settled.json()
+    assert s_json["net_salary"] == pytest.approx(750.0)
+    assert s_json["balance"] == pytest.approx(0.0)
+    assert s_json["status"] == "Paid"
+
+    fetched = client.get(f"/hr/payroll/{pid}", headers=hdrs).json()
+    assert fetched["net_salary"] == pytest.approx(750.0)
+    assert fetched["permission_deduction"] == pytest.approx(120.0)
+    assert fetched["status"] == "Paid"
+    assert fetched["payment_date"] == "2026-12-09"
+    assert fetched["payment_date"] != fetched.get("create_date") or fetched["payment_date"] == "2026-12-09"
+
+    # Daily Ledger entry uses the specified Payment Date ("2026-12-09")
+    db_chk = database.SessionLocal()
+    try:
+        txn = db_chk.query(models.Transaction).filter(
+            models.Transaction.source_module == "HR_PAYROLL",
+            models.Transaction.source_record_id == pid,
+            models.Transaction.source_transaction_type == "PAYROLL_PAYMENT",
+        ).first()
+        assert txn is not None
+        assert txn.txn_date == "2026-12-09"
+    finally:
+        db_chk.close()
+
+
+def test_account_ledger_deletion_after_payroll_and_attendance_permission_report(hr_env):
+    """
+    1. After creating Payroll, eligible Account Ledger Details (Advance on unpaid/unsettled payroll,
+       and Payroll settlement entries on unlocked payroll) can be deleted with Daily Ledger & balance sync;
+       Verified/Locked or Paid/Deducted payroll guards remain enforced with clear error messages.
+    2. /hr/employees/{id}/report computes permission_deduction, final_payable_salary, permission_type,
+       and permission_reason accurately without defaulting to full pay when permissions apply.
+    """
+    hdrs = hr_env["admin_hdrs"]
+    db = database.SessionLocal()
+    try:
+        emp = models.Employee(
+            company_id=9901,
+            name="Perm & Ledger Worker",
+            designation="Helper",
+            wage_type="Daily",
+            wage_rate=800.0,
+            daily_working_hours=8.0,
+            permission_rate=100.0,
+            permission_rate_mode="manual",
+        )
+        zero_perm_emp = models.Employee(
+            company_id=9901,
+            name="Paid Perm Worker",
+            designation="Operator",
+            wage_type="Daily",
+            wage_rate=800.0,
+            daily_working_hours=8.0,
+            permission_rate=0.0,
+            permission_rate_mode="manual",
+        )
+        acc = db.query(models.Account).filter(models.Account.company_id == 9901).first()
+        if not acc:
+            acc = models.Account(company_id=9901, name="Main Ledger Cash", type="Cash", opening_balance=10000.0, current_balance=10000.0, active=1)
+            db.add(acc)
+        db.add_all([emp, zero_perm_emp])
+        db.commit()
+        db.refresh(emp)
+        db.refresh(zero_perm_emp)
+        db.refresh(acc)
+        emp_id = emp.id
+        zero_emp_id = zero_perm_emp.id
+        acc_id, acc_name = acc.id, acc.name
+        start_bal = float(acc.current_balance or 0.0)
+    finally:
+        db.close()
+
+    # Record attendance with full worked hours + 2h deductible permission + reason
+    r1 = client.post(
+        "/hr/attendance",
+        json={
+            "employee_id": emp_id,
+            "date": "2026-12-10T09:00:00",
+            "status": "Present",
+            "hours_worked": 8.0,
+            "permission_hours": 2.0,
+            "permission_reason": "Medical checkup",
+        },
+        headers=hdrs,
+    )
+    assert r1.status_code == 200, r1.text
+
+    # Employee with 0 permission rate (Paid Permission)
+    r2 = client.post(
+        "/hr/attendance",
+        json={
+            "employee_id": zero_emp_id,
+            "date": "2026-12-10T09:00:00",
+            "status": "Present",
+            "hours_worked": 8.0,
+            "permission_hours": 1.0,
+            "permission_reason": "Official bank errand",
+        },
+        headers=hdrs,
+    )
+    assert r2.status_code == 200, r2.text
+
+    # Verify /report shows net pay (800 - 200 = 600) + reason + type, not full 800
+    rep1 = client.get(f"/hr/employees/{emp_id}/report", headers=hdrs)
+    assert rep1.status_code == 200, rep1.text
+    rep1_j = rep1.json()
+    att1 = rep1_j["attendances"][0]
+    assert att1["permission_hours"] == pytest.approx(2.0)
+    assert att1["permission_reason"] == "Medical checkup"
+    assert att1["permission_deduction"] == pytest.approx(200.0)
+    assert att1["calculated_daily_salary"] == pytest.approx(800.0)
+    assert att1["final_payable_salary"] == pytest.approx(600.0)
+    assert rep1_j["summary"]["total_attendance_salary"] == pytest.approx(600.0)
+    assert rep1_j["summary"]["total_permission_deduction"] == pytest.approx(200.0)
+
+    # Zero permission rate keeps full payment without erroneous deduction while still showing reason
+    rep2 = client.get(f"/hr/employees/{zero_emp_id}/report", headers=hdrs)
+    assert rep2.status_code == 200, rep2.text
+    att2 = rep2.json()["attendances"][0]
+    assert att2["permission_reason"] == "Official bank errand"
+    assert att2["permission_deduction"] == pytest.approx(0.0)
+    assert att2["final_payable_salary"] == pytest.approx(800.0)
+
+    # Create two advances with Daily Ledger postings before Payroll creation
+    db = database.SessionLocal()
+    try:
+        adv_a_obj = models.WageRecord(
+            company_id=9901,
+            employee_id=emp_id,
+            description="Advance",
+            amount=300.0,
+            date=datetime.datetime(2026, 12, 10, 9, 0, 0),
+            is_paid=False,
+            payroll_id=0,
+        )
+        adv_b_obj = models.WageRecord(
+            company_id=9901,
+            employee_id=emp_id,
+            description="Advance",
+            amount=200.0,
+            date=datetime.datetime(2026, 12, 10, 9, 0, 0),
+            is_paid=False,
+            payroll_id=0,
+        )
+        db.add_all([adv_a_obj, adv_b_obj])
+        db.flush()
+        db.add_all([
+            models.Transaction(
+                company_id=9901,
+                txn_date="2026-12-10",
+                txn_type="Debit",
+                module="HR",
+                category="Advance",
+                amount=300.0,
+                payment_account=acc_name,
+                related_record_id=adv_a_obj.id,
+                source_module="HR_PAYROLL",
+                source_record_id=adv_a_obj.id,
+                source_transaction_type="EMPLOYEE_ADVANCE",
+                description="Employee Advance - Perm & Ledger Worker",
+            ),
+            models.Transaction(
+                company_id=9901,
+                txn_date="2026-12-10",
+                txn_type="Debit",
+                module="HR",
+                category="Advance",
+                amount=200.0,
+                payment_account=acc_name,
+                related_record_id=adv_b_obj.id,
+                source_module="HR_PAYROLL",
+                source_record_id=adv_b_obj.id,
+                source_transaction_type="EMPLOYEE_ADVANCE",
+                description="Employee Advance - Perm & Ledger Worker",
+            ),
+        ])
+        from services.common_account_service import recalculate_account_balance_common_aware
+        db.flush()
+        recalculate_account_balance_common_aware(db, 9901, account_name=acc_name)
+        db.commit()
+        adv_a_id = adv_a_obj.id
+        adv_b_id = adv_b_obj.id
+    finally:
+        db.close()
+
+    # Create Payroll -> links open advances to payroll_id
+    calc = client.post(
+        "/hr/payroll/calculate",
+        json={"from_date": "2026-12-10", "to_date": "2026-12-10", "employee_ids": [emp_id]},
+        headers=hdrs,
+    )
+    assert calc.status_code == 200, calc.text
+    pid = calc.json()[0]["id"]
+
+    # Deleting adv_a AFTER Payroll creation succeeds cleanly because Payroll is Unpaid & advance_deduction == 0
+    del_a = client.delete(f"/hr/advances/{adv_a_id}", headers=hdrs)
+    assert del_a.status_code == 200, del_a.text
+    db = database.SessionLocal()
+    try:
+        p_after = db.query(models.Payroll).filter(models.Payroll.id == pid).first()
+        assert float(p_after.advance_received or 0.0) == pytest.approx(200.0)
+    finally:
+        db.close()
+
+    # Settle Payroll with Paid = 400 + Advance Deduction = 200
+    pay_res = client.post(
+        f"/hr/payroll/{pid}/payment",
+        json={
+            "advance_deduction": 200.0,
+            "paid_amount": 400.0,
+            "net_salary": 400.0,
+            "payment_date": "2026-12-11",
+            "payment_account_id": acc_id,
+            "payment_account": acc_name,
+        },
+        headers=hdrs,
+    )
+    assert pay_res.status_code == 200, pay_res.text
+
+    # Deleting adv_b while Payroll is Paid/Settled is rejected clearly (409)
+    blocked_b = client.delete(f"/hr/advances/{adv_b_id}", headers=hdrs)
+    assert blocked_b.status_code == 409
+    assert "Payroll #" in blocked_b.json()["detail"]
+
+    # Delete Payroll Settlement (Account Ledger Detail) via DELETE /hr/payroll/{pid}/payment
+    del_settle = client.delete(f"/hr/payroll/{pid}/payment", headers=hdrs)
+    assert del_settle.status_code == 200, del_settle.text
+    ds_j = del_settle.json()
+    assert ds_j["status"] == "Unpaid"
+    assert ds_j["paid_amount"] == pytest.approx(0.0)
+    assert ds_j["advance_deduction"] == pytest.approx(0.0)
+    assert ds_j["payment_date"] is None
+
+    # After settlement is deleted, adv_b can now also be deleted cleanly, restoring starting account balance
+    del_b = client.delete(f"/hr/advances/{adv_b_id}", headers=hdrs)
+    assert del_b.status_code == 200, del_b.text
+    db = database.SessionLocal()
+    try:
+        acc_after = db.query(models.Account).filter(models.Account.id == acc_id).first()
+        assert float(acc_after.current_balance or 0.0) == pytest.approx(start_bal)
+    finally:
+        db.close()
+
+    # Verification Lock safeguard blocks deleting settlement on verified Payroll (no bypass)
+    from unittest.mock import patch
+    from fastapi import HTTPException
+    with patch(
+        "services.governance_guard.VerificationLockGuard.check_mutation_allowed",
+        side_effect=HTTPException(status_code=423, detail="Payroll record is verified and locked."),
+    ) as mock_guard:
+        locked_del = client.delete(f"/hr/payroll/{pid}/payment", headers=hdrs)
+        assert locked_del.status_code == 423
+        assert "verified and locked" in locked_del.json()["detail"].lower()
+        assert mock_guard.called
+
+
+def test_employee_report_and_payroll_permission_day_salary_all_scenarios(hr_env):
+    """
+    Verifies Day Salary & Permission calculations in /hr/employees/{id}/report and /hr/payroll/preview across:
+      1. No permission -> full applicable Day Salary.
+      2. Approved permission across Daily, Hourly, and Monthly wage types (incl. WageRecord sync & stale un-prorated row repair).
+      3. Rejected permission -> no unauthorized deduction in report or payroll.
+      4. Multiple permissions on the same day -> consolidated once without duplicate base salary or duplicate deductions.
+      5. Legacy net-saved attendance row -> preserved without double deduction.
+    """
+    hdrs = hr_env["admin_hdrs"]
+
+    # 1. Daily employee (₹800/day, 8h -> ₹100/hr)
+    daily_emp = client.post(
+        "/hr/employees",
+        json={"name": "Daily Perm Test", "designation": "Operator", "wage_type": "Daily", "wage_rate": 800.0, "daily_working_hours": 8.0},
+        headers=hdrs,
+    ).json()
+    # 2. Hourly employee (₹100/hr, 8h -> ₹100/hr conv)
+    hourly_emp = client.post(
+        "/hr/employees",
+        json={"name": "Hourly Perm Test", "designation": "Weaver", "wage_type": "Hourly", "wage_rate": 100.0, "daily_working_hours": 8.0},
+        headers=hdrs,
+    ).json()
+    # 3. Monthly employee (Dec 2026 has 27 working days with Sunday off -> ₹27000/27 = ₹1000/day, ₹125/hr)
+    monthly_emp = client.post(
+        "/hr/employees",
+        json={"name": "Monthly Perm Test", "designation": "Clerk", "wage_type": "Monthly", "wage_rate": 27000.0, "daily_working_hours": 8.0, "joining_date": "2026-12-01"},
+        headers=hdrs,
+    ).json()
+
+    # Daily Day 1 (No permission) -> full 800
+    assert client.post(
+        "/hr/attendance",
+        json={"employee_id": daily_emp["id"], "date": "2026-12-01T09:00:00", "status": "Present", "hours_worked": 8.0},
+        headers=hdrs,
+    ).status_code == 200
+    # Daily Day 2 (Approved 2h permission on 8h shift) -> before=800, ded=200, final=600 (+ WageRecord=600)
+    assert client.post(
+        "/hr/attendance",
+        json={
+            "employee_id": daily_emp["id"],
+            "date": "2026-12-02T09:00:00",
+            "status": "Present",
+            "hours_worked": 8.0,
+            "permission_hours": 2.0,
+            "permission_reason": "Hospital",
+        },
+        headers=hdrs,
+    ).status_code == 200
+
+    # Hourly Day 2 (8h worked + 1.5h permission) -> before=800, ded=150, final=650
+    assert client.post(
+        "/hr/attendance",
+        json={
+            "employee_id": hourly_emp["id"],
+            "date": "2026-12-02T09:00:00",
+            "status": "Present",
+            "hours_worked": 8.0,
+            "permission_hours": 1.5,
+            "permission_reason": "Personal",
+        },
+        headers=hdrs,
+    ).status_code == 200
+
+    # Monthly Day 2 (8h worked + 2h permission) -> before=1000, ded=250, final=750
+    assert client.post(
+        "/hr/attendance",
+        json={
+            "employee_id": monthly_emp["id"],
+            "date": "2026-12-02T09:00:00",
+            "status": "Present",
+            "hours_worked": 8.0,
+            "permission_hours": 2.0,
+            "permission_reason": "Bank visit",
+        },
+        headers=hdrs,
+    ).status_code == 200
+
+    # Insert direct DB test rows on Daily employee:
+    # - Dec 03: Stale un-prorated full salary (800.0) when hours_worked=6.0 & permission_hours=2.0 -> must prorate to 600, NOT show 800!
+    # - Dec 04: Rejected permission (8h worked + 2h permission flagged REJECTED in governance_registry) -> full 800, 0 deduction!
+    # - Dec 05: Multiple permission entries on the same day (1.0h "Morning" + 1.5h "Evening") -> consolidated once (800 - 250 = 550)!
+    # - Dec 06: Legacy net-saved row (calculated_daily_salary=700 for 8h + 1h perm) -> remains 700 (no double deduction)!
+    db = database.SessionLocal()
+    try:
+        stale_att = models.Attendance(
+            company_id=9901,
+            employee_id=daily_emp["id"],
+            date=datetime.datetime(2026, 12, 3, 9, 0, 0),
+            status="Present",
+            hours_worked=6.0,
+            permission_hours=2.0,
+            permission_reason="Early exit",
+            calculated_daily_salary=800.0,
+            holiday_additional_pay=0.0,
+        )
+        rej_att = models.Attendance(
+            company_id=9901,
+            employee_id=daily_emp["id"],
+            date=datetime.datetime(2026, 12, 4, 9, 0, 0),
+            status="Present",
+            hours_worked=8.0,
+            permission_hours=2.0,
+            permission_reason="Unapproved outing",
+            calculated_daily_salary=800.0,
+            holiday_additional_pay=0.0,
+        )
+        multi_1 = models.Attendance(
+            company_id=9901,
+            employee_id=daily_emp["id"],
+            date=datetime.datetime(2026, 12, 5, 9, 0, 0),
+            status="Present",
+            hours_worked=8.0,
+            permission_hours=1.0,
+            permission_reason="Morning clinic",
+            calculated_daily_salary=800.0,
+            holiday_additional_pay=0.0,
+        )
+        multi_2 = models.Attendance(
+            company_id=9901,
+            employee_id=daily_emp["id"],
+            date=datetime.datetime(2026, 12, 5, 14, 0, 0),
+            status="Present",
+            hours_worked=8.0,
+            permission_hours=1.5,
+            permission_reason="Evening errand",
+            calculated_daily_salary=800.0,
+            holiday_additional_pay=0.0,
+        )
+        legacy_net = models.Attendance(
+            company_id=9901,
+            employee_id=daily_emp["id"],
+            date=datetime.datetime(2026, 12, 6, 9, 0, 0),
+            status="Present",
+            hours_worked=8.0,
+            permission_hours=1.0,
+            permission_reason="Legacy medical",
+            calculated_daily_salary=700.0,
+            holiday_additional_pay=0.0,
+        )
+        db.add_all([stale_att, rej_att, multi_1, multi_2, legacy_net])
+        db.commit()
+        db.refresh(rej_att)
+        rej_id = rej_att.id
+    finally:
+        db.close()
+
+    from services.governance_guard import governance_registry
+    from services.governance_state import VerificationStatus
+    st_rej = governance_registry.get_or_create_state("attendances", rej_id)
+    st_rej.verification_status = VerificationStatus.REJECTED
+
+    rep_d = client.get(f"/hr/employees/{daily_emp['id']}/report?from_date=2026-12-01&to_date=2026-12-06", headers=hdrs).json()
+    by_date = {a["date"]: a for a in rep_d["attendances"]}
+    assert len(by_date) == 6
+
+    # Dec 01: No permission -> 800
+    assert by_date["2026-12-01"]["daily_salary_before_permission"] == pytest.approx(800.0)
+    assert by_date["2026-12-01"]["applicable_deduction"] == pytest.approx(0.0)
+    assert by_date["2026-12-01"]["final_payable_salary"] == pytest.approx(800.0)
+
+    # Dec 02: Approved 2h permission -> before=800, ded=200, final=600, WageRecord=600
+    assert by_date["2026-12-02"]["permission_status"] == "Approved"
+    assert by_date["2026-12-02"]["daily_salary_before_permission"] == pytest.approx(800.0)
+    assert by_date["2026-12-02"]["applicable_deduction"] == pytest.approx(200.0)
+    assert by_date["2026-12-02"]["final_payable_salary"] == pytest.approx(600.0)
+    daily_wages = [w for w in rep_d["salary_wages"] if "2026-12-02" in w["date"]]
+    assert daily_wages and daily_wages[0]["amount"] == pytest.approx(600.0)
+
+    # Dec 03: Stale full salary + 6h worked + 2h permission -> repaired to 600 (NOT full 800!)
+    assert by_date["2026-12-03"]["daily_salary_before_permission"] == pytest.approx(800.0)
+    assert by_date["2026-12-03"]["applicable_deduction"] == pytest.approx(200.0)
+    assert by_date["2026-12-03"]["final_payable_salary"] == pytest.approx(600.0)
+
+    # Dec 04: Rejected permission -> 0 deduction, full 800 payable
+    assert by_date["2026-12-04"]["permission_status"] == "Rejected"
+    assert by_date["2026-12-04"]["permission_deduction"] == pytest.approx(0.0)
+    assert by_date["2026-12-04"]["applicable_deduction"] == pytest.approx(0.0)
+    assert by_date["2026-12-04"]["final_payable_salary"] == pytest.approx(800.0)
+
+    # Dec 05: Multiple permissions on one day -> single day 800 - 250 = 550, combined reasons
+    assert by_date["2026-12-05"]["permission_hours"] == pytest.approx(2.5)
+    assert by_date["2026-12-05"]["permission_reason"] == "Morning clinic; Evening errand"
+    assert by_date["2026-12-05"]["permission_deduction"] == pytest.approx(250.0)
+    assert by_date["2026-12-05"]["final_payable_salary"] == pytest.approx(550.0)
+
+    # Dec 06: Legacy net-saved row -> 700 without double deduction
+    assert by_date["2026-12-06"]["daily_salary_before_permission"] == pytest.approx(800.0)
+    assert by_date["2026-12-06"]["permission_deduction"] == pytest.approx(100.0)
+    assert by_date["2026-12-06"]["final_payable_salary"] == pytest.approx(700.0)
+
+    # Total attendance salary in Report matches Payroll preview (800 + 600 + 600 + 800 + 550 + 700 = 4050)
+    assert rep_d["summary"]["total_attendance_salary"] == pytest.approx(4050.0)
+    prev_res = client.post(
+        "/hr/payroll/preview",
+        json={
+            "from_date": "2026-12-01",
+            "to_date": "2026-12-06",
+            "employee_ids": [daily_emp["id"], hourly_emp["id"], monthly_emp["id"]],
+        },
+        headers=hdrs,
+    )
+    assert prev_res.status_code == 200, prev_res.text
+    prev_by_id = {x["employee_id"]: x for x in prev_res.json()["employees"]}
+    assert prev_by_id[daily_emp["id"]]["attendance_salary"] == pytest.approx(4050.0)
+    assert prev_by_id[hourly_emp["id"]]["attendance_salary"] == pytest.approx(650.0)
+    assert prev_by_id[monthly_emp["id"]]["attendance_salary"] == pytest.approx(750.0)
+
+    # Hourly and Monthly reports also match
+    rep_h = client.get(f"/hr/employees/{hourly_emp['id']}/report", headers=hdrs).json()
+    assert rep_h["attendances"][0]["daily_salary_before_permission"] == pytest.approx(800.0)
+    assert rep_h["attendances"][0]["final_payable_salary"] == pytest.approx(650.0)
+
+    rep_m = client.get(f"/hr/employees/{monthly_emp['id']}/report", headers=hdrs).json()
+    assert rep_m["attendances"][0]["daily_salary_before_permission"] == pytest.approx(1000.0)
+    assert rep_m["attendances"][0]["permission_deduction"] == pytest.approx(250.0)
+    assert rep_m["attendances"][0]["final_payable_salary"] == pytest.approx(750.0)
+
+
 
 
 

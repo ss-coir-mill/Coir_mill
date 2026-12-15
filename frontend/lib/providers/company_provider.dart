@@ -11,6 +11,7 @@ class CompanyProvider extends ChangeNotifier {
   String? currentOrgName;
   String? logoFilename;
   String? userProfilePic;
+  Map<String, dynamic>? globalFormatSettings;
 
   int? currentUserId;
   String? currentUsername;
@@ -558,10 +559,28 @@ class CompanyProvider extends ChangeNotifier {
   }
 
   Future<void> _applyOrgFormatFromAvailable(int? orgId, [ApiService? api]) async {
+    // 1. Highest priority: Global Admin configuration overrides org settings across the entire app
+    if (globalFormatSettings != null && globalFormatSettings!['global_enforced'] == true) {
+      await FormatService.instance.applyGlobalSettings(globalFormatSettings!, orgId: orgId);
+      return;
+    }
+
+    if (api != null && globalFormatSettings == null && api.token != null) {
+      try {
+        final g = await api.getGlobalFormatSettings();
+        if (g['global_enforced'] == true) {
+          globalFormatSettings = g;
+          await FormatService.instance.applyGlobalSettings(g, orgId: orgId);
+          return;
+        }
+      } catch (_) {}
+    }
+
     if (orgId == null || orgId <= 0) {
       await FormatService.instance.resetToDefaults();
       return;
     }
+
     final matches = availableOrganisations.where((o) {
       final rawId = o['id'] ?? o['organization_id'] ?? o['organisation_id'];
       final parsed = rawId is int ? rawId : int.tryParse(rawId?.toString() ?? '');
@@ -569,12 +588,18 @@ class CompanyProvider extends ChangeNotifier {
     });
     if (matches.isNotEmpty) {
       final org = matches.first;
-      if (org['date_format'] != null || org['currency_symbol'] != null) {
+      final orgPrefs = org['format_preferences'] is Map
+          ? Map<String, dynamic>.from(org['format_preferences'] as Map)
+          : null;
+      final gEnf = org['global_format_enforced'] == true;
+      if (org['date_format'] != null || org['currency_symbol'] != null || orgPrefs != null) {
         await FormatService.instance.applySettings(
           orgId: orgId,
-          dateFormat: org['date_format']?.toString(),
-          currencySymbol: org['currency_symbol']?.toString(),
-          currencyCode: org['currency_code']?.toString(),
+          dateFormat: org['date_format']?.toString() ?? FormatService.dateFormat,
+          currencySymbol: org['currency_symbol']?.toString() ?? FormatService.currencySymbol,
+          currencyCode: org['currency_code']?.toString() ?? FormatService.currencyCode,
+          preferences: orgPrefs,
+          globalEnforced: gEnf,
         );
         return;
       }
@@ -583,12 +608,23 @@ class CompanyProvider extends ChangeNotifier {
     if (api != null) {
       try {
         final remote = await api.getOrganizationFormatSettings(orgId);
-        await FormatService.instance.applySettings(
-          orgId: orgId,
-          dateFormat: remote['date_format']?.toString(),
-          currencySymbol: remote['currency_symbol']?.toString(),
-          currencyCode: remote['currency_code']?.toString(),
-        );
+        final remotePrefs = remote['preferences'] is Map
+            ? Map<String, dynamic>.from(remote['preferences'] as Map)
+            : null;
+        final gEnf = remote['global_enforced'] == true;
+        if (gEnf) {
+          globalFormatSettings = remote;
+          await FormatService.instance.applyGlobalSettings(remote, orgId: orgId);
+        } else {
+          await FormatService.instance.applySettings(
+            orgId: orgId,
+            dateFormat: remote['date_format']?.toString() ?? FormatService.dateFormat,
+            currencySymbol: remote['currency_symbol']?.toString() ?? FormatService.currencySymbol,
+            currencyCode: remote['currency_code']?.toString() ?? FormatService.currencyCode,
+            preferences: remotePrefs,
+            globalEnforced: false,
+          );
+        }
       } catch (_) {}
     }
   }
@@ -599,13 +635,42 @@ class CompanyProvider extends ChangeNotifier {
     required String dateFormat,
     required String currencySymbol,
     required String currencyCode,
+    Map<String, dynamic>? preferences,
+    bool applyGlobally = false,
   }) async {
     final res = await api.updateOrganizationFormatSettings(
       orgId,
       dateFormat: dateFormat,
       currencySymbol: currencySymbol,
       currencyCode: currencyCode,
+      preferences: preferences,
+      applyGlobally: applyGlobally,
     );
+    final savedPrefs = res['preferences'] is Map
+        ? Map<String, dynamic>.from(res['preferences'] as Map)
+        : preferences;
+    final gEnf = res['global_enforced'] == true;
+
+    if (applyGlobally || gEnf) {
+      globalFormatSettings = {
+        ...res,
+        'global_enforced': true,
+      };
+      for (var i = 0; i < availableOrganisations.length; i++) {
+        availableOrganisations[i] = {
+          ...availableOrganisations[i],
+          'date_format': res['date_format'] ?? dateFormat,
+          'currency_symbol': res['currency_symbol'] ?? currencySymbol,
+          'currency_code': res['currency_code'] ?? currencyCode,
+          if (savedPrefs != null) 'format_preferences': savedPrefs,
+          'global_format_enforced': true,
+        };
+      }
+      await FormatService.instance.applyGlobalSettings(globalFormatSettings!, orgId: orgId);
+      notifyListeners();
+      return true;
+    }
+
     final idx = availableOrganisations.indexWhere((o) {
       final rawId = o['id'] ?? o['organization_id'] ?? o['organisation_id'];
       final parsed = rawId is int ? rawId : int.tryParse(rawId?.toString() ?? '');
@@ -617,6 +682,7 @@ class CompanyProvider extends ChangeNotifier {
         'date_format': res['date_format'] ?? dateFormat,
         'currency_symbol': res['currency_symbol'] ?? currencySymbol,
         'currency_code': res['currency_code'] ?? currencyCode,
+        if (savedPrefs != null) 'format_preferences': savedPrefs,
       };
     }
     if (currentOrgId == null || currentOrgId == orgId) {
@@ -625,9 +691,89 @@ class CompanyProvider extends ChangeNotifier {
         dateFormat: res['date_format']?.toString() ?? dateFormat,
         currencySymbol: res['currency_symbol']?.toString() ?? currencySymbol,
         currencyCode: res['currency_code']?.toString() ?? currencyCode,
+        preferences: savedPrefs,
+        globalEnforced: false,
       );
       notifyListeners();
     }
+    return true;
+  }
+
+  Future<bool> updateGlobalFormatSettings(
+    ApiService api, {
+    required String dateFormat,
+    required String currencySymbol,
+    required String currencyCode,
+    Map<String, dynamic>? preferences,
+    bool resetToDefault = false,
+    List<Map<String, dynamic>>? fallbackOrgs,
+  }) async {
+    Map<String, dynamic> res;
+    try {
+      res = await api.updateGlobalFormatSettings(
+        dateFormat: dateFormat,
+        currencySymbol: currencySymbol,
+        currencyCode: currencyCode,
+        preferences: preferences,
+        resetToDefault: resetToDefault,
+      );
+    } catch (e) {
+      final errLow = e.toString().toLowerCase();
+      if (!errLow.contains('404') && !errLow.contains('not found')) {
+        rethrow;
+      }
+      final targets = availableOrganisations.isNotEmpty
+          ? availableOrganisations
+          : (fallbackOrgs ?? const []);
+      for (final org in targets) {
+        final rawId = org['id'] ?? org['organization_id'] ?? org['organisation_id'];
+        final oid = rawId is int ? rawId : int.tryParse(rawId?.toString() ?? '');
+        if (oid != null && oid > 0) {
+          try {
+            await api.updateOrganizationFormatSettings(
+              oid,
+              dateFormat: dateFormat,
+              currencySymbol: currencySymbol,
+              currencyCode: currencyCode,
+              preferences: preferences,
+            );
+          } catch (_) {}
+        }
+      }
+      res = {
+        'global_enforced': !resetToDefault,
+        'date_format': dateFormat,
+        'currency_symbol': currencySymbol,
+        'currency_code': currencyCode,
+        if (preferences != null) 'preferences': preferences,
+      };
+    }
+    final savedPrefs = res['preferences'] is Map
+        ? Map<String, dynamic>.from(res['preferences'] as Map)
+        : preferences;
+    final enforced = !resetToDefault && (res['global_enforced'] != false);
+    globalFormatSettings = resetToDefault
+        ? null
+        : {
+            ...res,
+            'global_enforced': enforced,
+          };
+    for (var i = 0; i < availableOrganisations.length; i++) {
+      availableOrganisations[i] = {
+        ...availableOrganisations[i],
+        'date_format': res['date_format'] ?? dateFormat,
+        'currency_symbol': res['currency_symbol'] ?? currencySymbol,
+        'currency_code': res['currency_code'] ?? currencyCode,
+        if (savedPrefs != null) 'format_preferences': savedPrefs,
+        'global_format_enforced': enforced,
+      };
+    }
+    if (resetToDefault) {
+      await FormatService.instance.resetToDefaults(orgId: currentOrgId, clearGlobal: true);
+    } else {
+      await FormatService.instance.applyGlobalSettings(globalFormatSettings!, orgId: currentOrgId);
+    }
+    notifyListeners();
     return true;
   }
 
@@ -877,9 +1023,10 @@ class CompanyProvider extends ChangeNotifier {
     currentOrgId = null;
     currentOrgName = null;
     logoFilename = null;
+    globalFormatSettings = null;
     _permissions.clear();
     await api.clearActiveContext();
-    await FormatService.instance.resetToDefaults();
+    await FormatService.instance.resetToDefaults(clearGlobal: true);
     notifyListeners();
   }
 
@@ -925,6 +1072,9 @@ class CompanyProvider extends ChangeNotifier {
       if (pic != null && pic.isNotEmpty) {
         userProfilePic = pic;
       }
+      globalFormatSettings = profile['global_format_settings'] is Map
+          ? Map<String, dynamic>.from(profile['global_format_settings'] as Map)
+          : null;
       setAvailableEntities(
         orgs: orgs,
         companies: comps,

@@ -342,11 +342,13 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
       return q.isEmpty || name.contains(q) || code.contains(q) || founder.contains(q);
     }).toList();
 
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
     return Scaffold(
-      backgroundColor: const Color(0xFFF4F6F9),
+      backgroundColor: theme.scaffoldBackgroundColor,
       appBar: AppBar(
         elevation: 0,
-        backgroundColor: const Color(0xFF1E293B),
+        backgroundColor: isDark ? (theme.appBarTheme.backgroundColor ?? const Color(0xFF0F172A)) : const Color(0xFF1E293B),
         leading: IconButton(
           icon: const Icon(Icons.arrow_back, color: Colors.white),
           tooltip: 'Back to Dashboard',
@@ -565,7 +567,7 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
             const SizedBox(height: 16),
             Text(
               _error ?? 'An unexpected error occurred.',
-              style: const TextStyle(fontSize: 15, color: Colors.black87),
+              style: TextStyle(fontSize: 15, color: Theme.of(context).colorScheme.onSurface),
               textAlign: TextAlign.center,
             ),
             const SizedBox(height: 20),
@@ -857,14 +859,14 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Padding(
-          padding: EdgeInsets.only(left: 2, bottom: 12),
+        Padding(
+          padding: const EdgeInsets.only(left: 2, bottom: 12),
           child: Text(
             'System Management & Tools',
             style: TextStyle(
               fontSize: 16,
               fontWeight: FontWeight.bold,
-              color: Color(0xFF0F172A),
+              color: Theme.of(context).colorScheme.onSurface,
               letterSpacing: -0.2,
             ),
           ),
@@ -975,23 +977,26 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
     required Color color,
     required VoidCallback onTap,
   }) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final effectiveColor = isDark ? Color.lerp(color, Colors.white, 0.35)! : color;
     return Material(
-      color: Colors.white,
+      color: theme.colorScheme.surface,
       borderRadius: BorderRadius.circular(12),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(12),
-        hoverColor: color.withValues(alpha: 0.05),
-        splashColor: color.withValues(alpha: 0.1),
+        hoverColor: effectiveColor.withValues(alpha: 0.08),
+        splashColor: effectiveColor.withValues(alpha: 0.14),
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: Colors.grey.shade200),
+            border: Border.all(color: isDark ? Colors.white12 : Colors.grey.shade200),
             boxShadow: [
               BoxShadow(
-                color: Colors.black.withValues(alpha: 0.02),
+                color: Colors.black.withValues(alpha: isDark ? 0.15 : 0.02),
                 blurRadius: 6,
                 offset: const Offset(0, 2),
               ),
@@ -1002,10 +1007,10 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
               Container(
                 padding: const EdgeInsets.all(10),
                 decoration: BoxDecoration(
-                  color: color.withValues(alpha: 0.1),
+                  color: effectiveColor.withValues(alpha: isDark ? 0.22 : 0.1),
                   borderRadius: BorderRadius.circular(10),
                 ),
-                child: Icon(icon, color: color, size: 22),
+                child: Icon(icon, color: effectiveColor, size: 22),
               ),
               const SizedBox(width: 12),
               Expanded(
@@ -1015,10 +1020,10 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
                   children: [
                     Text(
                       title,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 13.5,
                         fontWeight: FontWeight.bold,
-                        color: Color(0xFF0F172A),
+                        color: theme.colorScheme.onSurface,
                       ),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
@@ -1028,7 +1033,7 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
                       subtitle,
                       style: TextStyle(
                         fontSize: 11,
-                        color: Colors.grey.shade600,
+                        color: isDark ? Colors.grey.shade300 : Colors.grey.shade600,
                       ),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
@@ -1036,7 +1041,7 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
                   ],
                 ),
               ),
-              Icon(Icons.chevron_right, size: 18, color: Colors.grey.shade400),
+              Icon(Icons.chevron_right, size: 18, color: isDark ? Colors.grey.shade400 : Colors.grey.shade400),
             ],
           ),
         ),
@@ -1053,26 +1058,33 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
     VoidCallback? onTap,
     bool isHighlight = false,
   }) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final effectiveColor = isDark ? Color.lerp(color, Colors.white, 0.35)! : color;
     return Material(
-      color: Colors.white,
+      color: theme.colorScheme.surface,
       borderRadius: BorderRadius.circular(14),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(14),
-        hoverColor: color.withValues(alpha: 0.04),
-        splashColor: color.withValues(alpha: 0.1),
+        hoverColor: effectiveColor.withValues(alpha: 0.06),
+        splashColor: effectiveColor.withValues(alpha: 0.12),
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(14),
             border: Border.all(
-              color: isHighlight ? color.withValues(alpha: 0.5) : Colors.grey.shade200,
+              color: isHighlight
+                  ? effectiveColor.withValues(alpha: 0.6)
+                  : (isDark ? Colors.white12 : Colors.grey.shade200),
               width: isHighlight ? 1.5 : 1.0,
             ),
             boxShadow: [
               BoxShadow(
-                color: isHighlight ? color.withValues(alpha: 0.08) : Colors.black.withValues(alpha: 0.03),
+                color: isHighlight
+                    ? effectiveColor.withValues(alpha: 0.12)
+                    : Colors.black.withValues(alpha: isDark ? 0.18 : 0.03),
                 blurRadius: 8,
                 offset: const Offset(0, 2),
               ),
@@ -1088,16 +1100,16 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
                   Container(
                     padding: const EdgeInsets.all(8),
                     decoration: BoxDecoration(
-                      color: color.withValues(alpha: 0.12),
+                      color: effectiveColor.withValues(alpha: isDark ? 0.22 : 0.12),
                       borderRadius: BorderRadius.circular(10),
                     ),
-                    child: Icon(icon, color: color, size: 22),
+                    child: Icon(icon, color: effectiveColor, size: 22),
                   ),
                   if (onTap != null)
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                       decoration: BoxDecoration(
-                        color: color.withValues(alpha: 0.08),
+                        color: effectiveColor.withValues(alpha: isDark ? 0.2 : 0.08),
                         borderRadius: BorderRadius.circular(12),
                       ),
                       child: Row(
@@ -1108,11 +1120,11 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
                             style: TextStyle(
                               fontSize: 11,
                               fontWeight: FontWeight.bold,
-                              color: color,
+                              color: effectiveColor,
                             ),
                           ),
                           const SizedBox(width: 3),
-                          Icon(Icons.arrow_forward_ios, size: 10, color: color),
+                          Icon(Icons.arrow_forward_ios, size: 10, color: effectiveColor),
                         ],
                       ),
                     ),
@@ -1121,10 +1133,10 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
               const SizedBox(height: 12),
               Text(
                 value,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 26,
                   fontWeight: FontWeight.bold,
-                  color: Color(0xFF0F172A),
+                  color: theme.colorScheme.onSurface,
                   letterSpacing: -0.5,
                 ),
                 maxLines: 1,
@@ -1133,10 +1145,10 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
               const SizedBox(height: 4),
               Text(
                 title,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 13.5,
                   fontWeight: FontWeight.bold,
-                  color: Color(0xFF1E293B),
+                  color: theme.colorScheme.onSurface.withValues(alpha: 0.9),
                 ),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
@@ -1146,7 +1158,7 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
                 subtitle,
                 style: TextStyle(
                   fontSize: 11.5,
-                  color: Colors.grey.shade600,
+                  color: isDark ? Colors.grey.shade300 : Colors.grey.shade600,
                 ),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
@@ -1159,15 +1171,17 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
   }
 
   Widget _buildOrganizationsPanel(List<Map<String, dynamic>> orgs) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
     return Container(
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: theme.colorScheme.surface,
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: Colors.grey.shade200),
+        border: Border.all(color: isDark ? Colors.white12 : Colors.grey.shade200),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.03),
+            color: Colors.black.withValues(alpha: isDark ? 0.16 : 0.03),
             blurRadius: 8,
             offset: const Offset(0, 2),
           ),
@@ -1179,17 +1193,21 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
           LayoutBuilder(
             builder: (context, panelConstraints) {
               final isNarrow = panelConstraints.maxWidth < 520;
-              final headerTitle = const Row(
+              final headerTitle = Row(
                 children: [
-                  Icon(Icons.corporate_fare, color: Colors.indigo, size: 22),
-                  SizedBox(width: 8),
+                  Icon(
+                    Icons.corporate_fare,
+                    color: isDark ? Colors.indigo.shade200 : Colors.indigo,
+                    size: 22,
+                  ),
+                  const SizedBox(width: 8),
                   Expanded(
                     child: Text(
                       '1. Select Organization',
                       style: TextStyle(
                         fontSize: 16,
                         fontWeight: FontWeight.bold,
-                        color: Color(0xFF0F172A),
+                        color: theme.colorScheme.onSurface,
                       ),
                       overflow: TextOverflow.ellipsis,
                     ),
@@ -1272,14 +1290,14 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
               isDense: true,
               contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
               filled: true,
-              fillColor: const Color(0xFFF8FAFC),
+              fillColor: isDark ? Colors.white.withValues(alpha: 0.06) : const Color(0xFFF8FAFC),
               border: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(8),
-                borderSide: BorderSide(color: Colors.grey.shade300),
+                borderSide: BorderSide(color: isDark ? Colors.white24 : Colors.grey.shade300),
               ),
               enabledBorder: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(8),
-                borderSide: BorderSide(color: Colors.grey.shade200),
+                borderSide: BorderSide(color: isDark ? Colors.white12 : Colors.grey.shade200),
               ),
             ),
             onChanged: (val) => setState(() => _searchQuery = val),
@@ -1324,10 +1342,12 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
                     duration: const Duration(milliseconds: 200),
                     padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
-                      color: isSelected ? Colors.teal.shade50 : Colors.white,
+                      color: isSelected
+                          ? (isDark ? Colors.teal.withValues(alpha: 0.22) : Colors.teal.shade50)
+                          : (isDark ? Colors.white.withValues(alpha: 0.04) : Colors.white),
                       borderRadius: BorderRadius.circular(10),
                       border: Border.all(
-                        color: isSelected ? Colors.teal : Colors.grey.shade200,
+                        color: isSelected ? Colors.teal : (isDark ? Colors.white12 : Colors.grey.shade200),
                         width: isSelected ? 1.8 : 1.0,
                       ),
                       boxShadow: isSelected
@@ -1344,8 +1364,12 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
                       children: [
                         CircleAvatar(
                           radius: 20,
-                          backgroundColor: isSelected ? Colors.teal : Colors.indigo.shade50,
-                          foregroundColor: isSelected ? Colors.white : Colors.indigo.shade700,
+                          backgroundColor: isSelected
+                              ? Colors.teal
+                              : (isDark ? Colors.indigo.withValues(alpha: 0.3) : Colors.indigo.shade50),
+                          foregroundColor: isSelected
+                              ? Colors.white
+                              : (isDark ? Colors.indigo.shade100 : Colors.indigo.shade700),
                           child: Text(
                             orgName.isNotEmpty ? orgName[0].toUpperCase() : 'O',
                             style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
@@ -1366,7 +1390,9 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
                                     style: TextStyle(
                                       fontSize: 14,
                                       fontWeight: FontWeight.bold,
-                                      color: isSelected ? Colors.teal.shade900 : const Color(0xFF0F172A),
+                                      color: isSelected
+                                          ? (isDark ? Colors.tealAccent.shade100 : Colors.teal.shade900)
+                                          : theme.colorScheme.onSurface,
                                     ),
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
@@ -1375,7 +1401,7 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
                                     Container(
                                       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                                       decoration: BoxDecoration(
-                                        color: Colors.grey.shade200,
+                                        color: isDark ? Colors.white12 : Colors.grey.shade200,
                                         borderRadius: BorderRadius.circular(4),
                                       ),
                                       child: Text(
@@ -1383,7 +1409,7 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
                                         style: TextStyle(
                                           fontSize: 10,
                                           fontWeight: FontWeight.w600,
-                                          color: Colors.grey.shade800,
+                                          color: isDark ? Colors.grey.shade200 : Colors.grey.shade800,
                                         ),
                                       ),
                                     ),
@@ -1399,24 +1425,26 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
                                     Row(
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
-                                        Icon(Icons.person_outline, size: 12, color: Colors.grey.shade500),
+                                        Icon(Icons.person_outline, size: 12, color: isDark ? Colors.grey.shade400 : Colors.grey.shade500),
                                         const SizedBox(width: 3),
                                         Text(
                                           founder,
-                                          style: TextStyle(fontSize: 11, color: Colors.grey.shade600),
+                                          style: TextStyle(fontSize: 11, color: isDark ? Colors.grey.shade300 : Colors.grey.shade600),
                                         ),
                                       ],
                                     ),
                                   Row(
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
-                                      Icon(Icons.business_center_outlined, size: 12, color: Colors.grey.shade500),
+                                      Icon(Icons.business_center_outlined, size: 12, color: isDark ? Colors.grey.shade400 : Colors.grey.shade500),
                                       const SizedBox(width: 3),
                                       Text(
                                         '${comps.length} ${comps.length == 1 ? "Company" : "Companies"}',
                                         style: TextStyle(
                                           fontSize: 11,
-                                          color: isSelected ? Colors.teal.shade700 : Colors.grey.shade600,
+                                          color: isSelected
+                                              ? (isDark ? Colors.tealAccent : Colors.teal.shade700)
+                                              : (isDark ? Colors.grey.shade300 : Colors.grey.shade600),
                                           fontWeight: isSelected ? FontWeight.w600 : FontWeight.normal,
                                         ),
                                       ),
@@ -1432,7 +1460,11 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
                           children: [
                             IconButton(
                               tooltip: 'Edit Organization',
-                              icon: const Icon(Icons.edit_outlined, size: 18, color: Colors.blueGrey),
+                              icon: Icon(
+                                Icons.edit_outlined,
+                                size: 18,
+                                color: isDark ? Colors.grey.shade300 : Colors.blueGrey,
+                              ),
                               padding: EdgeInsets.zero,
                               constraints: const BoxConstraints(),
                               onPressed: () {
@@ -1479,13 +1511,15 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
   }
 
   Widget _buildCompanyHierarchyPanel() {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
     if (_selectedOrg == null) {
       return Container(
         padding: const EdgeInsets.all(32),
         decoration: BoxDecoration(
-          color: Colors.white,
+          color: theme.colorScheme.surface,
           borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: Colors.grey.shade200),
+          border: Border.all(color: isDark ? Colors.white12 : Colors.grey.shade200),
         ),
         alignment: Alignment.center,
         child: Column(
@@ -1494,20 +1528,32 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
             Container(
               padding: const EdgeInsets.all(20),
               decoration: BoxDecoration(
-                color: Colors.teal.shade50,
+                color: isDark ? Colors.teal.withValues(alpha: 0.2) : Colors.teal.shade50,
                 shape: BoxShape.circle,
               ),
-              child: Icon(Icons.touch_app, size: 44, color: Colors.teal.shade600),
+              child: Icon(
+                Icons.touch_app,
+                size: 44,
+                color: isDark ? Colors.tealAccent.shade200 : Colors.teal.shade600,
+              ),
             ),
             const SizedBox(height: 16),
-            const Text(
+            Text(
               'No Organization Selected',
-              style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold, color: Color(0xFF0F172A)),
+              style: TextStyle(
+                fontSize: 17,
+                fontWeight: FontWeight.bold,
+                color: theme.colorScheme.onSurface,
+              ),
             ),
             const SizedBox(height: 6),
-            const Text(
+            Text(
               'Click on any organization from the list on the left to inspect its companies and act as Organization Admin.',
-              style: TextStyle(fontSize: 13, color: Colors.grey, height: 1.4),
+              style: TextStyle(
+                fontSize: 13,
+                color: isDark ? Colors.grey.shade300 : Colors.grey,
+                height: 1.4,
+              ),
               textAlign: TextAlign.center,
             ),
           ],
@@ -1524,12 +1570,15 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
     return Container(
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: theme.colorScheme.surface,
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: Colors.teal.shade300, width: 1.5),
+        border: Border.all(
+          color: isDark ? Colors.tealAccent.withValues(alpha: 0.5) : Colors.teal.shade300,
+          width: 1.5,
+        ),
         boxShadow: [
           BoxShadow(
-            color: Colors.teal.withValues(alpha: 0.05),
+            color: Colors.teal.withValues(alpha: isDark ? 0.12 : 0.05),
             blurRadius: 10,
             offset: const Offset(0, 3),
           ),
@@ -1547,10 +1596,14 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
                   Container(
                     padding: const EdgeInsets.all(8),
                     decoration: BoxDecoration(
-                      color: Colors.teal.shade100,
+                      color: isDark ? Colors.teal.withValues(alpha: 0.25) : Colors.teal.shade100,
                       borderRadius: BorderRadius.circular(8),
                     ),
-                    child: const Icon(Icons.apartment, color: Colors.teal, size: 22),
+                    child: Icon(
+                      Icons.apartment,
+                      color: isDark ? Colors.tealAccent.shade200 : Colors.teal,
+                      size: 22,
+                    ),
                   ),
                   const SizedBox(width: 10),
                   Expanded(
@@ -1564,10 +1617,10 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
                           children: [
                             Text(
                               orgName,
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontSize: 16,
                                 fontWeight: FontWeight.bold,
-                                color: Color(0xFF0F172A),
+                                color: theme.colorScheme.onSurface,
                               ),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
@@ -1576,24 +1629,29 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
                               Container(
                                 padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                                 decoration: BoxDecoration(
-                                  color: Colors.teal.shade50,
+                                  color: isDark ? Colors.teal.withValues(alpha: 0.22) : Colors.teal.shade50,
                                   borderRadius: BorderRadius.circular(4),
-                                  border: Border.all(color: Colors.teal.shade200),
+                                  border: Border.all(
+                                    color: isDark ? Colors.tealAccent.withValues(alpha: 0.4) : Colors.teal.shade200,
+                                  ),
                                 ),
                                 child: Text(
                                   orgCode,
                                   style: TextStyle(
                                     fontSize: 10.5,
                                     fontWeight: FontWeight.bold,
-                                    color: Colors.teal.shade900,
+                                    color: isDark ? Colors.tealAccent.shade100 : Colors.teal.shade900,
                                   ),
                                 ),
                               ),
                           ],
                         ),
-                        const Text(
+                        Text(
                           'Active Organization Scope',
-                          style: TextStyle(fontSize: 11, color: Colors.grey),
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: isDark ? Colors.grey.shade300 : Colors.grey,
+                          ),
                         ),
                       ],
                     ),
@@ -1606,8 +1664,10 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
                 children: [
                   OutlinedButton.icon(
                     style: OutlinedButton.styleFrom(
-                      foregroundColor: Colors.teal.shade800,
-                      side: BorderSide(color: Colors.teal.shade200),
+                      foregroundColor: isDark ? Colors.tealAccent.shade200 : Colors.teal.shade800,
+                      side: BorderSide(
+                        color: isDark ? Colors.tealAccent.withValues(alpha: 0.45) : Colors.teal.shade200,
+                      ),
                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                       minimumSize: Size.zero,
                       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -1766,10 +1826,10 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
               Expanded(
                 child: Text(
                   'Companies in $orgName (${companies.length})',
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 14,
                     fontWeight: FontWeight.bold,
-                    color: Color(0xFF0F172A),
+                    color: theme.colorScheme.onSurface,
                   ),
                   overflow: TextOverflow.ellipsis,
                 ),
@@ -1798,9 +1858,9 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
             Container(
               padding: const EdgeInsets.all(24),
               decoration: BoxDecoration(
-                color: const Color(0xFFF8FAFC),
+                color: isDark ? Colors.white.withValues(alpha: 0.04) : const Color(0xFFF8FAFC),
                 borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: Colors.grey.shade200),
+                border: Border.all(color: isDark ? Colors.white12 : Colors.grey.shade200),
               ),
               alignment: Alignment.center,
               child: Column(
@@ -1809,7 +1869,10 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
                   const SizedBox(height: 8),
                   Text(
                     'No companies registered yet under "$orgName".',
-                    style: TextStyle(fontSize: 13, color: Colors.grey.shade700),
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: isDark ? Colors.grey.shade300 : Colors.grey.shade700,
+                    ),
                   ),
                   const SizedBox(height: 12),
                   ElevatedButton.icon(
@@ -1848,9 +1911,9 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
                 return Container(
                   padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
-                    color: const Color(0xFFF8FAFC),
+                    color: isDark ? Colors.white.withValues(alpha: 0.04) : const Color(0xFFF8FAFC),
                     borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: Colors.grey.shade200),
+                    border: Border.all(color: isDark ? Colors.white12 : Colors.grey.shade200),
                   ),
                   child: LayoutBuilder(
                     builder: (context, cardConstraints) {
@@ -1874,12 +1937,16 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
                           Container(
                             padding: const EdgeInsets.all(8),
                             decoration: BoxDecoration(
-                              color: isActive ? Colors.teal.shade50 : Colors.red.shade50,
+                              color: isDark
+                                  ? (isActive ? Colors.teal.withValues(alpha: 0.22) : Colors.red.withValues(alpha: 0.22))
+                                  : (isActive ? Colors.teal.shade50 : Colors.red.shade50),
                               borderRadius: BorderRadius.circular(8),
                             ),
                             child: Icon(
                               Icons.business,
-                              color: isActive ? Colors.teal : Colors.red,
+                              color: isDark
+                                  ? (isActive ? Colors.tealAccent.shade200 : Colors.red.shade300)
+                                  : (isActive ? Colors.teal : Colors.red),
                               size: 20,
                             ),
                           ),
@@ -1895,10 +1962,10 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
                                   children: [
                                     Text(
                                       compName,
-                                      style: const TextStyle(
+                                      style: TextStyle(
                                         fontSize: 13.5,
                                         fontWeight: FontWeight.bold,
-                                        color: Color(0xFF0F172A),
+                                        color: theme.colorScheme.onSurface,
                                       ),
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
@@ -1907,7 +1974,7 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
                                       Container(
                                         padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
                                         decoration: BoxDecoration(
-                                          color: Colors.grey.shade200,
+                                          color: isDark ? Colors.white12 : Colors.grey.shade200,
                                           borderRadius: BorderRadius.circular(4),
                                         ),
                                         child: Text(
@@ -1915,7 +1982,7 @@ class _SuperAdminLandingScreenState extends State<SuperAdminLandingScreen> {
                                           style: TextStyle(
                                             fontSize: 10,
                                             fontWeight: FontWeight.w600,
-                                            color: Colors.grey.shade800,
+                                            color: isDark ? Colors.grey.shade200 : Colors.grey.shade800,
                                           ),
                                         ),
                                       ),
@@ -2106,11 +2173,13 @@ class _SuperAdminOrganizationsPageState extends State<SuperAdminOrganizationsPag
       return name.contains(q) || code.contains(q) || founder.contains(q);
     }).toList();
 
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
     return Scaffold(
-      backgroundColor: const Color(0xFFF8FAFC),
+      backgroundColor: theme.scaffoldBackgroundColor,
       appBar: AppBar(
         elevation: 0,
-        backgroundColor: const Color(0xFF1E293B),
+        backgroundColor: isDark ? (theme.appBarTheme.backgroundColor ?? const Color(0xFF0F172A)) : const Color(0xFF1E293B),
         leading: IconButton(
           icon: const Icon(Icons.arrow_back, color: Colors.white),
           tooltip: 'Back to Command Center',
@@ -2240,14 +2309,14 @@ class _SuperAdminOrganizationsPageState extends State<SuperAdminOrganizationsPag
                           isDense: true,
                           contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                           filled: true,
-                          fillColor: Colors.white,
+                          fillColor: isDark ? theme.colorScheme.surface : Colors.white,
                           border: OutlineInputBorder(
                             borderRadius: BorderRadius.circular(10),
-                            borderSide: BorderSide(color: Colors.grey.shade300),
+                            borderSide: BorderSide(color: isDark ? Colors.white24 : Colors.grey.shade300),
                           ),
                           enabledBorder: OutlineInputBorder(
                             borderRadius: BorderRadius.circular(10),
-                            borderSide: BorderSide(color: Colors.grey.shade200),
+                            borderSide: BorderSide(color: isDark ? Colors.white12 : Colors.grey.shade200),
                           ),
                         ),
                         onChanged: (val) => setState(() => _searchQuery = val),
@@ -2293,7 +2362,7 @@ class _SuperAdminOrganizationsPageState extends State<SuperAdminOrganizationsPag
                             final comps = _orgCompaniesMap[orgId] ?? [];
 
                             return Material(
-                              color: Colors.white,
+                              color: theme.colorScheme.surface,
                               borderRadius: BorderRadius.circular(12),
                               elevation: 1,
                               child: InkWell(
@@ -2315,8 +2384,8 @@ class _SuperAdminOrganizationsPageState extends State<SuperAdminOrganizationsPag
                                     children: [
                                       CircleAvatar(
                                         radius: 22,
-                                        backgroundColor: Colors.indigo.shade50,
-                                        foregroundColor: Colors.indigo.shade700,
+                                        backgroundColor: isDark ? Colors.indigo.withValues(alpha: 0.3) : Colors.indigo.shade50,
+                                        foregroundColor: isDark ? Colors.indigo.shade100 : Colors.indigo.shade700,
                                         child: Text(
                                           orgName.isNotEmpty ? orgName[0].toUpperCase() : 'O',
                                           style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
@@ -2334,10 +2403,10 @@ class _SuperAdminOrganizationsPageState extends State<SuperAdminOrganizationsPag
                                               children: [
                                                 Text(
                                                   orgName,
-                                                  style: const TextStyle(
+                                                  style: TextStyle(
                                                     fontSize: 15,
                                                     fontWeight: FontWeight.bold,
-                                                    color: Color(0xFF0F172A),
+                                                    color: theme.colorScheme.onSurface,
                                                   ),
                                                   maxLines: 1,
                                                   overflow: TextOverflow.ellipsis,
@@ -2346,16 +2415,16 @@ class _SuperAdminOrganizationsPageState extends State<SuperAdminOrganizationsPag
                                                   Container(
                                                     padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                                                     decoration: BoxDecoration(
-                                                      color: Colors.grey.shade100,
+                                                      color: isDark ? Colors.white12 : Colors.grey.shade100,
                                                       borderRadius: BorderRadius.circular(4),
-                                                      border: Border.all(color: Colors.grey.shade300),
+                                                      border: Border.all(color: isDark ? Colors.white24 : Colors.grey.shade300),
                                                     ),
                                                     child: Text(
                                                       code,
                                                       style: TextStyle(
                                                         fontSize: 10.5,
                                                         fontWeight: FontWeight.bold,
-                                                        color: Colors.grey.shade800,
+                                                        color: isDark ? Colors.grey.shade200 : Colors.grey.shade800,
                                                       ),
                                                     ),
                                                   ),
@@ -2370,24 +2439,24 @@ class _SuperAdminOrganizationsPageState extends State<SuperAdminOrganizationsPag
                                                   Row(
                                                     mainAxisSize: MainAxisSize.min,
                                                     children: [
-                                                      Icon(Icons.person_outline, size: 13, color: Colors.grey.shade500),
+                                                      Icon(Icons.person_outline, size: 13, color: isDark ? Colors.grey.shade400 : Colors.grey.shade500),
                                                       const SizedBox(width: 3),
                                                       Text(
                                                         founder,
-                                                        style: TextStyle(fontSize: 11.5, color: Colors.grey.shade600),
+                                                        style: TextStyle(fontSize: 11.5, color: isDark ? Colors.grey.shade300 : Colors.grey.shade600),
                                                       ),
                                                     ],
                                                   ),
                                                 Container(
                                                   padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                                                   decoration: BoxDecoration(
-                                                    color: Colors.teal.shade50,
+                                                    color: isDark ? Colors.teal.withValues(alpha: 0.22) : Colors.teal.shade50,
                                                     borderRadius: BorderRadius.circular(10),
                                                   ),
                                                   child: Row(
                                                     mainAxisSize: MainAxisSize.min,
                                                     children: [
-                                                      Icon(Icons.business_center_outlined, size: 12, color: Colors.teal.shade800),
+                                                      Icon(Icons.business_center_outlined, size: 12, color: isDark ? Colors.tealAccent.shade200 : Colors.teal.shade800),
                                                       const SizedBox(width: 4),
                                                       Text(
                                                         '${comps.length} ${comps.length == 1 ? "Company" : "Companies"}',
@@ -2579,11 +2648,13 @@ class _SuperAdminOrgCompaniesPageState extends State<SuperAdminOrgCompaniesPage>
       return name.contains(q) || code.contains(q);
     }).toList();
 
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
     return Scaffold(
-      backgroundColor: const Color(0xFFF8FAFC),
+      backgroundColor: theme.scaffoldBackgroundColor,
       appBar: AppBar(
         elevation: 0,
-        backgroundColor: const Color(0xFF1E293B),
+        backgroundColor: isDark ? (theme.appBarTheme.backgroundColor ?? const Color(0xFF0F172A)) : const Color(0xFF1E293B),
         leading: IconButton(
           icon: const Icon(Icons.arrow_back, color: Colors.white),
           tooltip: 'Back to Organizations',
@@ -2735,7 +2806,7 @@ class _SuperAdminOrgCompaniesPageState extends State<SuperAdminOrgCompaniesPage>
                 Expanded(
                   child: Text(
                     'Companies in $_orgName (${_companies.length})',
-                    style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Color(0xFF0F172A)),
+                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: theme.colorScheme.onSurface),
                     overflow: TextOverflow.ellipsis,
                   ),
                 ),
@@ -2763,14 +2834,14 @@ class _SuperAdminOrgCompaniesPageState extends State<SuperAdminOrgCompaniesPage>
                 isDense: true,
                 contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                 filled: true,
-                fillColor: Colors.white,
+                fillColor: isDark ? theme.colorScheme.surface : Colors.white,
                 border: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(10),
-                  borderSide: BorderSide(color: Colors.grey.shade300),
+                  borderSide: BorderSide(color: isDark ? Colors.white24 : Colors.grey.shade300),
                 ),
                 enabledBorder: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(10),
-                  borderSide: BorderSide(color: Colors.grey.shade200),
+                  borderSide: BorderSide(color: isDark ? Colors.white12 : Colors.grey.shade200),
                 ),
               ),
               onChanged: (val) => setState(() => _searchQuery = val),
@@ -2784,9 +2855,9 @@ class _SuperAdminOrgCompaniesPageState extends State<SuperAdminOrgCompaniesPage>
                 padding: const EdgeInsets.all(32),
                 alignment: Alignment.center,
                 decoration: BoxDecoration(
-                  color: Colors.white,
+                  color: theme.colorScheme.surface,
                   borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: Colors.grey.shade200),
+                  border: Border.all(color: isDark ? Colors.white12 : Colors.grey.shade200),
                 ),
                 child: Column(
                   children: [
@@ -2831,7 +2902,7 @@ class _SuperAdminOrgCompaniesPageState extends State<SuperAdminOrgCompaniesPage>
                     elevation: 1,
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(12),
-                      side: BorderSide(color: Colors.grey.shade200),
+                      side: BorderSide(color: isDark ? Colors.white12 : Colors.grey.shade200),
                     ),
                     child: Padding(
                       padding: const EdgeInsets.all(14),
@@ -2844,10 +2915,18 @@ class _SuperAdminOrgCompaniesPageState extends State<SuperAdminOrgCompaniesPage>
                               Container(
                                 padding: const EdgeInsets.all(8),
                                 decoration: BoxDecoration(
-                                  color: isActive ? Colors.teal.shade50 : Colors.red.shade50,
+                                  color: isDark
+                                      ? (isActive ? Colors.teal.withValues(alpha: 0.22) : Colors.red.withValues(alpha: 0.22))
+                                      : (isActive ? Colors.teal.shade50 : Colors.red.shade50),
                                   borderRadius: BorderRadius.circular(8),
                                 ),
-                                child: Icon(Icons.business, color: isActive ? Colors.teal : Colors.red, size: 22),
+                                child: Icon(
+                                  Icons.business,
+                                  color: isDark
+                                      ? (isActive ? Colors.tealAccent.shade200 : Colors.red.shade300)
+                                      : (isActive ? Colors.teal : Colors.red),
+                                  size: 22,
+                                ),
                               ),
                               const SizedBox(width: 12),
                               Expanded(
@@ -2860,7 +2939,7 @@ class _SuperAdminOrgCompaniesPageState extends State<SuperAdminOrgCompaniesPage>
                                       children: [
                                         Text(
                                           compName,
-                                          style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.bold, color: Color(0xFF0F172A)),
+                                          style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.bold, color: theme.colorScheme.onSurface),
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
                                         ),
@@ -2868,12 +2947,12 @@ class _SuperAdminOrgCompaniesPageState extends State<SuperAdminOrgCompaniesPage>
                                           Container(
                                             padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
                                             decoration: BoxDecoration(
-                                              color: Colors.grey.shade200,
+                                              color: isDark ? Colors.white12 : Colors.grey.shade200,
                                               borderRadius: BorderRadius.circular(4),
                                             ),
                                             child: Text(
                                               compCode,
-                                              style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.grey.shade800),
+                                              style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: isDark ? Colors.grey.shade200 : Colors.grey.shade800),
                                             ),
                                           ),
                                       ],
@@ -3100,11 +3179,13 @@ class _SuperAdminCompaniesPageState extends State<SuperAdminCompaniesPage> {
       return name.contains(q) || code.contains(q) || orgName.contains(q);
     }).toList();
 
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
     return Scaffold(
-      backgroundColor: const Color(0xFFF8FAFC),
+      backgroundColor: theme.scaffoldBackgroundColor,
       appBar: AppBar(
         elevation: 0,
-        backgroundColor: const Color(0xFF1E293B),
+        backgroundColor: isDark ? (theme.appBarTheme.backgroundColor ?? const Color(0xFF0F172A)) : const Color(0xFF1E293B),
         leading: IconButton(
           icon: const Icon(Icons.arrow_back, color: Colors.white),
           tooltip: 'Back to Command Center',
@@ -3217,9 +3298,9 @@ class _SuperAdminCompaniesPageState extends State<SuperAdminCompaniesPage> {
                           isDense: true,
                           contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                           filled: true,
-                          fillColor: Colors.white,
-                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide(color: Colors.grey.shade300)),
-                          enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide(color: Colors.grey.shade200)),
+                          fillColor: isDark ? theme.colorScheme.surface : Colors.white,
+                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide(color: isDark ? Colors.white24 : Colors.grey.shade300)),
+                          enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide(color: isDark ? Colors.white12 : Colors.grey.shade200)),
                         ),
                         onChanged: (val) => setState(() => _searchQuery = val),
                       ),
@@ -3309,7 +3390,7 @@ class _SuperAdminCompaniesPageState extends State<SuperAdminCompaniesPage> {
                               elevation: 1,
                               shape: RoundedRectangleBorder(
                                 borderRadius: BorderRadius.circular(12),
-                                side: BorderSide(color: Colors.grey.shade200),
+                                side: BorderSide(color: isDark ? Colors.white12 : Colors.grey.shade200),
                               ),
                               child: Padding(
                                 padding: const EdgeInsets.all(14),
@@ -3322,10 +3403,18 @@ class _SuperAdminCompaniesPageState extends State<SuperAdminCompaniesPage> {
                                         Container(
                                           padding: const EdgeInsets.all(8),
                                           decoration: BoxDecoration(
-                                            color: isActive ? Colors.teal.shade50 : Colors.red.shade50,
+                                            color: isDark
+                                                ? (isActive ? Colors.teal.withValues(alpha: 0.22) : Colors.red.withValues(alpha: 0.22))
+                                                : (isActive ? Colors.teal.shade50 : Colors.red.shade50),
                                             borderRadius: BorderRadius.circular(8),
                                           ),
-                                          child: Icon(Icons.business, color: isActive ? Colors.teal : Colors.red, size: 22),
+                                          child: Icon(
+                                            Icons.business,
+                                            color: isDark
+                                                ? (isActive ? Colors.tealAccent.shade200 : Colors.red.shade300)
+                                                : (isActive ? Colors.teal : Colors.red),
+                                            size: 22,
+                                          ),
                                         ),
                                         const SizedBox(width: 12),
                                         Expanded(
@@ -3338,7 +3427,7 @@ class _SuperAdminCompaniesPageState extends State<SuperAdminCompaniesPage> {
                                                 children: [
                                                   Text(
                                                     compName,
-                                                    style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.bold, color: Color(0xFF0F172A)),
+                                                    style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.bold, color: theme.colorScheme.onSurface),
                                                     maxLines: 1,
                                                     overflow: TextOverflow.ellipsis,
                                                   ),
@@ -3346,12 +3435,12 @@ class _SuperAdminCompaniesPageState extends State<SuperAdminCompaniesPage> {
                                                     Container(
                                                       padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
                                                       decoration: BoxDecoration(
-                                                        color: Colors.grey.shade200,
+                                                        color: isDark ? Colors.white12 : Colors.grey.shade200,
                                                         borderRadius: BorderRadius.circular(4),
                                                       ),
                                                       child: Text(
                                                         compCode,
-                                                        style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.grey.shade800),
+                                                        style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: isDark ? Colors.grey.shade200 : Colors.grey.shade800),
                                                       ),
                                                     ),
                                                 ],

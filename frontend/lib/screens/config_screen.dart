@@ -6,7 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../services/api_service.dart';
 import '../services/sync_service.dart';
-import '../services/format_service.dart';
+import '../widgets/appearance_format_settings_sections.dart';
 import '../widgets/custom_scaffold.dart';
 import 'package:image_picker/image_picker.dart';
 import '../providers/company_provider.dart';
@@ -61,6 +61,8 @@ class ConfigScreen extends StatelessWidget {
     List<Widget> children, {
     bool initiallyExpanded = false,
   }) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
     return Card(
       elevation: 2,
       margin: const EdgeInsets.only(bottom: 16),
@@ -68,16 +70,16 @@ class ConfigScreen extends StatelessWidget {
       child: ExpansionTile(
         initiallyExpanded: initiallyExpanded,
         leading: CircleAvatar(
-          backgroundColor: Theme.of(context).primaryColor.withOpacity(0.1),
-          child: Icon(icon, color: Theme.of(context).primaryColor),
+          backgroundColor: theme.colorScheme.primary.withValues(alpha: isDark ? 0.2 : 0.1),
+          child: Icon(icon, color: theme.colorScheme.primary),
         ),
         title: Text(
           title,
-          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: theme.colorScheme.onSurface),
         ),
         subtitle: Text(
           subtitle,
-          style: TextStyle(color: Colors.grey.shade600, fontSize: 12),
+          style: TextStyle(color: isDark ? Colors.grey.shade300 : Colors.grey.shade600, fontSize: 12),
         ),
         childrenPadding: EdgeInsets.zero,
         children: children,
@@ -86,11 +88,17 @@ class ConfigScreen extends StatelessWidget {
   }
 
   Widget _buildConfigItem(String title, IconData icon, VoidCallback onTap) {
-    return ListTile(
-      leading: Icon(icon, color: Colors.blueGrey),
-      title: Text(title, style: const TextStyle(fontWeight: FontWeight.w500)),
-      trailing: const Icon(Icons.chevron_right, color: Colors.grey),
-      onTap: onTap,
+    return Builder(
+      builder: (context) {
+        final theme = Theme.of(context);
+        final isDark = theme.brightness == Brightness.dark;
+        return ListTile(
+          leading: Icon(icon, color: isDark ? theme.colorScheme.primary : Colors.blueGrey),
+          title: Text(title, style: TextStyle(fontWeight: FontWeight.w500, color: theme.colorScheme.onSurface)),
+          trailing: Icon(Icons.chevron_right, color: isDark ? Colors.grey.shade400 : Colors.grey),
+          onTap: onTap,
+        );
+      },
     );
   }
 
@@ -201,9 +209,9 @@ class ConfigScreen extends StatelessWidget {
           company.hasPermission('settings.preferences', 'manage') ||
           company.hasPermission('config.display_prefs', 'manage'))
         _buildConfigItem(
-          'Date & Currency Format',
-          Icons.currency_exchange,
-          () => _push(context, 'Date & Currency Format', const FormatSettingsTab()),
+          'Format & Appearance',
+          Icons.palette_outlined,
+          () => _push(context, 'Format & Appearance', const FormatSettingsTab()),
         ),
       if (isSys)
         _buildConfigItem(
@@ -3193,416 +3201,9 @@ class _CloudSyncTabState extends State<CloudSyncTab> {
 }
 
 // --- Organization Date & Currency Format Settings ---
-class FormatSettingsTab extends StatefulWidget {
+class FormatSettingsTab extends StatelessWidget {
   const FormatSettingsTab({super.key});
 
   @override
-  State<FormatSettingsTab> createState() => _FormatSettingsTabState();
+  Widget build(BuildContext context) => const FormatSettingsPanel();
 }
-
-class _FormatSettingsTabState extends State<FormatSettingsTab> {
-  List<Map<String, dynamic>> _orgs = [];
-  int? _selectedOrgId;
-  String _selectedDateFormat = FormatService.defaultDateFormat;
-  String _selectedCurrencySymbol = FormatService.defaultCurrencySymbol;
-  String _selectedCurrencyCode = FormatService.defaultCurrencyCode;
-  bool _isLoading = true;
-  bool _isSaving = false;
-  String? _error;
-
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _init());
-  }
-
-  Future<void> _init() async {
-    final company = Provider.of<CompanyProvider>(context, listen: false);
-    final api = Provider.of<ApiService>(context, listen: false);
-    List<Map<String, dynamic>> orgs = List<Map<String, dynamic>>.from(company.availableOrganisations);
-
-    if (orgs.isEmpty || company.hasSuperAdminAuthority) {
-      try {
-        final fetched = await api.fetchOrganisations();
-        if (fetched.isNotEmpty) {
-          orgs = fetched;
-        }
-      } catch (_) {}
-    }
-
-    int? initialOrgId = company.currentOrgId;
-    if ((initialOrgId == null || initialOrgId <= 0) && orgs.isNotEmpty) {
-      final raw = orgs.first['id'] ?? orgs.first['organization_id'] ?? orgs.first['organisation_id'];
-      initialOrgId = raw is int ? raw : int.tryParse(raw?.toString() ?? '');
-    }
-
-    if (!mounted) return;
-    setState(() {
-      _orgs = orgs;
-      _selectedOrgId = initialOrgId;
-      _selectedDateFormat = FormatService.dateFormat;
-      _selectedCurrencySymbol = FormatService.currencySymbol;
-      _selectedCurrencyCode = FormatService.currencyCode;
-    });
-
-    if (initialOrgId != null && initialOrgId > 0) {
-      await _loadOrgSettings(initialOrgId);
-    } else {
-      if (mounted) setState(() => _isLoading = false);
-    }
-  }
-
-  Future<void> _loadOrgSettings(int orgId) async {
-    setState(() {
-      _isLoading = true;
-      _error = null;
-    });
-    final api = Provider.of<ApiService>(context, listen: false);
-    try {
-      final data = await api.getOrganizationFormatSettings(orgId);
-      final df = data['date_format']?.toString() ?? FormatService.defaultDateFormat;
-      final cs = data['currency_symbol']?.toString() ?? FormatService.defaultCurrencySymbol;
-      final cc = data['currency_code']?.toString() ?? FormatService.defaultCurrencyCode;
-      if (!mounted) return;
-      setState(() {
-        _selectedDateFormat = FormatService.isValidDateFormat(df) ? df : FormatService.defaultDateFormat;
-        _selectedCurrencySymbol = cs.isNotEmpty ? cs : FormatService.defaultCurrencySymbol;
-        _selectedCurrencyCode = cc.isNotEmpty ? cc : FormatService.defaultCurrencyCode;
-        _isLoading = false;
-      });
-    } catch (e) {
-      // Fallback to in-memory organization entry if API fails temporarily
-      final match = _orgs.where((o) {
-        final raw = o['id'] ?? o['organization_id'] ?? o['organisation_id'];
-        return (raw is int ? raw : int.tryParse(raw?.toString() ?? '')) == orgId;
-      });
-      if (!mounted) return;
-      if (match.isNotEmpty) {
-        final org = match.first;
-        final df = org['date_format']?.toString() ?? FormatService.defaultDateFormat;
-        final cs = org['currency_symbol']?.toString() ?? FormatService.defaultCurrencySymbol;
-        final cc = org['currency_code']?.toString() ?? FormatService.defaultCurrencyCode;
-        setState(() {
-          _selectedDateFormat = FormatService.isValidDateFormat(df) ? df : FormatService.defaultDateFormat;
-          _selectedCurrencySymbol = cs.isNotEmpty ? cs : FormatService.defaultCurrencySymbol;
-          _selectedCurrencyCode = cc.isNotEmpty ? cc : FormatService.defaultCurrencyCode;
-          _isLoading = false;
-        });
-      } else {
-        setState(() {
-          _error = e.toString().replaceFirst('Exception: ', '');
-          _isLoading = false;
-        });
-      }
-    }
-  }
-
-  Future<void> _saveSettings() async {
-    if (_selectedOrgId == null || _selectedOrgId! <= 0) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please select an Organization first.'), backgroundColor: Colors.red),
-      );
-      return;
-    }
-    setState(() {
-      _isSaving = true;
-      _error = null;
-    });
-    final api = Provider.of<ApiService>(context, listen: false);
-    final company = Provider.of<CompanyProvider>(context, listen: false);
-    try {
-      final ok = await company.updateOrgFormatSettings(
-        api,
-        orgId: _selectedOrgId!,
-        dateFormat: _selectedDateFormat,
-        currencySymbol: _selectedCurrencySymbol,
-        currencyCode: _selectedCurrencyCode,
-      );
-      if (!mounted) return;
-      setState(() => _isSaving = false);
-      if (ok) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              'Saved format settings: $_selectedDateFormat | $_selectedCurrencySymbol ($_selectedCurrencyCode)',
-            ),
-            backgroundColor: Colors.teal,
-          ),
-        );
-      }
-    } catch (e) {
-      if (!mounted) return;
-      final msg = e.toString().replaceFirst('Exception: ', '');
-      setState(() {
-        _isSaving = false;
-        _error = msg;
-      });
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Failed to save format settings: $msg'), backgroundColor: Colors.red),
-      );
-    }
-  }
-
-  String _orgDisplayName(Map<String, dynamic> org) {
-    return (org['name'] ?? org['org_name'] ?? 'Organization').toString();
-  }
-
-  int _orgIdOf(Map<String, dynamic> org) {
-    final raw = org['id'] ?? org['organization_id'] ?? org['organisation_id'];
-    return raw is int ? raw : (int.tryParse(raw?.toString() ?? '') ?? 0);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final company = Provider.of<CompanyProvider>(context);
-    final canSwitchOrg = company.hasSuperAdminAuthority || _orgs.length > 1;
-    final sampleDate = DateTime.now();
-    final previewDate = FormatService.formatDate(sampleDate, overrideFormat: _selectedDateFormat);
-    final previewAmount = FormatService.formatCurrency(12500.50, overrideSymbol: _selectedCurrencySymbol);
-
-    return ListView(
-      padding: const EdgeInsets.all(16),
-      children: [
-        Card(
-          color: Colors.teal.shade50,
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Icon(Icons.currency_exchange, color: Colors.teal.shade800),
-                    const SizedBox(width: 10),
-                    const Expanded(
-                      child: Text(
-                        'Organization Date & Currency Format',
-                        style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                const Text(
-                  'Configure how dates and currency amounts are formatted across all screens, invoices, ledgers, payroll, assets, and exports for the selected Organization.',
-                  style: TextStyle(fontSize: 13, color: Colors.black87),
-                ),
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(height: 16),
-
-        if (_orgs.isNotEmpty) ...[
-          if (canSwitchOrg)
-            DropdownButtonFormField<int>(
-              value: _orgs.any((o) => _orgIdOf(o) == _selectedOrgId) ? _selectedOrgId : null,
-              decoration: const InputDecoration(
-                labelText: 'Organization',
-                border: OutlineInputBorder(),
-                prefixIcon: Icon(Icons.corporate_fare),
-              ),
-              items: _orgs
-                  .where((o) => _orgIdOf(o) > 0)
-                  .map((o) => DropdownMenuItem<int>(
-                        value: _orgIdOf(o),
-                        child: Text(_orgDisplayName(o)),
-                      ))
-                  .toList(),
-              onChanged: (val) {
-                if (val != null) {
-                  setState(() => _selectedOrgId = val);
-                  _loadOrgSettings(val);
-                }
-              },
-            )
-          else
-            InputDecorator(
-              decoration: const InputDecoration(
-                labelText: 'Organization',
-                border: OutlineInputBorder(),
-                prefixIcon: Icon(Icons.corporate_fare),
-              ),
-              child: Text(
-                company.currentOrgName ?? _orgDisplayName(_orgs.first),
-                style: const TextStyle(fontWeight: FontWeight.w600),
-              ),
-            ),
-          const SizedBox(height: 16),
-        ],
-
-        if (_error != null)
-          Card(
-            color: Colors.red.shade50,
-            child: Padding(
-              padding: const EdgeInsets.all(12),
-              child: Text(_error!, style: TextStyle(color: Colors.red.shade900)),
-            ),
-          ),
-
-        if (_isLoading)
-          const Padding(
-            padding: EdgeInsets.symmetric(vertical: 32),
-            child: Center(child: CircularProgressIndicator()),
-          )
-        else ...[
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Date Format',
-                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
-                  ),
-                  const SizedBox(height: 4),
-                  const Text(
-                    'Applies to all displayed dates, invoices, reports, and exports.',
-                    style: TextStyle(fontSize: 12, color: Colors.black54),
-                  ),
-                  const SizedBox(height: 12),
-                  DropdownButtonFormField<String>(
-                    value: FormatService.isValidDateFormat(_selectedDateFormat)
-                        ? _selectedDateFormat
-                        : FormatService.defaultDateFormat,
-                    decoration: const InputDecoration(
-                      labelText: 'Select Date Format',
-                      border: OutlineInputBorder(),
-                      prefixIcon: Icon(Icons.calendar_today),
-                    ),
-                    items: FormatService.supportedDateFormats
-                        .map((fmt) => DropdownMenuItem<String>(
-                              value: fmt['pattern']!,
-                              child: Text(fmt['label']!),
-                            ))
-                        .toList(),
-                    onChanged: (val) {
-                      if (val != null) setState(() => _selectedDateFormat = val);
-                    },
-                  ),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 12),
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Currency Format',
-                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
-                  ),
-                  const SizedBox(height: 4),
-                  const Text(
-                    'Applies to all balances, invoices, ledgers, payroll, and amounts.',
-                    style: TextStyle(fontSize: 12, color: Colors.black54),
-                  ),
-                  const SizedBox(height: 12),
-                  DropdownButtonFormField<String>(
-                    value: FormatService.supportedCurrencies.any((c) => c['symbol'] == _selectedCurrencySymbol)
-                        ? _selectedCurrencySymbol
-                        : FormatService.defaultCurrencySymbol,
-                    decoration: const InputDecoration(
-                      labelText: 'Select Currency Symbol',
-                      border: OutlineInputBorder(),
-                      prefixIcon: Icon(Icons.payments_outlined),
-                    ),
-                    items: FormatService.supportedCurrencies
-                        .map((cur) => DropdownMenuItem<String>(
-                              value: cur['symbol']!,
-                              child: Text(cur['label']!),
-                            ))
-                        .toList(),
-                    onChanged: (val) {
-                      if (val != null) {
-                        final found = FormatService.supportedCurrencies.firstWhere(
-                          (c) => c['symbol'] == val,
-                          orElse: () => {'symbol': val, 'code': 'INR'},
-                        );
-                        setState(() {
-                          _selectedCurrencySymbol = val;
-                          _selectedCurrencyCode = found['code'] ?? 'INR';
-                        });
-                      }
-                    },
-                  ),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 12),
-          Card(
-            color: Colors.blueGrey.shade50,
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Live Preview',
-                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
-                  ),
-                  const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const Text('Sample Date', style: TextStyle(fontSize: 12, color: Colors.black54)),
-                            const SizedBox(height: 2),
-                            Text(
-                              previewDate,
-                              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.teal),
-                            ),
-                          ],
-                        ),
-                      ),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const Text('Sample Amount', style: TextStyle(fontSize: 12, color: Colors.black54)),
-                            const SizedBox(height: 2),
-                            Text(
-                              '$previewAmount ($_selectedCurrencyCode)',
-                              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.teal),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 20),
-          SizedBox(
-            height: 48,
-            child: ElevatedButton.icon(
-              onPressed: _isSaving ? null : _saveSettings,
-              style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.teal,
-                foregroundColor: Colors.white,
-              ),
-              icon: _isSaving
-                  ? const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                    )
-                  : const Icon(Icons.save),
-              label: Text(_isSaving ? 'Saving...' : 'Save Format Settings'),
-            ),
-          ),
-        ],
-      ],
-    );
-  }
-}
-

@@ -19,6 +19,7 @@ class Organization(Base):
     date_format = Column(String(32), default="dd/MM/yyyy", nullable=True)
     currency_symbol = Column(String(16), default="₹", nullable=True)
     currency_code = Column(String(16), default="INR", nullable=True)
+    format_preferences_json = Column(Text, nullable=True)
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
@@ -625,7 +626,7 @@ class AppConfiguration(Base):
     status = Column(String(255), default="Active") # Active, Inactive
     sort_order = Column(Integer, default=0)
     description = Column(String(255), nullable=True)
-    extra_data = Column(String(255), nullable=True)
+    extra_data = Column(Text, nullable=True)
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.datetime.utcnow)
 
@@ -668,6 +669,7 @@ class Payroll(Base):
     calculation_breakdown = Column(Text, nullable=True)
     payment_account_id = Column(Integer, nullable=True)
     payment_account = Column(String(255), nullable=True)
+    payment_date = Column(String(255), nullable=True)
     remarks = Column(Text, nullable=True)
 
     employee = relationship("Employee")

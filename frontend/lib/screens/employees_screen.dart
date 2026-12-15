@@ -1646,6 +1646,63 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
     }
   }
 
+  Future<void> _deletePayrollSettlement(Map<String, dynamic> item) async {
+    final int? pid = (item['payroll_id'] as num?)?.toInt();
+    if (pid == null || pid <= 0) return;
+
+    final String date = item['date']?.toString() ?? '';
+    final String purpose = item['description']?.toString() ?? 'Payroll Settlement';
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Delete $purpose Entry?'),
+        content: Text(
+          'Delete Account Ledger $purpose entry for Payroll #$pid dated $date?\n\n'
+          '• The payroll settlement and linked Daily Ledger transaction will be removed.\n'
+          '• Employee Advance balance & Payment Account balance will be recalculated.\n'
+          '• Payroll #$pid will return to Unpaid (blocked if Verified/Locked).',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true || !mounted) return;
+
+    setState(() => _isLoading = true);
+    try {
+      final api = Provider.of<ApiService>(context, listen: false);
+      await api.deletePayrollSettlement(pid);
+      await _loadAccountData();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text('Account Ledger settlement deleted and balances recalculated.'),
+            backgroundColor: Colors.green.shade700,
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Cannot delete settlement: ${e.toString().replaceFirst('Exception: ', '')}'),
+            backgroundColor: Colors.red.shade700,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isLoading = false);
+      }
+    }
+  }
+
   Future<void> _selectAdvanceDate() async {
     final DateTime? picked = await showDatePicker(
       context: context,
@@ -2057,7 +2114,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
         'payroll_id': pid,
         'amount': amount,
         'payment_account': accountName.isNotEmpty ? accountName : 'Cash',
-        'can_delete': desc == 'Advance' && pid == 0,
+        'can_delete': desc == 'Advance',
         'description': desc,
         'remarks': itemRemarks,
         'advance_delta': desc == 'Advance' ? amount : (desc == 'Advance Deduction' ? -amount : 0.0),
@@ -2134,6 +2191,8 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
       advanceHistory.add({
         'date': date,
         'sort_id': sortId,
+        'payroll_id': entry.key,
+        'can_delete_settlement': true,
         'description': purpose,
         'remarks': batchRemarks ?? '',
         'advance_delta': -advDedAmt,
@@ -2405,7 +2464,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                                   Expanded(child: Text('Date: $date | Purpose: $purpose', style: const TextStyle(fontWeight: FontWeight.bold))),
                                   const SizedBox(width: 8),
                                   Text('Bal: ${FormatService.currencySymbol}${bal.toStringAsFixed(0)}', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.blue)),
-                                  if (item['can_delete'] == true)
+                                  if (item['can_delete'] == true || item['can_delete_settlement'] == true)
                                     Builder(
                                       builder: (ctx) {
                                         final cp = Provider.of<CompanyProvider>(ctx);
@@ -2415,9 +2474,21 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                                           cp.hasPermission('hr', 'manage') ||
                                           cp.hasPermission('hr', 'delete') ||
                                           cp.hasPermission('hr.advances', 'delete') ||
-                                          cp.hasPermission('hr.advances', 'disburse')
+                                          cp.hasPermission('hr.advances', 'disburse') ||
+                                          cp.hasPermission('hr.payroll', 'delete')
                                         );
                                         if (!canDel) return const SizedBox.shrink();
+                                        if (item['can_delete_settlement'] == true) {
+                                          final pid = (item['payroll_id'] as num?)?.toInt() ?? 0;
+                                          return IconButton(
+                                            key: Key('account_ledger_delete_settlement_$pid'),
+                                            icon: const Icon(Icons.delete_outline, color: Colors.red, size: 19),
+                                            tooltip: 'Delete Settlement Entry',
+                                            padding: EdgeInsets.zero,
+                                            constraints: const BoxConstraints(),
+                                            onPressed: () => _deletePayrollSettlement(item),
+                                          );
+                                        }
                                         return Row(
                                           mainAxisSize: MainAxisSize.min,
                                           children: [
@@ -2861,11 +2932,21 @@ class _EmployeePayrollDetailScreenState
     final details = await api.getPayrollDetail(widget.payroll['id']);
 
     final empId = widget.payroll['employee_id'] as int;
-    final toDate = widget.payroll['to_date'] as String;
+    final toDate = widget.payroll['to_date']?.toString() ?? '';
     final bal = await api.getEmployeeAdvanceBalanceTillDate(empId, toDate);
+    double alreadyCountedDed = 0.0;
+    for (final d in details) {
+      if (d['description']?.toString() == 'Advance Deduction') {
+        final dDate = (d['date']?.toString() ?? '').split('T').first;
+        if (dDate.isEmpty || toDate.isEmpty || dDate.compareTo(toDate) <= 0) {
+          alreadyCountedDed += (d['amount'] as num?)?.toDouble() ?? 0.0;
+        }
+      }
+    }
+    final savedAdvDed = (widget.payroll['advance_deduction'] as num?)?.toDouble() ?? 0.0;
 
     setState(() {
-      _advanceBalance = bal;
+      _advanceBalance = double.parse((bal + alreadyCountedDed - savedAdvDed).toStringAsFixed(2));
       _wages = details
           .where(
             (d) =>
@@ -2916,7 +2997,8 @@ class _EmployeePayrollDetailScreenState
         (widget.payroll['advance_deduction'] as num?)?.toDouble() ?? 0.0;
     final paid = (widget.payroll['paid_amount'] as num?)?.toDouble() ?? 0.0;
     final permHours = (widget.payroll['permission_hours'] as num?)?.toDouble() ?? 0.0;
-    final permDeduction = (widget.payroll['permission_deduction'] as num?)?.toDouble() ?? 0.0;
+    final permDeduction =
+        CalculationService.floorTo5And10((widget.payroll['permission_deduction'] as num?)?.toDouble() ?? 0.0);
     final jobworkSalary = (widget.payroll['jobwork_salary'] as num?)?.toDouble() ?? 0.0;
     final roundOff = (widget.payroll['round_off'] as num?)?.toDouble() ?? 0.0;
 
@@ -3051,7 +3133,10 @@ class _EmployeePayrollDetailScreenState
                 mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
                 children: [
                   pw.Text('Net Salary', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 16, color: PdfColors.green800)),
-                  pw.Text('Rs ${(gross - ded - permDeduction).toStringAsFixed(0)}', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 16, color: PdfColors.green800)),
+                  pw.Text(
+                    'Rs ${((widget.payroll['net_salary'] as num?)?.toDouble() ?? CalculationService.ceilTo5And10(gross - ded - permDeduction)).toStringAsFixed(0)}',
+                    style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 16, color: PdfColors.green800),
+                  ),
                 ],
               ),
               pw.Divider(),
@@ -3099,14 +3184,14 @@ class _EmployeePayrollDetailScreenState
     final advanceDeduction =
         (widget.payroll['advance_deduction'] as num?)?.toDouble() ?? 0.0;
     final permDeduction =
-        (widget.payroll['permission_deduction'] as num?)?.toDouble() ?? 0.0;
+        CalculationService.floorTo5And10((widget.payroll['permission_deduction'] as num?)?.toDouble() ?? 0.0);
     final roundOff = (widget.payroll['round_off'] as num?)?.toDouble() ?? 0.0;
     final paidAmount =
         (widget.payroll['paid_amount'] as num?)?.toDouble() ?? 0.0;
     final balance = (widget.payroll['balance'] as num?)?.toDouble() ?? 0.0;
     
     final unroundedNet = grossSalary - advanceDeduction - permDeduction;
-    final roundedNet = (widget.payroll['net_salary'] as num?)?.toDouble() ?? unroundedNet;
+    final roundedNet = (widget.payroll['net_salary'] as num?)?.toDouble() ?? CalculationService.ceilTo5And10(unroundedNet);
 
     return Scaffold(
       appBar: AppBar(

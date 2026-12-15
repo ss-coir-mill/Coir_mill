@@ -19,6 +19,8 @@ import os
 import sys
 
 os.environ["DATABASE_URL"] = "sqlite:///:memory:"
+os.environ["ALLOW_SQLITE"] = "1"
+os.environ["ENV"] = "testing"
 sys.path.insert(0, os.path.abspath("backend"))
 
 import io
@@ -377,3 +379,148 @@ def test_07_rbac_read_only_mutation_lockout(client):
     # 3. Viewing records should succeed (200)
     res_get = client.get("/api/v1/asset-maintenance")
     assert res_get.status_code == 200
+
+    # 4. ReadOnly user cannot delete maintenance record -> 403
+    res_del_ro = client.delete(f"/api/v1/asset-maintenance/{maint.id}")
+    assert res_del_ro.status_code == 403
+
+
+def test_08_delete_maintenance_cascades_payments_docs_and_ledger(client):
+    """Self-contained test: deleting maintenance records removes paid/documented/cancelled records and cascades ledger & balances."""
+    db = TestingSessionLocal()
+    acc = db.query(models.Account).filter(models.Account.company_id == 1, models.Account.name == "Petty Cash").first()
+    if not acc:
+        acc = models.Account(
+            company_id=1,
+            name="Petty Cash",
+            type="Cash",
+            opening_balance=10000.0,
+            current_balance=10000.0,
+            active=1,
+        )
+        db.add(acc)
+        db.commit()
+        db.refresh(acc)
+
+    admin = db.query(models.User).filter(models.User.id == 1).first()
+    viewer = db.query(models.User).filter(models.User.id == 2).first()
+    asset = db.query(UniversalAsset).filter(UniversalAsset.asset_code == "FIBRE-001").first()
+    admin_cid = admin.company_id
+    viewer_cid = viewer.company_id
+    asset_id = asset.id
+    initial_opening = float(acc.opening_balance or 0.0)
+    db.expunge(admin)
+    db.expunge(viewer)
+    db.close()
+
+    app.dependency_overrides[auth.get_current_user] = lambda: admin
+    app.dependency_overrides[auth.get_current_company_id] = lambda: admin_cid
+
+    # Create a maintenance record with particulars + initial payment + attached doc
+    c_res = client.post(
+        "/api/v1/asset-maintenance",
+        json={
+            "asset_id": asset_id,
+            "maintenance_code": "MAINT-DEL-SELF-01",
+            "maintenance_type": "Repair",
+            "particulars": [{"item_description": "Motor Winding", "amount": 1000.0}],
+            "initial_payment": {
+                "payment_type": "Final Settlement",
+                "payment_mode": "Cash",
+                "payment_account": "Petty Cash",
+                "amount": 1000.0,
+            },
+        },
+    )
+    assert c_res.status_code == 201, c_res.text
+    maint_id = c_res.json()["id"]
+    first_pv_id = c_res.json()["payments"][0]["id"]
+
+    up_res = client.post(
+        f"/api/v1/asset-maintenance/{maint_id}/documents",
+        data={"title": "Service Invoice", "document_category": "Invoice"},
+        files={"file": ("bill.pdf", io.BytesIO(b"%PDF-1.4\n%%EOF"), "application/pdf")},
+    )
+    assert up_res.status_code == 201, up_res.text
+    doc_id = up_res.json()["document_id"]
+
+    # ReadOnly user must get 403 when attempting to delete
+    app.dependency_overrides[auth.get_current_user] = lambda: viewer
+    app.dependency_overrides[auth.get_current_company_id] = lambda: viewer_cid
+    assert client.delete(f"/api/v1/asset-maintenance/{maint_id}").status_code == 403
+
+    # Seed an unrelated HR txn sharing first_pv_id AND set status='Cancelled' (like legacy soft-cancelled row)
+    db = TestingSessionLocal()
+    unrelated_hr_tx = models.Transaction(
+        company_id=admin_cid,
+        txn_date="2026-10-15",
+        txn_type="Debit",
+        module="HR",
+        category="Advance",
+        amount=300.0,
+        payment_account="Petty Cash",
+        related_record_id=first_pv_id,
+        source_module="HR_PAYROLL",
+        source_record_id=first_pv_id,
+        source_transaction_type="EMPLOYEE_ADVANCE",
+        description="Unrelated HR advance",
+    )
+    db.add(unrelated_hr_tx)
+    maint_row = db.query(AssetMaintenanceRecord).filter(AssetMaintenanceRecord.id == maint_id).first()
+    maint_row.status = "Cancelled"
+    maint_tx = db.query(models.Transaction).filter(
+        models.Transaction.company_id == admin_cid,
+        models.Transaction.source_module == "ASSET_MAINTENANCE",
+        models.Transaction.related_record_id == maint_id,
+    ).first()
+    assert maint_tx is not None
+    maint_tx_id = maint_tx.id
+    db.commit()
+    unrelated_hr_tx_id = unrelated_hr_tx.id
+    db.close()
+
+    app.dependency_overrides[auth.get_current_user] = lambda: admin
+    app.dependency_overrides[auth.get_current_company_id] = lambda: admin_cid
+
+    # Delete even though it has payments, documents, and 'Cancelled' status
+    del_res = client.delete(f"/api/v1/asset-maintenance/{maint_id}")
+    assert del_res.status_code == 200, del_res.text
+    assert del_res.json()["status"] == "deleted"
+
+    # Confirm completely removed from list and detail (404)
+    assert client.get(f"/api/v1/asset-maintenance/{maint_id}").status_code == 404
+    listed_ids = [r["id"] for r in client.get("/api/v1/asset-maintenance").json()]
+    assert maint_id not in listed_ids
+
+    db = TestingSessionLocal()
+    try:
+        assert db.query(AssetMaintenanceRecord).filter(AssetMaintenanceRecord.id == maint_id).first() is None
+        assert db.query(AssetMaintenanceParticular).filter(AssetMaintenanceParticular.maintenance_id == maint_id).count() == 0
+        assert db.query(AssetMaintenancePayment).filter(AssetMaintenancePayment.maintenance_id == maint_id).count() == 0
+        assert db.query(UniversalAssetDocument).filter(UniversalAssetDocument.maintenance_id == maint_id).count() == 0
+        assert db.query(AssetDocumentBlob).filter(AssetDocumentBlob.document_id == doc_id).count() == 0
+        assert db.query(models.Transaction).filter(models.Transaction.id == maint_tx_id).first() is None
+        # Unrelated HR transaction sharing voucher ID must be intact!
+        assert db.query(models.Transaction).filter(models.Transaction.id == unrelated_hr_tx_id).first() is not None
+        # Petty Cash balance reflects only remaining unrelated_hr_tx (initial_opening - 300)
+        pc = db.query(models.Account).filter(models.Account.company_id == admin_cid, models.Account.name == "Petty Cash").first()
+        assert pc.current_balance == pytest.approx(initial_opening - 300.0)
+    finally:
+        db.close()
+
+    # Also test deleting an unpaid maintenance record with particulars
+    unpaid_res = client.post(
+        "/api/v1/asset-maintenance",
+        json={
+            "asset_id": asset_id,
+            "maintenance_code": "MAINT-UNPAID-DEL",
+            "maintenance_type": "Inspection",
+            "particulars": [{"item_description": "Inspection Fee", "amount": 250.0}],
+        },
+    )
+    assert unpaid_res.status_code == 201, unpaid_res.text
+    unpaid_id = unpaid_res.json()["id"]
+    del_unpaid = client.delete(f"/api/v1/asset-maintenance/{unpaid_id}")
+    assert del_unpaid.status_code == 200, del_unpaid.text
+    assert del_unpaid.json()["status"] == "deleted"
+    assert client.get(f"/api/v1/asset-maintenance/{unpaid_id}").status_code == 404

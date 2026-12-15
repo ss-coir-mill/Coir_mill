@@ -28,6 +28,7 @@ from models_assets import (
     AssetMaintenancePayment,
     UniversalAssetDocument,
     AssetDocumentBlob,
+    AssetDocumentNotification,
     AssetType,
     AssetFieldDefinition,
     AssetDocumentRequirement,
@@ -183,7 +184,7 @@ class MaintenanceDetailOut(MaintenanceSummaryOut):
 
 def _verify_maintenance_access(db: Session, user: models.User, company_id: int, action: str):
     """Enforce granular maintenance permissions."""
-    if (getattr(user, "is_global_admin", False) and user.role in ("SuperAdmin", "Admin")) or (user.role == "SuperAdmin" and (getattr(user, "is_global_admin", False) or user.id in (1, 16, 130))):
+    if RBACService.is_system_admin_user(db, user):
         return True
 
     if RBACService.is_read_only_user(db, user, company_id) or user.role in ("ReadOnly", "Viewer"):
@@ -196,6 +197,8 @@ def _verify_maintenance_access(db: Session, user: models.User, company_id: int, 
         "*:*", "*", "assets:*", "assets.*",
         f"assets.maintenance.{action}", f"universal_assets.maintenance.{action}",
         f"assets.maintenance:{action}", f"universal_assets.maintenance:{action}",
+        f"assets.{action}", f"universal_assets.{action}",
+        "assets.manage", "universal_assets.manage",
     }
     if action == "view":
         valid_perms.update({"assets.view", "universal_assets.view", "assets:read", "assets:view"})
@@ -212,8 +215,14 @@ def _verify_maintenance_access(db: Session, user: models.User, company_id: int, 
     if any(p in effective for p in valid_perms):
         return True
 
-    if user.role == "Admin" and user.company_id == company_id:
-        return True
+    if user.role in ("Admin", "OrgAdmin", "ORG_ADMIN"):
+        if user.company_id == company_id:
+            return True
+        if user.role in ("OrgAdmin", "ORG_ADMIN"):
+            comp = db.query(models.Company).filter(models.Company.id == company_id).first()
+            user_org = getattr(user, "organization_id", None) or getattr(user, "organisation_id", None)
+            if comp and user_org and (comp.organization_id == user_org or getattr(comp, "organisation_id", None) == user_org):
+                return True
 
     raise HTTPException(status_code=403, detail=f"Permission denied: requires 'assets.maintenance.{action}' permission.")
 
@@ -1209,11 +1218,9 @@ def delete_maintenance_record(
     db: Session = Depends(database.get_db)
 ):
     """
-    Safe Maintenance Record Deletion / Cancellation Guard (Phase 8):
-    - If payment vouchers or financial transactions exist, hard delete is blocked.
-      The record is safely transitioned to 'Cancelled' to preserve the financial audit trail (Decision 20).
-    - If compliance documents exist, record is transitioned to 'Cancelled' to preserve statutory records.
-    - If no payments or financial transactions exist, safely deletes particulars and the record.
+    Deletes a Maintenance record and cleanly cascades its particulars, attached
+    documents/blobs, payment vouchers, and Daily Ledger entries while recalculating
+    affected Payment Account balances.
     """
     _verify_maintenance_access(db, current_user, company_id, "delete")
     VerificationLockGuard.check_mutation_allowed(
@@ -1230,46 +1237,121 @@ def delete_maintenance_record(
     if not record:
         raise HTTPException(status_code=404, detail="Maintenance record not found.")
 
+    maint_code = record.maintenance_code
+    before_state = {
+        "id": record.id,
+        "maintenance_code": maint_code,
+        "asset_id": record.asset_id,
+        "status": record.status,
+        "total_cost": float(record.total_cost or 0.0),
+        "total_paid": float(record.total_paid or 0.0),
+    }
+
     try:
-        # Check linked payment vouchers / financial transactions
-        payments_count = db.query(AssetMaintenancePayment).filter(
+        # 1. Remove attached maintenance documents, notifications, and binary blobs
+        doc_ids = [
+            d[0] for d in db.query(UniversalAssetDocument.id).filter(
+                UniversalAssetDocument.maintenance_id == maintenance_id
+            ).all()
+        ]
+        if doc_ids:
+            db.query(AssetDocumentNotification).filter(
+                AssetDocumentNotification.document_id.in_(doc_ids)
+            ).delete(synchronize_session=False)
+            db.query(AssetDocumentBlob).filter(
+                AssetDocumentBlob.document_id.in_(doc_ids)
+            ).delete(synchronize_session=False)
+            db.query(UniversalAssetDocument).filter(
+                UniversalAssetDocument.id.in_(doc_ids)
+            ).delete(synchronize_session=False)
+
+        # 2. Remove linked payment vouchers and their Daily Ledger transactions safely
+        payments = db.query(AssetMaintenancePayment).filter(
             AssetMaintenancePayment.maintenance_id == maintenance_id
-        ).count()
+        ).all()
+        affected_accounts = set()
+        voucher_ids = []
+        fin_tx_ids = []
+        for pv in payments:
+            voucher_ids.append(pv.id)
+            if pv.payment_account and pv.payment_account.strip():
+                affected_accounts.add(pv.payment_account.strip())
+            if pv.financial_transaction_id:
+                fin_tx_ids.append(pv.financial_transaction_id)
 
-        docs_count = db.query(UniversalAssetDocument).filter(
-            UniversalAssetDocument.maintenance_id == maintenance_id
-        ).count()
+        tx_filters = [
+            and_(
+                models.Transaction.related_record_id == maintenance_id,
+                or_(
+                    models.Transaction.source_module == "ASSET_MAINTENANCE",
+                    and_(
+                        models.Transaction.module == "Asset",
+                        models.Transaction.category == "Asset Maintenance",
+                    ),
+                ),
+            )
+        ]
+        if fin_tx_ids:
+            tx_filters.append(models.Transaction.id.in_(fin_tx_ids))
+        if voucher_ids:
+            tx_filters.append(
+                and_(
+                    models.Transaction.source_module == "ASSET_MAINTENANCE",
+                    models.Transaction.source_record_id.in_(voucher_ids),
+                )
+            )
 
-        if payments_count > 0 or (record.total_paid and record.total_paid > 0) or docs_count > 0:
-            record.status = "Cancelled"
-            record.updated_at = datetime.utcnow()
-            db.commit()
-            reasons = []
-            if payments_count > 0 or (record.total_paid and record.total_paid > 0):
-                reasons.append(f"{payments_count} linked payment vouchers (Total Paid: ₹{record.total_paid:.2f})")
-            if docs_count > 0:
-                reasons.append(f"{docs_count} compliance documents")
-            return {
-                "status": "cancelled",
-                "message": f"Maintenance record {record.maintenance_code} has {', '.join(reasons)}. Status safely transitioned to 'Cancelled' to preserve audit trail (Decision 20 safeguard)."
-            }
+        linked_txns = db.query(models.Transaction).filter(
+            models.Transaction.company_id == company_id,
+            or_(*tx_filters),
+        ).all()
+        for tx in linked_txns:
+            if tx.payment_account and tx.payment_account.strip():
+                affected_accounts.add(tx.payment_account.strip())
+            db.delete(tx)
 
-        # Zero payments and zero documents: Safe to delete
-        # 1. Delete associated particulars
+        if voucher_ids:
+            db.query(AssetMaintenancePayment).filter(
+                AssetMaintenancePayment.maintenance_id == maintenance_id
+            ).delete(synchronize_session=False)
+
+        # 3. Remove itemized particulars and the maintenance record itself
         db.query(AssetMaintenanceParticular).filter(
             AssetMaintenanceParticular.maintenance_id == maintenance_id
         ).delete(synchronize_session=False)
 
-        # 2. Delete maintenance record
-        db.delete(record)
+        db.flush()
+        db.expire(record)
+        db.query(AssetMaintenanceRecord).filter(
+            AssetMaintenanceRecord.id == maintenance_id,
+            AssetMaintenanceRecord.company_id == company_id,
+        ).delete(synchronize_session=False)
+        db.flush()
+
+        # 4. Recalculate affected Payment Account balances (supports Org Common Accounts)
+        from services.ledger_cascade_service import recalculate_account_balance
+        for acc_name in affected_accounts:
+            recalculate_account_balance(db, company_id, acc_name)
+
+        GovernanceAuditHook.record_audit(
+            db=db,
+            actor=current_user,
+            action="ASSET_MAINTENANCE_DELETED",
+            entity_type="asset_maintenance_records",
+            entity_id=maintenance_id,
+            company_id=company_id,
+            organisation_id=getattr(current_user, "organization_id", None),
+            before_state=before_state,
+        )
         db.commit()
         VerificationLockGuard.apply_post_mutation_transition("asset_maintenance_records", maintenance_id, is_delete=True)
 
         return {
             "status": "deleted",
-            "message": f"Maintenance record {record.maintenance_code} deleted successfully."
+            "id": maintenance_id,
+            "message": f"Maintenance record {maint_code} deleted successfully."
         }
     except Exception as e:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Failed to delete/cancel maintenance record: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Failed to delete maintenance record: {str(e)}")
 

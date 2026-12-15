@@ -131,6 +131,24 @@ def reconcile_schema(engine: Engine):
                 except Exception as prec_err:
                     print(f"[SchemaReconciler] Note upgrading float precision: {prec_err}")
 
+                # Step 2c: Ensure app_configurations.extra_data can store global appearance JSON
+                if "app_configurations" in existing_tables:
+                    try:
+                        cfg_col = conn.execute(
+                            text(
+                                "SELECT DATA_TYPE FROM INFORMATION_SCHEMA.COLUMNS "
+                                "WHERE TABLE_SCHEMA = DATABASE() "
+                                "AND TABLE_NAME = 'app_configurations' "
+                                "AND COLUMN_NAME = 'extra_data'"
+                            )
+                        ).fetchone()
+                        if cfg_col and str(cfg_col[0] or "").lower() == "varchar":
+                            print("[SchemaReconciler] Widening app_configurations.extra_data from VARCHAR to TEXT...")
+                            conn.execute(text("ALTER TABLE `app_configurations` MODIFY COLUMN `extra_data` TEXT NULL"))
+                            conn.commit()
+                    except Exception as cfg_err:
+                        print(f"[SchemaReconciler] Note widening app_configurations.extra_data: {cfg_err}")
+
             # Step 3: Ensure at least one default organization exists
             default_org_id = None
             if "organizations" in existing_tables:

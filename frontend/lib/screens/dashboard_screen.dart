@@ -255,17 +255,32 @@ class _DashboardScreenState extends State<DashboardScreen> {
                             child: Column(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                Icon(Icons.shield_outlined, size: 54, color: Colors.grey.shade400),
+                                Icon(
+                                  Icons.shield_outlined,
+                                  size: 54,
+                                  color: Theme.of(context).brightness == Brightness.dark
+                                      ? Colors.grey.shade500
+                                      : Colors.grey.shade400,
+                                ),
                                 const SizedBox(height: 14),
                                 Text(
                                   'No Permitted Home Modules',
-                                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.grey.shade800),
+                                  style: TextStyle(
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.bold,
+                                    color: Theme.of(context).colorScheme.onSurface,
+                                  ),
                                 ),
                                 const SizedBox(height: 6),
                                 Text(
                                   'Your assigned role (${company.currentRole ?? "User"}) has no active permissions for home modules. Please contact an administrator.',
                                   textAlign: TextAlign.center,
-                                  style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: Theme.of(context).brightness == Brightness.dark
+                                        ? Colors.grey.shade300
+                                        : Colors.grey.shade600,
+                                  ),
                                 ),
                               ],
                             ),
@@ -298,6 +313,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     return ValueListenableBuilder<SyncStatus>(
       valueListenable: SyncService.syncStatus,
       builder: (context, status, _) {
+        final isDark = Theme.of(context).brightness == Brightness.dark;
         final isSyncing = status == SyncStatus.syncing;
         final isError = status == SyncStatus.error;
         final isOffline = status == SyncStatus.offline;
@@ -308,23 +324,23 @@ class _DashboardScreenState extends State<DashboardScreen> {
         String statusLabel;
 
         if (isSyncing) {
-          bannerColor = Colors.blue.shade50;
-          borderColor = Colors.blue.shade200;
+          bannerColor = isDark ? Colors.blue.withValues(alpha: 0.16) : Colors.blue.shade50;
+          borderColor = isDark ? Colors.blue.shade400.withValues(alpha: 0.45) : Colors.blue.shade200;
           statusIcon = Icons.sync;
           statusLabel = "Syncing with Cloud Database...";
         } else if (isError) {
-          bannerColor = Colors.amber.shade50;
-          borderColor = Colors.amber.shade300;
+          bannerColor = isDark ? Colors.amber.withValues(alpha: 0.16) : Colors.amber.shade50;
+          borderColor = isDark ? Colors.amber.shade400.withValues(alpha: 0.45) : Colors.amber.shade300;
           statusIcon = Icons.warning_amber_rounded;
           statusLabel = "Sync issue - Tap Sync Now to retry";
         } else if (isOffline) {
-          bannerColor = Colors.orange.shade50;
-          borderColor = Colors.orange.shade300;
+          bannerColor = isDark ? Colors.orange.withValues(alpha: 0.16) : Colors.orange.shade50;
+          borderColor = isDark ? Colors.orange.shade400.withValues(alpha: 0.45) : Colors.orange.shade300;
           statusIcon = Icons.cloud_off;
           statusLabel = "Offline - No Internet Connection";
         } else {
-          bannerColor = Colors.teal.shade50;
-          borderColor = Colors.teal.shade200;
+          bannerColor = isDark ? Colors.teal.withValues(alpha: 0.16) : Colors.teal.shade50;
+          borderColor = isDark ? Colors.teal.shade300.withValues(alpha: 0.45) : Colors.teal.shade200;
           statusIcon = Icons.cloud_done;
           statusLabel = "Hostinger Cloud Database Connected";
         }
@@ -344,7 +360,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       height: 24,
                       child: CircularProgressIndicator(strokeWidth: 2.5),
                     )
-                  : Icon(statusIcon, color: Theme.of(context).primaryColor, size: 26),
+                  : Icon(statusIcon, color: Theme.of(context).colorScheme.primary, size: 26),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(
@@ -369,7 +385,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
                             : 'Live';
                         return Text(
                           "Direct Cloud Database • $timeStr",
-                          style: TextStyle(fontSize: 11, color: Colors.grey.shade700),
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: isDark ? Colors.grey.shade300 : Colors.grey.shade700,
+                          ),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         );
@@ -430,13 +449,16 @@ class _DashboardScreenState extends State<DashboardScreen> {
         company.hasPermission(requiredModule, 'read') ||
         company.hasModuleAccess(requiredModule);
 
+    final isDark = theme.brightness == Brightness.dark;
     return Card(
-      elevation: 2,
+      elevation: isDark ? 1 : 2,
       shadowColor: Colors.black12,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(14),
         side: BorderSide(
-          color: hasAccess ? Colors.grey.shade200 : Colors.red.shade100,
+          color: hasAccess
+              ? (isDark ? Colors.white12 : Colors.grey.shade200)
+              : (isDark ? Colors.red.shade400.withValues(alpha: 0.45) : Colors.red.shade100),
           width: 1,
         ),
       ),
@@ -465,20 +487,23 @@ class _DashboardScreenState extends State<DashboardScreen> {
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 Stack(
+                  clipBehavior: Clip.none,
                   alignment: Alignment.center,
                   children: [
                     Container(
                       padding: const EdgeInsets.all(9),
                       decoration: BoxDecoration(
                         color: hasAccess
-                            ? theme.colorScheme.primary.withOpacity(0.08)
-                            : Colors.grey.shade200,
+                            ? theme.colorScheme.primary.withValues(alpha: isDark ? 0.18 : 0.08)
+                            : (isDark ? Colors.white10 : Colors.grey.shade200),
                         shape: BoxShape.circle,
                       ),
                       child: Icon(
                         icon,
                         size: 26,
-                        color: hasAccess ? theme.colorScheme.primary : Colors.grey,
+                        color: hasAccess
+                            ? theme.colorScheme.primary
+                            : (isDark ? Colors.grey.shade400 : Colors.grey),
                       ),
                     ),
                     if (!hasAccess)
@@ -499,7 +524,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   style: TextStyle(
                     fontWeight: FontWeight.bold,
                     fontSize: 13,
-                    color: hasAccess ? Colors.black87 : Colors.grey.shade700,
+                    color: hasAccess
+                        ? theme.colorScheme.onSurface
+                        : (isDark ? Colors.grey.shade400 : Colors.grey.shade700),
                   ),
                   textAlign: TextAlign.center,
                   maxLines: 1,
@@ -511,7 +538,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     hasAccess ? subtitle : "Restricted Access",
                     style: TextStyle(
                       fontSize: 10,
-                      color: hasAccess ? Colors.grey.shade600 : Colors.red.shade400,
+                      color: hasAccess
+                          ? (isDark ? Colors.grey.shade300 : Colors.grey.shade600)
+                          : Colors.red.shade400,
                     ),
                     textAlign: TextAlign.center,
                     maxLines: 2,

@@ -18,6 +18,7 @@ class OrganisationBase(BaseModel):
     date_format: Optional[str] = "dd/MM/yyyy"
     currency_symbol: Optional[str] = "₹"
     currency_code: Optional[str] = "INR"
+    format_preferences: Optional[Dict[str, Any]] = None
 
     @field_validator('code', mode='before')
     @classmethod
@@ -48,10 +49,21 @@ class OrganizationFormatSettingsUpdate(BaseModel):
     date_format: str = Field(..., min_length=4, max_length=32)
     currency_symbol: str = Field(..., min_length=1, max_length=16)
     currency_code: Optional[str] = Field(default="INR", max_length=16)
+    preferences: Optional[Dict[str, Any]] = None
+    apply_globally: Optional[bool] = False
+
+class GlobalFormatSettingsUpdate(BaseModel):
+    date_format: str = Field(default="dd/MM/yyyy", min_length=4, max_length=32)
+    currency_symbol: str = Field(default="₹", min_length=1, max_length=16)
+    currency_code: Optional[str] = Field(default="INR", max_length=16)
+    preferences: Optional[Dict[str, Any]] = None
+    reset_to_default: Optional[bool] = False
+
 
 class OrganisationOut(OrganisationBase):
     id: int
     status: str
+    global_format_enforced: Optional[bool] = False
     created_at: Optional[Union[datetime, str]] = None
     updated_at: Optional[Union[datetime, str]] = None
 
@@ -336,6 +348,7 @@ class UserProfileOut(BaseModel):
     organisations: List[OrganisationOut] = []
     companies: List[CompanyDetailOut] = []
     permissions: List[str] = []
+    global_format_settings: Optional[Dict[str, Any]] = None
 
     class Config:
         from_attributes = True

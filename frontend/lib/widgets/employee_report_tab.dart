@@ -258,16 +258,26 @@ class _EmployeeReportTabState extends State<EmployeeReportTab> {
               pw.TableHelper.fromTextArray(
                 headerStyle: pw.TextStyle(fontSize: 8.5, fontWeight: pw.FontWeight.bold),
                 cellStyle: const pw.TextStyle(fontSize: 8.5),
-                headers: const ['Date', 'Status', 'Worked Hrs', 'Perm Hrs', 'Calc Salary', 'Holiday Pay'],
+                headers: const ['Date', 'Status', 'Worked Hrs', 'Perm Hrs', 'Perm Reason', 'Day Salary', 'Deduction', 'Final Payable', 'Holiday Pay'],
                 data: attendances
-                    .map((a) => [
-                          '${a['date'] ?? ''}',
-                          '${a['status'] ?? ''}',
-                          _numVal(a['hours_worked']).toStringAsFixed(1),
-                          _numVal(a['permission_hours']).toStringAsFixed(1),
-                          _pdfRs(a['calculated_daily_salary']),
-                          _pdfRs(a['holiday_additional_pay']),
-                        ])
+                    .map((a) {
+                      final payable = a['final_payable_salary'] ?? a['calculated_daily_salary'];
+                      final beforePerm = a['daily_salary_before_permission'] ?? a['calculated_daily_salary'];
+                      final appDed = a['applicable_deduction'] ?? a['permission_deduction'];
+                      final permSt = (a['permission_status'] ?? '').toString().trim();
+                      final phVal = _numVal(a['permission_hours']);
+                      return [
+                        '${a['date'] ?? ''}',
+                        '${a['status'] ?? ''}',
+                        _numVal(a['hours_worked']).toStringAsFixed(1),
+                        phVal > 0 ? '${phVal.toStringAsFixed(1)}${permSt.isNotEmpty ? ' ($permSt)' : ''}' : '0.0',
+                        '${a['permission_reason'] ?? '-'}',
+                        _pdfRs(beforePerm),
+                        _pdfRs(appDed),
+                        _pdfRs(payable),
+                        _pdfRs(a['holiday_additional_pay']),
+                      ];
+                    })
                     .toList(),
               ),
             ],
@@ -466,8 +476,16 @@ class _EmployeeReportTabState extends State<EmployeeReportTab> {
         Container(
           padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
           decoration: BoxDecoration(
-            color: Colors.grey.shade50,
-            border: Border(bottom: BorderSide(color: Colors.grey.shade200)),
+            color: Theme.of(context).brightness == Brightness.dark
+                ? Theme.of(context).colorScheme.surface
+                : Colors.grey.shade50,
+            border: Border(
+              bottom: BorderSide(
+                color: Theme.of(context).brightness == Brightness.dark
+                    ? Colors.white12
+                    : Colors.grey.shade200,
+              ),
+            ),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -590,21 +608,98 @@ class _EmployeeReportTabState extends State<EmployeeReportTab> {
                           count: attendances.length,
                           trailingTotal: _rs(sum['total_attendance_salary']),
                           children: attendances.map((a) {
+                            final theme = Theme.of(context);
+                            final isDark = theme.brightness == Brightness.dark;
                             final st = (a['status'] ?? '').toString();
                             final ph = _numVal(a['permission_hours']);
+                            final permDed = _numVal(a['permission_deduction']);
+                            final appDed = a['applicable_deduction'] != null
+                                ? _numVal(a['applicable_deduction'])
+                                : permDed;
+                            final permStatus = (a['permission_status'] ?? '').toString().trim();
+                            final permReason = (a['permission_reason'] ?? '').toString().trim();
+                            final permType = (a['permission_type'] ?? '').toString().trim();
+                            final notes = (a['notes'] ?? '').toString().trim();
                             final hol = _numVal(a['holiday_additional_pay']);
+                            final grossSal = _numVal(a['calculated_daily_salary']);
+                            final beforePermSal = a['daily_salary_before_permission'] != null
+                                ? _numVal(a['daily_salary_before_permission'])
+                                : grossSal;
+                            final netPay = a['final_payable_salary'] != null ? _numVal(a['final_payable_salary']) : grossSal;
+                            final hasAdjustment = (beforePermSal - netPay) > 0.01 || appDed > 0.01;
+                            final isRejectedPerm = permStatus.toLowerCase() == 'rejected';
                             return ListTile(
                               dense: true,
-                              title: Text('${a['date']}  •  $st', style: const TextStyle(fontWeight: FontWeight.w600)),
-                              subtitle: Text(
-                                'Worked: ${_numVal(a['hours_worked']).toStringAsFixed(1)}h'
-                                '${ph > 0 ? ' • Perm: ${ph.toStringAsFixed(1)}h' : ''}'
-                                '${hol > 0 ? ' • Hol Pay: ${_rs(hol)}' : ''}'
-                                '${a['is_closed'] == true ? ' • Locked' : ''}',
+                              title: Text(
+                                '${FormatService.formatDate(a['date'], fallback: '${a['date'] ?? ''}')}  •  $st',
+                                style: const TextStyle(fontWeight: FontWeight.w600),
                               ),
-                              trailing: Text(
-                                _rs(a['calculated_daily_salary']),
-                                style: const TextStyle(fontWeight: FontWeight.bold),
+                              subtitle: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    'Worked: ${_numVal(a['hours_worked']).toStringAsFixed(1)}h'
+                                    '${ph > 0 ? ' • Perm: ${ph.toStringAsFixed(1)}h${permStatus.isNotEmpty ? ' [$permStatus]' : ''}${permType.isNotEmpty ? ' ($permType)' : ''}' : ''}'
+                                    '${hol > 0 ? ' • Hol Pay: ${_rs(hol)}' : ''}'
+                                    '${a['is_closed'] == true ? ' • Locked' : ''}',
+                                  ),
+                                  if (ph > 0 || hasAdjustment)
+                                    Text(
+                                      'Day Salary: ${_rs(beforePermSal)}'
+                                      '${appDed > 0 ? ' • Deduction: -${_rs(appDed)}' : (isRejectedPerm ? ' • Deduction: ${_rs(0)} (Rejected)' : '')}'
+                                      ' • Final Payable: ${_rs(netPay)}',
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w500,
+                                        color: appDed > 0
+                                            ? (isDark ? Colors.red.shade300 : Colors.red.shade800)
+                                            : (isDark ? Colors.tealAccent.shade200 : Colors.teal.shade800),
+                                      ),
+                                    ),
+                                  if (permReason.isNotEmpty || ph > 0)
+                                    Text(
+                                      'Permission Reason: ${permReason.isNotEmpty ? permReason : 'Not specified'}',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color: isDark ? Colors.amber.shade200 : Colors.orange.shade900,
+                                        fontWeight: FontWeight.w500,
+                                      ),
+                                    ),
+                                  if (notes.isNotEmpty && notes != permReason)
+                                    Text(
+                                      'Notes: $notes',
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        color: isDark ? Colors.grey.shade300 : Colors.grey.shade700,
+                                      ),
+                                    ),
+                                ],
+                              ),
+                              trailing: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                crossAxisAlignment: CrossAxisAlignment.end,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    _rs(netPay),
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      color: hasAdjustment
+                                          ? (isDark ? Colors.tealAccent.shade200 : Colors.indigo.shade900)
+                                          : null,
+                                    ),
+                                  ),
+                                  if (beforePermSal > netPay + 0.01)
+                                    Text(
+                                      'Day: ${_rs(beforePermSal)}',
+                                      style: TextStyle(
+                                        fontSize: 10.5,
+                                        color: isDark ? Colors.grey.shade400 : Colors.grey.shade600,
+                                        decoration: TextDecoration.lineThrough,
+                                      ),
+                                    ),
+                                ],
                               ),
                             );
                           }).toList(),

@@ -334,14 +334,23 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
   }
 
   void _confirmDeleteMaintenance(Map<String, dynamic> maint) {
-    final maintId = maint['id'] as int;
+    final maintId = int.tryParse(maint['id']?.toString() ?? '');
+    if (maintId == null) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Invalid maintenance record ID.'), backgroundColor: Colors.red),
+        );
+      }
+      return;
+    }
     final code = maint['maintenance_code'] ?? 'MNT #$maintId';
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text('Delete $code?'),
         content: const Text(
-          'Under Decision 20 Safeguards, if this maintenance record has linked payment vouchers or financial transactions, it will be safely transitioned to "Cancelled" status to preserve accounting audit trails.\n\nAre you sure you want to proceed?',
+          'Are you sure you want to permanently delete this maintenance record?\n\n'
+          'Any itemized particulars, attached documents, linked payment vouchers, and Daily Ledger entries for this record will also be removed and payment account balances will be updated.',
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
@@ -354,7 +363,7 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
                 if (res['success'] == true) {
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(
-                      content: Text(res['message'] ?? 'Record removed or cancelled.'),
+                      content: Text(res['message'] ?? 'Maintenance record deleted successfully.'),
                       backgroundColor: Colors.green,
                     ),
                   );
@@ -369,7 +378,7 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
                 }
               }
             },
-            child: const Text('Delete / Cancel'),
+            child: const Text('Delete'),
           ),
         ],
       ),
@@ -1257,10 +1266,11 @@ class _UniversalAssetHomeScreenState extends State<UniversalAssetHomeScreen>
                                             onPressed: () => _showEditMaintenanceDialog(maint),
                                           ),
                                           IconButton(
+                                            key: Key('maint_delete_${maint['id']}'),
                                             padding: EdgeInsets.zero,
                                             constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
                                             icon: const Icon(Icons.delete_outline, color: Colors.redAccent, size: 18),
-                                            tooltip: 'Delete / Cancel Record',
+                                            tooltip: 'Delete Maintenance Record',
                                             onPressed: () => _confirmDeleteMaintenance(maint),
                                           ),
                                         ],

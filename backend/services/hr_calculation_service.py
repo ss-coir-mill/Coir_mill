@@ -5,8 +5,9 @@ from __future__ import annotations
 import calendar
 import datetime as dt
 import json
+import math
 from dataclasses import dataclass
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 import models
@@ -181,26 +182,62 @@ def round_half_up_rupee(value: float) -> float:
     return 0.0 if rounded == 0.0 else rounded
 
 
+def _round_to_5_step(value: float, rounding_mode: str) -> float:
+    """Rounds finite currency amount toward -inf (ROUND_FLOOR) or +inf (ROUND_CEILING) to a multiple of 5 (5s and 10s)."""
+    raw = float(value or 0.0)
+    if not math.isfinite(raw):
+        return 0.0
+    d = Decimal(f"{raw:.4f}")
+    rounded = (d / Decimal("5")).to_integral_value(rounding=rounding_mode) * Decimal("5")
+    res = float(rounded)
+    return 0.0 if res == 0.0 else res
+
+
+def floor_to_5_and_10(value: float) -> float:
+    """Rounds Permission Deduction down toward -infinity to the largest multiple of 5 <= x (ending in 5 or 0)."""
+    return _round_to_5_step(value, ROUND_FLOOR)
+
+
+def ceil_to_5_and_10(value: float) -> float:
+    """Rounds Final Net Salary up toward +infinity to the smallest multiple of 5 >= x (ending in 5 or 0)."""
+    return _round_to_5_step(value, ROUND_CEILING)
+
+
 def resolve_payroll_payment_settlement(
     gross: float,
     perm_ded: float,
     is_final_att_sal: bool,
     adv_ded: float,
     paid_amt: float,
+    net_salary_override: Optional[float] = None,
 ) -> Tuple[float, float, float, str]:
     """
     Computes net salary, total deductions, balance, and status for payroll settlement.
-    Treats paying either the exact 2-decimal net or the UI whole-rupee rounded net as fully Paid (balance = 0.0).
+    Respects an explicit editable `net_salary_override` when supplied, and treats paying
+    either exact 2-decimal net, UI whole-rupee rounded net, or 5s/10s-ceiled net as Paid.
     """
     applied_perm = 0.0 if is_final_att_sal else float(perm_ded or 0.0)
-    unrounded_net = round(float(gross or 0.0) - float(adv_ded or 0.0) - applied_perm, 2)
-    rounded_net = round_half_up_rupee(unrounded_net)
     total_deductions = round(float(adv_ded or 0.0) + applied_perm, 2)
 
+    if net_salary_override is not None:
+        effective_net = round(float(net_salary_override), 2)
+        raw_balance = round(effective_net - float(paid_amt or 0.0), 2)
+        if abs(raw_balance) <= 0.01:
+            return effective_net, total_deductions, 0.0, "Paid"
+        status_val = "Overpaid" if raw_balance < -0.01 else ("Partial" if paid_amt > 0 else "Unpaid")
+        return effective_net, total_deductions, raw_balance, status_val
+
+    unrounded_net = round(float(gross or 0.0) - float(adv_ded or 0.0) - applied_perm, 2)
+    ceiled_net = ceil_to_5_and_10(unrounded_net)
+    rounded_net = round_half_up_rupee(unrounded_net)
+
     raw_balance = round(unrounded_net - float(paid_amt or 0.0), 2)
+    ceiled_balance = round(ceiled_net - float(paid_amt or 0.0), 2)
     rounded_balance = round(rounded_net - float(paid_amt or 0.0), 2)
     if abs(raw_balance) <= 0.01:
         return unrounded_net, total_deductions, 0.0, "Paid"
+    if abs(ceiled_balance) <= 0.01:
+        return ceiled_net, total_deductions, 0.0, "Paid"
     if abs(rounded_balance) <= 0.01:
         return rounded_net, total_deductions, 0.0, "Paid"
 
@@ -460,7 +497,18 @@ def calculate_daily_attendance_compensation(
                 daily_base_unit, actual_hours, emp_dh, wt, wr if wt == "Hourly" else eff_conv_rate, settings
             )
 
-    final_payable = round(calc_daily_salary + holiday_add_pay - perm_deduction + adj, 2)
+    final_payable = round(max(0.0, calc_daily_salary + holiday_add_pay - perm_deduction + adj), 2)
+
+    # Full Day Salary before permission adjustment (counts permission hours even when logged as reduced worked_hours)
+    full_day_before_perm = round(calc_daily_salary, 2)
+    if norm_lower not in ("absent", "holiday / not worked", "holiday") and perm_hrs > 0:
+        expected_shift = (emp_dh * 0.5) if norm_lower == "half day" else emp_dh
+        if wt == "Hourly":
+            credited_shortfall = min(perm_hrs, max(0.0, expected_shift - actual_hours))
+            full_day_before_perm = round((actual_hours + credited_shortfall) * wr, 2)
+        elif expected_shift > 0 and actual_hours < expected_shift - 0.01:
+            base_for_status = (daily_base_unit * 0.5) if norm_lower == "half day" else daily_base_unit
+            full_day_before_perm = round(max(calc_daily_salary, base_for_status), 2)
 
     return {
         "wage_type": wt,
@@ -471,6 +519,7 @@ def calculate_daily_attendance_compensation(
         "auto_conversion_rate": auto_conv_rate,
         "conversion_rate_mode": rate_mode,
         "calculated_daily_salary": round(calc_daily_salary, 2),
+        "daily_salary_before_permission": full_day_before_perm,
         "holiday_additional_pay": round(holiday_add_pay, 2),
         "permission_hours": round(perm_hrs, 2),
         "permission_deduction": perm_deduction,
@@ -479,6 +528,110 @@ def calculate_daily_attendance_compensation(
         "is_holiday": is_holiday,
         "is_weekly_off": is_weekly_off,
         "meta": conv_meta,
+    }
+
+
+def resolve_attendance_day_financials(
+    emp: Any,
+    att_date: dt.date,
+    status: str,
+    hours_worked: float,
+    permission_hours: float,
+    saved_calculated_daily_salary: Optional[float],
+    saved_holiday_additional_pay: Optional[float],
+    is_holiday: bool,
+    settings: HrScheduleSettings,
+    is_permission_rejected: bool = False,
+) -> Dict[str, Any]:
+    """
+    Reconciles stored Attendance salary fields with authoritative calculation rules:
+      - Rejected permission -> 0 permission deduction (no unauthorized deduction).
+      - Legacy net-saved rows (calculated_daily_salary == computed_gross - perm_ded) -> restore pre-permission gross without double-deducting.
+      - Stale un-prorated rows (hours_worked reduced alongside permission_hours while stored salary stayed full shift) -> use prorated earnings.
+      - Historical wage-rate records -> preserve historical rate safely.
+    """
+    st = (status or "Present").strip()
+    st_l = st.lower()
+    raw_perm = max(0.0, float(permission_hours or 0.0))
+    eff_perm_input = 0.0 if is_permission_rejected else raw_perm
+
+    comp = calculate_daily_attendance_compensation(
+        emp=emp,
+        att_date=att_date,
+        status=st,
+        hours_worked=hours_worked,
+        permission_hours=eff_perm_input,
+        salary_adjustment=0.0,
+        is_holiday=is_holiday,
+        settings=settings,
+    )
+
+    hol_saved = round(float(saved_holiday_additional_pay or 0.0), 2)
+    eff_hol_pay = hol_saved if hol_saved > 0 else round(float(comp["holiday_additional_pay"]), 2)
+    comp_earned = round(float(comp["calculated_daily_salary"]), 2)
+    comp_perm_ded = 0.0 if (st_l in ("absent", "holiday / not worked", "holiday") or is_permission_rejected) else round(float(comp["permission_deduction"]), 2)
+    before_perm = round(float(comp.get("daily_salary_before_permission") or comp_earned), 2)
+
+    wr = _parse_float(emp.get("wage_rate") if isinstance(emp, dict) else getattr(emp, "wage_rate", 0.0), 0.0)
+    saved_val = round(float(saved_calculated_daily_salary), 2) if saved_calculated_daily_salary is not None else None
+
+    if saved_val is not None and (saved_val > 0 or wr == 0):
+        # 1. Legacy record stored NET after permission deduction inside calculated_daily_salary
+        comp_with_perm = comp
+        if is_permission_rejected and raw_perm > 0:
+            comp_with_perm = calculate_daily_attendance_compensation(
+                emp=emp,
+                att_date=att_date,
+                status=st,
+                hours_worked=hours_worked,
+                permission_hours=raw_perm,
+                salary_adjustment=0.0,
+                is_holiday=is_holiday,
+                settings=settings,
+            )
+        legacy_net = round(max(0.0, float(comp_with_perm["calculated_daily_salary"]) - float(comp_with_perm["permission_deduction"])), 2)
+        if float(comp_with_perm["permission_deduction"]) > 0 and saved_val < float(comp_with_perm["calculated_daily_salary"]) - 0.01 and abs(saved_val - legacy_net) <= 0.05:
+            if is_permission_rejected:
+                earned_daily = round(float(comp_with_perm["calculated_daily_salary"]), 2)
+                perm_ded = 0.0
+                final_payable = round(max(0.0, earned_daily + eff_hol_pay), 2)
+            else:
+                earned_daily = round(saved_val + comp_perm_ded, 2)
+                perm_ded = comp_perm_ded
+                final_payable = round(max(0.0, saved_val + eff_hol_pay), 2)
+        # 2. Stale un-prorated full day salary saved while hours_worked < shift alongside permission shortfall
+        elif st_l not in ("absent", "holiday / not worked", "holiday") and raw_perm > 0 and comp_earned < before_perm - 0.01 and saved_val > comp_earned + 0.01 and abs(saved_val - before_perm) <= 0.05:
+            earned_daily = comp_earned
+            perm_ded = comp_perm_ded
+            final_payable = round(max(0.0, earned_daily + eff_hol_pay - perm_ded), 2)
+        else:
+            earned_daily = saved_val
+            perm_ded = comp_perm_ded
+            final_payable = round(max(0.0, earned_daily + eff_hol_pay - perm_ded), 2)
+    else:
+        earned_daily = comp_earned
+        perm_ded = comp_perm_ded
+        final_payable = round(max(0.0, earned_daily + eff_hol_pay - perm_ded), 2)
+
+    day_before_perm = round(max(before_perm, earned_daily), 2)
+    if st_l in ("absent", "holiday / not worked", "holiday"):
+        applicable_ded = 0.0
+        day_before_perm = earned_daily
+    elif is_permission_rejected:
+        applicable_ded = 0.0
+    else:
+        applicable_ded = round(max(0.0, (day_before_perm + eff_hol_pay) - final_payable), 2)
+
+    return {
+        **comp,
+        "permission_hours": round(raw_perm, 2),
+        "calculated_daily_salary": earned_daily,
+        "daily_salary_before_permission": day_before_perm,
+        "holiday_additional_pay": eff_hol_pay,
+        "permission_deduction": perm_ded,
+        "applicable_deduction": applicable_ded,
+        "final_payable_salary": final_payable,
+        "is_permission_rejected": is_permission_rejected,
     }
 
 
@@ -494,6 +647,7 @@ def calculate_employee_period_payroll(
     previous_unpaid_balance: float = 0.0,
     advance_deduction_rows: Sequence[models.WageRecord] = (),
     payment_rows: Sequence[models.WageRecord] = (),
+    rejected_attendance_ids: Iterable[int] = (),
 ) -> Dict[str, Any]:
     """
     Calculates transparent, date-range-exact payroll for a single employee over [from_date .. to_date]:
@@ -508,11 +662,12 @@ def calculate_employee_period_payroll(
     join_date = parse_date_only(getattr(emp, "joining_date", None))
     hol_policy = (settings.paid_holiday_policy or "Paid").strip().lower()
 
-    # Map attendance by date (skip duplicate entries on same date if any exist, preferring non-closed latest id)
-    att_by_date: Dict[dt.date, models.Attendance] = {}
+    # Map attendance by date, consolidating multiple permissions on the same day without duplicate base salary/deductions
+    grouped_atts: Dict[dt.date, List[models.Attendance]] = {}
     closed_dates: Set[dt.date] = set()
     open_attendance_ids: List[int] = []
 
+    rejected_ids = {int(rid) for rid in (rejected_attendance_ids or ()) if rid is not None}
     sorted_atts = sorted(attendance_rows, key=lambda a: (getattr(a, "id", 0) or 0))
     for att in sorted_atts:
         d = parse_date_only(getattr(att, "date", None))
@@ -521,14 +676,18 @@ def calculate_employee_period_payroll(
         if (getattr(att, "is_closed", 0) or 0) == 1 or getattr(att, "payroll_id", None) is not None:
             closed_dates.add(d)
             continue
-        att_by_date[d] = att
+        grouped_atts.setdefault(d, []).append(att)
 
-    for d, att in att_by_date.items():
-        if getattr(att, "id", None) is not None:
-            open_attendance_ids.append(int(att.id))
+    att_by_date: Dict[dt.date, List[models.Attendance]] = {
+        d: rows for d, rows in grouped_atts.items() if d not in closed_dates
+    }
+    for rows in att_by_date.values():
+        for att in rows:
+            if getattr(att, "id", None) is not None:
+                open_attendance_ids.append(int(att.id))
 
     # Determine whether salaried employee was marked all-Absent with zero Present/Half-Day
-    open_atts = list(att_by_date.values())
+    open_atts = [rows[-1] for rows in att_by_date.values() if rows]
     has_absent_only = (
         len(open_atts) > 0
         and all((a.status or "").strip().lower() == "absent" for a in open_atts)
@@ -601,12 +760,28 @@ def calculate_employee_period_payroll(
         if is_already_closed:
             day_label = "Already Payrolled"
         elif att is not None:
-            st = (att.status or "Present").strip()
+            day_rows = att
+            primary_att = day_rows[-1]
+            st = (primary_att.status or "Present").strip()
             st_lower = st.lower()
             day_adj = 0.0
-            raw_hrs = float(getattr(att, "hours_worked", 0.0) or 0.0)
-            raw_perm = max(0.0, float(getattr(att, "permission_hours", 0.0) or 0.0))
-            saved_daily_sal = getattr(att, "calculated_daily_salary", None)
+            raw_hrs = float(getattr(primary_att, "hours_worked", 0.0) or 0.0)
+            # Combine multiple same-day approved permission entries cleanly, bounded by eligible working hours
+            any_raw_perm = False
+            approved_perm_sum = 0.0
+            for r in day_rows:
+                r_perm = max(0.0, float(getattr(r, "permission_hours", 0.0) or 0.0))
+                if r_perm > 0:
+                    any_raw_perm = True
+                r_id = getattr(r, "id", None)
+                r_st_l = (getattr(r, "status", None) or "").strip().lower()
+                if (r_id is not None and int(r_id) in rejected_ids) or "reject" in r_st_l:
+                    continue
+                approved_perm_sum += r_perm
+            elig_cap = get_eligible_working_hours(st, raw_hrs, emp_dh)
+            raw_perm = min(approved_perm_sum, elig_cap) if elig_cap > 0 else 0.0
+            is_day_perm_rejected = any_raw_perm and approved_perm_sum == 0.0
+            saved_daily_sal = getattr(primary_att, "calculated_daily_salary", None)
 
             if st_lower == "absent":
                 day_label = "Absent"
@@ -622,63 +797,37 @@ def calculate_employee_period_payroll(
                     day_elig = 1.0
                     day_earned = float(saved_daily_sal) if (saved_daily_sal is not None and float(saved_daily_sal) > 0) else day_unit
                     paid_holiday_days += 1
-            elif st_lower == "half day":
-                day_label = "Half Day" + (" (Holiday)" if is_hol else "")
-                half_days += 1
-                day_hours = raw_hrs if raw_hrs > 0 else (emp_dh * 0.5)
-                day_actual_days = round(day_hours / emp_dh, 4) if emp_dh > 0 else 0.5
-                day_elig = day_actual_days
-                day_perm_hrs = raw_perm
-                computed_earned, day_perm_ded = _compute_worked_day_pay_and_perm(
-                    wt=wt,
-                    wr=wr,
-                    emp_dh=emp_dh,
-                    daily_base_unit=day_unit,
-                    actual_hours=day_hours,
-                    perm_hours=day_perm_hrs,
-                    eff_conv_rate=eff_conv,
-                    norm_lower="half day",
-                )
-                day_earned = (
-                    float(saved_daily_sal)
-                    if (saved_daily_sal is not None and (float(saved_daily_sal) > 0 or wr == 0))
-                    else computed_earned
-                )
-                if is_hol:
-                    holiday_worked_days += 0.5
-                    holiday_worked_hours += day_hours
-                    day_hol_add = compute_holiday_additional_pay(
-                        day_unit, day_hours, emp_dh, wt, wr if wt == "Hourly" else eff_conv, settings
-                    )
             else:
-                # Present
-                day_label = "Present" + (" (Holiday)" if is_hol else "")
-                present_days += 1
-                day_hours = raw_hrs if raw_hrs > 0 else emp_dh
-                day_actual_days = round(day_hours / emp_dh, 4) if emp_dh > 0 else 1.0
-                day_elig = day_actual_days
-                day_perm_hrs = raw_perm
-                computed_earned, day_perm_ded = _compute_worked_day_pay_and_perm(
-                    wt=wt,
-                    wr=wr,
-                    emp_dh=emp_dh,
-                    daily_base_unit=day_unit,
-                    actual_hours=day_hours,
-                    perm_hours=day_perm_hrs,
-                    eff_conv_rate=eff_conv,
-                    norm_lower="present",
-                )
-                day_earned = (
-                    float(saved_daily_sal)
-                    if (saved_daily_sal is not None and (float(saved_daily_sal) > 0 or wr == 0))
-                    else computed_earned
-                )
+                if st_lower == "half day":
+                    day_label = "Half Day" + (" (Holiday)" if is_hol else "")
+                    half_days += 1
+                    day_hours = raw_hrs if raw_hrs > 0 else (emp_dh * 0.5)
+                    day_actual_days = round(day_hours / emp_dh, 4) if emp_dh > 0 else 0.5
+                else:
+                    day_label = "Present" + (" (Holiday)" if is_hol else "")
+                    present_days += 1
+                    day_hours = raw_hrs if raw_hrs > 0 else emp_dh
+                    day_actual_days = round(day_hours / emp_dh, 4) if emp_dh > 0 else 1.0
                 if is_hol:
-                    holiday_worked_days += 1.0
+                    holiday_worked_days += 0.5 if st_lower == "half day" else 1.0
                     holiday_worked_hours += day_hours
-                    day_hol_add = compute_holiday_additional_pay(
-                        day_unit, day_hours, emp_dh, wt, wr if wt == "Hourly" else eff_conv, settings
-                    )
+                day_elig = day_actual_days
+                resolved = resolve_attendance_day_financials(
+                    emp=emp,
+                    att_date=cur,
+                    status=st,
+                    hours_worked=day_hours,
+                    permission_hours=raw_perm,
+                    saved_calculated_daily_salary=saved_daily_sal,
+                    saved_holiday_additional_pay=None,
+                    is_holiday=is_hol,
+                    settings=settings,
+                    is_permission_rejected=is_day_perm_rejected,
+                )
+                day_perm_hrs = 0.0 if is_day_perm_rejected else float(resolved["permission_hours"])
+                day_perm_ded = float(resolved["permission_deduction"])
+                day_earned = float(resolved["calculated_daily_salary"])
+                day_hol_add = float(resolved["holiday_additional_pay"])
         else:
             # No explicit attendance record on this date
             if before_joining:
