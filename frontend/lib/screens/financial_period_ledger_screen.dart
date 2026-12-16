@@ -60,6 +60,8 @@ class _FinancialPeriodLedgerScreenState
 
   List<Map<String, dynamic>> _periods = [];
   int? _selectedPeriodId;
+  int? _effectiveCompanyId;
+  List<Map<String, dynamic>> _selectableCompanies = [];
   late String _entityType;
   String? _fromDateIso;
   String? _toDateIso;
@@ -103,6 +105,46 @@ class _FinancialPeriodLedgerScreenState
     return false;
   }
 
+  Future<void> _ensureTargetCompany({bool forceFetch = false}) async {
+    final cp = Provider.of<CompanyProvider>(context, listen: false);
+    final api = Provider.of<ApiService>(context, listen: false);
+    if (cp.currentCompanyId != null && cp.currentCompanyId! > 0) {
+      _effectiveCompanyId = cp.currentCompanyId;
+      _selectableCompanies = cp.availableCompanies;
+      return;
+    }
+    var list = List<Map<String, dynamic>>.from(cp.availableCompanies);
+    if (cp.currentOrgId != null && cp.currentOrgId! > 0) {
+      list = list.where((c) {
+        final orgId = c['organization_id'] ?? c['organisation_id'];
+        return orgId == null || orgId == cp.currentOrgId;
+      }).toList();
+    }
+    if (list.isEmpty || forceFetch) {
+      try {
+        final fetched = await api.fetchCompanies(organisationId: cp.currentOrgId);
+        if (fetched.isNotEmpty) {
+          list = fetched;
+        }
+      } catch (_) {}
+    }
+    final activeList = list.where((c) {
+      final isActive = c['is_active'];
+      final st = (c['status'] ?? 'Active').toString();
+      return (isActive == null || isActive == true || isActive == 1) &&
+          st != 'Inactive' &&
+          st != 'Suspended';
+    }).toList();
+    _selectableCompanies = activeList.isNotEmpty ? activeList : list;
+    if (_effectiveCompanyId == null ||
+        !_selectableCompanies.any((c) => c['id'] == _effectiveCompanyId)) {
+      if (_selectableCompanies.isNotEmpty) {
+        final raw = _selectableCompanies.first['id'];
+        _effectiveCompanyId = raw is int ? raw : int.tryParse(raw?.toString() ?? '');
+      }
+    }
+  }
+
   Future<void> _loadPeriodsAndBalances({int? preferredPeriodId}) async {
     if (!mounted) return;
     setState(() {
@@ -110,8 +152,9 @@ class _FinancialPeriodLedgerScreenState
       _error = null;
     });
     try {
+      await _ensureTargetCompany();
       final api = Provider.of<ApiService>(context, listen: false);
-      final periods = await api.getFinancialPeriods();
+      final periods = await api.getFinancialPeriods(companyId: _effectiveCompanyId);
       int? targetId = preferredPeriodId ?? _selectedPeriodId;
       if (targetId == null || !periods.any((p) => p['id'] == targetId)) {
         final open = periods.where((p) => (p['status'] ?? 'Open') == 'Open').toList();
@@ -158,6 +201,7 @@ class _FinancialPeriodLedgerScreenState
         entityType: _entityType,
         fromDate: _fromDateIso,
         toDate: _toDateIso,
+        companyId: _effectiveCompanyId,
       );
       final rawItems = (data['items'] as List<dynamic>? ?? [])
           .map((e) => Map<String, dynamic>.from(e as Map))
@@ -187,6 +231,8 @@ class _FinancialPeriodLedgerScreenState
   }
 
   Future<void> _showCreatePeriodDialog() async {
+    await _ensureTargetCompany();
+    if (!mounted) return;
     final api = Provider.of<ApiService>(context, listen: false);
     Map<String, dynamic> suggestion = {
       'name': 'FY 2026-27',
@@ -195,7 +241,7 @@ class _FinancialPeriodLedgerScreenState
       'fy_start_month': 4,
     };
     try {
-      suggestion = await api.getSuggestedFinancialPeriod();
+      suggestion = await api.getSuggestedFinancialPeriod(companyId: _effectiveCompanyId);
     } catch (_) {}
 
     if (!mounted) return;
@@ -250,7 +296,10 @@ class _FinancialPeriodLedgerScreenState
                   onChanged: (val) async {
                     if (val == null) return;
                     try {
-                      final s = await api.getSuggestedFinancialPeriod(fyStartMonth: val);
+                      final s = await api.getSuggestedFinancialPeriod(
+                        fyStartMonth: val,
+                        companyId: _effectiveCompanyId,
+                      );
                       setDlg(() {
                         fyMonth = val;
                         nameCtrl.text = (s['name'] ?? nameCtrl.text).toString();
@@ -347,6 +396,7 @@ class _FinancialPeriodLedgerScreenState
                           fyStartMonth: fyMonth,
                           notes: notesCtrl.text.trim().isEmpty ? null : notesCtrl.text.trim(),
                           autoCarryForward: autoCarryForward,
+                          companyId: _effectiveCompanyId,
                         );
                         if (ctx.mounted) Navigator.pop(ctx);
                         await _loadPeriodsAndBalances(preferredPeriodId: created['id'] as int?);
@@ -536,6 +586,7 @@ class _FinancialPeriodLedgerScreenState
                           remarks: remCtrl.text.trim(),
                           reason: reasonCtrl.text.trim().isNotEmpty ? reasonCtrl.text.trim() : null,
                           allowAdjustment: allowAdjustment,
+                          companyId: _effectiveCompanyId,
                         );
                         if (ctx.mounted) Navigator.pop(ctx);
                         await _loadBalances();
@@ -610,6 +661,7 @@ class _FinancialPeriodLedgerScreenState
         period['id'] as int,
         createNextPeriod: createNext,
         nextPeriodName: nextNameCtrl.text.trim(),
+        companyId: _effectiveCompanyId,
       );
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -666,7 +718,11 @@ class _FinancialPeriodLedgerScreenState
     if (ok != true || !mounted) return;
     try {
       final api = Provider.of<ApiService>(context, listen: false);
-      await api.reopenFinancialPeriod(period['id'] as int, reason: reasonCtrl.text.trim());
+      await api.reopenFinancialPeriod(
+        period['id'] as int,
+        reason: reasonCtrl.text.trim(),
+        companyId: _effectiveCompanyId,
+      );
       if (!mounted) return;
       await _loadPeriodsAndBalances(preferredPeriodId: period['id'] as int);
     } catch (e) {
@@ -683,7 +739,10 @@ class _FinancialPeriodLedgerScreenState
     if (period == null) return;
     try {
       final api = Provider.of<ApiService>(context, listen: false);
-      final res = await api.importAccountOpeningBalances(period['id'] as int);
+      final res = await api.importAccountOpeningBalances(
+        period['id'] as int,
+        companyId: _effectiveCompanyId,
+      );
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Imported ${res['imported_count'] ?? 0} Payment Account opening balance(s).')),
@@ -763,6 +822,7 @@ class _FinancialPeriodLedgerScreenState
           entityId: row['entity_id'] as int,
           fromDate: _fromDateIso,
           toDate: _toDateIso,
+          companyId: _effectiveCompanyId,
         ),
         builder: (ctx, snap) {
           if (snap.connectionState == ConnectionState.waiting) {
@@ -955,6 +1015,46 @@ class _FinancialPeriodLedgerScreenState
               runSpacing: 8,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
+                if (Provider.of<CompanyProvider>(context, listen: false).currentCompanyId == null &&
+                    _selectableCompanies.isNotEmpty)
+                  ConstrainedBox(
+                    constraints: BoxConstraints(
+                      minWidth: 180,
+                      maxWidth: (MediaQuery.sizeOf(context).width - 24).clamp(180.0, 280.0),
+                    ),
+                    child: DropdownButtonFormField<int>(
+                      value: _effectiveCompanyId,
+                      isExpanded: true,
+                      decoration: const InputDecoration(
+                        labelText: 'Company',
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                      items: _selectableCompanies
+                          .map(
+                            (c) => DropdownMenuItem<int>(
+                              value: c['id'] is int ? c['id'] as int : int.tryParse(c['id']?.toString() ?? ''),
+                              child: Text(
+                                (c['name'] ?? c['company_name'] ?? 'Company #${c['id']}').toString(),
+                                overflow: TextOverflow.ellipsis,
+                                maxLines: 1,
+                              ),
+                            ),
+                          )
+                          .where((item) => item.value != null)
+                          .toList(),
+                      onChanged: (val) {
+                        if (val == null || val == _effectiveCompanyId) return;
+                        setState(() {
+                          _effectiveCompanyId = val;
+                          _selectedPeriodId = null;
+                          _fromDateIso = null;
+                          _toDateIso = null;
+                        });
+                        _loadPeriodsAndBalances();
+                      },
+                    ),
+                  ),
                 if (_periods.isEmpty)
                   ElevatedButton.icon(
                     onPressed: canManage ? _showCreatePeriodDialog : null,

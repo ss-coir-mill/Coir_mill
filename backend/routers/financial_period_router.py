@@ -21,7 +21,7 @@ from services.financial_period_service import (
     upsert_opening_balance,
     _load_entities,
 )
-from tenant_db_manager import get_registry_db, get_tenant_db
+from tenant_db_manager import get_current_company, get_registry_db, get_tenant_db
 
 router = APIRouter(prefix="/financial-periods", tags=["financial-periods"])
 
@@ -106,11 +106,12 @@ def get_default_fy_suggestion(
 
 @router.get("")
 def list_company_financial_periods(
-    company_id: int = Depends(auth.get_current_company_id),
+    company: models.Company = Depends(get_current_company),
     current_user: models.User = Depends(auth.get_current_user),
     reg_db: Session = Depends(get_registry_db),
     db: Session = Depends(get_tenant_db),
 ):
+    company_id = company.id
     _require_period_perm(reg_db, current_user, company_id, "view")
     periods = list_financial_periods(db, company_id)
     return [serialize_period(p) for p in periods]
@@ -119,11 +120,12 @@ def list_company_financial_periods(
 @router.post("")
 def create_company_financial_period(
     payload: FinancialPeriodCreateIn,
-    company_id: int = Depends(auth.get_current_company_id),
+    company: models.Company = Depends(get_current_company),
     current_user: models.User = Depends(auth.get_current_user),
     reg_db: Session = Depends(get_registry_db),
     db: Session = Depends(get_tenant_db),
 ):
+    company_id = company.id
     _require_period_perm(reg_db, current_user, company_id, "manage")
     p = create_financial_period(
         db,
@@ -149,11 +151,12 @@ def get_financial_period_balances(
     from_date: Optional[str] = Query(None),
     to_date: Optional[str] = Query(None),
     include_transactions: bool = Query(False),
-    company_id: int = Depends(auth.get_current_company_id),
+    company: models.Company = Depends(get_current_company),
     current_user: models.User = Depends(auth.get_current_user),
     reg_db: Session = Depends(get_registry_db),
     db: Session = Depends(get_tenant_db),
 ):
+    company_id = company.id
     _require_period_perm(reg_db, current_user, company_id, "view")
     return get_period_balances_summary(
         db,
@@ -175,11 +178,12 @@ def get_entity_period_ledger(
     entity_id: int,
     from_date: Optional[str] = Query(None),
     to_date: Optional[str] = Query(None),
-    company_id: int = Depends(auth.get_current_company_id),
+    company: models.Company = Depends(get_current_company),
     current_user: models.User = Depends(auth.get_current_user),
     reg_db: Session = Depends(get_registry_db),
     db: Session = Depends(get_tenant_db),
 ):
+    company_id = company.id
     _require_period_perm(reg_db, current_user, company_id, "view")
     summary = get_period_balances_summary(
         db,
@@ -231,11 +235,12 @@ def get_entity_period_ledger(
 def set_period_opening_balance(
     period_id: int,
     payload: OpeningBalanceUpsertIn,
-    company_id: int = Depends(auth.get_current_company_id),
+    company: models.Company = Depends(get_current_company),
     current_user: models.User = Depends(auth.get_current_user),
     reg_db: Session = Depends(get_registry_db),
     db: Session = Depends(get_tenant_db),
 ):
+    company_id = company.id
     if payload.allow_adjustment:
         _require_period_perm(reg_db, current_user, company_id, "reopen")
     else:
@@ -275,12 +280,13 @@ def set_period_opening_balance(
 @router.post("/{period_id}/import-account-openings")
 def import_payment_account_openings(
     period_id: int,
-    company_id: int = Depends(auth.get_current_company_id),
+    company: models.Company = Depends(get_current_company),
     current_user: models.User = Depends(auth.get_current_user),
     reg_db: Session = Depends(get_registry_db),
     db: Session = Depends(get_tenant_db),
 ):
     """Explicit opt-in import of scalar `accounts.opening_balance` values into the initial Open period."""
+    company_id = company.id
     _require_period_perm(reg_db, current_user, company_id, "manage")
     ensure_financial_period_tables(db)
     period = (
@@ -337,11 +343,12 @@ def import_payment_account_openings(
 def close_company_financial_period(
     period_id: int,
     payload: ClosePeriodIn = Body(default=ClosePeriodIn()),
-    company_id: int = Depends(auth.get_current_company_id),
+    company: models.Company = Depends(get_current_company),
     current_user: models.User = Depends(auth.get_current_user),
     reg_db: Session = Depends(get_registry_db),
     db: Session = Depends(get_tenant_db),
 ):
+    company_id = company.id
     _require_period_perm(reg_db, current_user, company_id, "close")
     return close_financial_period(
         db,
@@ -358,11 +365,12 @@ def close_company_financial_period(
 def reopen_company_financial_period(
     period_id: int,
     payload: ReopenPeriodIn,
-    company_id: int = Depends(auth.get_current_company_id),
+    company: models.Company = Depends(get_current_company),
     current_user: models.User = Depends(auth.get_current_user),
     reg_db: Session = Depends(get_registry_db),
     db: Session = Depends(get_tenant_db),
 ):
+    company_id = company.id
     _require_period_perm(reg_db, current_user, company_id, "reopen")
     return reopen_financial_period(
         db,
@@ -377,11 +385,12 @@ def reopen_company_financial_period(
 @router.post("/{period_id}/recalculate")
 def recalculate_company_financial_periods(
     period_id: int,
-    company_id: int = Depends(auth.get_current_company_id),
+    company: models.Company = Depends(get_current_company),
     current_user: models.User = Depends(auth.get_current_user),
     reg_db: Session = Depends(get_registry_db),
     db: Session = Depends(get_tenant_db),
 ):
+    company_id = company.id
     _require_period_perm(reg_db, current_user, company_id, "manage")
     return recalculate_period_cascade(
         db,
@@ -396,11 +405,12 @@ def recalculate_company_financial_periods(
 def get_period_opening_audits(
     period_id: int,
     entity_type: Optional[str] = Query(None),
-    company_id: int = Depends(auth.get_current_company_id),
+    company: models.Company = Depends(get_current_company),
     current_user: models.User = Depends(auth.get_current_user),
     reg_db: Session = Depends(get_registry_db),
     db: Session = Depends(get_tenant_db),
 ):
+    company_id = company.id
     _require_period_perm(reg_db, current_user, company_id, "view")
     ensure_financial_period_tables(db)
     q = db.query(models.PeriodOpeningBalanceAudit).filter(

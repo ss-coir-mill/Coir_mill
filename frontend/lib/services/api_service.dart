@@ -73,13 +73,16 @@ class ApiService {
 
 
 
-  Future<Map<String, String>> _getHeaders() async {
+  Future<Map<String, String>> _getHeaders({int? companyId}) async {
 
     final prefs = await SharedPreferences.getInstance();
 
     final token = prefs.getString('jwt_token') ?? '';
 
-    final companyId = prefs.getInt('company_id') ?? 1;
+    final rawComp = (companyId != null && companyId > 0)
+        ? companyId
+        : (prefs.get('company_id') ?? prefs.get('selected_company_id'));
+    final resolvedCompId = rawComp is int ? rawComp : int.tryParse(rawComp?.toString() ?? '');
 
     return {
 
@@ -87,7 +90,8 @@ class ApiService {
 
       'Authorization': 'Bearer $token',
 
-      'X-Company-ID': companyId.toString(),
+      if (resolvedCompId != null && resolvedCompId > 0)
+        'X-Company-ID': resolvedCompId.toString(),
 
     };
 
@@ -5823,7 +5827,8 @@ class ApiService {
 
       final token = prefs.getString('jwt_token') ?? '';
 
-      final companyId = prefs.getInt('company_id') ?? 1;
+      final rawComp = prefs.get('company_id') ?? prefs.get('selected_company_id');
+      final companyId = rawComp is int ? rawComp : int.tryParse(rawComp?.toString() ?? '');
 
 
 
@@ -5831,7 +5836,9 @@ class ApiService {
 
       request.headers['Authorization'] = 'Bearer $token';
 
-      request.headers['X-Company-ID'] = companyId.toString();
+      if (companyId != null && companyId > 0) {
+        request.headers['X-Company-ID'] = companyId.toString();
+      }
 
 
 
@@ -5935,7 +5942,8 @@ class ApiService {
 
       final token = prefs.getString('jwt_token') ?? '';
 
-      final companyId = prefs.getInt('company_id') ?? 1;
+      final rawComp = prefs.get('company_id') ?? prefs.get('selected_company_id');
+      final companyId = rawComp is int ? rawComp : int.tryParse(rawComp?.toString() ?? '');
 
 
 
@@ -5947,7 +5955,8 @@ class ApiService {
 
           'Authorization': 'Bearer $token',
 
-          'X-Company-ID': companyId.toString(),
+          if (companyId != null && companyId > 0)
+            'X-Company-ID': companyId.toString(),
 
         },
 
@@ -7821,7 +7830,7 @@ class ApiService {
     return false;
   }
 
-  Future<Map<String, String>> _getAuthHeadersWithCompany({String? idempotencyKey}) async {
+  Future<Map<String, String>> _getAuthHeadersWithCompany({String? idempotencyKey, int? companyId}) async {
     await initBaseUrl();
     final prefs = await SharedPreferences.getInstance();
     var jwt = prefs.getString('jwt_token') ?? '';
@@ -7830,11 +7839,11 @@ class ApiService {
         jwt = prefs.getString('jwt_token') ?? jwt;
       }
     }
-    final compId = await _getCompanyId() ?? 1;
+    final compId = (companyId != null && companyId > 0) ? companyId : await _getCompanyId();
     return {
       'Content-Type': 'application/json',
       'Authorization': 'Bearer $jwt',
-      'X-Company-ID': compId.toString(),
+      if (compId != null && compId > 0) 'X-Company-ID': compId.toString(),
       if (idempotencyKey != null && idempotencyKey.trim().isNotEmpty)
         'X-Idempotency-Key': idempotencyKey.trim(),
     };
@@ -18686,13 +18695,13 @@ class ApiService {
 
   // ── Financial Period-Based Opening & Closing Balance Management ──
 
-  Future<Map<String, dynamic>> getSuggestedFinancialPeriod({int fyStartMonth = 4}) async {
+  Future<Map<String, dynamic>> getSuggestedFinancialPeriod({int fyStartMonth = 4, int? companyId}) async {
     await initBaseUrl();
-    var headers = await _getAuthHeadersWithCompany();
+    var headers = await _getAuthHeadersWithCompany(companyId: companyId);
     final uri = Uri.parse('$_baseUrl/financial-periods/suggest-default?fy_start_month=$fyStartMonth');
     var res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
     if (res.statusCode == 401 && await _trySilentReauthHttp()) {
-      headers = await _getAuthHeadersWithCompany();
+      headers = await _getAuthHeadersWithCompany(companyId: companyId);
       res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
     }
     if (res.statusCode >= 400) {
@@ -18701,13 +18710,13 @@ class ApiService {
     return Map<String, dynamic>.from(jsonDecode(res.body) as Map);
   }
 
-  Future<List<Map<String, dynamic>>> getFinancialPeriods() async {
+  Future<List<Map<String, dynamic>>> getFinancialPeriods({int? companyId}) async {
     await initBaseUrl();
-    var headers = await _getAuthHeadersWithCompany();
+    var headers = await _getAuthHeadersWithCompany(companyId: companyId);
     final uri = Uri.parse('$_baseUrl/financial-periods');
     var res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
     if (res.statusCode == 401 && await _trySilentReauthHttp()) {
-      headers = await _getAuthHeadersWithCompany();
+      headers = await _getAuthHeadersWithCompany(companyId: companyId);
       res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
     }
     if (res.statusCode >= 400) {
@@ -18724,9 +18733,10 @@ class ApiService {
     int fyStartMonth = 4,
     String? notes,
     bool autoCarryForward = true,
+    int? companyId,
   }) async {
     await initBaseUrl();
-    var headers = await _getAuthHeadersWithCompany();
+    var headers = await _getAuthHeadersWithCompany(companyId: companyId);
     final uri = Uri.parse('$_baseUrl/financial-periods');
     final body = jsonEncode({
       'name': name,
@@ -18738,7 +18748,7 @@ class ApiService {
     });
     var res = await http.post(uri, headers: headers, body: body).timeout(const Duration(seconds: 25));
     if (res.statusCode == 401 && await _trySilentReauthHttp()) {
-      headers = await _getAuthHeadersWithCompany();
+      headers = await _getAuthHeadersWithCompany(companyId: companyId);
       res = await http.post(uri, headers: headers, body: body).timeout(const Duration(seconds: 25));
     }
     if (res.statusCode >= 400) {
@@ -18754,9 +18764,10 @@ class ApiService {
     String? fromDate,
     String? toDate,
     bool includeTransactions = false,
+    int? companyId,
   }) async {
     await initBaseUrl();
-    var headers = await _getAuthHeadersWithCompany();
+    var headers = await _getAuthHeadersWithCompany(companyId: companyId);
     final qp = <String, String>{
       if (entityType != null && entityType.isNotEmpty) 'entity_type': entityType,
       if (entityId != null) 'entity_id': '$entityId',
@@ -18768,7 +18779,7 @@ class ApiService {
         .replace(queryParameters: qp.isNotEmpty ? qp : null);
     var res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 25));
     if (res.statusCode == 401 && await _trySilentReauthHttp()) {
-      headers = await _getAuthHeadersWithCompany();
+      headers = await _getAuthHeadersWithCompany(companyId: companyId);
       res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 25));
     }
     if (res.statusCode >= 400) {
@@ -18783,9 +18794,10 @@ class ApiService {
     required int entityId,
     String? fromDate,
     String? toDate,
+    int? companyId,
   }) async {
     await initBaseUrl();
-    var headers = await _getAuthHeadersWithCompany();
+    var headers = await _getAuthHeadersWithCompany(companyId: companyId);
     final qp = <String, String>{
       if (fromDate != null && fromDate.isNotEmpty) 'from_date': fromDate,
       if (toDate != null && toDate.isNotEmpty) 'to_date': toDate,
@@ -18794,7 +18806,7 @@ class ApiService {
         .replace(queryParameters: qp.isNotEmpty ? qp : null);
     var res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 25));
     if (res.statusCode == 401 && await _trySilentReauthHttp()) {
-      headers = await _getAuthHeadersWithCompany();
+      headers = await _getAuthHeadersWithCompany(companyId: companyId);
       res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 25));
     }
     if (res.statusCode >= 400) {
@@ -18814,9 +18826,10 @@ class ApiService {
     String? remarks,
     String? reason,
     bool allowAdjustment = false,
+    int? companyId,
   }) async {
     await initBaseUrl();
-    var headers = await _getAuthHeadersWithCompany();
+    var headers = await _getAuthHeadersWithCompany(companyId: companyId);
     final uri = Uri.parse('$_baseUrl/financial-periods/$periodId/opening-balances');
     final body = jsonEncode({
       'entity_type': entityType,
@@ -18831,7 +18844,7 @@ class ApiService {
     });
     var res = await http.post(uri, headers: headers, body: body).timeout(const Duration(seconds: 25));
     if (res.statusCode == 401 && await _trySilentReauthHttp()) {
-      headers = await _getAuthHeadersWithCompany();
+      headers = await _getAuthHeadersWithCompany(companyId: companyId);
       res = await http.post(uri, headers: headers, body: body).timeout(const Duration(seconds: 25));
     }
     if (res.statusCode >= 400) {
@@ -18841,13 +18854,13 @@ class ApiService {
     return Map<String, dynamic>.from(jsonDecode(res.body) as Map);
   }
 
-  Future<Map<String, dynamic>> importAccountOpeningBalances(int periodId) async {
+  Future<Map<String, dynamic>> importAccountOpeningBalances(int periodId, {int? companyId}) async {
     await initBaseUrl();
-    var headers = await _getAuthHeadersWithCompany();
+    var headers = await _getAuthHeadersWithCompany(companyId: companyId);
     final uri = Uri.parse('$_baseUrl/financial-periods/$periodId/import-account-openings');
     var res = await http.post(uri, headers: headers).timeout(const Duration(seconds: 25));
     if (res.statusCode == 401 && await _trySilentReauthHttp()) {
-      headers = await _getAuthHeadersWithCompany();
+      headers = await _getAuthHeadersWithCompany(companyId: companyId);
       res = await http.post(uri, headers: headers).timeout(const Duration(seconds: 25));
     }
     if (res.statusCode >= 400) {
@@ -18861,9 +18874,10 @@ class ApiService {
     int periodId, {
     bool createNextPeriod = true,
     String? nextPeriodName,
+    int? companyId,
   }) async {
     await initBaseUrl();
-    var headers = await _getAuthHeadersWithCompany();
+    var headers = await _getAuthHeadersWithCompany(companyId: companyId);
     final uri = Uri.parse('$_baseUrl/financial-periods/$periodId/close');
     final body = jsonEncode({
       'create_next_period': createNextPeriod,
@@ -18871,7 +18885,7 @@ class ApiService {
     });
     var res = await http.post(uri, headers: headers, body: body).timeout(const Duration(seconds: 30));
     if (res.statusCode == 401 && await _trySilentReauthHttp()) {
-      headers = await _getAuthHeadersWithCompany();
+      headers = await _getAuthHeadersWithCompany(companyId: companyId);
       res = await http.post(uri, headers: headers, body: body).timeout(const Duration(seconds: 30));
     }
     if (res.statusCode >= 400) {
@@ -18881,14 +18895,14 @@ class ApiService {
     return Map<String, dynamic>.from(jsonDecode(res.body) as Map);
   }
 
-  Future<Map<String, dynamic>> reopenFinancialPeriod(int periodId, {required String reason}) async {
+  Future<Map<String, dynamic>> reopenFinancialPeriod(int periodId, {required String reason, int? companyId}) async {
     await initBaseUrl();
-    var headers = await _getAuthHeadersWithCompany();
+    var headers = await _getAuthHeadersWithCompany(companyId: companyId);
     final uri = Uri.parse('$_baseUrl/financial-periods/$periodId/reopen');
     final body = jsonEncode({'reason': reason});
     var res = await http.post(uri, headers: headers, body: body).timeout(const Duration(seconds: 25));
     if (res.statusCode == 401 && await _trySilentReauthHttp()) {
-      headers = await _getAuthHeadersWithCompany();
+      headers = await _getAuthHeadersWithCompany(companyId: companyId);
       res = await http.post(uri, headers: headers, body: body).timeout(const Duration(seconds: 25));
     }
     if (res.statusCode >= 400) {
@@ -18898,13 +18912,13 @@ class ApiService {
     return Map<String, dynamic>.from(jsonDecode(res.body) as Map);
   }
 
-  Future<Map<String, dynamic>> recalculatePeriodCascade(int periodId) async {
+  Future<Map<String, dynamic>> recalculatePeriodCascade(int periodId, {int? companyId}) async {
     await initBaseUrl();
-    var headers = await _getAuthHeadersWithCompany();
+    var headers = await _getAuthHeadersWithCompany(companyId: companyId);
     final uri = Uri.parse('$_baseUrl/financial-periods/$periodId/recalculate');
     var res = await http.post(uri, headers: headers).timeout(const Duration(seconds: 30));
     if (res.statusCode == 401 && await _trySilentReauthHttp()) {
-      headers = await _getAuthHeadersWithCompany();
+      headers = await _getAuthHeadersWithCompany(companyId: companyId);
       res = await http.post(uri, headers: headers).timeout(const Duration(seconds: 30));
     }
     if (res.statusCode >= 400) {

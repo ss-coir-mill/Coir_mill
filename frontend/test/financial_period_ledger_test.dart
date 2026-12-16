@@ -31,27 +31,34 @@ class _PeriodAdminProvider extends CompanyProvider {
 class _FakePeriodApi extends ApiService {
   String lastOpeningEntityType = '';
   double? lastSavedOpening;
+  int? lastCompanyId;
 
   @override
-  Future<Map<String, dynamic>> getSuggestedFinancialPeriod({int fyStartMonth = 4}) async => {
-        'name': 'FY 2027-28',
-        'start_date': '2027-04-01',
-        'end_date': '2028-03-31',
-        'fy_start_month': fyStartMonth,
-      };
+  Future<Map<String, dynamic>> getSuggestedFinancialPeriod({int fyStartMonth = 4, int? companyId}) async {
+    lastCompanyId = companyId;
+    return {
+      'name': 'FY 2027-28',
+      'start_date': '2027-04-01',
+      'end_date': '2028-03-31',
+      'fy_start_month': fyStartMonth,
+    };
+  }
 
   @override
-  Future<List<Map<String, dynamic>>> getFinancialPeriods() async => [
-        {
-          'id': 1,
-          'company_id': 100008,
-          'name': 'FY 2026-27',
-          'start_date': '2026-04-01',
-          'end_date': '2027-03-31',
-          'status': 'Open',
-          'is_initial': true,
-        },
-      ];
+  Future<List<Map<String, dynamic>>> getFinancialPeriods({int? companyId}) async {
+    lastCompanyId = companyId;
+    return [
+      {
+        'id': 1,
+        'company_id': companyId ?? 100008,
+        'name': 'FY 2026-27',
+        'start_date': '2026-04-01',
+        'end_date': '2027-03-31',
+        'status': 'Open',
+        'is_initial': true,
+      },
+    ];
+  }
 
   @override
   Future<Map<String, dynamic>> getPeriodBalances({
@@ -61,7 +68,9 @@ class _FakePeriodApi extends ApiService {
     String? fromDate,
     String? toDate,
     bool includeTransactions = false,
+    int? companyId,
   }) async {
+    lastCompanyId = companyId;
     final itemsByType = <String, List<Map<String, dynamic>>>{
       'payment_account': [
         {
@@ -161,10 +170,31 @@ class _FakePeriodApi extends ApiService {
     String? remarks,
     String? reason,
     bool allowAdjustment = false,
+    int? companyId,
   }) async {
+    lastCompanyId = companyId;
     lastOpeningEntityType = entityType;
     lastSavedOpening = openingBalance;
     return {'id': 99, 'opening_balance': openingBalance};
+  }
+}
+
+class _OrgWideProvider extends CompanyProvider {
+  _OrgWideProvider() {
+    isGlobalAdmin = false;
+    userGlobalRole = 'OrgAdmin';
+    currentRole = 'OrgAdmin';
+    currentOrgId = 100000;
+    currentCompanyId = null;
+    companyName = 'All Companies (SS Coir Group)';
+    setAvailableEntities(
+      orgs: const [{'id': 100000, 'organization_id': 100000, 'org_name': 'SS Coir Group'}],
+      companies: const [
+        {'id': 100008, 'name': 'SS Coir Mill', 'organisation_id': 100000, 'is_active': true},
+        {'id': 100009, 'name': 'SS Exports', 'organisation_id': 100000, 'is_active': true},
+      ],
+      permissions: const ['ledger.periods.view', 'ledger.periods.manage'],
+    );
   }
 }
 
@@ -224,6 +254,31 @@ void main() {
     expect(api.lastOpeningEntityType, 'vendor');
     expect(api.lastSavedOpening, 15000.0);
 
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Org/Global mode auto-selects first active company instead of fallback ID 1 and lets admin switch companies', (tester) async {
+    tester.view.physicalSize = const Size(360, 820);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final api = _FakePeriodApi();
+    final cp = _OrgWideProvider();
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          Provider<ApiService>.value(value: api),
+          ChangeNotifierProvider<CompanyProvider>.value(value: cp),
+        ],
+        child: const MaterialApp(
+          home: FinancialPeriodLedgerScreen(initialEntityType: 'payment_account'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(api.lastCompanyId, 100008);
+    expect(find.text('SS Coir Mill'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

@@ -348,3 +348,58 @@ def test_all_four_categories_closing_asof_carryforward_and_reopen_recalc(fp_env)
     b2_recalc = client.get(f"/financial-periods/{p2_id}/balances", headers=h1).json()["items"]
     by2_after = {(r["entity_type"], r["entity_id"]): r for r in b2_recalc}
     assert by2_after[("payment_account", fp_env["cash_id"])]["opening_balance"] == 7000.0
+
+
+def test_org_admin_stale_company_1_or_omitted_header_resolves_to_org_company_never_404_or_cross_org(fp_env):
+    db = _FpSessionLocal()
+    try:
+        other_org = models.Organization(organization_id=9100, org_name="Other Org", code="OTH", is_active=True)
+        c_other = models.Company(id=301, name="Other Lower ID Co", organization_id=9100, status="Active", is_active=True)
+        org_role = models.Role(
+            name="Org Admin Role",
+            code="FP_ORG_ADMIN",
+            scope="organisation",
+            organization_id=9101,
+            is_active=True,
+            status="Active",
+        )
+        db.add_all([other_org, c_other, org_role])
+        db.flush()
+        for p in db.query(models.Permission).filter(models.Permission.permission_code.like("ledger.periods%")).all():
+            db.add(models.RolePermission(role_id=org_role.id, permission_id=p.id))
+        u_org = models.User(
+            username="fp_org_admin_noco",
+            hashed_password="x",
+            role="OrgAdmin",
+            is_global_admin=False,
+            organization_id=9101,
+            company_id=None,
+            is_active=True,
+            status="Active",
+        )
+        db.add(u_org)
+        db.flush()
+        db.add(models.UserRole(user_id=u_org.id, role_id=org_role.id, organization_id=9101, is_active=True))
+        db.commit()
+    finally:
+        db.close()
+
+    tok = auth.create_access_token(data={"sub": "fp_org_admin_noco", "role": "OrgAdmin"})
+
+    # Omitted header -> resolves to org 9101 company 9201 (NOT lower-ID 301 from org 9100)
+    r_no_hdr = client.get("/financial-periods", headers={"Authorization": f"Bearer {tok}"})
+    assert r_no_hdr.status_code == 200, r_no_hdr.text
+    assert all(p["company_id"] == 9201 for p in r_no_hdr.json())
+
+    # Stale legacy client X-Company-ID: 1 -> resolves to org 9101 company 9201 cleanly
+    r_stale_1 = client.get("/financial-periods", headers={"Authorization": f"Bearer {tok}", "X-Company-ID": "1"})
+    assert r_stale_1.status_code == 200, r_stale_1.text
+    assert all(p["company_id"] == 9201 for p in r_stale_1.json())
+
+    r_sug = client.get("/financial-periods/suggest-default", headers={"Authorization": f"Bearer {tok}", "X-Company-ID": "1"})
+    assert r_sug.status_code == 200, r_sug.text
+
+    # Explicit bogus non-1 ID still returns strict 404
+    r_bad = client.get("/financial-periods", headers={"Authorization": f"Bearer {tok}", "X-Company-ID": "99999"})
+    assert r_bad.status_code == 404, r_bad.text
+    assert "99999" in r_bad.text
