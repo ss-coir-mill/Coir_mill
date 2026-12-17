@@ -367,6 +367,7 @@ class Employee(Base):
     blood_group = Column(String(50), nullable=True)
     emergency_contact = Column(String(255), nullable=True)
     aadhaar_number = Column(String(255), nullable=True)
+    is_active = Column(Boolean, default=True, nullable=True)
 
 class UnitConfig(Base):
     __tablename__ = "unit_configs"

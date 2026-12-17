@@ -5992,12 +5992,22 @@ class ApiService {
 
   // --- HR (Employees & Wages) ---
 
-  Future<List<dynamic>> getEmployees() async {
+  Future<List<dynamic>> getEmployees() async => getEmployeesFiltered();
+
+  Future<List<dynamic>> getEmployeesFiltered({bool? activeOnly}) async {
     final compId = await _getCompanyId();
+    String? where;
+    List<dynamic>? whereArgs;
     if (compId != null && compId > 0) {
-      return await _db.query('employees', where: 'company_id = ? OR company_id IS NULL', whereArgs: [compId]);
+      where = '(company_id = ? OR company_id IS NULL)';
+      whereArgs = [compId];
     }
-    return await _db.queryAll('employees');
+    if (activeOnly == true) {
+      where = where != null ? '$where AND (is_active = 1 OR is_active IS NULL)' : '(is_active = 1 OR is_active IS NULL)';
+    } else if (activeOnly == false) {
+      where = where != null ? '$where AND is_active = 0' : 'is_active = 0';
+    }
+    return await _db.query('employees', where: where, whereArgs: whereArgs);
   }
 
 
@@ -7092,7 +7102,37 @@ class ApiService {
 
 
 
+  Future<Map<String, dynamic>?> getEmployeeAdvanceLedger(
+    int employeeId, {
+    int? periodId,
+    String? toDate,
+  }) async {
+    try {
+      await initBaseUrl();
+      var headers = await _getAuthHeadersWithCompany();
+      final qp = <String, String>{
+        if (periodId != null) 'period_id': '$periodId',
+        if (toDate != null && toDate.trim().isNotEmpty) 'to_date': toDate.trim().split('T').first,
+      };
+      final uri = Uri.parse('$_baseUrl/hr/employees/$employeeId/advance-ledger')
+          .replace(queryParameters: qp.isNotEmpty ? qp : null);
+      var res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 15));
+      if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+        headers = await _getAuthHeadersWithCompany();
+        res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 15));
+      }
+      if (res.statusCode == 200) {
+        return Map<String, dynamic>.from(jsonDecode(res.body) as Map);
+      }
+    } catch (_) {}
+    return null;
+  }
+
   Future<double> getEmployeeAdvanceBalance(int employeeId) async {
+    final ledger = await getEmployeeAdvanceLedger(employeeId);
+    if (ledger != null && ledger['current_advance_balance'] != null) {
+      return (ledger['current_advance_balance'] as num).toDouble();
+    }
 
     final db = await _db.database;
 
@@ -7125,6 +7165,10 @@ class ApiService {
 
 
   Future<double> getEmployeeAdvanceBalanceTillDate(int employeeId, String tillDate) async {
+    final ledger = await getEmployeeAdvanceLedger(employeeId, toDate: tillDate);
+    if (ledger != null && ledger['current_advance_balance'] != null) {
+      return (ledger['current_advance_balance'] as num).toDouble();
+    }
 
     final db = await _db.database;
 
@@ -11155,6 +11199,15 @@ class ApiService {
       } catch (e) {
         debugPrint('Error recalculating payment account balance: $e');
       }
+
+      // Also ask backend to recalculate & sync initial period opening balance immediately
+      try {
+        await initBaseUrl();
+        final headers = await _getAuthHeadersWithCompany();
+        await http
+            .post(Uri.parse('$_baseUrl/ledger/accounts/$id/recalculate'), headers: headers)
+            .timeout(const Duration(seconds: 12));
+      } catch (_) {}
 
 
 
@@ -18926,6 +18979,66 @@ class ApiService {
     }
     SyncService.notifyDataChanged();
     return Map<String, dynamic>.from(jsonDecode(res.body) as Map);
+  }
+
+  Future<Map<String, dynamic>?> getEntityPeriodBalances(
+    String entityType, {
+    int? periodId,
+    int? companyId,
+  }) async {
+    try {
+      await initBaseUrl();
+      var headers = await _getAuthHeadersWithCompany(companyId: companyId);
+      final qp = <String, String>{
+        'entity_type': entityType,
+        if (periodId != null) 'period_id': '$periodId',
+      };
+      final uri = Uri.parse('$_baseUrl/financial-periods/entity-balances')
+          .replace(queryParameters: qp);
+      var res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
+      if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+        headers = await _getAuthHeadersWithCompany(companyId: companyId);
+        res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 20));
+      }
+      if (res.statusCode == 200) {
+        return Map<String, dynamic>.from(jsonDecode(res.body) as Map);
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  Future<Map<String, dynamic>?> getPeriodDailyLedger({
+    int? periodId,
+    String? fromDate,
+    String? toDate,
+    String? paymentAccount,
+    String? txnType,
+    String? module,
+    int? companyId,
+  }) async {
+    try {
+      await initBaseUrl();
+      var headers = await _getAuthHeadersWithCompany(companyId: companyId);
+      final qp = <String, String>{
+        if (periodId != null) 'period_id': '$periodId',
+        if (fromDate != null && fromDate.isNotEmpty) 'from_date': fromDate,
+        if (toDate != null && toDate.isNotEmpty) 'to_date': toDate,
+        if (paymentAccount != null && paymentAccount.isNotEmpty) 'payment_account': paymentAccount,
+        if (txnType != null && txnType.isNotEmpty) 'txn_type': txnType,
+        if (module != null && module.isNotEmpty) 'module': module,
+      };
+      final uri = Uri.parse('$_baseUrl/financial-periods/daily-ledger')
+          .replace(queryParameters: qp.isNotEmpty ? qp : null);
+      var res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 25));
+      if (res.statusCode == 401 && await _trySilentReauthHttp()) {
+        headers = await _getAuthHeadersWithCompany(companyId: companyId);
+        res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 25));
+      }
+      if (res.statusCode == 200) {
+        return Map<String, dynamic>.from(jsonDecode(res.body) as Map);
+      }
+    } catch (_) {}
+    return null;
   }
 }
 

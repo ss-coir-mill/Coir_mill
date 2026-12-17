@@ -56,6 +56,14 @@ class _EmployeesTabState extends State<EmployeesTab> {
   bool _canCurrentUserVerify = false;
 
   bool _isTrue(dynamic val) => val == true || val == 1 || val == '1' || val == 'true';
+  bool _isEmployeeActive(dynamic emp) {
+    final v = emp is Map ? emp['is_active'] : null;
+    if (v == null) return true;
+    if (v is bool) return v;
+    if (v is num) return v != 0;
+    final s = v.toString().trim().toLowerCase();
+    return s != 'false' && s != '0' && s != 'inactive';
+  }
   List<dynamic> _employees = [];
   bool _isLoading = true;
   String _selectedCategory = 'ALL';
@@ -800,12 +808,173 @@ class _EmployeesTabState extends State<EmployeesTab> {
     final activeCategory = categories.any((c) => c.toLowerCase() == _selectedCategory.toLowerCase())
         ? categories.firstWhere((c) => c.toLowerCase() == _selectedCategory.toLowerCase())
         : 'ALL';
-    final filteredEmployees = activeCategory == 'ALL'
-        ? _employees
-        : _employees.where((emp) {
+    final allActiveEmployees = _employees.where(_isEmployeeActive).toList();
+    final filteredActive = activeCategory == 'ALL'
+        ? allActiveEmployees
+        : allActiveEmployees.where((emp) {
             return _normalizeWageType(emp['wage_type']).toLowerCase() ==
                 activeCategory.toLowerCase();
           }).toList();
+    final filteredInactive = _employees.where((emp) => !_isEmployeeActive(emp)).where((emp) {
+      if (activeCategory == 'ALL') return true;
+      return _normalizeWageType(emp['wage_type']).toLowerCase() ==
+          activeCategory.toLowerCase();
+    }).toList();
+
+    Widget buildEmployeeCard(dynamic emp, {bool isInactiveCard = false}) {
+      final wageType = _normalizeWageType(emp['wage_type']);
+      final wageRate = emp['wage_rate'];
+
+      Color badgeColor;
+      Color badgeTextColor;
+      Color badgeBorderColor;
+      if (wageType == 'Hourly') {
+        badgeColor = Colors.orange.shade50;
+        badgeTextColor = Colors.orange.shade800;
+        badgeBorderColor = Colors.orange.shade300;
+      } else if (wageType == 'Daily') {
+        badgeColor = Colors.blue.shade50;
+        badgeTextColor = Colors.blue.shade800;
+        badgeBorderColor = Colors.blue.shade300;
+      } else {
+        badgeColor = Colors.teal.shade50;
+        badgeTextColor = Colors.teal.shade800;
+        badgeBorderColor = Colors.teal.shade300;
+      }
+
+      return Card(
+        margin: const EdgeInsets.symmetric(
+          horizontal: 10,
+          vertical: 5,
+        ),
+        elevation: 1,
+        color: isInactiveCard ? Colors.grey.shade50 : null,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: ListTile(
+          onTap: () => _openEmployeeDetails(emp),
+          title: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  emp['name'] ?? '',
+                  style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 16,
+                    color: isInactiveCard ? Colors.grey.shade700 : null,
+                  ),
+                ),
+              ),
+              if (isInactiveCard)
+                Container(
+                  margin: const EdgeInsets.only(right: 6),
+                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: Colors.grey.shade200,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: Colors.grey.shade400),
+                  ),
+                  child: Text(
+                    'Inactive',
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.grey.shade800,
+                    ),
+                  ),
+                ),
+              if (_isVerificationEnabled)
+                GovernanceStatusBadge(
+                  state: _isTrue(emp['is_unlocked'])
+                      ? RecordLockState.unlocked
+                      : (_isTrue(emp['is_rejected'])
+                          ? RecordLockState.rejected
+                          : (_isTrue(emp['is_verified']) || _isTrue(emp['is_locked'])
+                              ? RecordLockState.verified
+                              : RecordLockState.unverified)),
+                ),
+            ],
+          ),
+          subtitle: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const SizedBox(height: 2),
+              Text('${emp['designation']} • ${emp['phone']}'),
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: badgeColor,
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(color: badgeBorderColor),
+                    ),
+                    child: Text(
+                      wageType,
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.bold,
+                        color: badgeTextColor,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    formatWageRate(wageType, wageRate),
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w600,
+                      fontSize: 13,
+                      color: Colors.black87,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (_isVerificationEnabled &&
+                  _canCurrentUserVerify &&
+                  !_isTrue(emp['is_verified']) &&
+                  !_isTrue(emp['is_locked']) &&
+                  !_isTrue(emp['is_rejected'])) ...[
+                IconButton(
+                  icon: const Icon(Icons.check_circle_outline, color: Colors.indigo, size: 20),
+                  tooltip: 'Verify & Seal Employee Record',
+                  onPressed: () => _verifySingleEmployee(emp['id']),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.cancel_outlined, color: Colors.red, size: 20),
+                  tooltip: 'Reject Employee Record',
+                  onPressed: () => _rejectSingleEmployee(emp['id']),
+                ),
+              ],
+              if (canDelete)
+                IconButton(
+                  key: Key('emp_delete_${emp['id']}'),
+                  icon: const Icon(Icons.delete_outline, color: Colors.red, size: 20),
+                  tooltip: 'Delete Employee',
+                  onPressed: () => _deleteSingleEmployee(emp as Map<String, dynamic>),
+                ),
+              IconButton(
+                icon: const Icon(
+                  Icons.arrow_forward_ios,
+                  size: 16,
+                ),
+                onPressed: () => _openEmployeeDetails(emp),
+                tooltip: 'View Employee',
+              ),
+            ],
+          ),
+        ),
+      );
+    }
 
     return _isLoading
         ? const Center(child: CircularProgressIndicator())
@@ -856,8 +1025,8 @@ class _EmployeesTabState extends State<EmployeesTab> {
                         children: categories.map((cat) {
                           final isSelected = cat == activeCategory;
                           final count = cat == 'ALL'
-                              ? _employees.length
-                              : _employees
+                              ? allActiveEmployees.length
+                              : allActiveEmployees
                                   .where((e) =>
                                       _normalizeWageType(e['wage_type']).toLowerCase() ==
                                       cat.toLowerCase())
@@ -885,7 +1054,7 @@ class _EmployeesTabState extends State<EmployeesTab> {
                 ),
               ),
               Expanded(
-                child: filteredEmployees.isEmpty
+                child: (filteredActive.isEmpty && filteredInactive.isEmpty)
                     ? Center(
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
@@ -893,7 +1062,7 @@ class _EmployeesTabState extends State<EmployeesTab> {
                             Text(
                               _employees.isEmpty
                                   ? 'No employees found. Add one above.'
-                                  : 'No $activeCategory employees found.',
+                                  : 'No active $activeCategory employees found.',
                             ),
                             if (_employees.isNotEmpty && activeCategory != 'ALL') ...[
                               const SizedBox(height: 8),
@@ -905,149 +1074,69 @@ class _EmployeesTabState extends State<EmployeesTab> {
                           ],
                         ),
                       )
-                    : ListView.builder(
-                        itemCount: filteredEmployees.length,
-                        itemBuilder: (context, idx) {
-                          final emp = filteredEmployees[idx];
-                          final wageType = _normalizeWageType(emp['wage_type']);
-                          final wageRate = emp['wage_rate'];
-
-                          Color badgeColor;
-                          Color badgeTextColor;
-                          Color badgeBorderColor;
-                          if (wageType == 'Hourly') {
-                            badgeColor = Colors.orange.shade50;
-                            badgeTextColor = Colors.orange.shade800;
-                            badgeBorderColor = Colors.orange.shade300;
-                          } else if (wageType == 'Daily') {
-                            badgeColor = Colors.blue.shade50;
-                            badgeTextColor = Colors.blue.shade800;
-                            badgeBorderColor = Colors.blue.shade300;
-                          } else {
-                            badgeColor = Colors.teal.shade50;
-                            badgeTextColor = Colors.teal.shade800;
-                            badgeBorderColor = Colors.teal.shade300;
-                          }
-
-                          return Card(
-                            margin: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 5,
-                            ),
-                            elevation: 1,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                            child: ListTile(
-                              onTap: () => _openEmployeeDetails(emp),
-                              title: Row(
-                                children: [
-                                  Expanded(
-                                    child: Text(
-                                      emp['name'] ?? '',
-                                      style: const TextStyle(
-                                        fontWeight: FontWeight.bold,
-                                        fontSize: 16,
-                                      ),
+                    : ListView(
+                        padding: const EdgeInsets.only(bottom: 16),
+                        children: [
+                          if (filteredActive.isEmpty)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 20, horizontal: 16),
+                              child: Center(
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(
+                                      activeCategory == 'ALL'
+                                          ? 'No active employees.'
+                                          : 'No active $activeCategory employees.',
+                                      style: const TextStyle(color: Colors.grey),
                                     ),
-                                  ),
-                                  if (_isVerificationEnabled)
-                                    GovernanceStatusBadge(
-                                      state: _isTrue(emp['is_unlocked'])
-                                          ? RecordLockState.unlocked
-                                          : (_isTrue(emp['is_rejected'])
-                                              ? RecordLockState.rejected
-                                              : (_isTrue(emp['is_verified']) || _isTrue(emp['is_locked'])
-                                                  ? RecordLockState.verified
-                                                  : RecordLockState.unverified)),
-                                    ),
-                                ],
-                              ),
-                              subtitle: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  const SizedBox(height: 2),
-                                  Text(
-                                    '${emp['designation']} • ${emp['phone']}',
-                                  ),
-                                  const SizedBox(height: 6),
-                                  Row(
-                                    children: [
-                                      Container(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 8,
-                                          vertical: 2,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          color: badgeColor,
-                                          borderRadius: BorderRadius.circular(
-                                            6,
-                                          ),
-                                          border: Border.all(
-                                            color: badgeBorderColor,
-                                          ),
-                                        ),
-                                        child: Text(
-                                          wageType,
-                                          style: TextStyle(
-                                            fontSize: 11,
-                                            fontWeight: FontWeight.bold,
-                                            color: badgeTextColor,
-                                          ),
-                                        ),
-                                      ),
-                                      const SizedBox(width: 8),
-                                      Text(
-                                        formatWageRate(wageType, wageRate),
-                                        style: const TextStyle(
-                                          fontWeight: FontWeight.w600,
-                                          fontSize: 13,
-                                          color: Colors.black87,
-                                        ),
+                                    if (activeCategory != 'ALL') ...[
+                                      const SizedBox(height: 6),
+                                      TextButton(
+                                        onPressed: () => setState(() => _selectedCategory = 'ALL'),
+                                        child: const Text('Show ALL'),
                                       ),
                                     ],
-                                  ),
-                                ],
-                              ),
-                              trailing: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  if (_isVerificationEnabled &&
-                                      _canCurrentUserVerify &&
-                                      !_isTrue(emp['is_verified']) &&
-                                      !_isTrue(emp['is_locked']) &&
-                                      !_isTrue(emp['is_rejected'])) ...[
-                                    IconButton(
-                                      icon: const Icon(Icons.check_circle_outline, color: Colors.indigo, size: 20),
-                                      tooltip: 'Verify & Seal Employee Record',
-                                      onPressed: () => _verifySingleEmployee(emp['id']),
-                                    ),
-                                    IconButton(
-                                      icon: const Icon(Icons.cancel_outlined, color: Colors.red, size: 20),
-                                      tooltip: 'Reject Employee Record',
-                                      onPressed: () => _rejectSingleEmployee(emp['id']),
-                                    ),
                                   ],
-                                  if (canDelete)
-                                    IconButton(
-                                      key: Key('emp_delete_${emp['id']}'),
-                                      icon: const Icon(Icons.delete_outline, color: Colors.red, size: 20),
-                                      tooltip: 'Delete Employee',
-                                      onPressed: () => _deleteSingleEmployee(emp as Map<String, dynamic>),
+                                ),
+                              ),
+                            )
+                          else
+                            ...filteredActive.map((emp) => buildEmployeeCard(emp)),
+                          if (filteredInactive.isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(10, 10, 10, 6),
+                              child: Card(
+                                elevation: 1,
+                                color: Colors.grey.shade100,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(10),
+                                  side: BorderSide(color: Colors.grey.shade300),
+                                ),
+                                child: ExpansionTile(
+                                  key: const Key('inactive_employees_section'),
+                                  initiallyExpanded: false,
+                                  leading: Icon(Icons.person_off_outlined, color: Colors.grey.shade700),
+                                  title: Text(
+                                    'Inactive Employees (${filteredInactive.length})',
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 14,
+                                      color: Colors.grey.shade800,
                                     ),
-                                  IconButton(
-                                    icon: const Icon(
-                                      Icons.arrow_forward_ios,
-                                      size: 16,
-                                    ),
-                                    onPressed: () => _openEmployeeDetails(emp),
-                                    tooltip: 'View Employee',
                                   ),
-                                ],
+                                  subtitle: const Text(
+                                    'Tap to view inactive employees and their preserved history',
+                                    style: TextStyle(fontSize: 11.5),
+                                  ),
+                                  children: [
+                                    ...filteredInactive.map((emp) => buildEmployeeCard(emp, isInactiveCard: true)),
+                                    const SizedBox(height: 6),
+                                  ],
+                                ),
                               ),
                             ),
-                          );
-                        },
+                        ],
                       ),
               ),
             ],
@@ -1091,10 +1180,12 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
   late TextEditingController _bloodGroupCtrl;
   late TextEditingController _emergencyContactCtrl;
   late TextEditingController _aadhaarCtrl;
+  bool _isActive = true;
 
   // Accounts state
   List<Map<String, dynamic>> _accountHistory = [];
   List<Map<String, dynamic>> _payrollHistory = [];
+  Map<String, dynamic>? _advanceLedgerPeriod;
   double _advanceBalance = 0.0;
   double _payrollBalanceDue = 0.0;
   final TextEditingController _advanceAmountCtrl = TextEditingController();
@@ -1192,6 +1283,17 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
     _aadhaarCtrl = TextEditingController(
       text: emp['aadhaar_number']?.toString() ?? '',
     );
+    final rawAct = emp['is_active'];
+    if (rawAct == null) {
+      _isActive = true;
+    } else if (rawAct is bool) {
+      _isActive = rawAct;
+    } else if (rawAct is num) {
+      _isActive = rawAct != 0;
+    } else {
+      final s = rawAct.toString().trim().toLowerCase();
+      _isActive = s != 'false' && s != '0' && s != 'inactive';
+    }
     // Load company schedule settings asynchronously for exact weekly off / working days
     Future.microtask(() async {
       if (!mounted) return;
@@ -1230,13 +1332,14 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
     setState(() => _isLoading = true);
     try {
       final api = Provider.of<ApiService>(context, listen: false);
-      final history = await api.getEmployeeAccountHistory(
-        _empData['id'],
-      );
-      final payrolls = await api.getEmployeePayrolls(_empData['id']);
-      final balance = await api.getEmployeeAdvanceBalance(
-        _empData['id'],
-      );
+      final empIdRaw = _empData['id'];
+      final int empIdInt = empIdRaw is int ? empIdRaw : (int.tryParse(empIdRaw.toString()) ?? 0);
+      final history = await api.getEmployeeAccountHistory(empIdRaw);
+      final payrolls = await api.getEmployeePayrolls(empIdRaw);
+      final advPeriodLedger = empIdInt > 0 ? await api.getEmployeeAdvanceLedger(empIdInt) : null;
+      final balance = (advPeriodLedger != null && advPeriodLedger['current_advance_balance'] != null)
+          ? (advPeriodLedger['current_advance_balance'] as num).toDouble()
+          : await api.getEmployeeAdvanceBalance(empIdRaw);
       final accounts = await api.getAppConfigurations(category: 'Payment Account', status: 'Active');
       double balanceDue = 0.0;
       for (var p in payrolls) {
@@ -1248,6 +1351,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
         setState(() {
           _accountHistory = history;
           _payrollHistory = payrolls;
+          _advanceLedgerPeriod = advPeriodLedger;
           _advanceBalance = balance;
           _payrollBalanceDue = balanceDue.roundToDouble();
           _paymentAccounts = accounts;
@@ -1383,6 +1487,7 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
         'blood_group': _bloodGroupCtrl.text.trim(),
         'emergency_contact': _emergencyContactCtrl.text.trim(),
         'aadhaar_number': _aadhaarCtrl.text.trim(),
+        'is_active': _isActive,
         if (canEditComp) ...{
           'wage_type': _selectedWageType,
           'wage_rate': rate ?? oldWr,
@@ -1825,6 +1930,57 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                 ),
               ),
               const SizedBox(height: 12),
+              Builder(
+                builder: (context) {
+                  final cp = Provider.of<CompanyProvider>(context, listen: false);
+                  final bool isVerifLocked =
+                      (_empData['is_verified'] == true || _empData['is_locked'] == true) &&
+                      !cp.isCompanyAdmin &&
+                      !cp.hasPermission('hr', 'manage');
+                  final bool canChangeStatus = !cp.isReadOnly &&
+                      !isVerifLocked &&
+                      (cp.isSuperAdmin ||
+                          cp.isCompanyAdmin ||
+                          cp.hasPermission('hr', 'update') ||
+                          cp.hasPermission('hr', 'manage') ||
+                          cp.hasPermission('hr.employees', 'edit'));
+                  return Material(
+                    color: _isActive ? Colors.green.shade50 : Colors.grey.shade100,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      side: BorderSide(
+                        color: _isActive ? Colors.green.shade300 : Colors.grey.shade400,
+                      ),
+                    ),
+                    child: SwitchListTile(
+                      key: const Key('employee_status_switch'),
+                      value: _isActive,
+                      activeColor: Colors.green.shade700,
+                      onChanged: canChangeStatus
+                          ? (val) {
+                              setState(() => _isActive = val);
+                              setTabState(() {});
+                            }
+                          : null,
+                      title: Text(
+                        'Employee Status: ${_isActive ? "Active" : "Inactive"}',
+                        style: TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 14,
+                          color: _isActive ? Colors.green.shade900 : Colors.grey.shade800,
+                        ),
+                      ),
+                      subtitle: Text(
+                        _isActive
+                            ? 'Shown by default in Employees, Attendance & Payroll.'
+                            : 'Moved to Inactive Employees section; all history and balances are preserved.',
+                        style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
+                      ),
+                    ),
+                  );
+                },
+              ),
+              const SizedBox(height: 12),
               ContextualLookupDropdown(
                 value: wageTypes.contains(_selectedWageType)
                     ? _selectedWageType
@@ -2202,6 +2358,22 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
       });
     }
 
+    final bool hasPeriodAdvance =
+        _advanceLedgerPeriod != null && _advanceLedgerPeriod!['has_period'] == true;
+    final Map<String, dynamic>? activeAdvPeriod =
+        hasPeriodAdvance && _advanceLedgerPeriod!['period'] is Map
+            ? Map<String, dynamic>.from(_advanceLedgerPeriod!['period'] as Map)
+            : null;
+    final String? pStart = activeAdvPeriod?['start_date']?.toString();
+    final String? pEnd = activeAdvPeriod?['end_date']?.toString();
+    final double periodOpeningSigned =
+        (_advanceLedgerPeriod?['opening_signed'] as num?)?.toDouble() ?? 0.0;
+    final double periodOpeningAbs =
+        (_advanceLedgerPeriod?['opening_balance'] as num?)?.toDouble() ?? periodOpeningSigned.abs();
+    final String periodOpeningDirLabel =
+        (_advanceLedgerPeriod?['opening_direction_label'] ?? (periodOpeningSigned >= 0 ? 'Dr (Recoverable)' : 'Cr (Owed)'))
+            .toString();
+
     // Sort by date ascending (then record id) to calculate running Advance balance
     advanceHistory.sort((a, b) {
       final dc = (a['date'] as String).compareTo(b['date'] as String);
@@ -2209,13 +2381,38 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
       return ((a['sort_id'] as int?) ?? 0).compareTo((b['sort_id'] as int?) ?? 0);
     });
 
-    double runningBalance = 0.0;
+    final List<Map<String, dynamic>> scopedAdvanceHistory = [];
+    double runningBalance = hasPeriodAdvance ? periodOpeningSigned : 0.0;
     for (var i = 0; i < advanceHistory.length; i++) {
-      runningBalance += (advanceHistory[i]['advance_delta'] as double);
-      advanceHistory[i]['balance'] = runningBalance;
+      final entry = advanceHistory[i];
+      final d = (entry['date'] ?? '').toString();
+      if (hasPeriodAdvance && pStart != null && pStart.isNotEmpty && d.isNotEmpty && d.compareTo(pStart) < 0) {
+        continue;
+      }
+      if (hasPeriodAdvance && pEnd != null && pEnd.isNotEmpty && d.isNotEmpty && d.compareTo(pEnd) > 0) {
+        continue;
+      }
+      runningBalance += (entry['advance_delta'] as double);
+      entry['balance'] = runningBalance;
+      scopedAdvanceHistory.add(entry);
     }
 
-    final displayHistory = advanceHistory.reversed.toList();
+    if (hasPeriodAdvance && activeAdvPeriod != null) {
+      scopedAdvanceHistory.insert(0, {
+        'is_opening_entry': true,
+        'date': _advanceLedgerPeriod?['opening_date']?.toString() ?? pStart ?? '',
+        'description': 'Opening Balance (${activeAdvPeriod['name'] ?? 'Active Period'})',
+        'opening_source_type': (_advanceLedgerPeriod?['opening_source_type'] ?? 'manual').toString(),
+        'opening_direction_label': periodOpeningDirLabel,
+        'opening_amount': periodOpeningAbs,
+        'remarks': _advanceLedgerPeriod?['opening_remarks'] ?? '',
+        'reference': _advanceLedgerPeriod?['opening_reference'] ?? '',
+        'balance': periodOpeningSigned,
+        'sub_rows': [],
+      });
+    }
+
+    final displayHistory = scopedAdvanceHistory.reversed.toList();
 
     return SingleChildScrollView(
       child: Column(
@@ -2468,6 +2665,66 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
                     itemCount: displayHistory.length,
                     itemBuilder: (context, index) {
                       final item = displayHistory[index];
+                      if (item['is_opening_entry'] == true) {
+                        final openBal = (item['opening_amount'] as num?)?.toDouble() ?? 0.0;
+                        final bal = (item['balance'] as num?)?.toDouble() ?? 0.0;
+                        final openDate = (item['date'] ?? '').toString();
+                        final srcType = (item['opening_source_type'] ?? 'manual').toString();
+                        final dirLbl = (item['opening_direction_label'] ?? 'Dr (Recoverable)').toString();
+                        final remStr = (item['remarks'] ?? '').toString().trim();
+                        return Card(
+                          key: const Key('employee_advance_opening_card'),
+                          margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                          color: Colors.indigo.shade50,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10),
+                            side: BorderSide(color: Colors.indigo.shade200),
+                          ),
+                          child: Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    Expanded(
+                                      child: Text(
+                                        '${FormatService.formatDate(openDate, fallback: openDate)} • ${item['description']}',
+                                        style: TextStyle(fontWeight: FontWeight.bold, color: Colors.indigo.shade900),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Text(
+                                      'Bal: ${FormatService.currencySymbol}${bal.toStringAsFixed(2)}',
+                                      style: TextStyle(fontWeight: FontWeight.bold, color: Colors.indigo.shade900),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 6),
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 4,
+                                  children: [
+                                    Text(
+                                      'Opening Advance: ${FormatService.currencySymbol}${openBal.toStringAsFixed(2)} ($dirLbl)',
+                                      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                                    ),
+                                    Text(
+                                      'Source: $srcType',
+                                      style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
+                                    ),
+                                  ],
+                                ),
+                                if (remStr.isNotEmpty) ...[
+                                  const SizedBox(height: 4),
+                                  Text(remStr, style: TextStyle(fontSize: 12, color: Colors.grey.shade700)),
+                                ],
+                              ],
+                            ),
+                          ),
+                        );
+                      }
                       final date = item['date'];
                       final purpose = item['description'];
                       final counterparty = _empData['name'] ?? 'Employee';
@@ -2826,6 +3083,19 @@ class _EmployeeDetailScreenState extends State<EmployeeDetailScreen> {
               Expanded(
                 child: Text(_empData['name']?.toString().isNotEmpty == true ? _empData['name'].toString() : 'Employee'),
               ),
+              if (!_isActive)
+                Container(
+                  margin: const EdgeInsets.only(right: 6),
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: Colors.grey.shade200,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    'Inactive',
+                    style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.grey.shade800),
+                  ),
+                ),
               if (isVerifReq)
                 GovernanceStatusBadge(
                   state: _empData['is_unlocked'] == true
@@ -3260,29 +3530,30 @@ class _EmployeePayrollDetailScreenState
                   ],
                   const SizedBox(height: 24),
 
-                  const Text(
-                    'EARNINGS',
-                    style: TextStyle(
-                      fontWeight: FontWeight.bold,
-                      fontSize: 14,
-                      letterSpacing: 1,
+                  Card(
+                    elevation: 1,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    child: ExpansionTile(
+                      initiallyExpanded: false,
+                      leading: Icon(Icons.account_balance_wallet_outlined, color: Colors.blue.shade700),
+                      title: const Text(
+                        'Earning Details',
+                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                      ),
+                      subtitle: Text(
+                        'Gross: ${FormatService.currencySymbol}${grossSalary.toStringAsFixed(0)}',
+                        style: TextStyle(fontSize: 12, color: Colors.blue.shade700, fontWeight: FontWeight.w600),
+                      ),
+                      childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+                      children: [
+                        _summaryRow('Attendance Salary', attendanceSalary, Colors.black87),
+                        _summaryRow('Job Work Salary', jobworkSalary, Colors.black87),
+                        const Divider(height: 12),
+                        _summaryRow('Gross Salary', grossSalary, Colors.blue.shade800, isBold: true),
+                      ],
                     ),
                   ),
-                  const Divider(height: 16),
-                  _summaryRow(
-                    'Attendance Salary',
-                    attendanceSalary,
-                    Colors.black87,
-                  ),
-                  _summaryRow('Job Work Salary', jobworkSalary, Colors.black87),
-                  const Divider(height: 16),
-                  _summaryRow(
-                    'Gross Salary',
-                    grossSalary,
-                    Colors.blue.shade800,
-                    isBold: true,
-                  ),
-                  const SizedBox(height: 24),
+                  const SizedBox(height: 16),
 
                   const Text(
                     'ADVANCES',
@@ -3306,93 +3577,146 @@ class _EmployeePayrollDetailScreenState
                     advanceDeduction,
                     Colors.red.shade700,
                   ),
-                  const SizedBox(height: 24),
+                  const SizedBox(height: 16),
 
-                  const Text(
-                    'SUMMARY',
-                    style: TextStyle(
-                      fontWeight: FontWeight.bold,
-                      fontSize: 14,
-                      letterSpacing: 1,
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: Colors.green.shade50,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: Colors.green.shade300),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'PAYROLL NET PAYABLE',
+                          style: TextStyle(
+                            fontWeight: FontWeight.bold,
+                            fontSize: 12,
+                            letterSpacing: 0.8,
+                            color: Colors.green.shade900,
+                          ),
+                        ),
+                        const Divider(height: 14),
+                        _summaryRow('Net Salary', unroundedNet, Colors.black87, isBold: true),
+                        _summaryRow('Final Net Salary', roundedNet, Colors.green.shade800, isBold: true),
+                      ],
                     ),
                   ),
-                  const Divider(height: 16),
-                  _summaryRow(
-                    'Net Salary',
-                    unroundedNet,
-                    Colors.black87,
-                    isBold: true,
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: Colors.blue.shade50,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: Colors.blue.shade300),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(
+                              'SETTLEMENT & PAYMENT COUNT',
+                              style: TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 12,
+                                letterSpacing: 0.8,
+                                color: Colors.blue.shade900,
+                              ),
+                            ),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: Colors.blue.shade100,
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Text(
+                                'Payment Count: ${paidAmount > 0 ? 1 : 0}',
+                                style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.blue.shade900),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const Divider(height: 14),
+                        _summaryRow('Payment Paid', paidAmount, Colors.blue.shade700),
+                        _summaryRow(
+                          'Balance Due',
+                          (roundedNet - paidAmount),
+                          (roundedNet - paidAmount) > 0 ? Colors.green.shade800 : ((roundedNet - paidAmount) < 0 ? Colors.red.shade800 : Colors.grey),
+                          isBold: true,
+                        ),
+                      ],
+                    ),
                   ),
-                  _summaryRow(
-                    'Round Off',
-                    roundedNet,
-                    Colors.green.shade800,
-                    isBold: true,
-                  ),
-                  _summaryRow('Payment Paid', paidAmount, Colors.blue.shade700),
-                  const Divider(height: 16),
-                  _summaryRow(
-                    'Balance Due',
-                    (roundedNet - paidAmount),
-                    (roundedNet - paidAmount) > 0 ? Colors.green.shade800 : ((roundedNet - paidAmount) < 0 ? Colors.red.shade800 : Colors.grey),
-                    isBold: true,
-                  ),
-                  const SizedBox(height: 32),
+                  const SizedBox(height: 16),
 
                   if (_wages.isNotEmpty) ...[
-                    const Text(
-                      'WAGES DETAILS',
-                      style: TextStyle(
-                        fontWeight: FontWeight.bold,
-                        fontSize: 14,
-                        letterSpacing: 1,
-                      ),
-                    ),
-                    const Divider(height: 16),
-                    ListView.builder(
-                      shrinkWrap: true,
-                      physics: const NeverScrollableScrollPhysics(),
-                      itemCount: _wages.length,
-                      itemBuilder: (context, idx) {
-                        final wage = _wages[idx];
-                        final String desc = wage['description'] ?? '';
-                        final double amt =
-                            (wage['amount'] as num?)?.toDouble() ?? 0.0;
-                        final String date = wage['date'] ?? '';
-                        return Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 6),
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
+                    Card(
+                      elevation: 1,
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                      child: ExpansionTile(
+                        initiallyExpanded: false,
+                        leading: Icon(Icons.receipt_long_outlined, color: Colors.indigo.shade700),
+                        title: const Text(
+                          'Transactions Details',
+                          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                        ),
+                        subtitle: Text(
+                          '${_wages.length} wage/transaction line(s)',
+                          style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
+                        ),
+                        childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+                        children: [
+                          ListView.builder(
+                            shrinkWrap: true,
+                            physics: const NeverScrollableScrollPhysics(),
+                            itemCount: _wages.length,
+                            itemBuilder: (context, idx) {
+                              final wage = _wages[idx];
+                              final String desc = wage['description'] ?? '';
+                              final double amt =
+                                  (wage['amount'] as num?)?.toDouble() ?? 0.0;
+                              final String date = wage['date'] ?? '';
+                              return Padding(
+                                padding: const EdgeInsets.symmetric(vertical: 6),
+                                child: Row(
+                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
                                   children: [
-                                    Text(
-                                      desc,
-                                      style: const TextStyle(fontSize: 14),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            desc,
+                                            style: const TextStyle(fontSize: 14),
+                                          ),
+                                          Text(
+                                            date,
+                                            style: TextStyle(
+                                              fontSize: 12,
+                                              color: Colors.grey.shade600,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
                                     ),
                                     Text(
-                                      date,
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        color: Colors.grey.shade600,
+                                      '${FormatService.currencySymbol}${amt.toStringAsFixed(0)}',
+                                      style: const TextStyle(
+                                        fontSize: 15,
+                                        fontWeight: FontWeight.w600,
                                       ),
                                     ),
                                   ],
                                 ),
-                              ),
-                              Text(
-                                '${FormatService.currencySymbol}${amt.toStringAsFixed(0)}',
-                                style: const TextStyle(
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ],
+                              );
+                            },
                           ),
-                        );
-                      },
+                        ],
+                      ),
                     ),
                   ],
                 ],

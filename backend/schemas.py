@@ -52,7 +52,7 @@ class CompanyProfile(CompanyProfileBase):
 
 class EmployeeBase(BaseModel):
     name: str
-    designation: str
+    designation: Optional[str] = ""
     phone: Optional[str] = ""
     wage_type: str = "Daily"
     wage_rate: float = 0.0
@@ -65,6 +65,7 @@ class EmployeeBase(BaseModel):
     blood_group: Optional[str] = None
     emergency_contact: Optional[str] = None
     aadhaar_number: Optional[str] = None
+    is_active: Optional[bool] = True
 
 class Employee(EmployeeBase):
     id: int
@@ -90,6 +91,7 @@ class EmployeeUpdate(BaseModel):
     blood_group: Optional[str] = None
     emergency_contact: Optional[str] = None
     aadhaar_number: Optional[str] = None
+    is_active: Optional[bool] = None
 
 
 class UnitConfigBase(BaseModel):

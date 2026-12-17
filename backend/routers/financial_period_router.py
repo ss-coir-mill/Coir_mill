@@ -10,6 +10,8 @@ from services.financial_period_service import (
     close_financial_period,
     create_financial_period,
     ensure_financial_period_tables,
+    get_active_entities_period_balances,
+    get_daily_ledger_view,
     get_period_balances_summary,
     list_financial_periods,
     recalculate_period_cascade,
@@ -141,6 +143,54 @@ def create_company_financial_period(
         auto_carry_forward=payload.auto_carry_forward,
     )
     return serialize_period(p)
+
+
+@router.get("/entity-balances")
+def get_active_entity_period_balances(
+    entity_type: str = Query(..., pattern="^(employee_advance|client|vendor|payment_account)$"),
+    period_id: Optional[int] = Query(None),
+    company: models.Company = Depends(get_current_company),
+    current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db),
+    db: Session = Depends(get_tenant_db),
+):
+    company_id = company.id
+    _require_period_perm(reg_db, current_user, company_id, "view")
+    return get_active_entities_period_balances(
+        db,
+        company_id,
+        entity_type,
+        period_id=period_id,
+        reg_db=reg_db,
+    )
+
+
+@router.get("/daily-ledger")
+def get_period_aware_daily_ledger(
+    period_id: Optional[int] = Query(None),
+    from_date: Optional[str] = Query(None),
+    to_date: Optional[str] = Query(None),
+    payment_account: Optional[str] = Query(None),
+    txn_type: Optional[str] = Query(None),
+    module: Optional[str] = Query(None),
+    company: models.Company = Depends(get_current_company),
+    current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db),
+    db: Session = Depends(get_tenant_db),
+):
+    company_id = company.id
+    _require_period_perm(reg_db, current_user, company_id, "view")
+    return get_daily_ledger_view(
+        db,
+        company_id,
+        period_id=period_id,
+        from_date=from_date,
+        to_date=to_date,
+        payment_account=payment_account,
+        txn_type=txn_type,
+        module=module,
+        reg_db=reg_db,
+    )
 
 
 @router.get("/{period_id}/balances")

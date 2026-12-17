@@ -125,13 +125,23 @@ class _AttendanceTabState extends State<AttendanceTab> {
     return 8.0;
   }
 
+  bool _isActiveEmp(dynamic emp) {
+    if (emp is! Map) return true;
+    final val = emp['is_active'];
+    if (val == null) return true;
+    if (val is bool) return val;
+    if (val is num) return val != 0;
+    final s = val.toString().trim().toLowerCase();
+    return s != 'false' && s != '0' && s != 'inactive';
+  }
+
   Future<void> _loadData() async {
     if (!mounted) return;
     setState(() => _isLoading = true);
     final api = Provider.of<ApiService>(context, listen: false);
     final settings = await api.getHrScheduleSettings();
     if (!mounted) return;
-    final emps = await api.getEmployees();
+    final allEmps = await api.getEmployees();
     if (!mounted) return;
     final dateStr = _selectedDate.toIso8601String().split('T').first;
     final existingAtt = await api.getAttendance(dateStr);
@@ -143,6 +153,10 @@ class _AttendanceTabState extends State<AttendanceTab> {
     for (var att in existingAtt) {
       attMap[att['employee_id']] = att;
     }
+    final emps = allEmps.where((e) {
+      final id = (e is Map) ? e['id'] : null;
+      return _isActiveEmp(e) || (id != null && attMap.containsKey(id));
+    }).toList();
 
     final Map<int, Map<String, dynamic>> newAttendanceData = {};
     final Map<int, TextEditingController> newHoursControllers = {};
@@ -922,6 +936,15 @@ class _WagesTabState extends State<WagesTab> {
 
     void updateFilteredEmployees() {
       filteredEmployees = allEmployees.where((e) {
+        final rawActive = (e is Map) ? e['is_active'] : true;
+        final isActive = rawActive == null
+            ? true
+            : (rawActive is bool
+                ? rawActive
+                : (rawActive is num
+                    ? rawActive != 0
+                    : !{'false', '0', 'inactive'}.contains(rawActive.toString().trim().toLowerCase())));
+        if (!isActive) return false;
         final wt = (e['wage_type']?.toString().trim().isNotEmpty ?? false) ? e['wage_type'].toString().trim() : 'Daily';
         return selectedWageTypes.contains(wt);
       }).map((e) => Map<String, dynamic>.from(e as Map)).toList();
@@ -1785,7 +1808,7 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
     if (!mounted) return;
     setState(() => _isLoading = true);
     final api = Provider.of<ApiService>(context, listen: false);
-    final emps = await api.getEmployees();
+    final rawEmps = await api.getEmployees();
     if (!mounted) return;
     final isVerifReq = await _governanceService.isVerificationRequired('attendances', sectionName: 'Attendance');
     if (!mounted) return;
@@ -1816,6 +1839,21 @@ class _AttendanceViewerTabState extends State<AttendanceViewerTab> {
         holidayMap.putIfAbsent(hDate, () => []).add(h);
       }
     }
+
+    final Set<int> attEmpIds = allAttData
+        .map((att) => int.tryParse(att['employee_id']?.toString() ?? '0') ?? 0)
+        .where((id) => id > 0)
+        .toSet();
+    final emps = rawEmps.where((e) {
+      if (e is! Map) return true;
+      final id = int.tryParse(e['id']?.toString() ?? '0') ?? 0;
+      if (attEmpIds.contains(id)) return true;
+      final val = e['is_active'];
+      if (val == null) return true;
+      if (val is bool) return val;
+      if (val is num) return val != 0;
+      return !{'false', '0', 'inactive'}.contains(val.toString().trim().toLowerCase());
+    }).toList();
 
     final Map<int, Map<String, dynamic>> map = {};
     for (var emp in emps) {
@@ -3661,7 +3699,15 @@ class _JobWorkTabState extends State<JobWorkTab> {
   void _showAddDialog() async {
     final api = Provider.of<ApiService>(context, listen: false);
     final rawJobTypes = await api.getJobTypes();
-    final employees = await api.getEmployees();
+    final allEmployees = await api.getEmployees();
+    final employees = allEmployees.where((e) {
+      if (e is! Map) return true;
+      final val = e['is_active'];
+      if (val == null) return true;
+      if (val is bool) return val;
+      if (val is num) return val != 0;
+      return !{'false', '0', 'inactive'}.contains(val.toString().trim().toLowerCase());
+    }).toList();
 
     if (!mounted) return;
 
@@ -4765,6 +4811,8 @@ class _PayslipScreenState extends State<PayslipScreen> {
     final double autoNetSalary = _computeAutoNetSalary(currentDeduction);
     final double netSalary = double.tryParse(_netSalaryCtrl.text.trim()) ?? autoNetSalary;
     final double currentBalance = double.parse((netSalary - currentPaid).toStringAsFixed(2));
+    final int paymentEntriesCount = _details.where((d) => (d['description'] ?? '').toString().trim() == 'Payment').length;
+    final int paymentCount = paymentEntriesCount > 0 ? paymentEntriesCount : (currentPaid > 0 ? 1 : 0);
 
     final bool hasMatchingDropdownId = _selectedPaymentAccountId != null &&
         _paymentAccountOptions.any((a) => int.tryParse(a['id'].toString()) == _selectedPaymentAccountId);
@@ -4804,33 +4852,50 @@ class _PayslipScreenState extends State<PayslipScreen> {
                   ),
                   const SizedBox(height: 24),
 
-                  const Text('EARNINGS', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, letterSpacing: 1)),
-                  const Divider(height: 16),
-                  _payslipRow('Wage Type', 0, Colors.transparent, customValue: wageType),
-                  _payslipRow('Daily Working Hours', 0, Colors.transparent, customValue: '${dailyWorkingHrs.toStringAsFixed(1)} hrs/day'),
-                  _payslipRow('Conversion Rate', effConvRate, Colors.black87, customValue: '${FormatService.currencySymbol}${effConvRate.toStringAsFixed(2)}/hr'),
-                  if (eligDays > 0 || actualDays > 0 || actualHrs > 0)
-                    _payslipRow(
-                      'Eligible / Actual Days & Hours',
-                      0,
-                      Colors.transparent,
-                      customValue: '${eligDays.toStringAsFixed(1)}d / ${actualDays.toStringAsFixed(1)}d (${actualHrs.toStringAsFixed(1)} hrs)',
+                  Card(
+                    elevation: 0,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      side: BorderSide(color: Colors.grey.shade300),
                     ),
-                  if (wageType == 'Hourly')
-                    _payslipRow('Hourly Based Salary', hourlyRate, Colors.black87),
-                  _payslipRow(
-                    attendanceIncludesPermAndAdj ? 'Total Attendance Salary (Final Daily Pay Sum)' : 'Attendance Salary',
-                    attendanceSalary,
-                    Colors.black87,
+                    child: ExpansionTile(
+                      key: const Key('payslip_earning_details_tile'),
+                      initiallyExpanded: false,
+                      title: const Text('Earning Details', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                      subtitle: Text(
+                        'Gross Salary: ${FormatService.formatCurrency(grossSalary)}',
+                        style: TextStyle(fontSize: 12, color: Colors.blue.shade800, fontWeight: FontWeight.w600),
+                      ),
+                      childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+                      children: [
+                        _payslipRow('Wage Type', 0, Colors.transparent, customValue: wageType),
+                        _payslipRow('Daily Working Hours', 0, Colors.transparent, customValue: '${dailyWorkingHrs.toStringAsFixed(1)} hrs/day'),
+                        _payslipRow('Conversion Rate', effConvRate, Colors.black87, customValue: '${FormatService.currencySymbol}${effConvRate.toStringAsFixed(2)}/hr'),
+                        if (eligDays > 0 || actualDays > 0 || actualHrs > 0)
+                          _payslipRow(
+                            'Eligible / Actual Days & Hours',
+                            0,
+                            Colors.transparent,
+                            customValue: '${eligDays.toStringAsFixed(1)}d / ${actualDays.toStringAsFixed(1)}d (${actualHrs.toStringAsFixed(1)} hrs)',
+                          ),
+                        if (wageType == 'Hourly')
+                          _payslipRow('Hourly Based Salary', hourlyRate, Colors.black87),
+                        _payslipRow(
+                          attendanceIncludesPermAndAdj ? 'Total Attendance Salary (Final Daily Pay Sum)' : 'Attendance Salary',
+                          attendanceSalary,
+                          Colors.black87,
+                        ),
+                        if (holWorkedDays > 0 || holAddPay > 0)
+                          _payslipRow('Holiday Bonus ($holWorkedDays d${attendanceIncludesPermAndAdj ? ', in Attendance Salary' : ''})', holAddPay, Colors.amber.shade900),
+                        _payslipRow('Other Allowances (Job Work)', jobworkSalary, Colors.black87),
+                        if (widget.payroll['allowances'] != null && (widget.payroll['allowances'] as num).toDouble() - jobworkSalary > 0)
+                          _payslipRow('Previous Balance Due', (widget.payroll['allowances'] as num).toDouble() - jobworkSalary, Colors.green.shade700, bold: true),
+                        const Divider(height: 16),
+                        _payslipRow('Gross Salary', grossSalary, Colors.blue.shade800, bold: true, fontSize: 16),
+                      ],
+                    ),
                   ),
-                  if (holWorkedDays > 0 || holAddPay > 0)
-                    _payslipRow('Holiday Bonus ($holWorkedDays d${attendanceIncludesPermAndAdj ? ', in Attendance Salary' : ''})', holAddPay, Colors.amber.shade900),
-                  _payslipRow('Other Allowances (Job Work)', jobworkSalary, Colors.black87),
-                  if (widget.payroll['allowances'] != null && (widget.payroll['allowances'] as num).toDouble() - jobworkSalary > 0)
-                    _payslipRow('Previous Balance Due', (widget.payroll['allowances'] as num).toDouble() - jobworkSalary, Colors.green.shade700, bold: true),
-                  const Divider(height: 16),
-                  _payslipRow('Gross Salary', grossSalary, Colors.blue.shade800, bold: true, fontSize: 16),
-                  const SizedBox(height: 24),
+                  const SizedBox(height: 20),
 
                   const Text('ATTENDANCE INFO & ADVANCE DEDUCTIONS', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, letterSpacing: 1)),
                   const Divider(height: 16),
@@ -4869,50 +4934,118 @@ class _PayslipScreenState extends State<PayslipScreen> {
                         });
                       },
                     ),
-                  const SizedBox(height: 24),
+                  const SizedBox(height: 20),
 
-                  const Text('SUMMARY & PAYMENT ACCOUNT', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, letterSpacing: 1)),
-                  const Divider(height: 16),
-                  if (widget.payroll['status'] == 'Paid')
-                    _payslipRow('Final Net Salary', netSalary, Colors.green.shade800, bold: true, fontSize: 16)
-                  else
-                    TextField(
-                      key: const Key('payslip_final_net_salary_field'),
-                      controller: _netSalaryCtrl,
-                      decoration: InputDecoration(
-                        labelText: 'Final Net Salary',
-                        border: const OutlineInputBorder(),
-                        prefixText: '${FormatService.currencySymbol} ',
-                        helperText: _netSalaryManuallyEdited
-                            ? 'Manual override (auto: ${FormatService.currencySymbol}${_formatEditableNetSalary(autoNetSalary)})'
-                            : 'Auto-rounded up to 5s & 10s (Ceiling) • Editable',
-                        suffixIcon: _netSalaryManuallyEdited
-                            ? IconButton(
-                                icon: const Icon(Icons.refresh, size: 18),
-                                tooltip: 'Reset to auto-calculated Final Net Salary',
-                                onPressed: () {
-                                  setState(() {
-                                    _netSalaryManuallyEdited = false;
-                                    _netSalaryCtrl.text = _formatEditableNetSalary(autoNetSalary);
-                                  });
-                                },
-                              )
-                            : null,
-                      ),
-                      style: TextStyle(
-                        fontWeight: FontWeight.bold,
-                        fontSize: 16,
-                        color: Colors.green.shade800,
-                      ),
-                      keyboardType: const TextInputType.numberWithOptions(decimal: true, signed: true),
-                      onChanged: (_) => setState(() => _netSalaryManuallyEdited = true),
+                  Container(
+                    key: const Key('payslip_net_salary_section'),
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: Colors.green.shade50,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: Colors.green.shade300),
                     ),
-                  const SizedBox(height: 12),
-                  if (widget.payroll['status'] == 'Paid') ...[
-                    _payslipRow('Payment Date', 0, Colors.grey.shade700, customValue: FormatService.formatDate(_paymentDate)),
-                    _payslipRow('Payment Paid', double.tryParse(_paidCtrl.text) ?? 0, Colors.blue.shade700),
-                    _payslipRow('Payment Account', 0, Colors.grey.shade700, customValue: paidAccountDisplay),
-                  ] else ...[
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(
+                              'PAYROLL NET PAYABLE',
+                              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12, letterSpacing: 0.8, color: Colors.green.shade900),
+                            ),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: Colors.green.shade100,
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Text('Payable Salary', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Colors.green.shade900)),
+                            ),
+                          ],
+                        ),
+                        const Divider(height: 14),
+                        if (widget.payroll['status'] == 'Paid')
+                          _payslipRow('Final Net Salary', netSalary, Colors.green.shade800, bold: true, fontSize: 17)
+                        else
+                          TextField(
+                            key: const Key('payslip_final_net_salary_field'),
+                            controller: _netSalaryCtrl,
+                            decoration: InputDecoration(
+                              labelText: 'Final Net Salary',
+                              border: const OutlineInputBorder(),
+                              prefixText: '${FormatService.currencySymbol} ',
+                              helperText: _netSalaryManuallyEdited
+                                  ? 'Manual override (auto: ${FormatService.currencySymbol}${_formatEditableNetSalary(autoNetSalary)})'
+                                  : 'Auto-rounded up to 5s & 10s (Ceiling) • Editable',
+                              suffixIcon: _netSalaryManuallyEdited
+                                  ? IconButton(
+                                      icon: const Icon(Icons.refresh, size: 18),
+                                      tooltip: 'Reset to auto-calculated Final Net Salary',
+                                      onPressed: () {
+                                        setState(() {
+                                          _netSalaryManuallyEdited = false;
+                                          _netSalaryCtrl.text = _formatEditableNetSalary(autoNetSalary);
+                                        });
+                                      },
+                                    )
+                                  : null,
+                            ),
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 16,
+                              color: Colors.green.shade800,
+                            ),
+                            keyboardType: const TextInputType.numberWithOptions(decimal: true, signed: true),
+                            onChanged: (_) => setState(() => _netSalaryManuallyEdited = true),
+                          ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+
+                  Container(
+                    key: const Key('payslip_payment_count_section'),
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: Colors.blue.shade50,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: Colors.blue.shade200),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          alignment: WrapAlignment.spaceBetween,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Text(
+                              'SETTLEMENT & PAYMENT COUNT',
+                              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12, letterSpacing: 0.8, color: Colors.blue.shade900),
+                            ),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                              decoration: BoxDecoration(
+                                color: Colors.blue.shade700,
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: Text(
+                                'Payment Count: $paymentCount',
+                                style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.white),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const Divider(height: 14),
+                        if (widget.payroll['status'] == 'Paid') ...[
+                          _payslipRow('Payment Date', 0, Colors.grey.shade700, customValue: FormatService.formatDate(_paymentDate)),
+                          _payslipRow('Payment Paid', double.tryParse(_paidCtrl.text) ?? 0, Colors.blue.shade700),
+                          _payslipRow('Payment Account', 0, Colors.grey.shade700, customValue: paidAccountDisplay),
+                        ] else ...[
                     InkWell(
                       key: const Key('payslip_payment_date_field'),
                       onTap: () async {
@@ -5000,6 +5133,9 @@ class _PayslipScreenState extends State<PayslipScreen> {
                       ),
                     ),
                   ],
+                      ],
+                    ),
+                  ),
                   if ((widget.payroll['remarks'] ?? '').toString().trim().isNotEmpty) ...[
                     const SizedBox(height: 12),
                     RemarkDisplayWidget(remarks: widget.payroll['remarks'], label: 'Remark'),
@@ -5029,109 +5165,123 @@ class _PayslipScreenState extends State<PayslipScreen> {
                     ),
                   
                   if (_details.isNotEmpty) ...[
-                    const SizedBox(height: 32),
-                    const Text('TRANSACTIONS', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, letterSpacing: 1)),
-                    const Divider(height: 16),
-                    ListView.builder(
-                      shrinkWrap: true,
-                      physics: const NeverScrollableScrollPhysics(),
-                      itemCount: _details.length,
-                      itemBuilder: (context, idx) {
-                        final item = _details[idx];
-                        final double amt = (item['amount'] as num? ?? 0).toDouble();
-                        final String desc = (item['description'] ?? '').toString().trim();
-                        final String date = item['date'] ?? '';
-                        final int? wageId = (item['id'] as num?)?.toInt();
-                        final int pid = widget.payroll['id'] as int;
-                        final bool isSettlement = desc == 'Payment' || desc == 'Advance Deduction';
-                        final bool isAdvance = desc == 'Advance';
-                        final cp = Provider.of<CompanyProvider>(context, listen: false);
-                        final bool canDel = !cp.isReadOnly && (
-                          cp.isSuperAdmin ||
-                          cp.isCompanyAdmin ||
-                          cp.hasPermission('hr', 'delete') ||
-                          cp.hasPermission('hr.payroll', 'delete') ||
-                          cp.hasPermission('hr.payroll', 'disburse') ||
-                          cp.hasPermission('hr.advances', 'delete')
-                        );
-                        return Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 6),
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
+                    const SizedBox(height: 24),
+                    Card(
+                      elevation: 0,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        side: BorderSide(color: Colors.grey.shade300),
+                      ),
+                      child: ExpansionTile(
+                        key: const Key('payslip_transactions_details_tile'),
+                        initiallyExpanded: true,
+                        title: const Text('Transactions Details', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                        subtitle: Text('${_details.length} entr${_details.length == 1 ? 'y' : 'ies'}', style: TextStyle(fontSize: 12, color: Colors.grey.shade600)),
+                        childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                        children: [
+                          ListView.builder(
+                            shrinkWrap: true,
+                            physics: const NeverScrollableScrollPhysics(),
+                            itemCount: _details.length,
+                            itemBuilder: (context, idx) {
+                              final item = _details[idx];
+                              final double amt = (item['amount'] as num? ?? 0).toDouble();
+                              final String desc = (item['description'] ?? '').toString().trim();
+                              final String date = item['date'] ?? '';
+                              final int? wageId = (item['id'] as num?)?.toInt();
+                              final int pid = widget.payroll['id'] as int;
+                              final bool isSettlement = desc == 'Payment' || desc == 'Advance Deduction';
+                              final bool isAdvance = desc == 'Advance';
+                              final cp = Provider.of<CompanyProvider>(context, listen: false);
+                              final bool canDel = !cp.isReadOnly && (
+                                cp.isSuperAdmin ||
+                                cp.isCompanyAdmin ||
+                                cp.hasPermission('hr', 'delete') ||
+                                cp.hasPermission('hr.payroll', 'delete') ||
+                                cp.hasPermission('hr.payroll', 'disburse') ||
+                                cp.hasPermission('hr.advances', 'delete')
+                              );
+                              return Padding(
+                                padding: const EdgeInsets.symmetric(vertical: 6),
+                                child: Row(
+                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
                                   children: [
-                                    Text(desc, style: const TextStyle(fontSize: 14)),
-                                    Text(FormatService.formatDate(date, fallback: date), style: TextStyle(fontSize: 12, color: Colors.grey.shade600)),
-                                  ],
-                                ),
-                              ),
-                              Text('${FormatService.currencySymbol}${amt.toStringAsFixed(0)}', style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
-                              if (canDel && (isSettlement || (isAdvance && wageId != null && wageId > 0))) ...[
-                                const SizedBox(width: 4),
-                                IconButton(
-                                  key: Key('payslip_txn_delete_${wageId ?? idx}'),
-                                  icon: const Icon(Icons.delete_outline, color: Colors.red, size: 19),
-                                  tooltip: isAdvance ? 'Delete Advance Ledger Entry' : 'Delete Payroll Settlement Entry',
-                                  onPressed: () async {
-                                    final confirm = await showDialog<bool>(
-                                      context: context,
-                                      builder: (ctx) => AlertDialog(
-                                        title: Text(isAdvance ? 'Delete Advance Entry?' : 'Delete Settlement Entry?'),
-                                        content: Text(
-                                          isAdvance
-                                              ? 'Delete this Advance entry from Account Ledger & Daily Ledger?\n(Blocked if Payroll is Paid/Deducted or Verified/Locked.)'
-                                              : 'Delete this Payroll $desc settlement from Employee Account Ledger & Daily Ledger and reset Payroll #$pid to Unpaid?\n(Blocked if Payroll is Verified/Locked.)',
-                                        ),
-                                        actions: [
-                                          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-                                          FilledButton(
-                                            style: FilledButton.styleFrom(backgroundColor: Colors.red),
-                                            onPressed: () => Navigator.pop(ctx, true),
-                                            child: const Text('Delete'),
-                                          ),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Text(desc, style: const TextStyle(fontSize: 14)),
+                                          Text(FormatService.formatDate(date, fallback: date), style: TextStyle(fontSize: 12, color: Colors.grey.shade600)),
                                         ],
                                       ),
-                                    );
-                                    if (confirm != true || !mounted) return;
-                                    final api = Provider.of<ApiService>(context, listen: false);
-                                    try {
-                                      if (isAdvance && wageId != null) {
-                                        await api.deleteEmployeeAdvance(wageId);
-                                        await _loadData();
-                                        widget.onUpdated();
-                                      } else if (isSettlement) {
-                                        await api.deletePayrollSettlement(pid);
-                                        widget.onUpdated();
-                                        if (mounted) Navigator.pop(context);
-                                      }
-                                      if (mounted) {
-                                        ScaffoldMessenger.of(context).showSnackBar(
-                                          SnackBar(
-                                            content: const Text('Account Ledger detail deleted and balances updated.'),
-                                            backgroundColor: Colors.green.shade700,
-                                          ),
-                                        );
-                                      }
-                                    } catch (e) {
-                                      if (mounted) {
-                                        ScaffoldMessenger.of(context).showSnackBar(
-                                          SnackBar(
-                                            content: Text('Cannot delete entry: ${e.toString().replaceFirst('Exception: ', '')}'),
-                                            backgroundColor: Colors.red.shade700,
-                                          ),
-                                        );
-                                      }
-                                    }
-                                  },
+                                    ),
+                                    Text('${FormatService.currencySymbol}${amt.toStringAsFixed(0)}', style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+                                    if (canDel && (isSettlement || (isAdvance && wageId != null && wageId > 0))) ...[
+                                      const SizedBox(width: 4),
+                                      IconButton(
+                                        key: Key('payslip_txn_delete_${wageId ?? idx}'),
+                                        icon: const Icon(Icons.delete_outline, color: Colors.red, size: 19),
+                                        tooltip: isAdvance ? 'Delete Advance Ledger Entry' : 'Delete Payroll Settlement Entry',
+                                        onPressed: () async {
+                                          final confirm = await showDialog<bool>(
+                                            context: context,
+                                            builder: (ctx) => AlertDialog(
+                                              title: Text(isAdvance ? 'Delete Advance Entry?' : 'Delete Settlement Entry?'),
+                                              content: Text(
+                                                isAdvance
+                                                    ? 'Delete this Advance entry from Account Ledger & Daily Ledger?\n(Blocked if Payroll is Paid/Deducted or Verified/Locked.)'
+                                                    : 'Delete this Payroll $desc settlement from Employee Account Ledger & Daily Ledger and reset Payroll #$pid to Unpaid?\n(Blocked if Payroll is Verified/Locked.)',
+                                              ),
+                                              actions: [
+                                                TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+                                                FilledButton(
+                                                  style: FilledButton.styleFrom(backgroundColor: Colors.red),
+                                                  onPressed: () => Navigator.pop(ctx, true),
+                                                  child: const Text('Delete'),
+                                                ),
+                                              ],
+                                            ),
+                                          );
+                                          if (confirm != true || !mounted) return;
+                                          final api = Provider.of<ApiService>(context, listen: false);
+                                          try {
+                                            if (isAdvance && wageId != null) {
+                                              await api.deleteEmployeeAdvance(wageId);
+                                              await _loadData();
+                                              widget.onUpdated();
+                                            } else if (isSettlement) {
+                                              await api.deletePayrollSettlement(pid);
+                                              widget.onUpdated();
+                                              if (mounted) Navigator.pop(context);
+                                            }
+                                            if (mounted) {
+                                              ScaffoldMessenger.of(context).showSnackBar(
+                                                SnackBar(
+                                                  content: const Text('Account Ledger detail deleted and balances updated.'),
+                                                  backgroundColor: Colors.green.shade700,
+                                                ),
+                                              );
+                                            }
+                                          } catch (e) {
+                                            if (mounted) {
+                                              ScaffoldMessenger.of(context).showSnackBar(
+                                                SnackBar(
+                                                  content: Text('Cannot delete entry: ${e.toString().replaceFirst('Exception: ', '')}'),
+                                                  backgroundColor: Colors.red.shade700,
+                                                ),
+                                              );
+                                            }
+                                          }
+                                        },
+                                      ),
+                                    ],
+                                  ],
                                 ),
-                              ],
-                            ],
+                              );
+                            },
                           ),
-                        );
-                      },
+                        ],
+                      ),
                     ),
                   ],
                 ],

@@ -97,6 +97,16 @@ class _FakeHrEnhApiService extends ApiService {
   @override
   Future<double> getEmployeeAdvanceBalanceTillDate(int employeeId, String toDate) async => 500.0;
 
+  Map<String, dynamic>? fakeAdvanceLedger;
+
+  @override
+  Future<Map<String, dynamic>?> getEmployeeAdvanceLedger(
+    int employeeId, {
+    int? periodId,
+    String? toDate,
+  }) async =>
+      fakeAdvanceLedger;
+
   @override
   Future<bool> updatePayrollPayment(
     int payrollId,
@@ -1505,5 +1515,156 @@ void main() {
     expect(find.textContaining('[Rejected]'), findsOneWidget);
     expect(find.textContaining('Deduction: ₹0.00 (Rejected)'), findsOneWidget);
     expect(find.text('₹800.00'), findsWidgets);
+  });
+
+  testWidgets('EmployeesTab defaults to active employees and displays collapsible Inactive Employees section', (tester) async {
+    final api = _FakeHrEnhApiService()
+      ..fakeEmployees = [
+        {'id': 1, 'name': 'Active Ravi', 'designation': 'Operator', 'wage_type': 'Daily', 'wage_rate': 500.0, 'is_active': true},
+        {'id': 2, 'name': 'Former Kumar', 'designation': 'Helper', 'wage_type': 'Daily', 'wage_rate': 400.0, 'is_active': false},
+      ];
+    final cp = CompanyProvider()..isGlobalAdmin = true;
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          Provider<ApiService>.value(value: api),
+          ChangeNotifierProvider<CompanyProvider>.value(value: cp),
+        ],
+        child: const MaterialApp(
+          home: Scaffold(body: EmployeesTab()),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Active Ravi'), findsOneWidget);
+    expect(find.text('Former Kumar'), findsNothing);
+    final inactTile = find.byKey(const Key('inactive_employees_section'));
+    expect(inactTile, findsOneWidget);
+
+    await tester.ensureVisible(inactTile);
+    await tester.tap(inactTile);
+    await tester.pumpAndSettle();
+    expect(find.text('Former Kumar'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('EmployeeDetailScreen shows Active/Inactive toggle and Account Ledger Opening Balance', (tester) async {
+    final api = _FakeHrEnhApiService()
+      ..fakeAdvanceLedger = {
+        'has_period': true,
+        'period': {'id': 1, 'name': 'FY 2026-27'},
+        'opening_signed': 1500.0,
+        'opening_direction_label': 'Dr (Recoverable)',
+        'closing_signed': 2000.0,
+        'current_advance_balance': 2000.0,
+        'movements': [],
+      }
+      ..fakeAccountHistory = [
+        {'id': 10, 'date': '2026-06-01', 'description': 'Advance', 'amount': 500.0, 'payment_account': 'Petty Cash'},
+      ];
+    final cp = CompanyProvider()..isGlobalAdmin = true;
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          Provider<ApiService>.value(value: api),
+          ChangeNotifierProvider<CompanyProvider>.value(value: cp),
+        ],
+        child: MaterialApp(
+          home: EmployeeDetailScreen(
+            employee: const {
+              'id': 1,
+              'name': 'Arun Kumar',
+              'designation': 'Operator',
+              'wage_type': 'Daily',
+              'wage_rate': 900.0,
+              'is_active': true,
+            },
+            onEmployeeUpdated: () {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Open Employee Info tab -> has Active/Inactive switch and persists is_active
+    await tester.tap(find.text('Employee Info'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('employee_status_switch')), findsOneWidget);
+    await tester.ensureVisible(find.byKey(const Key('employee_status_switch')));
+    await tester.tap(find.byKey(const Key('employee_status_switch')));
+    await tester.pumpAndSettle();
+    expect(find.text('Inactive'), findsWidgets);
+
+    await tester.tap(find.text('Save Information'));
+    await tester.pumpAndSettle();
+    expect(api.lastUpdatedEmployeeData?['is_active'], false);
+
+    // Switch to Account Ledger tab -> shows Opening Balance card and includes it in Advance Balance
+    await tester.tap(find.text('Account Ledger'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('employee_advance_opening_card')), findsOneWidget);
+    expect(find.textContaining('2000.00'), findsWidgets);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('PayslipScreen has collapsible Earning & Transactions Details and separate Final Net Salary vs Payment Count', (tester) async {
+    final api = _FakeHrEnhApiService()
+      ..fakeDetailsByPayrollId = {
+        77: [
+          {'id': 501, 'date': '2026-12-10', 'description': 'Payment', 'amount': 2000.0},
+        ],
+      };
+    final cp = CompanyProvider()..isGlobalAdmin = true;
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          Provider<ApiService>.value(value: api),
+          ChangeNotifierProvider<CompanyProvider>.value(value: cp),
+        ],
+        child: MaterialApp(
+          home: PayslipScreen(
+            payroll: const {
+              'id': 77,
+              'employee_id': 1,
+              'employee_name': 'Siva',
+              'from_date': '2026-12-01',
+              'to_date': '2026-12-10',
+              'wage_type': 'Daily',
+              'attendance_salary': 2400.0,
+              'jobwork_salary': 0.0,
+              'gross_salary': 2400.0,
+              'advance_deduction': 0.0,
+              'permission_hours': 0.0,
+              'permission_deduction': 0.0,
+              'net_salary': 2400.0,
+              'paid_amount': 2000.0,
+              'balance': 400.0,
+              'status': 'Partial',
+            },
+            onUpdated: () {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('payslip_earning_details_tile')), findsOneWidget);
+    expect(find.byKey(const Key('payslip_transactions_details_tile')), findsOneWidget);
+    expect(find.byKey(const Key('payslip_net_salary_section')), findsOneWidget);
+    expect(find.byKey(const Key('payslip_payment_count_section')), findsOneWidget);
+    expect(find.text('PAYROLL NET PAYABLE'), findsOneWidget);
+    expect(find.text('SETTLEMENT & PAYMENT COUNT'), findsOneWidget);
+    expect(find.text('Payment Count: 1'), findsOneWidget);
+
+    // Expand Earning Details to verify Wage Type reveals on tap
+    expect(find.text('Wage Type'), findsNothing);
+    await tester.tap(find.byKey(const Key('payslip_earning_details_tile')));
+    await tester.pumpAndSettle();
+    expect(find.text('Wage Type'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 }

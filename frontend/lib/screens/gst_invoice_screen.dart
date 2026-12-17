@@ -383,6 +383,8 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
   // Customer
   List<Map<String, dynamic>> _customers = [];
   int? _selectedCustomerId;
+  Map<String, dynamic>? _customerPeriodBalance;
+  String? _customerPeriodName;
   final _nameCtrl = TextEditingController();
   final _gstinCtrl = TextEditingController();
   final _stateCtrl = TextEditingController();
@@ -564,6 +566,23 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
         .whereType<Map>()
         .map((e) => Map<String, dynamic>.from(e))
         .toList();
+    try {
+      final cpResp = await api.getEntityPeriodBalances('client');
+      if (cpResp != null) {
+        final pName = (cpResp['period'] is Map) ? (cpResp['period'] as Map)['name']?.toString() : null;
+        final items = (cpResp['items'] as List?) ?? [];
+        if (_selectedCustomerId != null) {
+          final match = items.whereType<Map>().firstWhere(
+            (r) => _toIntVal(r['entity_id']) == _selectedCustomerId,
+            orElse: () => <String, dynamic>{},
+          );
+          if (match.isNotEmpty) {
+            _customerPeriodBalance = Map<String, dynamic>.from(match);
+            _customerPeriodName = pName;
+          }
+        }
+      }
+    } catch (_) {}
     final Map<String, dynamic>? company = initResults[1] as Map<String, dynamic>?;
     final List<Map<String, dynamic>> pAccs = ((initResults[2] as List?) ?? [])
         .whereType<Map>()
@@ -1848,6 +1867,35 @@ class _GstInvoiceFormTabState extends State<GstInvoiceFormTab> {
               required: true,
               readOnly: true,
             ),
+            if (_customerPeriodBalance != null)
+              Container(
+                key: const Key('gst_client_period_balance_banner'),
+                margin: const EdgeInsets.only(bottom: 8),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                decoration: BoxDecoration(
+                  color: Colors.indigo.shade50,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: Colors.indigo.shade200),
+                ),
+                child: Wrap(
+                  spacing: 12,
+                  runSpacing: 4,
+                  children: [
+                    Text(
+                      'Period (${_customerPeriodName ?? 'Active'}):',
+                      style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold, color: Colors.indigo.shade900),
+                    ),
+                    Text(
+                      'Opening ${FormatService.formatCurrency(((_customerPeriodBalance!['opening_balance'] ?? _customerPeriodBalance!['opening_amount']) as num? ?? 0).toDouble())} ${_customerPeriodBalance!['opening_direction'] == 'credit' ? 'Cr' : 'Dr'}',
+                      style: TextStyle(fontSize: 11.5, color: Colors.indigo.shade800),
+                    ),
+                    Text(
+                      'Closing Due ${FormatService.formatCurrency(((_customerPeriodBalance!['closing_balance'] ?? _customerPeriodBalance!['closing_amount']) as num? ?? 0).toDouble())} ${_customerPeriodBalance!['closing_direction'] == 'credit' ? 'Cr' : 'Dr'}',
+                      style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold, color: Colors.indigo.shade900),
+                    ),
+                  ],
+                ),
+              ),
             Row(
               children: [
                 Expanded(

@@ -734,6 +734,9 @@ def buy_raw_material(
     if cached:
         return cached[1]
 
+    from services.financial_period_service import ensure_period_open_for_date
+    ensure_period_open_for_date(db, company_id, data.get("date"), action_label="record raw material purchase")
+
     # Resolve Product & Sub-Type safely
     product = None
     if data.get("product_id"):
@@ -818,13 +821,17 @@ def update_raw_material(
         entity_id=purchase_id
     )
 
+    update_data = purchase_update.dict(exclude_unset=True)
+    from services.financial_period_service import ensure_period_open_for_date
+    ensure_period_open_for_date(db, db_purchase.company_id or company_id, db_purchase.date, action_label="edit raw material purchase")
+    if update_data.get("date"):
+        ensure_period_open_for_date(db, db_purchase.company_id or company_id, update_data.get("date"), action_label="move raw material purchase")
+
     before_state = {
         "quantity_primary": db_purchase.quantity_primary,
         "cost": float(db_purchase.cost) if db_purchase.cost is not None else None,
         "vendor_id": db_purchase.vendor_id
     }
-
-    update_data = purchase_update.dict(exclude_unset=True)
     
     # Adjust Product Stock
     product = db.query(models.Product).filter(
@@ -993,6 +1000,9 @@ def delete_raw_material(
         entity_id=purchase_id,
         is_delete=True
     )
+
+    from services.financial_period_service import ensure_period_open_for_date
+    ensure_period_open_for_date(db, db_purchase.company_id or company_id, db_purchase.date, action_label="delete raw material purchase")
 
     before_state = {
         "quantity_primary": db_purchase.quantity_primary,
@@ -2186,6 +2196,8 @@ def delete_purchase_invoice(
     VerificationLockGuard.check_mutation_allowed(
         db=db, current_user=current_user, entity_type="purchase_invoices", entity_id=invoice_id, is_delete=True
     )
+    from services.financial_period_service import ensure_period_open_for_date
+    ensure_period_open_for_date(db, db_inv.company_id or company_id, db_inv.invoice_date, action_label="delete purchase invoice")
 
     purchase_id = db_inv.purchase_id
     before_state = {

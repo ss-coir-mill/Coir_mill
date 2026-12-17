@@ -241,7 +241,9 @@ class _EmployeeReportTabState extends State<EmployeeReportTab> {
                   'Job Work Entries / Share',
                   '${_intVal(sum['job_work_count'])} (${_pdfRs(sum['job_work_total'])})',
                   'Current Advance Balance',
-                  _pdfRs(sum['current_advance_balance']),
+                  _numVal(sum['opening_advance_balance']) != 0
+                      ? '${_pdfRs(sum['current_advance_balance'])} (Op: ${_pdfRs(sum['opening_advance_balance'])})'
+                      : _pdfRs(sum['current_advance_balance']),
                 ],
                 [
                   'Payroll Gross / Net',
@@ -585,7 +587,7 @@ class _EmployeeReportTabState extends State<EmployeeReportTab> {
                             _kpiCard(
                               'Advance Balance',
                               _rs(sum['current_advance_balance']),
-                              'Given: ${_rs(sum['period_advance_taken'])} • Ded: ${_rs(sum['period_advance_deducted'])}',
+                              '${_numVal(sum['opening_advance_balance']) != 0 || sum['advance_period_name'] != null ? 'Op: ${_rs(sum['opening_advance_balance'])} • ' : ''}Given: ${_rs(sum['period_advance_taken'])} • Ded: ${_rs(sum['period_advance_deducted'])}',
                               _numVal(sum['current_advance_balance']) > 0 ? Colors.orange.shade800 : Colors.green.shade700,
                               Icons.account_balance_wallet_outlined,
                             ),

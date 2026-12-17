@@ -215,6 +215,14 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
   String? _balanceViewAccount;
   bool _userPickedBalanceView = false;
 
+  // Financial period & opening balance integration
+  List<Map<String, dynamic>> _periods = [];
+  int? _selectedPeriodId;
+  bool _userClearedPeriod = false;
+  Map<String, dynamic>? _activePeriod;
+  Map<String, dynamic>? _periodSummary;
+  List<Map<String, dynamic>> _openingEntries = [];
+
   // Transaction list filters (separate from View Balance)
   DateTime? _fromDate;
   DateTime? _toDate;
@@ -257,22 +265,128 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
       for (var emp in emps) {
         newEmpNames[emp['id'].toString()] = emp['name'].toString();
       }
-      
-      final fromStr = _fromDate != null ? DateFormat('yyyy-MM-dd').format(_fromDate!) : null;
-      final toStr = _toDate != null ? DateFormat('yyyy-MM-dd').format(_toDate!) : null;
-      
+
+      List<Map<String, dynamic>> periods = [];
+      try {
+        final rawPeriods = await api.getFinancialPeriods();
+        periods = rawPeriods.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+      } catch (_) {}
+
+      int? effPeriodId = _selectedPeriodId;
+      if (effPeriodId == null && !_userClearedPeriod && periods.isNotEmpty) {
+        final todayStr = DateFormat('yyyy-MM-dd').format(DateTime.now());
+        final match = periods.firstWhere(
+          (p) =>
+              (p['status'] ?? 'Open') == 'Open' &&
+              (p['start_date']?.toString() ?? '').compareTo(todayStr) <= 0 &&
+              (p['end_date']?.toString() ?? '').compareTo(todayStr) >= 0,
+          orElse: () => periods.firstWhere(
+            (p) => (p['status'] ?? 'Open') == 'Open',
+            orElse: () => periods.first,
+          ),
+        );
+        effPeriodId = (match['id'] is num)
+            ? (match['id'] as num).toInt()
+            : int.tryParse(match['id']?.toString() ?? '');
+      }
+
+      Map<String, dynamic>? selectedPeriodObj;
+      if (effPeriodId != null) {
+        final matched = periods.where((p) {
+          final pid = (p['id'] is num) ? (p['id'] as num).toInt() : int.tryParse(p['id']?.toString() ?? '');
+          return pid == effPeriodId;
+        });
+        if (matched.isNotEmpty) selectedPeriodObj = matched.first;
+      }
+
+      final String? fromStr = _fromDate != null
+          ? DateFormat('yyyy-MM-dd').format(_fromDate!)
+          : selectedPeriodObj?['start_date']?.toString();
+      final String? toStr = _toDate != null
+          ? DateFormat('yyyy-MM-dd').format(_toDate!)
+          : selectedPeriodObj?['end_date']?.toString();
+
       final txns = await _txnService.getTransactions(
         fromDate: fromStr,
         toDate: toStr,
         paymentAccount: _filterAccount,
         txnType: _selectedTxnType,
-        module: _selectedModule,
+        module: _selectedModule == 'Opening Balance' ? null : _selectedModule,
       );
-      
+
       final rData = await _txnService.getFinancialReportData(
         fromDate: fromStr,
         toDate: toStr,
       );
+
+      Map<String, dynamic>? periodLedgerResp;
+      List<Map<String, dynamic>> resolvedOpenings = [];
+      Map<String, dynamic>? pSummary;
+      if (effPeriodId != null || _accountsWithBalances.isNotEmpty || _paymentAccounts.isNotEmpty) {
+        try {
+          periodLedgerResp = await api.getPeriodDailyLedger(
+            periodId: effPeriodId,
+            fromDate: fromStr,
+            toDate: toStr,
+            paymentAccount: _filterAccount,
+            txnType: _selectedTxnType,
+            module: _selectedModule,
+          );
+        } catch (_) {}
+      }
+
+      if (periodLedgerResp != null && periodLedgerResp['summary'] is Map) {
+        pSummary = Map<String, dynamic>.from(periodLedgerResp['summary'] as Map);
+        if (periodLedgerResp['period'] is Map) {
+          selectedPeriodObj = Map<String, dynamic>.from(periodLedgerResp['period'] as Map);
+        }
+        final rawOpenList = (periodLedgerResp['opening_entries'] as List?) ?? [];
+        for (final oe in rawOpenList) {
+          if (oe is! Map) continue;
+          final m = Map<String, dynamic>.from(oe);
+          final amt = (m['amount'] as num?)?.toDouble() ?? 0.0;
+          final src = (m['opening_source_type'] ?? '').toString();
+          if (amt.abs() > 0.001 || (src.isNotEmpty && src != 'unconfigured' && src != 'account_opening')) {
+            resolvedOpenings.add(m);
+          }
+        }
+        final Map<dynamic, double> balAfterMap = {};
+        for (final pt in (periodLedgerResp['transactions'] as List?) ?? []) {
+          if (pt is Map && pt['id'] != null && pt['balance_after'] is num) {
+            balAfterMap[pt['id']] = (pt['balance_after'] as num).toDouble();
+          }
+        }
+        for (final tx in txns) {
+          if (tx is Map && tx['id'] != null && balAfterMap.containsKey(tx['id'])) {
+            tx['balance_after'] = balAfterMap[tx['id']];
+          }
+        }
+      } else {
+        // Offline / local fallback: synthesize non-zero account opening balances
+        for (final acc in _resolvedBalanceAccounts()) {
+          final openVal = (acc['opening_balance'] is num)
+              ? (acc['opening_balance'] as num).toDouble()
+              : (double.tryParse(acc['opening_balance']?.toString() ?? '') ?? 0.0);
+          if (openVal.abs() > 0.001) {
+            final accName = (acc['name'] ?? 'Cash').toString().trim();
+            resolvedOpenings.add({
+              'id': -(acc['id'] is int ? acc['id'] as int : accName.hashCode.abs()),
+              'is_opening_entry': true,
+              'txn_date': fromStr ?? '',
+              'txn_type': openVal >= 0 ? 'Credit' : 'Debit',
+              'module': 'Opening Balance',
+              'payment_account': accName,
+              'amount': openVal.abs(),
+              'signed_amount': openVal,
+              'balance_direction': openVal >= 0 ? 'credit' : 'debit',
+              'direction_label': openVal >= 0 ? 'Dr (Balance)' : 'Cr (Overdraft)',
+              'opening_source_type': 'account_opening',
+              'balance_after': openVal,
+              'description': 'Opening Balance • $accName',
+            });
+          }
+        }
+      }
 
       bool verifReq = false;
       bool canVerify = false;
@@ -281,10 +395,17 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
         verifReq = pol['verification_required'] == true;
         canVerify = pol['can_current_user_verify'] == true;
       } catch (_) {}
-      
+
       if (mounted) {
         setState(() {
-          _transactions = txns;
+          _periods = periods;
+          _selectedPeriodId = effPeriodId;
+          _activePeriod = selectedPeriodObj;
+          _periodSummary = pSummary;
+          _openingEntries = resolvedOpenings;
+          _transactions = _selectedModule == 'Opening Balance'
+              ? <Map<String, dynamic>>[]
+              : txns;
           _reportData = rData;
           _employeeNames = newEmpNames;
           _isVerificationEnabled = verifReq;
@@ -346,6 +467,27 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
       );
       if (pc.isNotEmpty) pettyCashBal = (pc['current_balance'] as num?)?.toDouble() ?? 0.0;
     } catch (_) {}
+
+    final List<Map<String, dynamic>> visibleOpeningEntries = _openingEntries.where((oe) {
+      if (_selectedModule != null && _selectedModule!.isNotEmpty && _selectedModule != 'Opening Balance') {
+        return false;
+      }
+      if (_filterAccount != null && _filterAccount!.isNotEmpty) {
+        if ((oe['payment_account'] ?? '').toString().trim().toLowerCase() != _filterAccount!.trim().toLowerCase()) {
+          return false;
+        }
+      }
+      if (_selectedTxnType != null && _selectedTxnType!.isNotEmpty) {
+        if ((oe['txn_type'] ?? '').toString().trim().toLowerCase() != _selectedTxnType!.trim().toLowerCase()) {
+          return false;
+        }
+      }
+      return true;
+    }).toList();
+
+    final double visibleOpeningSigned = _periodSummary != null
+        ? ((_periodSummary!['opening_signed'] as num?)?.toDouble() ?? 0.0)
+        : visibleOpeningEntries.fold<double>(0.0, (s, e) => s + ((e['signed_amount'] as num?)?.toDouble() ?? 0.0));
 
     return DefaultTabController(
       length: 2,
@@ -426,6 +568,66 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                                       );
                                     },
                                   ),
+                                  if (_periods.isNotEmpty)
+                                    PopupMenuButton<int>(
+                                      key: const Key('daily_ledger_period_selector'),
+                                      tooltip: 'Filter Daily Ledger by Financial Period',
+                                      onSelected: (pid) {
+                                        setState(() {
+                                          if (pid == -1) {
+                                            _selectedPeriodId = null;
+                                            _userClearedPeriod = true;
+                                            _activePeriod = null;
+                                          } else {
+                                            _selectedPeriodId = pid;
+                                            _userClearedPeriod = false;
+                                          }
+                                        });
+                                        _loadData();
+                                      },
+                                      itemBuilder: (_) => [
+                                        const PopupMenuItem<int>(
+                                          value: -1,
+                                          child: Text('All Dates / All Periods'),
+                                        ),
+                                        ..._periods.map((p) {
+                                          final pid = (p['id'] is num)
+                                              ? (p['id'] as num).toInt()
+                                              : (int.tryParse(p['id']?.toString() ?? '') ?? 0);
+                                          return PopupMenuItem<int>(
+                                            value: pid,
+                                            child: Text(
+                                              '${p['name'] ?? 'Period'} (${p['status'] ?? 'Open'})',
+                                              style: TextStyle(
+                                                fontWeight: pid == _selectedPeriodId ? FontWeight.bold : FontWeight.normal,
+                                              ),
+                                            ),
+                                          );
+                                        }),
+                                      ],
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                                        decoration: BoxDecoration(
+                                          color: Colors.indigo.shade50,
+                                          borderRadius: BorderRadius.circular(8),
+                                          border: Border.all(color: Colors.indigo.shade300),
+                                        ),
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Icon(Icons.calendar_view_month, size: 15, color: Colors.indigo.shade800),
+                                            const SizedBox(width: 5),
+                                            Text(
+                                              _activePeriod != null
+                                                  ? 'Period: ${_activePeriod!['name'] ?? ''}'
+                                                  : 'Period: All',
+                                              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.indigo.shade900),
+                                            ),
+                                            const Icon(Icons.arrow_drop_down, size: 16),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
                                   if (_filterAccount != null && _filterAccount!.isNotEmpty)
                                     Chip(
                                       avatar: const Icon(Icons.filter_alt, size: 14, color: Colors.teal),
@@ -463,16 +665,26 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
                         ),
                       ),
                       // Executive Overview Banner
-                      _buildOverviewBanner(totalDebit, totalCredit, balance),
+                      _buildOverviewBanner(
+                        totalDebit,
+                        totalCredit,
+                        balance,
+                        openingBalance: visibleOpeningSigned,
+                        periodLabel: _activePeriod?['name']?.toString(),
+                      ),
                       // Table Body
                       Expanded(
                         child: _isLoading 
                           ? const Center(child: CircularProgressIndicator())
                           : ListView.builder(
-                              itemCount: _transactions.length,
+                              itemCount: visibleOpeningEntries.length + _transactions.length,
                               itemBuilder: (context, index) {
-                                final txn = _transactions.reversed.toList()[index]; 
-                                return _buildTransactionRow(txn, index);
+                                if (index < visibleOpeningEntries.length) {
+                                  return _buildOpeningBalanceRow(visibleOpeningEntries[index]);
+                                }
+                                final txnIdx = index - visibleOpeningEntries.length;
+                                final txn = _transactions.reversed.toList()[txnIdx];
+                                return _buildTransactionRow(txn, txnIdx);
                               },
                             ),
                       ),
@@ -865,7 +1077,15 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
     );
   }
 
-  Widget _buildOverviewBanner(double totalDebit, double totalCredit, double balance) {
+  Widget _buildOverviewBanner(
+    double totalDebit,
+    double totalCredit,
+    double balance, {
+    double openingBalance = 0.0,
+    String? periodLabel,
+  }) {
+    final bool showOpening = openingBalance.abs() > 0.001 || (periodLabel != null && periodLabel.isNotEmpty);
+    final double closingBalance = openingBalance + balance;
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       padding: const EdgeInsets.all(12),
@@ -877,19 +1097,155 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceAround,
         children: [
+          if (showOpening) ...[
+            Expanded(
+              child: _buildMetricItem(
+                periodLabel != null ? 'Opening ($periodLabel)' : 'Opening Balance',
+                '${FormatService.currencySymbol}${openingBalance.toStringAsFixed(2)}',
+                Colors.indigo.shade700,
+                Icons.account_balance_outlined,
+              ),
+            ),
+            _buildMetricDivider(),
+          ],
           Expanded(child: _buildMetricItem('Total Income (Credits)', '${FormatService.currencySymbol}${totalCredit.toStringAsFixed(2)}', Colors.green.shade700, Icons.arrow_downward)),
           _buildMetricDivider(),
           Expanded(child: _buildMetricItem('Total Expense (Debits)', '${FormatService.currencySymbol}${totalDebit.toStringAsFixed(2)}', Colors.red.shade700, Icons.arrow_outward)),
           _buildMetricDivider(),
           Expanded(
             child: _buildMetricItem(
-              'Net Movement',
-              '${balance >= 0 ? "+" : ""}${FormatService.currencySymbol}${balance.toStringAsFixed(2)}',
-              balance >= 0 ? Colors.teal.shade800 : Colors.deepOrange.shade800,
-              Icons.swap_vert,
+              showOpening ? 'Closing Balance' : 'Net Movement',
+              showOpening
+                  ? '${FormatService.currencySymbol}${closingBalance.toStringAsFixed(2)}'
+                  : '${balance >= 0 ? "+" : ""}${FormatService.currencySymbol}${balance.toStringAsFixed(2)}',
+              (showOpening ? closingBalance : balance) >= 0 ? Colors.teal.shade800 : Colors.deepOrange.shade800,
+              showOpening ? Icons.account_balance_wallet_outlined : Icons.swap_vert,
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildOpeningBalanceRow(Map<String, dynamic> entry) {
+    final accName = (entry['payment_account'] ?? 'Account').toString();
+    final periodLabel = _activePeriod?['name']?.toString() ?? '';
+    final amt = (entry['amount'] as num?)?.toDouble() ?? 0.0;
+    final signedAmt = (entry['signed_amount'] as num?)?.toDouble() ?? amt;
+    final balAfter = (entry['balance_after'] as num?)?.toDouble() ?? signedAmt;
+    final isDebit = (entry['txn_type'] ?? 'Credit').toString().toLowerCase() == 'debit';
+    final txnDate = (entry['txn_date'] ?? '').toString();
+    final dirLabel = (entry['direction_label'] ?? (isDebit ? 'Cr (Overdraft)' : 'Dr (Balance)')).toString();
+    final srcType = (entry['opening_source_type'] ?? '').toString();
+
+    return Card(
+      key: Key('daily_ledger_opening_card_${accName.toLowerCase().replaceAll(' ', '_')}'),
+      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+      elevation: 1.5,
+      color: Colors.indigo.shade50,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(10),
+        side: BorderSide(color: Colors.indigo.shade200),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: Colors.indigo.shade700,
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.flag_outlined, size: 13, color: Colors.white),
+                      SizedBox(width: 4),
+                      Text(
+                        'Opening Balance',
+                        style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.white),
+                      ),
+                    ],
+                  ),
+                ),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: isDebit ? Colors.red.shade50 : Colors.green.shade50,
+                    borderRadius: BorderRadius.circular(4),
+                    border: Border.all(color: isDebit ? Colors.red.shade200 : Colors.green.shade200),
+                  ),
+                  child: Text(
+                    dirLabel,
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.bold,
+                      color: isDebit ? Colors.red.shade800 : Colors.green.shade800,
+                    ),
+                  ),
+                ),
+                if (srcType == 'carry_forward')
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: Colors.teal.shade50,
+                      borderRadius: BorderRadius.circular(4),
+                      border: Border.all(color: Colors.teal.shade200),
+                    ),
+                    child: Text(
+                      'Carried Forward',
+                      style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: Colors.teal.shade800),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              periodLabel.isNotEmpty
+                  ? 'Opening Balance • $accName ($periodLabel)'
+                  : 'Opening Balance • $accName',
+              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.indigo.shade900),
+            ),
+            const SizedBox(height: 4),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    txnDate.isNotEmpty
+                        ? 'As of ${FormatService.formatDate(txnDate, fallback: txnDate)} | Opening A/C: $accName'
+                        : 'Opening A/C: $accName',
+                    style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
+                  ),
+                ),
+                Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      'Bal: ${FormatService.currencySymbol}${balAfter.toStringAsFixed(2)}',
+                      style: TextStyle(fontSize: 11, color: Colors.grey.shade700, fontStyle: FontStyle.italic),
+                    ),
+                    const Text(' | ', style: TextStyle(color: Colors.grey)),
+                    Text(
+                      '${isDebit ? "- " : ""}${FormatService.currencySymbol}${amt.toStringAsFixed(2)}',
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 14,
+                        color: isDebit ? Colors.red.shade700 : Colors.indigo.shade900,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -932,7 +1288,10 @@ class _DailyLedgerScreenState extends State<DailyLedgerScreen> {
   }
 
   void _showSearchDialog() {
-    final registeredModules = TransactionSourceRegistry.getSources().map((s) => s.displayName).toList();
+    final registeredModules = <String>[
+      'Opening Balance',
+      ...TransactionSourceRegistry.getSources().map((s) => s.displayName),
+    ];
     final availableAccountNames = (_accountsWithBalances.isNotEmpty
             ? _accountsWithBalances.map((e) => e['name'].toString())
             : _paymentAccounts.map((e) => e['name'].toString()))

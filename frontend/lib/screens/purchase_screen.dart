@@ -1521,6 +1521,8 @@ class VendorsTab extends StatefulWidget {
 class _VendorsTabState extends State<VendorsTab> {
   List<dynamic> _vendors = [];
   List<String> _vendorGroups = [];
+  Map<int, Map<String, dynamic>> _vendorPeriodBalances = {};
+  String? _activePeriodName;
   bool _isLoading = true;
 
   @override
@@ -1541,10 +1543,31 @@ class _VendorsTabState extends State<VendorsTab> {
       }
     }
 
+    Map<int, Map<String, dynamic>> pMap = {};
+    String? pName;
+    try {
+      final pResp = await api.getEntityPeriodBalances('vendor');
+      if (pResp != null) {
+        if (pResp['period'] is Map) {
+          pName = (pResp['period'] as Map)['name']?.toString();
+        }
+        for (final row in (pResp['items'] as List?) ?? []) {
+          if (row is Map) {
+            final vid = (row['entity_id'] is num)
+                ? (row['entity_id'] as num).toInt()
+                : int.tryParse(row['entity_id']?.toString() ?? '');
+            if (vid != null) pMap[vid] = Map<String, dynamic>.from(row);
+          }
+        }
+      }
+    } catch (_) {}
+
     if (mounted) {
       setState(() {
         _vendors = vendors;
         _vendorGroups = groups;
+        _vendorPeriodBalances = pMap;
+        _activePeriodName = pName;
         _isLoading = false;
       });
     }
@@ -1559,6 +1582,11 @@ class _VendorsTabState extends State<VendorsTab> {
       if (vendor['upi_ids'] != null) upis = jsonDecode(vendor['upi_ids']);
     } catch (_) {}
 
+    final int? vid = (vendor['id'] is num)
+        ? (vendor['id'] as num).toInt()
+        : int.tryParse(vendor['id']?.toString() ?? '');
+    final pBal = vid != null ? _vendorPeriodBalances[vid] : null;
+
     showDialog(
       context: context,
       builder: (context) => AlertDialog(
@@ -1572,6 +1600,32 @@ class _VendorsTabState extends State<VendorsTab> {
               _infoRow("Address", vendor['address'] ?? '-'),
               _infoRow("GSTIN", vendor['gstin'] ?? '-'),
               _infoRow("State", vendor['state'] ?? '-'),
+              if (pBal != null) ...[
+                const Divider(),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: Colors.teal.shade50,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: Colors.teal.shade200),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Financial Period Balance${_activePeriodName != null ? ' ($_activePeriodName)' : ''}',
+                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Colors.teal.shade900),
+                      ),
+                      const SizedBox(height: 4),
+                      _infoRow("Opening Balance", "${FormatService.formatCurrency(((pBal['opening_balance'] ?? pBal['opening_amount']) as num? ?? 0).toDouble())} (${pBal['opening_direction'] == 'debit' ? 'Dr' : 'Cr'})"),
+                      _infoRow("Purchases / Credits", FormatService.formatCurrency((pBal['total_increases'] as num? ?? 0).toDouble())),
+                      _infoRow("Payments / Debits", FormatService.formatCurrency((pBal['total_decreases'] as num? ?? 0).toDouble())),
+                      _infoRow("Closing Balance", "${FormatService.formatCurrency(((pBal['closing_balance'] ?? pBal['closing_amount']) as num? ?? 0).toDouble())} (${pBal['closing_direction'] == 'debit' ? 'Dr' : 'Cr'})"),
+                    ],
+                  ),
+                ),
+              ],
               const Divider(),
               const Text(
                 "Bank Accounts",
@@ -1630,6 +1684,24 @@ class _VendorsTabState extends State<VendorsTab> {
           ),
         ),
         actions: [
+          if (vid != null)
+            TextButton.icon(
+              icon: const Icon(Icons.account_balance, size: 16),
+              label: const Text('Period Ledger'),
+              onPressed: () {
+                Navigator.pop(context);
+                Navigator.push(
+                  this.context,
+                  MaterialPageRoute(
+                    builder: (_) => FinancialPeriodLedgerScreen(
+                      initialEntityType: 'vendor',
+                      initialEntityId: vid,
+                      screenTitle: 'Vendor Financial Period Ledger',
+                    ),
+                  ),
+                ).then((_) => _loadVendors());
+              },
+            ),
           TextButton(
             onPressed: () => Navigator.pop(context),
             child: const Text("Close"),
@@ -2127,9 +2199,19 @@ class _VendorsTabState extends State<VendorsTab> {
                       ),
                       Expanded(
                         flex: 3,
-                        child: Text(
-                          v['name'],
-                          style: const TextStyle(fontWeight: FontWeight.bold),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              v['name'],
+                              style: const TextStyle(fontWeight: FontWeight.bold),
+                            ),
+                            if (_vendorPeriodBalances[(v['id'] is num) ? (v['id'] as num).toInt() : int.tryParse(v['id']?.toString() ?? '')] case final pBal?)
+                              Text(
+                                'Op: ${FormatService.formatCurrency(((pBal['opening_balance'] ?? pBal['opening_amount']) as num? ?? 0).toDouble())} ${pBal['opening_direction'] == 'debit' ? 'Dr' : 'Cr'} • Cl: ${FormatService.formatCurrency(((pBal['closing_balance'] ?? pBal['closing_amount']) as num? ?? 0).toDouble())} ${pBal['closing_direction'] == 'debit' ? 'Dr' : 'Cr'}',
+                                style: TextStyle(fontSize: 10.5, color: Colors.teal.shade700, fontWeight: FontWeight.w600),
+                              ),
+                          ],
                         ),
                       ),
                       Expanded(

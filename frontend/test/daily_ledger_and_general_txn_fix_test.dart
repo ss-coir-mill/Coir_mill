@@ -48,6 +48,7 @@ class _FakeGeneralTxnService extends TransactionService {
     int? relatedRecordId,
     String? reference,
     String? description,
+    String? remarks,
     String? attachmentPath,
     String? sourceModule,
     String? sourceSection,

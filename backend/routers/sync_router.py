@@ -618,6 +618,26 @@ def push_table_records(
             count += 1
 
         db.commit()
+        if table_name == "accounts" and id_mappings:
+            try:
+                from services.common_account_service import is_common_org_account, recalculate_account_balance_common_aware
+                from services.financial_period_service import sync_account_opening_to_initial_period
+                from services.ledger_cascade_service import recalculate_account_balance
+
+                for aid in set(int(v) for v in id_mappings.values() if v):
+                    acc_obj = db.query(models.Account).filter(models.Account.id == aid).first()
+                    if not acc_obj:
+                        continue
+                    if is_common_org_account(acc_obj):
+                        recalculate_account_balance_common_aware(db, company_id, account_id=aid, reg_db=reg_db)
+                    else:
+                        recalculate_account_balance(db, company_id, acc_obj.name, aid)
+                    sync_account_opening_to_initial_period(
+                        db, company_id=company_id, account=acc_obj, current_user=current_user, reg_db=reg_db
+                    )
+                db.commit()
+            except Exception:
+                pass
     except Exception as e:
         db.rollback()
         raise HTTPException(status_code=500, detail=f"Database error pushing {table_name}: {str(e)}")
@@ -1535,6 +1555,15 @@ def db_update(
                         db.commit()
                     else:
                         _recalculate_account_balance_sync(db, company_id, "", account_id=aid, reg_db=reg_db)
+                    if acc_obj:
+                        try:
+                            from services.financial_period_service import sync_account_opening_to_initial_period
+                            sync_account_opening_to_initial_period(
+                                db, company_id=company_id, account=acc_obj, current_user=current_user, reg_db=reg_db
+                            )
+                            db.commit()
+                        except Exception:
+                            pass
             except Exception:
                 pass
 

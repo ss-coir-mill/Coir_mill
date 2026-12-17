@@ -114,6 +114,9 @@ def construct_invoice(
     if cached:
         return cached[1]
 
+    from services.financial_period_service import ensure_period_open_for_date
+    ensure_period_open_for_date(db, company_id, inv_data.get("date"), action_label="create sales order")
+
     created = crud.create_invoice(db, invoice, company_id=company_id)
 
     GovernanceAuditHook.record_audit(
@@ -163,6 +166,12 @@ def update_invoice(
         entity_type="invoices",
         entity_id=invoice_id
     )
+
+    from services.financial_period_service import ensure_period_open_for_date
+    eff_cid = db_invoice.company_id or company_id
+    ensure_period_open_for_date(db, eff_cid, getattr(db_invoice, "date", None), action_label="edit sales order")
+    if getattr(invoice, "date", None):
+        ensure_period_open_for_date(db, eff_cid, invoice.date, action_label="move sales order")
 
     before_state = {
         "client_id": db_invoice.client_id,
@@ -240,6 +249,9 @@ def delete_invoice(
         entity_id=invoice_id,
         is_delete=True
     )
+
+    from services.financial_period_service import ensure_period_open_for_date
+    ensure_period_open_for_date(db, db_invoice.company_id or company_id, getattr(db_invoice, "date", None), action_label="delete sales order")
 
     before_state = {
         "client_id": db_invoice.client_id,

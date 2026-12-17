@@ -14,6 +14,7 @@ for all four categories:
 from __future__ import annotations
 
 import datetime
+import json
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
@@ -466,6 +467,7 @@ def upsert_opening_balance(
     allow_adjustment: bool = False,
     current_user: Optional[models.User] = None,
     reg_db: Optional[Session] = None,
+    _sync_account_scalar: bool = True,
 ) -> models.PeriodOpeningBalance:
     if entity_type not in ENTITY_TYPES:
         raise HTTPException(status_code=400, detail=f"Invalid entity_type '{entity_type}'.")
@@ -596,6 +598,31 @@ def upsert_opening_balance(
             "reason": reason,
         },
     )
+
+    # When modifying the initial period's payment account opening balance, also keep
+    # accounts.opening_balance & current_balance in sync so live cash/bank views match.
+    if _sync_account_scalar and entity_type == "payment_account" and period.is_initial:
+        acc_obj = db.query(models.Account).filter(
+            models.Account.id == entity_id,
+            or_(models.Account.company_id == company_id, models.Account.company_id.is_(None)),
+        ).first()
+        if acc_obj is not None:
+            signed_open = float(signed_from_amount_direction("payment_account", amt_dec, clean_dir))
+            acc_obj.opening_balance = signed_open
+            ed = parse_extra_json(acc_obj.extra_data)
+            ed["opening_balance"] = signed_open
+            acc_obj.extra_data = json.dumps(ed)
+            acc_obj.updated_at = datetime.datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+            db.flush()
+            try:
+                if is_common_org_account(acc_obj):
+                    from services.common_account_service import recalculate_account_balance_common_aware
+                    recalculate_account_balance_common_aware(db, company_id, account_id=acc_obj.id, reg_db=reg_db)
+                else:
+                    from services.ledger_cascade_service import recalculate_account_balance
+                    recalculate_account_balance(db, company_id, acc_obj.name, acc_obj.id)
+            except Exception:
+                pass
 
     # Propagate changes forward if later periods exist so carry-forward stays consistent
     _, later_periods = _find_chronological_neighbors(db, company_id, period.start_date, exclude_id=period.id)
@@ -1132,8 +1159,12 @@ def compute_entity_period_statement(
         open_date = opening_row.opening_date
         has_explicit_opening = True
     else:
-        period_open_signed = Decimal("0.00")
-        open_source = "unconfigured"
+        if entity_type == "payment_account" and period.is_initial and entity.get("obj") is not None:
+            period_open_signed = to_dec(entity["obj"].opening_balance)
+            open_source = "account_opening"
+        else:
+            period_open_signed = Decimal("0.00")
+            open_source = "unconfigured"
         open_ref = None
         open_remarks = None
         open_date = period.start_date
@@ -1675,3 +1706,439 @@ def recalculate_period_cascade(
     )
     db.commit()
     return {"status": "ok", "start_period_id": period_id, "updated_carry_forward_entries": updated}
+
+
+def get_active_period_for_company(
+    db: Session,
+    company_id: int,
+    as_of_date: Optional[str] = None,
+) -> Optional[models.FinancialPeriod]:
+    """Returns the company's current Open period covering `as_of_date` (or latest Open / latest period)."""
+    ensure_financial_period_tables(db)
+    periods = list_financial_periods(db, company_id)
+    if not periods:
+        return None
+    ref_ds = _norm_date_str(as_of_date) or datetime.date.today().isoformat()
+    open_periods = [p for p in periods if (p.status or "Open") == "Open"]
+    for p in reversed(open_periods):
+        if p.start_date <= ref_ds <= p.end_date:
+            return p
+    if open_periods:
+        return open_periods[-1]
+    for p in reversed(periods):
+        if p.start_date <= ref_ds <= p.end_date:
+            return p
+    return periods[-1]
+
+
+def sync_account_opening_to_initial_period(
+    db: Session,
+    *,
+    company_id: int,
+    account: models.Account,
+    current_user: Optional[models.User] = None,
+    reg_db: Optional[Session] = None,
+) -> Optional[models.PeriodOpeningBalance]:
+    """Keeps an existing initial Open Financial Period's payment_account opening balance synced with `accounts` edits."""
+    ensure_financial_period_tables(db)
+    periods = list_financial_periods(db, company_id)
+    initial_open = next((p for p in periods if bool(p.is_initial) and (p.status or "Open") == "Open"), None)
+    if not initial_open or account is None or getattr(account, "id", None) is None:
+        return None
+    raw_open = to_dec(account.opening_balance)
+    direction = "debit" if raw_open >= Decimal("0.00") else "credit"
+    mag = abs(raw_open)
+    existing = (
+        db.query(models.PeriodOpeningBalance)
+        .filter(
+            models.PeriodOpeningBalance.company_id == company_id,
+            models.PeriodOpeningBalance.period_id == initial_open.id,
+            models.PeriodOpeningBalance.entity_type == "payment_account",
+            models.PeriodOpeningBalance.entity_id == int(account.id),
+        )
+        .first()
+    )
+    if existing and to_dec(existing.opening_balance) == mag and existing.balance_direction == direction:
+        return existing
+    return upsert_opening_balance(
+        db,
+        company_id=company_id,
+        period_id=initial_open.id,
+        entity_type="payment_account",
+        entity_id=int(account.id),
+        amount=float(mag),
+        direction=direction,
+        opening_date=initial_open.start_date,
+        reference="PAYMENT-ACC-SYNC",
+        remarks="Synced from Payment Account settings",
+        reason="Updated Payment Account Opening Balance",
+        allow_adjustment=existing is not None,
+        current_user=current_user,
+        reg_db=reg_db,
+        _sync_account_scalar=False,
+    )
+
+
+def get_employee_advance_period_ledger(
+    db: Session,
+    company_id: int,
+    employee_id: int,
+    *,
+    period_id: Optional[int] = None,
+    to_date: Optional[str] = None,
+    reg_db: Optional[Session] = None,
+) -> Dict[str, Any]:
+    """Returns period-aware Employee Advance Opening Balance, movements, and true current balance."""
+    ensure_financial_period_tables(db)
+    emp = db.query(models.Employee).filter(
+        models.Employee.id == employee_id,
+        or_(models.Employee.company_id == company_id, models.Employee.company_id.is_(None)),
+    ).first()
+    if not emp:
+        raise HTTPException(status_code=404, detail="Employee not found.")
+
+    eff_to_ds = _norm_date_str(to_date) or None
+    period = None
+    if period_id is not None:
+        period = (
+            db.query(models.FinancialPeriod)
+            .filter(models.FinancialPeriod.id == period_id, models.FinancialPeriod.company_id == company_id)
+            .first()
+        )
+    else:
+        period = get_active_period_for_company(db, company_id, as_of_date=eff_to_ds)
+
+    if period is not None:
+        opening_row = (
+            db.query(models.PeriodOpeningBalance)
+            .filter(
+                models.PeriodOpeningBalance.company_id == company_id,
+                models.PeriodOpeningBalance.period_id == period.id,
+                models.PeriodOpeningBalance.entity_type == "employee_advance",
+                models.PeriodOpeningBalance.entity_id == employee_id,
+            )
+            .first()
+        )
+        summary = compute_entity_period_statement(
+            db,
+            company_id=company_id,
+            period=period,
+            entity_type="employee_advance",
+            entity={"id": emp.id, "name": emp.name, "meta": emp.wage_type or ""},
+            to_date=eff_to_ds,
+            opening_row=opening_row,
+            reg_db=reg_db,
+        )
+        summary["has_period"] = True
+        summary["period"] = serialize_period(period)
+        summary["current_advance_balance"] = summary["closing_signed"]
+        return summary
+
+    mvs = _collect_employee_advance_movements(
+        db, company_id, employee_id, "1900-01-01", eff_to_ds or "2999-12-31"
+    )
+    running = Decimal("0.00")
+    tot_inc = Decimal("0.00")
+    tot_dec = Decimal("0.00")
+    out_mvs = []
+    for mv in mvs:
+        delta = to_dec(mv["signed_delta"])
+        running += delta
+        tot_inc += to_dec(mv["increase"])
+        tot_dec += to_dec(mv["decrease"])
+        clean = {k: v for k, v in mv.items() if k != "signed_delta"}
+        mag_r, dir_r = amount_direction_from_signed("employee_advance", running)
+        clean["running_balance"] = to_float(mag_r)
+        clean["running_signed"] = to_float(running)
+        clean["running_direction"] = dir_r
+        clean["running_direction_label"] = direction_label("employee_advance", running)
+        out_mvs.append(clean)
+    close_mag, close_dir = amount_direction_from_signed("employee_advance", running)
+    return {
+        "entity_type": "employee_advance",
+        "entity_id": emp.id,
+        "entity_name": emp.name,
+        "has_period": False,
+        "period": None,
+        "period_id": None,
+        "period_name": None,
+        "opening_signed": 0.0,
+        "opening_balance": 0.0,
+        "opening_direction": "debit",
+        "opening_direction_label": direction_label("employee_advance", Decimal("0.00")),
+        "opening_source_type": "unconfigured",
+        "opening_date": None,
+        "has_explicit_opening": False,
+        "total_increases": to_float(tot_inc),
+        "total_decreases": to_float(tot_dec),
+        "closing_signed": to_float(running),
+        "closing_balance": to_float(close_mag),
+        "closing_direction": close_dir,
+        "closing_direction_label": direction_label("employee_advance", running),
+        "current_advance_balance": to_float(running),
+        "transaction_count": len(out_mvs),
+        "transactions": out_mvs,
+    }
+
+
+def get_active_entities_period_balances(
+    db: Session,
+    company_id: int,
+    entity_type: str,
+    *,
+    period_id: Optional[int] = None,
+    reg_db: Optional[Session] = None,
+) -> Dict[str, Any]:
+    """Returns period opening/closing summaries for the requested category using the active or selected period."""
+    ensure_financial_period_tables(db)
+    period = None
+    if period_id is not None:
+        period = (
+            db.query(models.FinancialPeriod)
+            .filter(models.FinancialPeriod.id == period_id, models.FinancialPeriod.company_id == company_id)
+            .first()
+        )
+    else:
+        period = get_active_period_for_company(db, company_id)
+    if not period:
+        return {"has_period": False, "period": None, "entity_type": entity_type, "items": []}
+    summary = get_period_balances_summary(
+        db,
+        company_id=company_id,
+        period_id=period.id,
+        entity_type=entity_type,
+        include_transactions=False,
+        reg_db=reg_db,
+    )
+    return {"has_period": True, **summary}
+
+
+def _tx_matches_module_filter(tx: models.Transaction, module: str) -> bool:
+    m = (module or "").strip().lower()
+    if not m or m == "all":
+        return True
+    mod_val = (tx.module or "").strip().lower()
+    src_val = (tx.source_module or "").strip().lower()
+    if m in ("asset", "asset management", "assets", "universal asset", "asset maintenance"):
+        return mod_val in ("asset", "asset management", "assets", "universal asset", "asset maintenance") or src_val in ("asset", "asset_maintenance")
+    if m in ("hr", "hr & payroll", "payroll", "hr_payroll"):
+        return mod_val in ("hr", "hr & payroll", "payroll", "hr_payroll") or src_val in ("hr", "hr_payroll", "payroll")
+    if m in ("sales", "sales & billing", "billing", "sales_billing"):
+        return mod_val in ("sales", "sales & billing", "billing", "sales") or src_val in ("sales", "sales_billing")
+    if m in ("purchase", "purchases"):
+        return mod_val in ("purchase", "purchases") or src_val in ("purchase", "purchase_invoice")
+    if m in ("vehicle", "vehicle management"):
+        return mod_val in ("vehicle", "vehicle management") or src_val == "vehicle"
+    if m in ("general", "general transaction"):
+        return mod_val in ("general", "general transaction") or src_val == "general"
+    if m in ("inter-company transfer", "intercompany_transfer", "transaction between companies", "intercompany"):
+        return mod_val in ("inter-company transfer", "transaction between companies", "intercompany_transfer") or src_val == "intercompany_transfer"
+    if m in ("factory machine", "machine", "factory"):
+        return mod_val in ("factory machine", "machine", "factory")
+    return mod_val == m or src_val == m
+
+
+def get_daily_ledger_view(
+    db: Session,
+    company_id: int,
+    *,
+    period_id: Optional[int] = None,
+    from_date: Optional[str] = None,
+    to_date: Optional[str] = None,
+    payment_account: Optional[str] = None,
+    txn_type: Optional[str] = None,
+    module: Optional[str] = None,
+    reg_db: Optional[Session] = None,
+) -> Dict[str, Any]:
+    """
+    Computes Daily Ledger rows with synthesized Opening Balance entries, exact per-account
+    running balances, and Financial Period filtering without duplicating transactions.
+    """
+    ensure_financial_period_tables(db)
+    period = None
+    if period_id is not None:
+        period = (
+            db.query(models.FinancialPeriod)
+            .filter(models.FinancialPeriod.id == period_id, models.FinancialPeriod.company_id == company_id)
+            .first()
+        )
+        if not period:
+            raise HTTPException(status_code=404, detail="Financial period not found.")
+
+    eff_from = _norm_date_str(from_date)
+    eff_to = _norm_date_str(to_date)
+    if period is not None:
+        if not eff_from or eff_from < period.start_date:
+            eff_from = period.start_date
+        if not eff_to or eff_to > period.end_date:
+            eff_to = period.end_date
+
+    acc_entities = _load_entities(db, company_id, "payment_account")
+    if payment_account and payment_account.strip():
+        target_name_low = payment_account.strip().lower()
+        acc_entities = [e for e in acc_entities if (e["name"] or "").strip().lower() == target_name_low]
+
+    opening_rows_map: Dict[int, models.PeriodOpeningBalance] = {}
+    if period is not None:
+        for ob in (
+            db.query(models.PeriodOpeningBalance)
+            .filter(
+                models.PeriodOpeningBalance.company_id == company_id,
+                models.PeriodOpeningBalance.period_id == period.id,
+                models.PeriodOpeningBalance.entity_type == "payment_account",
+            )
+            .all()
+        ):
+            opening_rows_map[int(ob.entity_id)] = ob
+
+    opening_entries: List[Dict[str, Any]] = []
+    acc_running_map: Dict[str, Decimal] = {}
+    total_opening_signed = Decimal("0.00")
+
+    base_tx_q = db.query(models.Transaction).filter(
+        or_(models.Transaction.company_id == company_id, models.Transaction.company_id.is_(None))
+    )
+    all_company_txns = base_tx_q.order_by(models.Transaction.txn_date.asc(), models.Transaction.id.asc()).all()
+
+    for ent in acc_entities:
+        acc_obj: models.Account = ent["obj"]
+        acc_name = (acc_obj.name or "").strip()
+        ob_row = opening_rows_map.get(int(acc_obj.id))
+        if period is not None:
+            if ob_row is not None:
+                open_signed = signed_from_amount_direction("payment_account", to_dec(ob_row.opening_balance), ob_row.balance_direction)
+                open_src = ob_row.source_type or "manual"
+            elif period.is_initial:
+                open_signed = to_dec(acc_obj.opening_balance)
+                open_src = "account_opening"
+            else:
+                open_signed = Decimal("0.00")
+                open_src = "unconfigured"
+            window_start_for_pre = period.start_date
+        else:
+            open_signed = to_dec(acc_obj.opening_balance)
+            open_src = "account_opening"
+            window_start_for_pre = "0000-01-01"
+
+        pre_delta = Decimal("0.00")
+        if eff_from:
+            for tx in all_company_txns:
+                if (tx.payment_account or "").strip().lower() != acc_name.lower():
+                    continue
+                ds = _norm_date_str(tx.txn_date or tx.created_at)
+                if window_start_for_pre <= ds < eff_from:
+                    amt = to_dec(tx.amount)
+                    if (tx.txn_type or "").strip().lower() == "credit":
+                        pre_delta += amt
+                    else:
+                        pre_delta -= amt
+
+        eff_acc_open = open_signed + pre_delta
+        acc_running_map[acc_name.lower()] = eff_acc_open
+        total_opening_signed += eff_acc_open
+
+        open_mag, open_dir = amount_direction_from_signed("payment_account", eff_acc_open)
+        opening_entries.append({
+            "id": -int(acc_obj.id),
+            "is_opening_entry": True,
+            "txn_date": eff_from or (period.start_date if period else ""),
+            "txn_type": "Credit" if eff_acc_open >= Decimal("0.00") else "Debit",
+            "module": "Opening Balance",
+            "category": f"Opening Balance ({period.name})" if period else "Opening Balance",
+            "payment_account": acc_name,
+            "payment_account_type": acc_obj.type or "Cash",
+            "amount": to_float(open_mag),
+            "signed_amount": to_float(eff_acc_open),
+            "balance_direction": open_dir,
+            "direction_label": direction_label("payment_account", eff_acc_open),
+            "opening_source_type": open_src,
+            "balance_after": to_float(eff_acc_open),
+            "description": f"Opening Balance • {acc_name} ({period.name if period else 'Account Master'})",
+            "remarks": ob_row.remarks if ob_row else None,
+        })
+
+    # Chronological transaction walk so running balance per account is always accurate
+    filtered_txns: List[Dict[str, Any]] = []
+    tot_credit = Decimal("0.00")
+    tot_debit = Decimal("0.00")
+    target_acc_low = payment_account.strip().lower() if (payment_account and payment_account.strip()) else None
+    target_type_low = txn_type.strip().lower() if (txn_type and txn_type.strip()) else None
+
+    for tx in all_company_txns:
+        ds = _norm_date_str(tx.txn_date or tx.created_at)
+        if period is not None and not _in_date_window(ds, period.start_date, period.end_date):
+            continue
+        if eff_from and ds < eff_from:
+            continue
+        if eff_to and ds > eff_to:
+            continue
+
+        acc_key = (tx.payment_account or "Cash").strip().lower()
+        amt = to_dec(tx.amount)
+        is_credit = (tx.txn_type or "").strip().lower() == "credit"
+        delta = amt if is_credit else -amt
+        if acc_key not in acc_running_map:
+            acc_running_map[acc_key] = Decimal("0.00")
+        acc_running_map[acc_key] += delta
+        running_val = acc_running_map[acc_key]
+
+        if target_acc_low and acc_key != target_acc_low:
+            continue
+        if target_type_low and (tx.txn_type or "").strip().lower() != target_type_low:
+            continue
+        if module and not _tx_matches_module_filter(tx, module):
+            continue
+
+        if is_credit:
+            tot_credit += amt
+        else:
+            tot_debit += amt
+
+        filtered_txns.append({
+            "id": tx.id,
+            "is_opening_entry": False,
+            "company_id": tx.company_id,
+            "txn_date": ds or tx.txn_date,
+            "txn_type": tx.txn_type,
+            "module": tx.module,
+            "category": tx.category,
+            "subcategory": tx.subcategory,
+            "detail": tx.detail,
+            "amount": to_float(amt),
+            "payment_account": tx.payment_account,
+            "related_record_id": tx.related_record_id,
+            "reference": tx.reference,
+            "description": tx.description,
+            "remarks": getattr(tx, "remarks", None),
+            "source_module": tx.source_module,
+            "source_section": tx.source_section,
+            "source_record_id": tx.source_record_id,
+            "source_transaction_type": tx.source_transaction_type,
+            "created_at": tx.created_at,
+            "updated_at": tx.updated_at,
+            "balance_after": to_float(running_val),
+        })
+
+    closing_signed = total_opening_signed + tot_credit - tot_debit
+    open_mag_tot, open_dir_tot = amount_direction_from_signed("payment_account", total_opening_signed)
+    close_mag_tot, close_dir_tot = amount_direction_from_signed("payment_account", closing_signed)
+
+    return {
+        "period": serialize_period(period) if period else None,
+        "from_date": eff_from,
+        "to_date": eff_to,
+        "summary": {
+            "opening_signed": to_float(total_opening_signed),
+            "opening_balance": to_float(open_mag_tot),
+            "opening_direction": open_dir_tot,
+            "opening_direction_label": direction_label("payment_account", total_opening_signed),
+            "total_credit": to_float(tot_credit),
+            "total_debit": to_float(tot_debit),
+            "closing_signed": to_float(closing_signed),
+            "closing_balance": to_float(close_mag_tot),
+            "closing_direction": close_dir_tot,
+            "closing_direction_label": direction_label("payment_account", closing_signed),
+        },
+        "opening_entries": opening_entries,
+        "transactions": filtered_txns,
+    }

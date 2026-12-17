@@ -108,6 +108,8 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
 
   int? _linkedPurchaseId;
   int? _selectedVendorId;
+  Map<int, Map<String, dynamic>> _vendorPeriodBalances = {};
+  String? _vendorPeriodName;
   DateTime _invoiceDate = DateTime.now();
   DateTime _purchaseDate = DateTime.now();
   int? _activeCompanyId;
@@ -370,6 +372,20 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
           .whereType<Map>()
           .map((e) => Map<String, dynamic>.from(e))
           .toList();
+      try {
+        final vpResp = await api.getEntityPeriodBalances('vendor');
+        if (vpResp != null) {
+          if (vpResp['period'] is Map) {
+            _vendorPeriodName = (vpResp['period'] as Map)['name']?.toString();
+          }
+          for (final row in (vpResp['items'] as List?) ?? []) {
+            if (row is Map) {
+              final vid = _toInt(row['entity_id']);
+              if (vid != null) _vendorPeriodBalances[vid] = Map<String, dynamic>.from(row);
+            }
+          }
+        }
+      } catch (_) {}
     } catch (_) {}
 
     if (widget.editInvoiceId != null) {
@@ -1684,6 +1700,42 @@ class _PurchaseInvoiceFormDialogState extends State<PurchaseInvoiceFormDialog> {
                         ? null
                         : (val) => setState(() => _applyVendor(val)),
                   ),
+                  if (_selectedVendorId != null && _vendorPeriodBalances.containsKey(_selectedVendorId)) ...[
+                    const SizedBox(height: 6),
+                    Builder(
+                      builder: (_) {
+                        final vb = _vendorPeriodBalances[_selectedVendorId]!;
+                        return Container(
+                          key: const Key('pinv_vendor_period_balance_banner'),
+                          width: double.infinity,
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                          decoration: BoxDecoration(
+                            color: Colors.teal.shade50,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: Colors.teal.shade200),
+                          ),
+                          child: Wrap(
+                            spacing: 12,
+                            runSpacing: 4,
+                            children: [
+                              Text(
+                                'Period (${_vendorPeriodName ?? 'Active'}):',
+                                style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold, color: Colors.teal.shade900),
+                              ),
+                              Text(
+                                'Opening ${FormatService.formatCurrency(((vb['opening_balance'] ?? vb['opening_amount']) as num? ?? 0).toDouble())} ${vb['opening_direction'] == 'debit' ? 'Dr' : 'Cr'}',
+                                style: TextStyle(fontSize: 11.5, color: Colors.teal.shade800),
+                              ),
+                              Text(
+                                'Closing Payable ${FormatService.formatCurrency(((vb['closing_balance'] ?? vb['closing_amount']) as num? ?? 0).toDouble())} ${vb['closing_direction'] == 'debit' ? 'Dr' : 'Cr'}',
+                                style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold, color: Colors.teal.shade900),
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+                  ],
                   const SizedBox(height: 8),
                   Row(
                     children: [

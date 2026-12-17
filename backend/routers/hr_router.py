@@ -83,6 +83,7 @@ def get_hr_schedule_settings(
     current_user: models.User = Depends(require_permission("hr", "read", fallback="config.read")),
     db: Session = Depends(get_tenant_db),
 ):
+    _ensure_employee_active_column(db)
     _ensure_default_working_hours(db, company_id)
     s = load_hr_schedule_settings(db, company_id)
     return {
@@ -159,6 +160,7 @@ def preview_conversion_rate(
         raise HTTPException(status_code=400, detail="Wage Rate cannot be negative")
     if daily_working_hours < 0:
         raise HTTPException(status_code=400, detail="Daily Working Hours cannot be negative")
+    _ensure_employee_active_column(db)
     _ensure_default_working_hours(db, company_id)
     settings = load_hr_schedule_settings(db, company_id)
     ref = parse_date_only(reference_date) or date.today()
@@ -234,6 +236,27 @@ def _resolve_employee_conversion_rate_input(
     return "auto", auto_rate
 
 
+def _ensure_employee_active_column(db: Session):
+    """Safely ensures `employees.is_active` exists without disturbing existing employee records."""
+    try:
+        from sqlalchemy import inspect, text
+        bind = db.get_bind()
+        if bind is None:
+            return
+        cols = {c["name"] for c in inspect(bind).get_columns("employees")}
+        if "is_active" not in cols:
+            if bind.dialect.name == "sqlite":
+                db.execute(text("ALTER TABLE employees ADD COLUMN is_active BOOLEAN DEFAULT 1"))
+            else:
+                db.execute(text("ALTER TABLE employees ADD COLUMN is_active TINYINT(1) DEFAULT 1"))
+            db.commit()
+    except Exception:
+        try:
+            db.rollback()
+        except Exception:
+            pass
+
+
 @router.post("/employees", response_model=schemas.Employee)
 def create_employee(
     emp: schemas.EmployeeCreate,
@@ -247,6 +270,7 @@ def create_employee(
     if emp.wage_rate is None or emp.wage_rate < 0:
         raise HTTPException(status_code=400, detail="Wage Rate cannot be negative")
 
+    _ensure_employee_active_column(db)
     _ensure_default_working_hours(db, company_id)
     settings = load_hr_schedule_settings(db, company_id)
 
@@ -312,15 +336,54 @@ def create_employee(
 
 
 @router.get("/employees", response_model=list[schemas.Employee])
-def get_employees(company_id: int = Depends(auth.get_current_company_id), current_user: models.User = Depends(require_permission("hr.employees", "view")), db: Session = Depends(get_tenant_db)):
-    return db.query(models.Employee).filter(models.Employee.company_id == company_id).all()
+def get_employees(
+    active_only: Optional[bool] = Query(None),
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(require_permission("hr.employees", "view")),
+    db: Session = Depends(get_tenant_db),
+):
+    _ensure_employee_active_column(db)
+    q = db.query(models.Employee).filter(models.Employee.company_id == company_id)
+    if active_only is True:
+        q = q.filter(or_(models.Employee.is_active == True, models.Employee.is_active.is_(None)))
+    elif active_only is False:
+        q = q.filter(models.Employee.is_active == False)
+    rows = q.all()
+    for e in rows:
+        if e.is_active is None:
+            e.is_active = True
+    return rows
+
+
+@router.get("/employees/{employee_id}/advance-ledger")
+def get_employee_advance_ledger(
+    employee_id: int,
+    period_id: Optional[int] = Query(None),
+    to_date: Optional[str] = Query(None),
+    company: models.Company = Depends(get_current_company),
+    current_user: models.User = Depends(require_permission("hr.employees", "view")),
+    reg_db: Session = Depends(get_registry_db),
+    db: Session = Depends(get_tenant_db),
+):
+    from services.financial_period_service import get_employee_advance_period_ledger
+    return get_employee_advance_period_ledger(
+        db,
+        company.id,
+        employee_id,
+        period_id=period_id,
+        to_date=to_date,
+        reg_db=reg_db,
+    )
 
 
 @router.get("/employees/{employee_id}", response_model=schemas.Employee)
 def get_employee(employee_id: int, company_id: int = Depends(auth.get_current_company_id), current_user: models.User = Depends(require_permission("hr.employees", "view")), db: Session = Depends(get_tenant_db)):
+    _ensure_employee_active_column(db)
     emp = db.query(models.Employee).filter(models.Employee.company_id == company_id, models.Employee.id == employee_id).first()
     if not emp:
         raise HTTPException(status_code=404, detail="Employee not found")
+    if emp.is_active is None:
+        emp.is_active = True
     return emp
 
 
@@ -366,6 +429,7 @@ def get_employee_full_report(
     Returns a consolidated employee report covering Attendance, Salary & Wage items,
     Advances & Deductions, Job Work entries, and Payroll history (with optional date filter).
     """
+    _ensure_employee_active_column(db)
     company_id = company.id
     emp = db.query(models.Employee).filter(
         models.Employee.company_id == company_id,
@@ -765,6 +829,23 @@ def get_employee_full_report(
             "remarks": (getattr(p, "remarks", None) or "").strip() or None,
         })
 
+    adv_opening_bal = 0.0
+    adv_period_name = None
+    adv_period_id = None
+    adv_opening_dir = "debit"
+    current_adv_bal = round(all_time_adv_taken - all_time_adv_ded, 2)
+    try:
+        from services.financial_period_service import get_employee_advance_period_ledger
+        adv_ledger = get_employee_advance_period_ledger(db, company_id, employee_id, reg_db=reg_db)
+        if adv_ledger.get("has_period"):
+            adv_opening_bal = round(float(adv_ledger.get("opening_signed") or 0.0), 2)
+            adv_period_name = adv_ledger.get("period_name")
+            adv_period_id = adv_ledger.get("period_id")
+            adv_opening_dir = adv_ledger.get("opening_direction") or "debit"
+            current_adv_bal = round(float(adv_ledger.get("current_advance_balance") or 0.0), 2)
+    except Exception:
+        pass
+
     return {
         "employee": {
             "id": emp.id,
@@ -776,6 +857,7 @@ def get_employee_full_report(
             "daily_working_hours": round(float(emp.daily_working_hours if emp.daily_working_hours is not None else 8.0), 2),
             "permission_rate": round(float(emp.permission_rate or 0.0), 2),
             "joining_date": emp.joining_date,
+            "is_active": True if getattr(emp, "is_active", None) is None else bool(emp.is_active),
         },
         "filters": {
             "from_date": from_str,
@@ -798,9 +880,13 @@ def get_employee_full_report(
             "salary_wages_total": round(total_salary_wages, 2),
             "job_work_count": len(job_works),
             "job_work_total": round(total_jw_share, 2),
+            "opening_advance_balance": adv_opening_bal,
+            "opening_advance_direction": adv_opening_dir,
+            "advance_period_id": adv_period_id,
+            "advance_period_name": adv_period_name,
             "period_advance_taken": round(period_adv_taken, 2),
             "period_advance_deducted": round(period_adv_ded, 2),
-            "current_advance_balance": round(all_time_adv_taken - all_time_adv_ded, 2),
+            "current_advance_balance": current_adv_bal,
             "payroll_count": len(payrolls),
             "payroll_attendance_salary": round(tot_p_att, 2),
             "payroll_jobwork_salary": round(tot_p_jw, 2),
@@ -828,6 +914,7 @@ def update_employee(
     db: Session = Depends(get_tenant_db),
     reg_db: Session = Depends(get_registry_db),
 ):
+    _ensure_employee_active_column(db)
     emp = db.query(models.Employee).filter(models.Employee.company_id == company_id, models.Employee.id == employee_id).first()
     if not emp:
         raise HTTPException(status_code=404, detail="Employee not found")
@@ -863,6 +950,7 @@ def update_employee(
                 detail="Access Denied: Requires 'hr.employees.configure_compensation' permission to modify Working Hours or Salary settings.",
             )
 
+    _ensure_employee_active_column(db)
     _ensure_default_working_hours(db, company_id)
     settings = load_hr_schedule_settings(db, company_id)
 
@@ -872,6 +960,7 @@ def update_employee(
         "daily_working_hours": emp.daily_working_hours,
         "permission_rate": emp.permission_rate,
         "permission_rate_mode": emp.permission_rate_mode,
+        "is_active": True if getattr(emp, "is_active", None) is None else bool(emp.is_active),
     }
 
     eff_wt = update_data.get("wage_type", emp.wage_type)
@@ -923,6 +1012,7 @@ def update_employee(
         "daily_working_hours": emp.daily_working_hours,
         "permission_rate": emp.permission_rate,
         "permission_rate_mode": emp.permission_rate_mode,
+        "is_active": True if getattr(emp, "is_active", None) is None else bool(emp.is_active),
     }
     if before_state != after_state:
         GovernanceAuditHook.record_audit(
@@ -1172,6 +1262,7 @@ def create_attendance(
     if not emp:
         raise HTTPException(status_code=404, detail="Employee not found in this company")
 
+    _ensure_employee_active_column(db)
     _ensure_default_working_hours(db, company_id)
     settings = load_hr_schedule_settings(db, company_id)
     emp_dh = resolve_employee_daily_hours(emp, settings)
@@ -1437,6 +1528,7 @@ def _build_company_payroll_previews(
 
     company_id = company.id
     _ensure_payroll_payment_columns(db)
+    _ensure_employee_active_column(db)
     _ensure_default_working_hours(db, company_id)
     settings = load_hr_schedule_settings(db, company_id)
 
@@ -1474,9 +1566,13 @@ def _build_company_payroll_previews(
                 detail=f"Selected employee ID(s) not found in this company: {missing_ids}",
             )
     else:
+        _ensure_employee_active_column(db)
         employees = (
             db.query(models.Employee)
-            .filter(models.Employee.company_id == company_id)
+            .filter(
+                models.Employee.company_id == company_id,
+                or_(models.Employee.is_active == True, models.Employee.is_active.is_(None)),
+            )
             .order_by(models.Employee.name.asc())
             .all()
         )

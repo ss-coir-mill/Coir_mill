@@ -70,6 +70,7 @@ class _FakeDefaultAccountApiService extends ApiService {
       'extra_data': jsonEncode({
         'account_type': 'Bank',
         'bank_name': 'HDFC',
+        'account_number': '1234567890',
         'opening_balance': 50000.0,
         'is_default': true,
       }),

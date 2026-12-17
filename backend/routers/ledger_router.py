@@ -208,6 +208,16 @@ def sync_accounts(
                 _clear_other_default_accounts(db, company_id, existing.id)
             if is_common_org_account(existing):
                 recalculate_account_balance_common_aware(db, company_id, account_id=existing.id, reg_db=reg_db)
+            else:
+                from services.ledger_cascade_service import recalculate_account_balance
+                recalculate_account_balance(db, company_id, existing.name, existing.id)
+            try:
+                from services.financial_period_service import sync_account_opening_to_initial_period
+                sync_account_opening_to_initial_period(
+                    db, company_id=company_id, account=existing, current_user=current_user, reg_db=reg_db
+                )
+            except Exception:
+                pass
             db.commit()
             db.refresh(existing)
             synced_accounts.append(existing)
@@ -222,6 +232,16 @@ def sync_accounts(
                 _clear_other_default_accounts(db, company_id, new_acc.id)
             if is_common_org_account(new_acc):
                 recalculate_account_balance_common_aware(db, company_id, account_id=new_acc.id, reg_db=reg_db)
+            else:
+                from services.ledger_cascade_service import recalculate_account_balance
+                recalculate_account_balance(db, company_id, new_acc.name, new_acc.id)
+            try:
+                from services.financial_period_service import sync_account_opening_to_initial_period
+                sync_account_opening_to_initial_period(
+                    db, company_id=company_id, account=new_acc, current_user=current_user, reg_db=reg_db
+                )
+            except Exception:
+                pass
             db.commit()
             db.refresh(new_acc)
             synced_accounts.append(new_acc)

@@ -18,6 +18,9 @@ class PaymentAccountScreen extends StatefulWidget {
 
 class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
   List<Map<String, dynamic>> _accounts = [];
+  Map<int, Map<String, dynamic>> _periodBalById = {};
+  Map<String, Map<String, dynamic>> _periodBalByName = {};
+  Map<String, dynamic>? _activePeriodInfo;
   bool _isLoading = true;
   bool _isManualSyncing = false;
   String _search = '';
@@ -119,9 +122,35 @@ class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
       }
     }
 
+    Map<int, Map<String, dynamic>> pById = {};
+    Map<String, Map<String, dynamic>> pByName = {};
+    Map<String, dynamic>? pInfo;
+    try {
+      final pResp = await api.getEntityPeriodBalances('payment_account');
+      if (pResp != null) {
+        if (pResp['period'] is Map) {
+          pInfo = Map<String, dynamic>.from(pResp['period'] as Map);
+        }
+        final items = (pResp['items'] as List?) ?? [];
+        for (final raw in items) {
+          if (raw is! Map) continue;
+          final row = Map<String, dynamic>.from(raw);
+          final eid = (row['entity_id'] is num)
+              ? (row['entity_id'] as num).toInt()
+              : int.tryParse(row['entity_id']?.toString() ?? '');
+          if (eid != null) pById[eid] = row;
+          final ename = (row['entity_name'] ?? '').toString().trim().toLowerCase();
+          if (ename.isNotEmpty) pByName[ename] = row;
+        }
+      }
+    } catch (_) {}
+
     if (mounted) {
       setState(() {
         _accounts = merged;
+        _periodBalById = pById;
+        _periodBalByName = pByName;
+        _activePeriodInfo = pInfo;
         _isLoading = false;
       });
     }
@@ -340,7 +369,19 @@ class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
                         }
 
                         final rawOpen = item['opening_balance'] ?? extraData['opening_balance'];
-                        final openBal = double.parse(((rawOpen is num ? rawOpen.toDouble() : double.tryParse(rawOpen?.toString() ?? '')) ?? 0.0).toStringAsFixed(2));
+                        final int? resolvedAccId = (item['account_id'] is num)
+                            ? (item['account_id'] as num).toInt()
+                            : int.tryParse(item['account_id']?.toString() ?? '');
+                        final String accNameKey = (item['name'] ?? '').toString().trim().toLowerCase();
+                        final Map<String, dynamic>? periodRow = (resolvedAccId != null ? _periodBalById[resolvedAccId] : null) ??
+                            _periodBalByName[accNameKey];
+                        final openBal = periodRow != null && _activePeriodInfo != null
+                            ? ((periodRow['opening_signed'] as num?)?.toDouble() ??
+                                double.parse(((rawOpen is num ? rawOpen.toDouble() : double.tryParse(rawOpen?.toString() ?? '')) ?? 0.0).toStringAsFixed(2)))
+                            : double.parse(((rawOpen is num ? rawOpen.toDouble() : double.tryParse(rawOpen?.toString() ?? '')) ?? 0.0).toStringAsFixed(2));
+                        final effectiveCurrentBal = periodRow != null && _activePeriodInfo != null
+                            ? ((periodRow['closing_signed'] as num?)?.toDouble() ?? currentBal)
+                            : currentBal;
 
                         final accType = (extraData['account_type'] ??
                                 (item['name'].toString().toLowerCase().contains('cash') ? 'Petty Cash' : 'Bank Account'))
@@ -562,7 +603,9 @@ class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
                                       crossAxisAlignment: CrossAxisAlignment.start,
                                       children: [
                                         Text(
-                                          'Opening Balance:',
+                                          _activePeriodInfo != null && periodRow != null
+                                              ? 'Opening Balance (${_activePeriodInfo!['name'] ?? 'Period'}):'
+                                              : 'Opening Balance:',
                                           style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
                                         ),
                                         const SizedBox(height: 2),
@@ -580,16 +623,18 @@ class _PaymentAccountScreenState extends State<PaymentAccountScreen> {
                                       crossAxisAlignment: CrossAxisAlignment.end,
                                       children: [
                                         Text(
-                                          'Current Balance:',
+                                          _activePeriodInfo != null && periodRow != null
+                                              ? 'Period Closing Balance:'
+                                              : 'Current Balance:',
                                           style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
                                         ),
                                         const SizedBox(height: 2),
                                         Text(
-                                          '${FormatService.currencySymbol}${currentBal.toStringAsFixed(2)}',
+                                          '${FormatService.currencySymbol}${effectiveCurrentBal.toStringAsFixed(2)}',
                                           style: TextStyle(
                                             fontWeight: FontWeight.bold,
                                             fontSize: 15,
-                                            color: currentBal >= 0 ? Colors.green.shade800 : Colors.red.shade800,
+                                            color: effectiveCurrentBal >= 0 ? Colors.green.shade800 : Colors.red.shade800,
                                           ),
                                         ),
                                       ],

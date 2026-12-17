@@ -403,3 +403,172 @@ def test_org_admin_stale_company_1_or_omitted_header_resolves_to_org_company_nev
     r_bad = client.get("/financial-periods", headers={"Authorization": f"Bearer {tok}", "X-Company-ID": "99999"})
     assert r_bad.status_code == 404, r_bad.text
     assert "99999" in r_bad.text
+
+
+def test_employee_active_inactive_toggle_preserves_history_and_filters_lists(fp_env):
+    h1 = fp_env["h1"]
+    emp_id = fp_env["emp_id"]
+
+    # Record an advance in WageRecord so we verify history stays intact when toggled inactive
+    db = _FpSessionLocal()
+    try:
+        db.add(models.WageRecord(company_id=9201, employee_id=emp_id, date=datetime(2027, 5, 5), description="Advance", amount=500.0, is_paid=True))
+        db.commit()
+    finally:
+        db.close()
+
+    # Toggle employee inactive via PUT /hr/employees/{id}
+    r_inact = client.put(f"/hr/employees/{emp_id}", json={"is_active": False}, headers=h1)
+    assert r_inact.status_code == 200, r_inact.text
+    assert r_inact.json()["is_active"] is False
+
+    # Default listing keeps record available; active_only=true excludes; active_only=false lists inactive
+    all_emps = client.get("/hr/employees", headers=h1).json()
+    assert any(e["id"] == emp_id and e["is_active"] is False for e in all_emps)
+    act_only = client.get("/hr/employees?active_only=true", headers=h1).json()
+    assert all(e["id"] != emp_id for e in act_only)
+    inact_only = client.get("/hr/employees?active_only=false", headers=h1).json()
+    assert any(e["id"] == emp_id for e in inact_only)
+
+    # Employee history & report still accessible while inactive
+    r_rep = client.get(f"/hr/employees/{emp_id}/report?from_date=2027-04-01&to_date=2027-06-30", headers=h1)
+    assert r_rep.status_code == 200, r_rep.text
+    assert r_rep.json()["employee"]["is_active"] is False
+    assert r_rep.json()["summary"]["period_advance_taken"] == 500.0
+
+    # Auto payroll generation without explicit employee_ids skips inactive employees
+    r_pay = client.post(
+        "/hr/payroll/calculate",
+        json={"from_date": "2027-05-01", "to_date": "2027-05-31", "wage_types": ["Daily"]},
+        headers=h1,
+    )
+    assert r_pay.status_code == 200, r_pay.text
+    assert all(p["employee_id"] != emp_id for p in r_pay.json())
+
+    # Reactivate cleanly
+    r_react = client.put(f"/hr/employees/{emp_id}", json={"is_active": True}, headers=h1)
+    assert r_react.status_code == 200, r_react.text
+    assert r_react.json()["is_active"] is True
+
+
+def test_employee_advance_opening_balance_in_ledger_and_report_and_daily_ledger_integration(fp_env):
+    h2 = fp_env["h2"]
+    db = _FpSessionLocal()
+    try:
+        emp2 = models.Employee(company_id=9202, name="Inactive Safe Worker", wage_type="Daily", wage_rate=600.0, is_active=True)
+        cli2 = models.Client(company_id=9202, company_name="Kovai Coir Buyers", contact_person="K", phone="9111111111")
+        ven2 = models.Vendor(company_id=9202, name="Pollachi Fiber Mill", contact_person="P", phone="9222222222")
+        acc2 = models.Account(company_id=9202, name="Co 2 Cash", type="Cash", opening_balance=12000.0, current_balance=12000.0, active=1)
+        db.add_all([emp2, cli2, ven2, acc2])
+        db.commit()
+        db.refresh(emp2)
+        db.refresh(cli2)
+        db.refresh(ven2)
+        db.refresh(acc2)
+        emp2_id, cli2_id, ven2_id, acc2_id = emp2.id, cli2.id, ven2.id, acc2.id
+    finally:
+        db.close()
+
+    # Use existing initial period for Company 9202 created earlier in module fixture
+    existing_periods = client.get("/financial-periods", headers=h2).json()
+    p1_id = existing_periods[0]["id"]
+
+    # Set opening balances for all 4 entity types
+    assert client.post(
+        f"/financial-periods/{p1_id}/opening-balances",
+        json={"entity_type": "employee_advance", "entity_id": emp2_id, "opening_balance": 2000.0, "balance_direction": "debit"},
+        headers=h2,
+    ).status_code == 200
+    assert client.post(
+        f"/financial-periods/{p1_id}/opening-balances",
+        json={"entity_type": "client", "entity_id": cli2_id, "opening_balance": 8000.0, "balance_direction": "debit"},
+        headers=h2,
+    ).status_code == 200
+    assert client.post(
+        f"/financial-periods/{p1_id}/opening-balances",
+        json={"entity_type": "vendor", "entity_id": ven2_id, "opening_balance": 5000.0, "balance_direction": "credit"},
+        headers=h2,
+    ).status_code == 200
+    assert client.post(
+        f"/financial-periods/{p1_id}/opening-balances",
+        json={"entity_type": "payment_account", "entity_id": acc2_id, "opening_balance": 15000.0, "balance_direction": "debit"},
+        headers=h2,
+    ).status_code == 200
+
+    # Payment account opening update syncs back into initial Open period via POST /ledger/accounts + recalculate
+    r_upd_acc = client.post(
+        "/ledger/accounts",
+        json=[{"name": "Co 2 Cash", "type": "Cash", "opening_balance": 18000.0, "current_balance": 18000.0, "active": 1}],
+        headers=h2,
+    )
+    assert r_upd_acc.status_code == 200, r_upd_acc.text
+    r_recalc = client.post(f"/ledger/accounts/{acc2_id}/recalculate", headers=h2)
+    assert r_recalc.status_code == 200, r_recalc.text
+
+    # Record +1000 Advance in FY 2026-27 (WageRecord + Daily Ledger Transaction)
+    db2 = _FpSessionLocal()
+    try:
+        wr = models.WageRecord(company_id=9202, employee_id=emp2_id, date=datetime(2026, 8, 10), description="Advance", amount=1000.0, is_paid=True)
+        db2.add(wr)
+        db2.commit()
+    finally:
+        db2.close()
+    r_adv_tx = client.post(
+        "/ledger/transactions",
+        json=[{
+            "txn_date": "2026-08-10",
+            "txn_type": "Debit",
+            "module": "HR",
+            "category": "Advance",
+            "amount": 1000.0,
+            "payment_account": "Co 2 Cash",
+            "description": f"Employee Advance - Inactive Safe Worker (Emp ID: {emp2_id})",
+        }],
+        headers=h2,
+    )
+    assert r_adv_tx.status_code in (200, 201), r_adv_tx.text
+
+    # Employee Advance Ledger & Employee Report both include Opening Balance (2000 + 1000 = 3000)
+    r_al = client.get(f"/hr/employees/{emp2_id}/advance-ledger?period_id={p1_id}", headers=h2)
+    assert r_al.status_code == 200, r_al.text
+    al = r_al.json()
+    assert al["opening_signed"] == 2000.0
+    assert al["closing_signed"] == 3000.0
+
+    r_rep = client.get(f"/hr/employees/{emp2_id}/report?from_date=2026-04-01&to_date=2027-03-31", headers=h2)
+    assert r_rep.status_code == 200, r_rep.text
+    assert r_rep.json()["summary"]["opening_advance_balance"] == 2000.0
+    assert r_rep.json()["summary"]["current_advance_balance"] == 3000.0
+
+    # Daily Ledger API shows Opening Balance (18000) + Advance Debit (-1000) -> Closing 17000, no duplicates
+    r_dl = client.get(f"/financial-periods/daily-ledger?period_id={p1_id}", headers=h2)
+    assert r_dl.status_code == 200, r_dl.text
+    dl = r_dl.json()
+    assert dl["summary"]["opening_signed"] == 18000.0
+    assert dl["summary"]["total_debit"] == 1000.0
+    assert dl["summary"]["closing_signed"] == 17000.0
+    cash_open_entry = next(e for e in dl["opening_entries"] if e["payment_account"] == "Co 2 Cash")
+    assert cash_open_entry["is_opening_entry"] is True
+    assert cash_open_entry["amount"] == 18000.0
+
+    # Close FY 2026-27 & Carry Forward into FY 2027-28 -> Client/Vendor/Employee/Cash carry forward cleanly
+    r_close = client.post(
+        f"/financial-periods/{p1_id}/close",
+        json={"create_next_period": True, "next_period_name": "FY 2027-28"},
+        headers=h2,
+    )
+    assert r_close.status_code == 200, r_close.text
+    p2_id = r_close.json()["next_period"]["id"]
+
+    # Entity balances endpoint verifies Client 8000 Dr, Vendor 5000 Cr, Emp 3000 Dr, Cash 17000 Dr in FY 2027-28
+    eb_client = client.get(f"/financial-periods/entity-balances?entity_type=client&period_id={p2_id}", headers=h2).json()["items"]
+    assert next(i for i in eb_client if i["entity_id"] == cli2_id)["opening_balance"] == 8000.0
+    eb_vendor = client.get(f"/financial-periods/entity-balances?entity_type=vendor&period_id={p2_id}", headers=h2).json()["items"]
+    assert next(i for i in eb_vendor if i["entity_id"] == ven2_id)["opening_balance"] == 5000.0
+    eb_emp = client.get(f"/financial-periods/entity-balances?entity_type=employee_advance&period_id={p2_id}", headers=h2).json()["items"]
+    assert next(i for i in eb_emp if i["entity_id"] == emp2_id)["opening_balance"] == 3000.0
+
+    r_dl2 = client.get(f"/financial-periods/daily-ledger?period_id={p2_id}", headers=h2).json()
+    assert r_dl2["summary"]["opening_signed"] == 17000.0
+    assert len(r_dl2["transactions"]) == 0
+

@@ -1809,6 +1809,8 @@ class ClientsTab extends StatefulWidget {
 class _ClientsTabState extends State<ClientsTab> {
   List<dynamic> _clients = [];
   List<String> _customerGroups = ['None'];
+  Map<int, Map<String, dynamic>> _clientPeriodBalances = {};
+  String? _activePeriodName;
   bool _isLoading = true;
 
   @override
@@ -1830,10 +1832,31 @@ class _ClientsTabState extends State<ClientsTab> {
         }
       }
 
+      Map<int, Map<String, dynamic>> pMap = {};
+      String? pName;
+      try {
+        final pResp = await api.getEntityPeriodBalances('client');
+        if (pResp != null) {
+          if (pResp['period'] is Map) {
+            pName = (pResp['period'] as Map)['name']?.toString();
+          }
+          for (final row in (pResp['items'] as List?) ?? []) {
+            if (row is Map) {
+              final cid = (row['entity_id'] is num)
+                  ? (row['entity_id'] as num).toInt()
+                  : int.tryParse(row['entity_id']?.toString() ?? '');
+              if (cid != null) pMap[cid] = Map<String, dynamic>.from(row);
+            }
+          }
+        }
+      } catch (_) {}
+
       if (mounted) {
         setState(() {
           _clients = clients;
           _customerGroups = groups;
+          _clientPeriodBalances = pMap;
+          _activePeriodName = pName;
           _isLoading = false;
         });
       }
@@ -1850,6 +1873,10 @@ class _ClientsTabState extends State<ClientsTab> {
         banks = jsonDecode(client['bank_accounts']);
       if (client['upi_ids'] != null) upis = jsonDecode(client['upi_ids']);
     } catch (_) {}
+    final int? cid = (client['id'] is num)
+        ? (client['id'] as num).toInt()
+        : int.tryParse(client['id']?.toString() ?? '');
+    final pBal = cid != null ? _clientPeriodBalances[cid] : null;
 
     showDialog(
       context: context,
@@ -1867,6 +1894,32 @@ class _ClientsTabState extends State<ClientsTab> {
                 _infoRow("Address", client['address'] ?? '-'),
                 _infoRow("GSTIN", client['gstin'] ?? '-'),
                 _infoRow("State", client['state'] ?? '-'),
+                if (pBal != null) ...[
+                  const Divider(),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: Colors.indigo.shade50,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: Colors.indigo.shade200),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Financial Period Balance${_activePeriodName != null ? ' ($_activePeriodName)' : ''}',
+                          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Colors.indigo.shade900),
+                        ),
+                        const SizedBox(height: 4),
+                        _infoRow("Opening Balance", "${FormatService.formatCurrency(((pBal['opening_balance'] ?? pBal['opening_amount']) as num? ?? 0).toDouble())} (${pBal['opening_direction'] == 'credit' ? 'Cr' : 'Dr'})"),
+                        _infoRow("Sales / Debits", FormatService.formatCurrency((pBal['total_increases'] as num? ?? 0).toDouble())),
+                        _infoRow("Receipts / Credits", FormatService.formatCurrency((pBal['total_decreases'] as num? ?? 0).toDouble())),
+                        _infoRow("Closing Balance", "${FormatService.formatCurrency(((pBal['closing_balance'] ?? pBal['closing_amount']) as num? ?? 0).toDouble())} (${pBal['closing_direction'] == 'credit' ? 'Cr' : 'Dr'})"),
+                      ],
+                    ),
+                  ),
+                ],
                 const Divider(),
                 const Text(
                   "Bank Accounts",
@@ -1926,6 +1979,24 @@ class _ClientsTabState extends State<ClientsTab> {
           ),
         ),
         actions: [
+          if (cid != null)
+            TextButton.icon(
+              icon: const Icon(Icons.account_balance, size: 16),
+              label: const Text('Period Ledger'),
+              onPressed: () {
+                Navigator.pop(context);
+                Navigator.push(
+                  this.context,
+                  MaterialPageRoute(
+                    builder: (_) => FinancialPeriodLedgerScreen(
+                      initialEntityType: 'client',
+                      initialEntityId: cid,
+                      screenTitle: 'Client Financial Period Ledger',
+                    ),
+                  ),
+                ).then((_) => _loadClients());
+              },
+            ),
           TextButton(
             onPressed: () => Navigator.pop(context),
             child: const Text("Close"),
@@ -2498,9 +2569,19 @@ class _ClientsTabState extends State<ClientsTab> {
                       ),
                       Expanded(
                         flex: 3,
-                        child: Text(
-                          c['company_name'] ?? 'Unknown',
-                          style: const TextStyle(fontWeight: FontWeight.bold),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              c['company_name'] ?? 'Unknown',
+                              style: const TextStyle(fontWeight: FontWeight.bold),
+                            ),
+                            if (_clientPeriodBalances[(c['id'] is num) ? (c['id'] as num).toInt() : int.tryParse(c['id']?.toString() ?? '')] case final pBal?)
+                              Text(
+                                'Op: ${FormatService.formatCurrency(((pBal['opening_balance'] ?? pBal['opening_amount']) as num? ?? 0).toDouble())} ${pBal['opening_direction'] == 'credit' ? 'Cr' : 'Dr'} • Cl: ${FormatService.formatCurrency(((pBal['closing_balance'] ?? pBal['closing_amount']) as num? ?? 0).toDouble())} ${pBal['closing_direction'] == 'credit' ? 'Cr' : 'Dr'}',
+                                style: TextStyle(fontSize: 10.5, color: Colors.indigo.shade700, fontWeight: FontWeight.w600),
+                              ),
+                          ],
                         ),
                       ),
                       Expanded(
