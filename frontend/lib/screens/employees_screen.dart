@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:pdf/pdf.dart';
@@ -3213,6 +3214,8 @@ class _EmployeePayrollDetailScreenState
     extends State<EmployeePayrollDetailScreen> {
   bool _isLoading = true;
   List<Map<String, dynamic>> _wages = [];
+  List<Map<String, dynamic>> _permissionEntries = [];
+  List<Map<String, dynamic>> _advanceEntries = [];
   double _advanceBalance = 0;
 
   @override
@@ -3223,7 +3226,12 @@ class _EmployeePayrollDetailScreenState
 
   Future<void> _loadPayrollDetails() async {
     final api = Provider.of<ApiService>(context, listen: false);
-    final details = await api.getPayrollDetail(widget.payroll['id']);
+    final payrollId = widget.payroll['id'] as int;
+    final details = await api.getPayrollDetail(payrollId);
+    Map<String, dynamic> breakdownData = {};
+    try {
+      breakdownData = await api.getPayrollDeductionBreakdown(payrollId);
+    } catch (_) {}
 
     final empId = widget.payroll['employee_id'] as int;
     final toDate = widget.payroll['to_date']?.toString() ?? '';
@@ -3239,8 +3247,33 @@ class _EmployeePayrollDetailScreenState
     }
     final savedAdvDed = (widget.payroll['advance_deduction'] as num?)?.toDouble() ?? 0.0;
 
+    final List<Map<String, dynamic>> permEntries = [];
+    final rawPermList = breakdownData['permission_entries'];
+    if (rawPermList is List && rawPermList.isNotEmpty) {
+      for (final item in rawPermList) {
+        if (item is Map) permEntries.add(Map<String, dynamic>.from(item));
+      }
+    }
+    final List<Map<String, dynamic>> advEntries = [];
+    final rawAdvList = breakdownData['advance_entries'];
+    if (rawAdvList is List && rawAdvList.isNotEmpty) {
+      for (final item in rawAdvList) {
+        if (item is Map) advEntries.add(Map<String, dynamic>.from(item));
+      }
+    } else {
+      for (final d in details) {
+        final dd = d['description']?.toString() ?? '';
+        if (dd == 'Advance' || dd == 'Advance Deduction') {
+          advEntries.add(Map<String, dynamic>.from(d));
+        }
+      }
+    }
+
+    if (!mounted) return;
     setState(() {
       _advanceBalance = double.parse((bal + alreadyCountedDed - savedAdvDed).toStringAsFixed(2));
+      _permissionEntries = permEntries;
+      _advanceEntries = advEntries;
       _wages = details
           .where(
             (d) =>
@@ -3291,10 +3324,29 @@ class _EmployeePayrollDetailScreenState
         (widget.payroll['advance_deduction'] as num?)?.toDouble() ?? 0.0;
     final paid = (widget.payroll['paid_amount'] as num?)?.toDouble() ?? 0.0;
     final permHours = (widget.payroll['permission_hours'] as num?)?.toDouble() ?? 0.0;
-    final permDeduction =
-        CalculationService.floorTo5And10((widget.payroll['permission_deduction'] as num?)?.toDouble() ?? 0.0);
+    final rawPerm = (widget.payroll['permission_deduction'] as num?)?.toDouble() ?? 0.0;
+    final permDeduction = rawPerm;
     final jobworkSalary = (widget.payroll['jobwork_salary'] as num?)?.toDouble() ?? 0.0;
-    final roundOff = (widget.payroll['round_off'] as num?)?.toDouble() ?? 0.0;
+
+    double preDedGross = gross;
+    final rawBd = widget.payroll['calculation_breakdown'];
+    Map<String, dynamic> bdMap = {};
+    if (rawBd is String && rawBd.trim().isNotEmpty) {
+      try {
+        final dec = jsonDecode(rawBd);
+        if (dec is Map) bdMap = Map<String, dynamic>.from(dec);
+      } catch (_) {}
+    } else if (rawBd is Map) {
+      bdMap = Map<String, dynamic>.from(rawBd);
+    }
+    if (bdMap['base_wage'] != null) {
+      preDedGross = ((bdMap['base_wage'] as num).toDouble()) +
+          ((bdMap['holiday_additional_pay'] as num?)?.toDouble() ?? (widget.payroll['holiday_additional_pay'] as num?)?.toDouble() ?? 0.0) +
+          ((bdMap['daily_salary_adjustments'] as num?)?.toDouble() ?? (widget.payroll['daily_salary_adjustments'] as num?)?.toDouble() ?? 0.0) +
+          ((bdMap['other_allowances'] as num?)?.toDouble() ?? ((widget.payroll['allowances'] as num?)?.toDouble() ?? jobworkSalary));
+    } else if (bdMap['attendance_salary_is_final_payable'] == true) {
+      preDedGross = gross + rawPerm;
+    }
 
     pdf.addPage(
       pw.Page(
@@ -3389,11 +3441,11 @@ class _EmployeePayrollDetailScreenState
                 mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
                 children: [
                   pw.Text(
-                    'Total Salary (Gross)',
+                    '1. Gross Salary',
                     style: pw.TextStyle(fontWeight: pw.FontWeight.bold),
                   ),
                   pw.Text(
-                    'Rs ${gross.toStringAsFixed(0)}',
+                    'Rs ${preDedGross.toStringAsFixed(0)}',
                     style: pw.TextStyle(fontWeight: pw.FontWeight.bold),
                   ),
                 ],
@@ -3402,33 +3454,38 @@ class _EmployeePayrollDetailScreenState
               pw.Row(
                 mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
                 children: [
-                  pw.Text('Advance Deduction'),
+                  pw.Text('2. Permission Deduction Salary ($permHours hrs)'),
+                  pw.Text(
+                    'Rs ${permDeduction.toStringAsFixed(0)}',
+                    style: const pw.TextStyle(color: PdfColors.red700),
+                  ),
+                ],
+              ),
+              pw.SizedBox(height: 5),
+              pw.Row(
+                mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                children: [
+                  pw.Text('3. Advance Payment Deduction Salary'),
                   pw.Text(
                     'Rs ${ded.toStringAsFixed(0)}',
                     style: const pw.TextStyle(color: PdfColors.red700),
                   ),
                 ],
               ),
-              if (permDeduction > 0) ...[
-                pw.SizedBox(height: 5),
-                pw.Row(
-                  mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-                  children: [
-                    pw.Text('Permission Deduction ($permHours hrs)'),
-                    pw.Text(
-                      'Rs ${permDeduction.toStringAsFixed(0)}',
-                      style: const pw.TextStyle(color: PdfColors.red700),
-                    ),
-                  ],
-                ),
-              ],
               pw.SizedBox(height: 5),
               pw.Row(
                 mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
                 children: [
-                  pw.Text('Net Salary', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 16, color: PdfColors.green800)),
+                  pw.Text('4. Final Net Salary', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 16, color: PdfColors.green800)),
                   pw.Text(
-                    'Rs ${((widget.payroll['net_salary'] as num?)?.toDouble() ?? CalculationService.ceilTo5And10(gross - ded - permDeduction)).toStringAsFixed(0)}',
+                    'Rs ${(() {
+                      final unrounded = preDedGross - permDeduction - ded;
+                      final saved = (widget.payroll['net_salary'] as num?)?.toDouble();
+                      if (saved != null && (saved - unrounded).abs() >= 0.01) {
+                        return saved;
+                      }
+                      return CalculationService.ceilTo10(unrounded);
+                    })().toStringAsFixed(0)}',
                     style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 16, color: PdfColors.green800),
                   ),
                 ],
@@ -3477,15 +3534,50 @@ class _EmployeePayrollDetailScreenState
         (widget.payroll['advance_received'] as num?)?.toDouble() ?? 0.0;
     final advanceDeduction =
         (widget.payroll['advance_deduction'] as num?)?.toDouble() ?? 0.0;
-    final permDeduction =
-        CalculationService.floorTo5And10((widget.payroll['permission_deduction'] as num?)?.toDouble() ?? 0.0);
+    final rawPermDed = (widget.payroll['permission_deduction'] as num?)?.toDouble() ?? 0.0;
+    final permDeduction = rawPermDed;
     final roundOff = (widget.payroll['round_off'] as num?)?.toDouble() ?? 0.0;
     final paidAmount =
         (widget.payroll['paid_amount'] as num?)?.toDouble() ?? 0.0;
     final balance = (widget.payroll['balance'] as num?)?.toDouble() ?? 0.0;
-    
-    final unroundedNet = grossSalary - advanceDeduction - permDeduction;
-    final roundedNet = (widget.payroll['net_salary'] as num?)?.toDouble() ?? CalculationService.ceilTo5And10(unroundedNet);
+
+    bool attendanceIncludesPerm = false;
+    double preDeductionGrossSalary = grossSalary;
+    double preDeductionAttendanceSalary = attendanceSalary;
+    final rawBd = widget.payroll['calculation_breakdown'];
+    Map<String, dynamic> bdMap = {};
+    if (rawBd is String && rawBd.trim().isNotEmpty) {
+      try {
+        final dec = jsonDecode(rawBd);
+        if (dec is Map) bdMap = Map<String, dynamic>.from(dec);
+      } catch (_) {}
+    } else if (rawBd is Map) {
+      bdMap = Map<String, dynamic>.from(rawBd);
+    }
+    attendanceIncludesPerm = bdMap['attendance_salary_is_final_payable'] == true;
+    if (bdMap['base_wage'] != null) {
+      final double bw = (bdMap['base_wage'] as num).toDouble();
+      final double ha = (bdMap['holiday_additional_pay'] as num?)?.toDouble() ??
+          (widget.payroll['holiday_additional_pay'] as num?)?.toDouble() ??
+          0.0;
+      final double adj = (bdMap['daily_salary_adjustments'] as num?)?.toDouble() ??
+          (widget.payroll['daily_salary_adjustments'] as num?)?.toDouble() ??
+          0.0;
+      final double oa = (bdMap['other_allowances'] as num?)?.toDouble() ??
+          ((widget.payroll['allowances'] as num?)?.toDouble() ?? jobworkSalary);
+      preDeductionGrossSalary = double.parse((bw + ha + adj + oa).toStringAsFixed(2));
+      preDeductionAttendanceSalary = double.parse((bw + ha + adj).toStringAsFixed(2));
+    } else if (attendanceIncludesPerm) {
+      preDeductionGrossSalary = double.parse((grossSalary + rawPermDed).toStringAsFixed(2));
+      preDeductionAttendanceSalary = double.parse((attendanceSalary + rawPermDed).toStringAsFixed(2));
+    }
+
+    final unroundedNet = preDeductionGrossSalary - permDeduction - advanceDeduction;
+    final savedNet = (widget.payroll['net_salary'] as num?)?.toDouble();
+    final autoRoundedNet = CalculationService.ceilTo10(unroundedNet);
+    final roundedNet = (savedNet != null && (savedNet - unroundedNet).abs() >= 0.01)
+        ? savedNet
+        : autoRoundedNet;
 
     return Scaffold(
       appBar: AppBar(
@@ -3530,6 +3622,7 @@ class _EmployeePayrollDetailScreenState
                   ],
                   const SizedBox(height: 24),
 
+                  // 1. Gross Salary (Before Any Deductions)
                   Card(
                     elevation: 1,
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
@@ -3537,48 +3630,136 @@ class _EmployeePayrollDetailScreenState
                       initiallyExpanded: false,
                       leading: Icon(Icons.account_balance_wallet_outlined, color: Colors.blue.shade700),
                       title: const Text(
-                        'Earning Details',
+                        '1. Gross Salary',
                         style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
                       ),
                       subtitle: Text(
-                        'Gross: ${FormatService.currencySymbol}${grossSalary.toStringAsFixed(0)}',
+                        'Gross Salary (Before Deductions): ${FormatService.currencySymbol}${preDeductionGrossSalary.toStringAsFixed(0)}',
                         style: TextStyle(fontSize: 12, color: Colors.blue.shade700, fontWeight: FontWeight.w600),
                       ),
                       childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
                       children: [
-                        _summaryRow('Attendance Salary', attendanceSalary, Colors.black87),
+                        _summaryRow('Attendance Salary (Before Permission)', preDeductionAttendanceSalary, Colors.black87),
                         _summaryRow('Job Work Salary', jobworkSalary, Colors.black87),
                         const Divider(height: 12),
-                        _summaryRow('Gross Salary', grossSalary, Colors.blue.shade800, isBold: true),
+                        _summaryRow('Gross Salary', preDeductionGrossSalary, Colors.blue.shade800, isBold: true),
                       ],
                     ),
                   ),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 14),
 
-                  const Text(
-                    'ADVANCES',
-                    style: TextStyle(
-                      fontWeight: FontWeight.bold,
-                      fontSize: 14,
-                      letterSpacing: 1,
+                  // 2. Permission Deduction Salary
+                  Card(
+                    elevation: 1,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    child: Padding(
+                      padding: const EdgeInsets.all(14),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '2. PERMISSION DEDUCTION SALARY',
+                            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5, letterSpacing: 0.7, color: Colors.red.shade900),
+                          ),
+                          const Divider(height: 14),
+                          _summaryRow('Permission Deduction Salary', permDeduction, Colors.red.shade700, isBold: true),
+                          if (_permissionEntries.isNotEmpty) ...[
+                            const Divider(height: 12),
+                            ..._permissionEntries.map((pe) {
+                              final dDate = pe['date']?.toString() ?? '';
+                              final hrs = (pe['permission_hours'] as num?)?.toDouble() ?? 0.0;
+                              final amt = (pe['permission_deduction'] as num?)?.toDouble() ?? 0.0;
+                              final reason = (pe['permission_reason']?.toString() ?? '').trim();
+                              return Padding(
+                                padding: const EdgeInsets.symmetric(vertical: 4),
+                                child: Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Text('$dDate • ${hrs.toStringAsFixed(2)} hrs', style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500)),
+                                          if (reason.isNotEmpty)
+                                            Text('Reason: $reason', style: TextStyle(fontSize: 11.5, color: Colors.grey.shade700)),
+                                        ],
+                                      ),
+                                    ),
+                                    Text(
+                                      '-${FormatService.currencySymbol}${amt.toStringAsFixed(amt == amt.roundToDouble() ? 0 : 2)}',
+                                      style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold, color: Colors.red.shade700),
+                                    ),
+                                  ],
+                                ),
+                              );
+                            }),
+                          ],
+                        ],
+                      ),
                     ),
                   ),
-                  const Divider(height: 16),
-                  _summaryRow(
-                    'Total Advance Balance',
-                    _advanceBalance,
-                    _advanceBalance > 0
-                        ? Colors.red.shade700
-                        : Colors.green.shade700,
-                    isBold: true,
-                  ),
-                  _summaryRow(
-                    'Advance Deduction',
-                    advanceDeduction,
-                    Colors.red.shade700,
-                  ),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 14),
 
+                  // 3. Advance Payment Deduction Salary
+                  Card(
+                    elevation: 1,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    child: Padding(
+                      padding: const EdgeInsets.all(14),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '3. ADVANCE PAYMENT DEDUCTION SALARY',
+                            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5, letterSpacing: 0.7, color: Colors.orange.shade900),
+                          ),
+                          const Divider(height: 14),
+                          _summaryRow(
+                            'Total Advance Balance',
+                            _advanceBalance,
+                            _advanceBalance > 0 ? Colors.red.shade700 : Colors.green.shade700,
+                            isBold: true,
+                          ),
+                          _summaryRow('Advance Payment Deduction Salary', advanceDeduction, Colors.red.shade700, isBold: true),
+                          if (_advanceEntries.isNotEmpty) ...[
+                            const Divider(height: 12),
+                            ..._advanceEntries.map((ae) {
+                              final dDate = ae['date']?.toString() ?? '';
+                              final desc = ae['description']?.toString() ?? 'Advance';
+                              final rem = (ae['remarks']?.toString() ?? '').trim();
+                              final amt = (ae['amount'] as num?)?.toDouble() ?? 0.0;
+                              final isRec = desc == 'Advance Deduction';
+                              return Padding(
+                                padding: const EdgeInsets.symmetric(vertical: 4),
+                                child: Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Text('$desc • $dDate', style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500)),
+                                          if (rem.isNotEmpty)
+                                            Text('Reference / Reason: $rem', style: TextStyle(fontSize: 11.5, color: Colors.grey.shade700)),
+                                        ],
+                                      ),
+                                    ),
+                                    Text(
+                                      '${isRec ? '-' : '+'}${FormatService.currencySymbol}${amt.toStringAsFixed(amt == amt.roundToDouble() ? 0 : 2)}',
+                                      style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold, color: isRec ? Colors.red.shade700 : Colors.orange.shade800),
+                                    ),
+                                  ],
+                                ),
+                              );
+                            }),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+
+                  // 4. Final Net Salary
                   Container(
                     padding: const EdgeInsets.all(14),
                     decoration: BoxDecoration(
@@ -3590,7 +3771,7 @@ class _EmployeePayrollDetailScreenState
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'PAYROLL NET PAYABLE',
+                          '4. FINAL NET SALARY',
                           style: TextStyle(
                             fontWeight: FontWeight.bold,
                             fontSize: 12,
@@ -3599,7 +3780,10 @@ class _EmployeePayrollDetailScreenState
                           ),
                         ),
                         const Divider(height: 14),
-                        _summaryRow('Net Salary', unroundedNet, Colors.black87, isBold: true),
+                        _summaryRow('Gross Salary', preDeductionGrossSalary, Colors.blue.shade800),
+                        _summaryRow('Permission Deduction Salary', permDeduction, Colors.red.shade700),
+                        _summaryRow('Advance Payment Deduction Salary', advanceDeduction, Colors.red.shade700),
+                        const Divider(height: 10),
                         _summaryRow('Final Net Salary', roundedNet, Colors.green.shade800, isBold: true),
                       ],
                     ),

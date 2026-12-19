@@ -340,6 +340,19 @@ class CalculationService {
     return res == 0.0 ? 0.0 : res;
   }
 
+  /// Rounds `value` up toward +infinity to the nearest ₹10 multiple (e.g. 12341 -> 12350, 12350 -> 12350, 12351 -> 12360).
+  static double ceilTo10(double value) {
+    if (!value.isFinite) return 0.0;
+    final double cleaned = double.parse(value.toStringAsFixed(4));
+    final int scaled = (cleaned * 10000).round();
+    const int step = 100000;
+    final int resScaled = scaled >= 0
+        ? ((scaled + step - 1) ~/ step) * step
+        : -((-scaled ~/ step) * step);
+    final double res = resScaled / 10000.0;
+    return res == 0.0 ? 0.0 : res;
+  }
+
   static double calculateNetSalary({
     required double grossSalary,
     double advanceDeduction = 0.0,

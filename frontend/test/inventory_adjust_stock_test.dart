@@ -27,6 +27,7 @@ class _FakeInventoryApiService extends ApiService {
     double? newStockSecondary,
     double? openingStockPrimary,
     double? openingStockSecondary,
+    bool openingOnlyUpdate = false,
     bool allowIndependentSecondary = false,
     String? lastEditedUnit,
     String? idempotencyKey,
@@ -37,6 +38,7 @@ class _FakeInventoryApiService extends ApiService {
       'secondary': newStockSecondary,
       'opening_primary': openingStockPrimary,
       'opening_secondary': openingStockSecondary,
+      'opening_only_update': openingOnlyUpdate,
       'allow_independent_secondary': allowIndependentSecondary,
       'reason': reason,
       'last_edited_unit': lastEditedUnit,
@@ -433,6 +435,89 @@ void main() {
       expect(saved!['opening_secondary'], 4.0);
       expect(saved!['primary'], 110.0);
       expect(saved!['secondary'], 6.0);
+    });
+
+    testWidgets('uses conversion ratio and stockBreakdown for Current & Opening Secondary when stale', (tester) async {
+      final staleAutoProduct = {
+        'id': 41,
+        'name': 'Coir Bales Auto',
+        'primary_unit': 'KG',
+        'secondary_unit': 'Bundles',
+        'conversion_factor': 25.0,
+        'auto_convert': true,
+        'opening_stock_primary': 100.0,
+        'opening_stock_secondary': 0.0, // stale DB value
+        'stock_primary': 500.0,
+        'stock_secondary': 0.0, // stale DB value
+      };
+
+      await tester.pumpWidget(
+        _wrapWithDialog(
+          product: staleAutoProduct,
+          onSave: ({
+            required double primaryQty,
+            double? secondaryQty,
+            double? openingPrimaryQty,
+            double? openingSecondaryQty,
+            required String reason,
+            required String lastEditedUnit,
+            required String idempotencyKey,
+          }) async {},
+        ),
+      );
+
+      // Opening Secondary = 100 / 25 = 4; Current Secondary = 500 / 25 = 20 (never stale 0!)
+      expect(
+        tester.widget<TextFormField>(find.byKey(const Key('adjust_opening_secondary_field'))).controller!.text,
+        '4',
+      );
+      expect(
+        tester.widget<TextFormField>(find.byKey(const Key('adjust_secondary_field'))).controller!.text,
+        '20',
+      );
+      expect(find.textContaining('20 Bundles'), findsOneWidget);
+
+      // When stockBreakdown provides live Opening + Purchases + Production - Sales (450 KG / 18 Bundles)
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: AdjustStockDialog(
+              key: const ValueKey('breakdown_dialog'),
+              product: staleAutoProduct,
+              stockBreakdown: const {
+                'opening_stock_primary': 100.0,
+                'opening_stock_secondary': 4.0,
+                'purchases_primary': 400.0,
+                'production_primary': 50.0,
+                'rm_consumption_primary': 25.0,
+                'sales_primary': 75.0,
+                'computed_stock_primary': 450.0,
+                'computed_stock_secondary': 18.0,
+                'has_manual_adjustment': false,
+              },
+              onSave: ({
+                required double primaryQty,
+                double? secondaryQty,
+                double? openingPrimaryQty,
+                double? openingSecondaryQty,
+                required String reason,
+                required String lastEditedUnit,
+                required String idempotencyKey,
+              }) async {},
+            ),
+          ),
+        ),
+      );
+
+      expect(
+        tester.widget<TextFormField>(find.byKey(const Key('adjust_primary_field'))).controller!.text,
+        '450',
+      );
+      expect(
+        tester.widget<TextFormField>(find.byKey(const Key('adjust_secondary_field'))).controller!.text,
+        '18',
+      );
+      expect(find.textContaining('18 Bundles'), findsOneWidget);
     });
   });
 }

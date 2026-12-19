@@ -1952,6 +1952,120 @@ def get_payroll(payroll_id: int, company_id: int = Depends(auth.get_current_comp
     return p
 
 
+@router.get("/payroll/{payroll_id}/deduction-breakdown")
+def get_payroll_deduction_breakdown(
+    payroll_id: int,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(require_permission("hr", "read")),
+    db: Session = Depends(get_tenant_db),
+):
+    """Returns detailed permission deduction entries and advance/recovery entries for a payroll."""
+    _ensure_payroll_payment_columns(db)
+    p = db.query(models.Payroll).filter(
+        models.Payroll.company_id == company_id,
+        models.Payroll.id == payroll_id,
+    ).first()
+    if not p:
+        raise HTTPException(status_code=404, detail="Payroll not found")
+
+    from_str = str(getattr(p, "from_date", "") or "")[:10]
+    to_str = str(getattr(p, "to_date", "") or "")[:10]
+
+    # 1. Merge stored breakdown daily_entries with live Attendance reasons/records for the period
+    bd_daily: dict[str, dict] = {}
+    raw_bd = getattr(p, "calculation_breakdown", None)
+    if raw_bd:
+        try:
+            bd_obj = json.loads(raw_bd) if isinstance(raw_bd, str) else raw_bd
+            if isinstance(bd_obj, dict):
+                for entry in bd_obj.get("daily_entries") or []:
+                    if not isinstance(entry, dict):
+                        continue
+                    d_iso = str(entry.get("date") or "")[:10]
+                    if d_iso:
+                        bd_daily[d_iso] = entry
+        except Exception:
+            pass
+
+    att_q = db.query(models.Attendance).filter(
+        models.Attendance.employee_id == p.employee_id,
+        (models.Attendance.company_id == company_id) | (models.Attendance.company_id.is_(None)),
+    )
+    if from_str:
+        att_q = att_q.filter(models.Attendance.date >= f"{from_str} 00:00:00")
+    if to_str:
+        att_q = att_q.filter(models.Attendance.date <= f"{to_str} 23:59:59")
+    atts = att_q.order_by(models.Attendance.date.asc(), models.Attendance.id.asc()).all()
+
+    att_by_date: dict[str, list[models.Attendance]] = {}
+    for a in atts:
+        d_raw = a.date.strftime("%Y-%m-%d") if hasattr(a.date, "strftime") else str(a.date or "")[:10]
+        if d_raw:
+            att_by_date.setdefault(d_raw, []).append(a)
+
+    permission_entries: list[dict] = []
+    all_dates = sorted(set(bd_daily.keys()) | set(att_by_date.keys()))
+    conv_rate = float(getattr(p, "effective_conversion_rate", 0.0) or getattr(p, "hourly_based_salary", 0.0) or 0.0)
+    for d_iso in all_dates:
+        bd_row = bd_daily.get(d_iso, {})
+        att_rows = att_by_date.get(d_iso, [])
+        perm_hrs = float(bd_row.get("permission_hours") or 0.0)
+        if perm_hrs <= 0 and att_rows:
+            perm_hrs = sum(max(0.0, float(getattr(r, "permission_hours", 0.0) or 0.0)) for r in att_rows)
+        perm_ded = float(bd_row.get("permission_deduction") or 0.0)
+        if perm_ded <= 0 and perm_hrs > 0 and conv_rate > 0:
+            perm_ded = round(perm_hrs * conv_rate, 2)
+        reason_parts = []
+        bd_reason = str(bd_row.get("permission_reason") or "").strip()
+        if bd_reason:
+            reason_parts.append(bd_reason)
+        for r in att_rows:
+            rr = str(getattr(r, "permission_reason", None) or "").strip()
+            if rr and rr not in reason_parts:
+                reason_parts.append(rr)
+        reason_str = "; ".join(reason_parts)
+        status_str = str(bd_row.get("status") or (att_rows[-1].status if att_rows else "") or "")
+        if perm_hrs > 0 or perm_ded > 0 or reason_str:
+            permission_entries.append({
+                "date": d_iso,
+                "status": status_str,
+                "permission_hours": round(perm_hrs, 2),
+                "permission_reason": reason_str or None,
+                "permission_deduction": round(perm_ded, 2),
+            })
+
+    # 2. Advance & Advance Deduction entries for this employee/payroll
+    wr_q = db.query(models.WageRecord).filter(
+        models.WageRecord.employee_id == p.employee_id,
+        (models.WageRecord.company_id == company_id) | (models.WageRecord.company_id.is_(None)),
+        models.WageRecord.description.in_(("Advance", "Advance Deduction")),
+    ).order_by(models.WageRecord.date.asc(), models.WageRecord.id.asc()).all()
+
+    advance_entries: list[dict] = []
+    for wr in wr_q:
+        d_raw = wr.date.strftime("%Y-%m-%d") if hasattr(wr.date, "strftime") else str(wr.date or "")[:10]
+        is_for_this_payroll = getattr(wr, "payroll_id", None) == p.id
+        within_cutoff = (not to_str) or (not d_raw) or (d_raw <= to_str)
+        if wr.description == "Advance Deduction" and not is_for_this_payroll:
+            continue
+        if wr.description == "Advance" and not (is_for_this_payroll or within_cutoff):
+            continue
+        advance_entries.append({
+            "id": wr.id,
+            "date": d_raw,
+            "description": wr.description,
+            "remarks": getattr(wr, "remarks", None),
+            "amount": round(float(wr.amount or 0.0), 2),
+            "payroll_id": getattr(wr, "payroll_id", None),
+        })
+
+    return {
+        "payroll_id": p.id,
+        "permission_entries": permission_entries,
+        "advance_entries": advance_entries,
+    }
+
+
 @router.put("/payroll/{payroll_id}/remarks", response_model=schemas.Payroll)
 def update_payroll_remarks(
     payroll_id: int,

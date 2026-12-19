@@ -67,6 +67,9 @@ def create_product(
     _require_product_permission(db, reg_db, current_user, company_id, "create")
     _validate_product_subtype(db, product.type_id, getattr(product, "sub_type_id", None))
     db_product = models.Product(company_id=company_id, **product.dict())
+    if float(getattr(db_product, "opening_stock_primary", 0.0) or 0.0) > 0 and float(db_product.stock_primary or 0.0) == 0.0:
+        db_product.stock_primary = float(db_product.opening_stock_primary)
+    _sync_secondary_stock_from_primary(db_product, delta_primary=0.0)
     db.add(db_product)
     try:
         db.commit()
@@ -106,54 +109,132 @@ def get_stock_at_date(
     db: Session = Depends(get_tenant_db)
 ):
     _require_product_permission(db, reg_db, current_user, company_id, "read")
+    comp_filter = lambda col: (col == company_id) | (col.is_(None))
     products = db.query(models.Product).filter(
-        (models.Product.company_id == company_id) | (models.Product.company_id.is_(None))
-    ).options(joinedload(models.Product.product_type)).all()
-    
+        comp_filter(models.Product.company_id)
+    ).options(
+        joinedload(models.Product.product_type),
+        joinedload(models.Product.sub_type),
+    ).all()
+    prod_map = {p.id: p for p in products}
+    ratios_by_rm: dict[int, list] = {}
+    for ratio in db.query(models.RatioConfig).filter(comp_filter(models.RatioConfig.company_id)).all():
+        ratios_by_rm.setdefault(ratio.raw_material_product_id, []).append(ratio)
+
     result = []
     for product in products:
         # 1. Production increases (finished goods) after date
-        production_after = db.query(func.sum(models.ProductEntry.quantity_primary_produced))\
-            .filter(models.ProductEntry.product_id == product.id, models.ProductEntry.date > target_date).scalar() or 0.0
+        prod_entries_after = (
+            db.query(models.ProductEntry)
+            .filter(
+                comp_filter(models.ProductEntry.company_id),
+                models.ProductEntry.product_id == product.id,
+                models.ProductEntry.date > target_date,
+            )
+            .all()
+        )
+        production_after = 0.0
+        for pe in prod_entries_after:
+            production_after += _calc_entry_primary_qty(pe, product)
 
         # 2. Purchases increases (raw materials) after date
-        purchases_after = db.query(func.sum(models.RawMaterialPurchase.quantity_primary))\
-            .filter(models.RawMaterialPurchase.product_id == product.id, models.RawMaterialPurchase.date > target_date).scalar() or 0.0
+        pur_after = (
+            db.query(models.RawMaterialPurchase)
+            .filter(
+                comp_filter(models.RawMaterialPurchase.company_id),
+                models.RawMaterialPurchase.product_id == product.id,
+                models.RawMaterialPurchase.date > target_date,
+            )
+            .all()
+        )
+        purchases_after = 0.0
+        for pur in pur_after:
+            qp, _ = _calc_purchase_primary_and_secondary(pur, product)
+            purchases_after += qp
 
         # 3. Sales decreases (finished goods) after date
-        sales_after = db.query(func.sum(models.InvoiceItem.quantity))\
-            .join(models.Invoice, models.InvoiceItem.invoice_id == models.Invoice.id)\
-            .filter(models.InvoiceItem.product_id == product.id, models.Invoice.date > target_date).scalar() or 0.0
+        inv_items_after = (
+            db.query(models.InvoiceItem, models.Invoice)
+            .join(models.Invoice, models.InvoiceItem.invoice_id == models.Invoice.id)
+            .filter(
+                comp_filter(models.Invoice.company_id),
+                models.InvoiceItem.product_id == product.id,
+                models.Invoice.date > target_date,
+            )
+            .all()
+        )
+        sales_after = 0.0
+        for item, inv in inv_items_after:
+            if not _is_active_sales_invoice(inv):
+                continue
+            sales_after += _calc_invoice_item_primary_qty(item, product)
 
         # 4. Consumption decreases (raw materials) after date
         consumption_after = 0.0
-        ratios = db.query(models.RatioConfig).filter(
-            (models.RatioConfig.company_id == company_id) | (models.RatioConfig.company_id.is_(None)),
-            models.RatioConfig.raw_material_product_id == product.id
-        ).all()
-        for ratio in ratios:
-            prod_of_fg_after = db.query(func.sum(models.ProductEntry.quantity_primary_produced))\
-                .filter(models.ProductEntry.product_id == ratio.product_id, models.ProductEntry.date > target_date).scalar() or 0.0
-            fg_qty = float(getattr(ratio, "fg_qty", 0) or 0)
-            rm_qty = float(getattr(ratio, "rm_qty", 0) or 0)
-            per_unit_req = (rm_qty / fg_qty) if (fg_qty > 0 and rm_qty > 0) else float(getattr(ratio, "raw_material_qty_required", 0) or 0)
-            consumption_after += (prod_of_fg_after * per_unit_req)
+        for ratio in ratios_by_rm.get(product.id, []):
+            fg_entries = (
+                db.query(models.ProductEntry)
+                .filter(
+                    comp_filter(models.ProductEntry.company_id),
+                    models.ProductEntry.product_id == ratio.product_id,
+                    models.ProductEntry.date > target_date,
+                )
+                .all()
+            )
+            fg_prod = prod_map.get(ratio.product_id)
+            for fg_entry in fg_entries:
+                consumption_after += _calc_ratio_consumption_qty(fg_entry, ratio, fg_prod, product)
+
+        # 5. Manual RM adjustments/consumptions after date
+        manual_rm_net_after = 0.0
+        manual_rm_after = (
+            db.query(models.InventoryLedger)
+            .filter(
+                comp_filter(models.InventoryLedger.company_id),
+                models.InventoryLedger.item_id == product.id,
+                models.InventoryLedger.item_type == "Product",
+                models.InventoryLedger.date > target_date,
+            )
+            .all()
+        )
+        for lr in manual_rm_after:
+            if "manual rm" in str(lr.source_module or "").lower():
+                q = float(lr.quantity or 0.0)
+                manual_rm_net_after += q if lr.transaction_type == "StockIn" else -q
 
         # Historical Stock = Current Stock - (Increases After) + (Decreases After)
-        stock_at_date = float(product.stock_primary or 0.0) - (production_after + purchases_after) + (sales_after + consumption_after)
-        
+        stock_at_date = round(
+            float(product.stock_primary or 0.0)
+            - (production_after + purchases_after)
+            + (sales_after + consumption_after)
+            - manual_rm_net_after,
+            4,
+        )
+        conv = float(getattr(product, "conversion_factor", 1.0) or 1.0)
+        sec_at_date = (
+            round(stock_at_date / conv, 4)
+            if (_has_secondary_unit(product) and conv > 0)
+            else None
+        )
+
         prod_dict = {
             "id": product.id,
             "name": product.name,
             "type_id": product.type_id,
+            "sub_type_id": getattr(product, "sub_type_id", None),
             "primary_unit": product.primary_unit,
             "secondary_unit": product.secondary_unit,
             "conversion_factor": product.conversion_factor,
+            "auto_convert": bool(getattr(product, "auto_convert", False)),
+            "opening_stock_primary": round(float(getattr(product, "opening_stock_primary", 0.0) or 0.0), 4),
+            "opening_stock_secondary": getattr(product, "opening_stock_secondary", None),
             "stock_primary": stock_at_date,
-            "product_type": {"id": product.product_type.id, "name": product.product_type.name} if product.product_type else None
+            "stock_secondary": sec_at_date,
+            "product_type": {"id": product.product_type.id, "name": product.product_type.name} if product.product_type else None,
+            "sub_type": {"id": product.sub_type.id, "name": product.sub_type.name} if getattr(product, "sub_type", None) else None,
         }
         result.append(prod_dict)
-        
+
     return result
 
 
@@ -205,10 +286,26 @@ def apply_stock_delta(
     if not product:
         raise HTTPException(status_code=404, detail="Product not found.")
 
-    product.stock_primary = round(float(product.stock_primary or 0.0) + delta, 4)
+    # Idempotency guard: if the product is NOT locked by a manual Inventory Adjustment,
+    # recompute stock directly from Opening Balance + Purchases + Production - RM Consumption - Sales
+    # so sync-router hooks and client delta calls never double-count the same bill/entry.
+    _stock_map, _sec_map, adjusted_pids = _compute_company_stock_breakdown(
+        db, getattr(product, "company_id", None) or company_id, {product.id: product}
+    )
+    if product.id not in adjusted_pids:
+        sync_product_stock_from_sources(db, company_id, product, skip_if_manually_adjusted=True)
+    else:
+        product.stock_primary = round(float(product.stock_primary or 0.0) + delta, 4)
+        delta_sec_raw = payload.get("delta_secondary")
+        delta_sec = float(delta_sec_raw) if delta_sec_raw is not None else None
+        _sync_secondary_stock_from_primary(product, delta_primary=delta, delta_secondary=delta_sec)
     db.commit()
     db.refresh(product)
-    return {"id": product.id, "stock_primary": product.stock_primary}
+    return {
+        "id": product.id,
+        "stock_primary": product.stock_primary,
+        "stock_secondary": getattr(product, "stock_secondary", None),
+    }
 
 
 def _has_secondary_unit(product: models.Product) -> bool:
@@ -339,23 +436,29 @@ def adjust_product_stock(
 
     opening_pri_raw = _parse_non_negative_stock_qty(payload.get("opening_stock_primary"), "opening_stock_primary")
     opening_sec_raw = _parse_non_negative_stock_qty(payload.get("opening_stock_secondary"), "opening_stock_secondary")
+    opening_only_update = bool(payload.get("opening_only_update"))
 
-    # Allow opening-stock-only calls by shifting current stock by the opening-stock delta
+    # Allow opening-stock-only calls by computing current stock cleanly from Opening + Purchases + Production - Sales
     effective_payload = dict(payload)
-    if effective_payload.get("new_stock_primary") is None and effective_payload.get("new_stock_secondary") is None and (
-        opening_pri_raw is not None or opening_sec_raw is not None
-    ):
+    caller_specified_current = (
+        effective_payload.get("new_stock_primary") is not None
+        or effective_payload.get("new_stock_secondary") is not None
+    )
+    if (opening_only_update or not caller_specified_current) and (opening_pri_raw is not None or opening_sec_raw is not None):
+        stock_map_chk, sec_map_chk, _adjusted_pids_chk = _compute_company_stock_breakdown(
+            db, company_id, {product.id: product}
+        )
         old_op_pri = float(getattr(product, "opening_stock_primary", 0.0) or 0.0)
         new_op_pri_calc = round(opening_pri_raw, 4) if opening_pri_raw is not None else old_op_pri
         delta_op_pri = new_op_pri_calc - old_op_pri
-        cur_p_calc = max(0.0, round(float(product.stock_primary or 0.0) + delta_op_pri, 4))
-        effective_payload["new_stock_primary"] = cur_p_calc
+        cur_p_calc = round(stock_map_chk.get(product.id, 0.0) + delta_op_pri, 4)
+        effective_payload["new_stock_primary"] = max(0.0, cur_p_calc)
         if opening_sec_raw is not None and _has_secondary_unit(product):
             old_op_sec = float(getattr(product, "opening_stock_secondary", 0.0) or 0.0)
-            old_cur_sec = getattr(product, "stock_secondary", None)
+            old_cur_sec = sec_map_chk.get(product.id)
             if old_cur_sec is None:
                 c = float(getattr(product, "conversion_factor", 1.0) or 1.0)
-                old_cur_sec = round(float(product.stock_primary or 0.0) / c, 4) if c > 0 else 0.0
+                old_cur_sec = round(cur_p_calc / c, 4) if c > 0 else 0.0
             effective_payload["new_stock_secondary"] = max(0.0, round(float(old_cur_sec) + (opening_sec_raw - old_op_sec), 4))
 
     final_primary, final_secondary, conv_factor, has_secondary = _resolve_adjusted_stock_quantities(product, effective_payload)
@@ -394,7 +497,7 @@ def adjust_product_stock(
             models.InventoryLedger.company_id == company_id,
             models.InventoryLedger.item_id == product.id,
             models.InventoryLedger.item_type == "Product",
-            models.InventoryLedger.source_module == "Inventory Adjustment",
+            models.InventoryLedger.source_module.in_(("Inventory Adjustment", "Opening Balance")),
             models.InventoryLedger.offline_id == idempotency_key,
         ).first()
         if existing_idempotent:
@@ -436,14 +539,30 @@ def adjust_product_stock(
     else:
         notes = f"Stock Adjustment: {reason} ({final_primary:g} {p_unit})"[:255]
 
-    if abs(diff) < 1e-6 and not opening_changed and (diff_secondary is None or abs(diff_secondary) < 1e-6):
+    # Record Opening Balance updates separately so they do not block
+    # automatic bill-based stock recalculation for Purchases, Production & Sales.
+    stock_map_pre, _sec_pre, adj_pre = _compute_company_stock_breakdown(db, company_id, {product.id: product})
+    was_in_sync_with_bills = (product.id not in adj_pre) and abs(current_stock - stock_map_pre.get(product.id, 0.0)) < 1e-4
+
+    is_pure_opening_update = False
+    if opening_only_update or (opening_changed and not caller_specified_current):
+        is_pure_opening_update = True
+    elif opening_changed and was_in_sync_with_bills:
+        delta_op_pri_chk = float(new_opening_pri or 0.0) - float(getattr(product, "opening_stock_primary", 0.0) or 0.0)
+        shifted_only_by_opening = abs(final_primary - max(0.0, round(current_stock + delta_op_pri_chk, 4))) < 1e-4
+        if shifted_only_by_opening:
+            is_pure_opening_update = True
+
+    ledger_source_module = "Opening Balance" if is_pure_opening_update else "Inventory Adjustment"
+
+    if abs(diff) < 1e-6 and not opening_changed and (diff_secondary is None or abs(diff_secondary) < 1e-6) and not is_pure_opening_update:
         latest_adj = (
             db.query(models.InventoryLedger)
             .filter(
                 models.InventoryLedger.company_id == company_id,
                 models.InventoryLedger.item_id == product.id,
                 models.InventoryLedger.item_type == "Product",
-                models.InventoryLedger.source_module == "Inventory Adjustment",
+                models.InventoryLedger.source_module == ledger_source_module,
                 models.InventoryLedger.notes == notes,
             )
             .order_by(models.InventoryLedger.id.desc())
@@ -475,6 +594,17 @@ def adjust_product_stock(
     if has_secondary and (opening_sec_raw is not None or opening_changed):
         product.opening_stock_secondary = new_opening_sec
 
+    if is_pure_opening_update:
+        sync_product_stock_from_sources(db, company_id, product, skip_if_manually_adjusted=False)
+        final_primary = round(float(product.stock_primary or 0.0), 4)
+        final_secondary = getattr(product, "stock_secondary", None) if has_secondary else None
+        diff = round(final_primary - current_stock, 4)
+        diff_secondary = (
+            round(float(final_secondary) - float(current_secondary), 4)
+            if (final_secondary is not None and current_secondary is not None)
+            else None
+        )
+
     ledger = models.InventoryLedger(
         company_id=company_id,
         offline_id=idempotency_key,
@@ -483,7 +613,7 @@ def adjust_product_stock(
         item_type="Product",
         transaction_type="StockIn" if diff >= 0 else "StockOut",
         quantity=abs(diff),
-        source_module="Inventory Adjustment",
+        source_module=ledger_source_module,
         source_record_id=product.id,
         notes=notes,
         created_at=datetime.utcnow().isoformat()
@@ -543,9 +673,97 @@ def _calc_invoice_item_primary_qty(item, prod) -> float:
     return qty
 
 
-def _compute_company_stock_from_bills(db: Session, company_id: int, prod_map: dict):
-    """Calculates each product's net stock from Opening Stock + Purchases + Production - Ratio/Manual RM Consumption - Sales."""
-    stock_map = {pid: float(getattr(prod_map[pid], "opening_stock_primary", 0.0) or 0.0) for pid in prod_map}
+def _is_active_sales_invoice(inv) -> bool:
+    """Excludes cancelled/void/rejected/deleted/draft sales invoices from active stock deductions."""
+    status = str(getattr(inv, "payment_status", None) or getattr(inv, "status", "") or "").strip().lower()
+    return status not in ("cancelled", "canceled", "void", "rejected", "deleted", "draft")
+
+
+def _calc_purchase_primary_and_secondary(pur, prod) -> tuple[float, Optional[float]]:
+    """Computes primary and secondary quantities for a RawMaterialPurchase."""
+    conv = float(getattr(prod, "conversion_factor", 1.0) or 1.0) if prod else 1.0
+    if conv <= 0:
+        conv = 1.0
+    qty_p = float(getattr(pur, "quantity_primary", 0.0) or 0.0)
+    raw_sec = getattr(pur, "quantity_secondary", None)
+    qty_s = float(raw_sec) if raw_sec is not None else None
+    if qty_p == 0.0 and qty_s is not None and qty_s > 0:
+        qty_p = round(qty_s * conv, 4)
+    if prod and _has_secondary_unit(prod) and qty_s is None and conv > 0:
+        qty_s = round(qty_p / conv, 4)
+    return qty_p, qty_s
+
+
+def _sync_secondary_stock_from_primary(
+    product: models.Product,
+    delta_primary: float = 0.0,
+    delta_secondary: Optional[float] = None,
+):
+    """Keeps stock_secondary in sync whenever stock_primary or opening balance changes."""
+    if not product or not _has_secondary_unit(product):
+        return
+    conv = float(getattr(product, "conversion_factor", 1.0) or 1.0)
+    if conv <= 0:
+        conv = 1.0
+    auto_conv = bool(getattr(product, "auto_convert", False))
+    cur_pri = float(getattr(product, "stock_primary", 0.0) or 0.0)
+    if auto_conv or getattr(product, "stock_secondary", None) is None:
+        product.stock_secondary = round(cur_pri / conv, 4)
+    else:
+        cur_sec = float(getattr(product, "stock_secondary", 0.0) or 0.0)
+        sec_step = float(delta_secondary) if delta_secondary is not None else (float(delta_primary) / conv)
+        product.stock_secondary = round(cur_sec + sec_step, 4)
+
+
+def _is_entry_secondary_unit(entry, prod) -> bool:
+    unit = str(getattr(entry, "unit_type", None) or "Primary").strip().lower()
+    if unit == "secondary":
+        return True
+    sec = str(getattr(prod, "secondary_unit", None) or "").strip().lower()
+    return bool(sec) and sec != "none" and unit == sec
+
+
+def _calc_entry_primary_qty(entry, prod) -> float:
+    """Computes primary-unit produced quantity for a ProductEntry."""
+    conv = float(getattr(prod, "conversion_factor", 1.0) or 1.0) if prod else 1.0
+    if conv <= 0:
+        conv = 1.0
+    qp = getattr(entry, "quantity_primary_produced", None)
+    entered = float(getattr(entry, "quantity_entered", 0.0) or 0.0)
+    if qp is None or (float(qp) == 0.0 and entered > 0.0):
+        return entered * conv if _is_entry_secondary_unit(entry, prod) else entered
+    return float(qp or 0.0)
+
+
+def _compute_detailed_company_stock_breakdown(db: Session, company_id: int, prod_map: dict):
+    """Calculates detailed per-product movement components and net stock: Opening + Purchases + Production - RM Consumption - Sales."""
+    details = {}
+    stock_map = {}
+    sec_stock_map = {}
+    for pid, prod in prod_map.items():
+        open_p = float(getattr(prod, "opening_stock_primary", 0.0) or 0.0)
+        stock_map[pid] = open_p
+        open_sec_val = None
+        if _has_secondary_unit(prod):
+            conv = float(getattr(prod, "conversion_factor", 1.0) or 1.0)
+            if conv <= 0:
+                conv = 1.0
+            open_sec = getattr(prod, "opening_stock_secondary", None)
+            if bool(getattr(prod, "auto_convert", False)):
+                open_sec_val = round(open_p / conv, 4)
+            else:
+                open_sec_val = float(open_sec) if open_sec is not None else round(open_p / conv, 4)
+            sec_stock_map[pid] = open_sec_val
+        details[pid] = {
+            "opening_stock_primary": round(open_p, 4),
+            "opening_stock_secondary": round(open_sec_val, 4) if open_sec_val is not None else None,
+            "purchases_primary": 0.0,
+            "production_primary": 0.0,
+            "rm_consumption_primary": 0.0,
+            "sales_primary": 0.0,
+            "manual_rm_primary": 0.0,
+        }
+
     comp_filter = lambda col: (col == company_id) | (col.is_(None))
 
     purchases = db.query(models.RawMaterialPurchase).filter(comp_filter(models.RawMaterialPurchase.company_id)).all()
@@ -553,10 +771,11 @@ def _compute_company_stock_from_bills(db: Session, company_id: int, prod_map: di
         pid = pur.product_id
         if pid not in stock_map:
             continue
-        qty = float(pur.quantity_primary or 0.0)
-        if qty == 0.0 and float(pur.quantity_secondary or 0.0) > 0:
-            qty = float(pur.quantity_secondary) * float(prod_map[pid].conversion_factor or 1.0)
-        stock_map[pid] += qty
+        qty_p, qty_s = _calc_purchase_primary_and_secondary(pur, prod_map[pid])
+        stock_map[pid] += qty_p
+        details[pid]["purchases_primary"] += qty_p
+        if pid in sec_stock_map and qty_s is not None:
+            sec_stock_map[pid] += qty_s
 
     ratios = db.query(models.RatioConfig).filter(comp_filter(models.RatioConfig.company_id)).all()
     ratios_by_fg = {}
@@ -567,16 +786,27 @@ def _compute_company_stock_from_bills(db: Session, company_id: int, prod_map: di
     for entry in entries:
         pid = entry.product_id
         if pid in stock_map:
-            qty_primary = entry.quantity_primary_produced
-            if qty_primary is None:
-                qty_primary = float(entry.quantity_entered or 0.0)
-                if (entry.unit_type or "Primary") == "Secondary":
-                    qty_primary *= float(prod_map[pid].conversion_factor or 1.0)
-            stock_map[pid] += float(qty_primary or 0.0)
+            prod = prod_map[pid]
+            conv = float(getattr(prod, "conversion_factor", 1.0) or 1.0)
+            if conv <= 0:
+                conv = 1.0
+            qty_primary = _calc_entry_primary_qty(entry, prod)
+            stock_map[pid] += qty_primary
+            details[pid]["production_primary"] += qty_primary
+            if pid in sec_stock_map:
+                if _is_entry_secondary_unit(entry, prod):
+                    sec_stock_map[pid] += float(entry.quantity_entered or 0.0)
+                else:
+                    sec_stock_map[pid] += qty_primary / conv
         for r in ratios_by_fg.get(pid, []):
             rm_id = r.raw_material_product_id
             if rm_id in stock_map:
-                stock_map[rm_id] -= _calc_ratio_consumption_qty(entry, r, prod_map.get(pid), prod_map.get(rm_id))
+                rm_used = _calc_ratio_consumption_qty(entry, r, prod_map.get(pid), prod_map.get(rm_id))
+                stock_map[rm_id] -= rm_used
+                details[rm_id]["rm_consumption_primary"] += rm_used
+                if rm_id in sec_stock_map:
+                    rm_conv = float(getattr(prod_map[rm_id], "conversion_factor", 1.0) or 1.0)
+                    sec_stock_map[rm_id] -= (rm_used / rm_conv) if rm_conv > 0 else rm_used
 
     inv_items = (
         db.query(models.InvoiceItem, models.Invoice)
@@ -584,25 +814,115 @@ def _compute_company_stock_from_bills(db: Session, company_id: int, prod_map: di
         .filter(comp_filter(models.Invoice.company_id))
         .all()
     )
-    for item, _inv in inv_items:
+    for item, inv in inv_items:
+        if not _is_active_sales_invoice(inv):
+            continue
         pid = item.product_id
         if pid in stock_map:
-            stock_map[pid] -= _calc_invoice_item_primary_qty(item, prod_map[pid])
+            prod = prod_map[pid]
+            sold_pri = _calc_invoice_item_primary_qty(item, prod)
+            stock_map[pid] -= sold_pri
+            details[pid]["sales_primary"] += sold_pri
+            if pid in sec_stock_map:
+                conv = float(getattr(prod, "conversion_factor", 1.0) or 1.0)
+                if conv <= 0:
+                    conv = 1.0
+                if not bool(getattr(prod, "auto_convert", False)) and getattr(item, "secondary_quantity", None) is not None:
+                    sec_stock_map[pid] -= float(item.secondary_quantity or 0.0)
+                else:
+                    sec_stock_map[pid] -= (sold_pri / conv)
 
     adjusted_pids = set()
-    ledger_rows = db.query(models.InventoryLedger).filter(comp_filter(models.InventoryLedger.company_id)).all()
+    ledger_rows = (
+        db.query(models.InventoryLedger)
+        .filter(comp_filter(models.InventoryLedger.company_id))
+        .order_by(models.InventoryLedger.id.asc())
+        .all()
+    )
     for row in ledger_rows:
         pid = row.item_id
         if pid not in stock_map:
             continue
-        src = str(row.source_module or "").lower()
+        src = str(row.source_module or "").strip().lower()
         if "manual rm" in src:
             q = float(row.quantity or 0.0)
-            stock_map[pid] += q if row.transaction_type == "StockIn" else -q
+            delta_q = q if row.transaction_type == "StockIn" else -q
+            stock_map[pid] += delta_q
+            details[pid]["manual_rm_primary"] += delta_q
+            if pid in sec_stock_map:
+                c = float(getattr(prod_map[pid], "conversion_factor", 1.0) or 1.0)
+                sec_stock_map[pid] += (delta_q / c) if c > 0 else delta_q
+        elif src in ("opening balance", "bills reconciliation"):
+            adjusted_pids.discard(pid)
         elif "adjustment" in src:
             adjusted_pids.add(pid)
 
+    for pid in details:
+        details[pid]["purchases_primary"] = round(details[pid]["purchases_primary"], 4)
+        details[pid]["production_primary"] = round(details[pid]["production_primary"], 4)
+        details[pid]["rm_consumption_primary"] = round(details[pid]["rm_consumption_primary"], 4)
+        details[pid]["sales_primary"] = round(details[pid]["sales_primary"], 4)
+        details[pid]["manual_rm_primary"] = round(details[pid]["manual_rm_primary"], 4)
+        details[pid]["computed_stock_primary"] = round(stock_map.get(pid, 0.0), 4)
+        if pid in sec_stock_map:
+            conv = float(getattr(prod_map[pid], "conversion_factor", 1.0) or 1.0)
+            if conv <= 0:
+                conv = 1.0
+            details[pid]["computed_stock_secondary"] = (
+                round(stock_map[pid] / conv, 4)
+                if bool(getattr(prod_map[pid], "auto_convert", False))
+                else round(sec_stock_map[pid], 4)
+            )
+        else:
+            details[pid]["computed_stock_secondary"] = None
+
+    return stock_map, sec_stock_map, adjusted_pids, details
+
+
+def _compute_company_stock_breakdown(db: Session, company_id: int, prod_map: dict):
+    """Calculates each product's primary & secondary net stock: Opening + Purchases + Production - RM Consumption - Sales."""
+    stock_map, sec_stock_map, adjusted_pids, _details = _compute_detailed_company_stock_breakdown(
+        db, company_id, prod_map
+    )
+    return stock_map, sec_stock_map, adjusted_pids
+
+
+def _compute_company_stock_from_bills(db: Session, company_id: int, prod_map: dict):
+    """Calculates each product's net stock from Opening Stock + Purchases + Production - Ratio/Manual RM Consumption - Sales."""
+    stock_map, _sec_map, adjusted_pids = _compute_company_stock_breakdown(db, company_id, prod_map)
     return stock_map, adjusted_pids
+
+
+def sync_product_stock_from_sources(
+    db: Session,
+    company_id: int,
+    product: models.Product,
+    skip_if_manually_adjusted: bool = True,
+) -> bool:
+    """Recomputes a product's stock_primary and stock_secondary from Opening + Purchases + Production - RM - Sales."""
+    if not product:
+        return False
+    db.flush()
+    eff_cid = getattr(product, "company_id", None) or company_id
+    stock_map, sec_stock_map, adjusted_pids = _compute_company_stock_breakdown(db, eff_cid, {product.id: product})
+    if skip_if_manually_adjusted and product.id in adjusted_pids:
+        return False
+    computed_pri = round(stock_map.get(product.id, 0.0), 4)
+    changed = abs(round(float(product.stock_primary or 0.0), 4) - computed_pri) > 1e-6
+    product.stock_primary = computed_pri
+    if _has_secondary_unit(product):
+        conv = float(getattr(product, "conversion_factor", 1.0) or 1.0)
+        if conv <= 0:
+            conv = 1.0
+        if bool(getattr(product, "auto_convert", False)) or product.id not in sec_stock_map:
+            computed_sec = round(computed_pri / conv, 4)
+        else:
+            computed_sec = round(sec_stock_map[product.id], 4)
+        old_sec = getattr(product, "stock_secondary", None)
+        if old_sec is None or abs(round(float(old_sec), 4) - computed_sec) > 1e-6:
+            product.stock_secondary = computed_sec
+            changed = True
+    return changed
 
 
 @router.post("/stock/reconcile")
@@ -613,7 +933,7 @@ def reconcile_product_stock(
     reg_db: Session = Depends(get_registry_db),
     db: Session = Depends(get_tenant_db)
 ):
-    """Recalculates products.stock_primary from Purchases, Production (plus RM consumption), and Sales."""
+    """Recalculates products.stock_primary and stock_secondary from Opening Balance, Purchases, Production, and Sales."""
     allowed = any(
         RBACService.has_permission(reg_db, current_user, company_id, mod, act)
         for mod, act in (
@@ -637,23 +957,128 @@ def reconcile_product_stock(
         (models.Product.company_id == company_id) | (models.Product.company_id.is_(None))
     ).all()
     prod_map = {p.id: p for p in products}
-    stock_map, adjusted_pids = _compute_company_stock_from_bills(db, company_id, prod_map)
+    stock_map, sec_stock_map, adjusted_pids = _compute_company_stock_breakdown(db, company_id, prod_map)
 
     updated = 0
+    reconcile_markers = 0
     for prod in products:
         computed = round(stock_map.get(prod.id, 0.0), 4)
         current = round(float(prod.stock_primary or 0.0), 4)
         should_update = force_from_bills or (prod.id not in adjusted_pids)
-        if should_update and abs(current - computed) > 1e-6:
-            prod.stock_primary = computed
-            updated += 1
+        if should_update:
+            prod_changed = abs(current - computed) > 1e-6
+            if prod_changed:
+                prod.stock_primary = computed
+            if _has_secondary_unit(prod):
+                conv = float(getattr(prod, "conversion_factor", 1.0) or 1.0)
+                if conv <= 0:
+                    conv = 1.0
+                computed_sec = (
+                    round(computed / conv, 4)
+                    if bool(getattr(prod, "auto_convert", False)) or prod.id not in sec_stock_map
+                    else round(sec_stock_map[prod.id], 4)
+                )
+                cur_sec = getattr(prod, "stock_secondary", None)
+                if cur_sec is None or abs(round(float(cur_sec), 4) - computed_sec) > 1e-6:
+                    prod.stock_secondary = computed_sec
+                    prod_changed = True
+            if force_from_bills and prod.id in adjusted_pids:
+                db.add(models.InventoryLedger(
+                    company_id=company_id,
+                    date=datetime.utcnow().strftime("%Y-%m-%d"),
+                    item_id=prod.id,
+                    item_type="Product",
+                    transaction_type="StockIn" if computed >= current else "StockOut",
+                    quantity=abs(round(computed - current, 4)),
+                    source_module="Bills Reconciliation",
+                    source_record_id=prod.id,
+                    notes=f"Recalculated from bills ({computed:g})",
+                    created_at=datetime.utcnow().isoformat(),
+                ))
+                reconcile_markers += 1
+            if prod_changed:
+                updated += 1
+        elif bool(getattr(prod, "auto_convert", False)) and _has_secondary_unit(prod):
+            conv = float(getattr(prod, "conversion_factor", 1.0) or 1.0)
+            if conv > 0:
+                expected_sec = round(current / conv, 4)
+                cur_sec = getattr(prod, "stock_secondary", None)
+                if cur_sec is None or abs(round(float(cur_sec), 4) - expected_sec) > 1e-6:
+                    prod.stock_secondary = expected_sec
+                    updated += 1
 
-    if updated > 0:
+    if updated > 0 or reconcile_markers > 0:
         db.commit()
 
     return {
         "updated": updated,
-        "products": [{"id": p.id, "name": p.name, "stock_primary": round(float(p.stock_primary or 0.0), 4)} for p in products],
+        "products": [
+            {
+                "id": p.id,
+                "name": p.name,
+                "stock_primary": round(float(p.stock_primary or 0.0), 4),
+                "stock_secondary": (
+                    round(float(p.stock_secondary), 4)
+                    if getattr(p, "stock_secondary", None) is not None
+                    else None
+                ),
+            }
+            for p in products
+        ],
+    }
+
+
+@router.get("/products/{product_id}/stock-breakdown")
+def get_product_stock_breakdown(
+    product_id: int,
+    company_id: int = Depends(auth.get_current_company_id),
+    current_user: models.User = Depends(auth.get_current_user),
+    reg_db: Session = Depends(get_registry_db),
+    db: Session = Depends(get_tenant_db),
+):
+    """Returns component breakdown (Opening + Purchases + Production - RM Consumption - Sales) for a product."""
+    allowed = any(
+        RBACService.has_permission(reg_db, current_user, company_id, mod, act)
+        for mod, act in (
+            ("inventory.stock", "view"),
+            ("inventory.products", "view"),
+            ("inventory", "view"),
+            ("inventory.adjustments", "create"),
+            ("inventory.adjustments", "manage"),
+        )
+    )
+    if not allowed:
+        raise HTTPException(status_code=403, detail="Access Denied: Requires inventory view permission.")
+
+    product = db.query(models.Product).filter(
+        (models.Product.company_id == company_id) | (models.Product.company_id.is_(None)),
+        models.Product.id == product_id,
+    ).first()
+    if not product:
+        raise HTTPException(status_code=404, detail="Product not found.")
+
+    eff_cid = getattr(product, "company_id", None) or company_id
+    _s, _sec, adjusted_pids, details = _compute_detailed_company_stock_breakdown(db, eff_cid, {product.id: product})
+    info = details.get(product.id, {})
+    return {
+        "product_id": product.id,
+        "name": product.name,
+        "opening_stock_primary": info.get("opening_stock_primary", 0.0),
+        "opening_stock_secondary": info.get("opening_stock_secondary"),
+        "purchases_primary": info.get("purchases_primary", 0.0),
+        "production_primary": info.get("production_primary", 0.0),
+        "rm_consumption_primary": info.get("rm_consumption_primary", 0.0),
+        "sales_primary": info.get("sales_primary", 0.0),
+        "manual_rm_primary": info.get("manual_rm_primary", 0.0),
+        "computed_stock_primary": info.get("computed_stock_primary", 0.0),
+        "computed_stock_secondary": info.get("computed_stock_secondary"),
+        "saved_stock_primary": round(float(product.stock_primary or 0.0), 4),
+        "saved_stock_secondary": (
+            round(float(product.stock_secondary), 4)
+            if getattr(product, "stock_secondary", None) is not None
+            else None
+        ),
+        "has_manual_adjustment": product.id in adjusted_pids,
     }
 
 @router.put("/products/{product_id}", response_model=schemas.Product)
@@ -682,9 +1107,27 @@ def update_product(
         if old_sub and eff_type_id is not None and int(old_sub.product_type_id) != int(eff_type_id):
             update_data["sub_type_id"] = None
             eff_sub_type_id = None
+    old_op_pri = float(getattr(db_product, "opening_stock_primary", 0.0) or 0.0)
+    old_op_sec = getattr(db_product, "opening_stock_secondary", None)
     _validate_product_subtype(db, eff_type_id, eff_sub_type_id)
     for key, value in update_data.items():
         setattr(db_product, key, value)
+
+    op_pri_changed = "opening_stock_primary" in update_data and abs(float(getattr(db_product, "opening_stock_primary", 0.0) or 0.0) - old_op_pri) > 1e-6
+    op_sec_changed = "opening_stock_secondary" in update_data and getattr(db_product, "opening_stock_secondary", None) != old_op_sec
+    if (op_pri_changed or op_sec_changed) and "stock_primary" not in update_data:
+        if not sync_product_stock_from_sources(db, company_id, db_product, skip_if_manually_adjusted=True):
+            delta_op = float(getattr(db_product, "opening_stock_primary", 0.0) or 0.0) - old_op_pri
+            db_product.stock_primary = round(max(0.0, float(db_product.stock_primary or 0.0) + delta_op), 4)
+            delta_sec = (
+                (float(getattr(db_product, "opening_stock_secondary", 0.0) or 0.0) - float(old_op_sec or 0.0))
+                if op_sec_changed
+                else None
+            )
+            _sync_secondary_stock_from_primary(db_product, delta_primary=delta_op, delta_secondary=delta_sec)
+    elif "stock_primary" in update_data or "conversion_factor" in update_data or "auto_convert" in update_data:
+        if "stock_secondary" not in update_data:
+            _sync_secondary_stock_from_primary(db_product, delta_primary=0.0)
     
     try:
         db.commit()
@@ -751,10 +1194,14 @@ def buy_raw_material(
 
     db_purchase = models.RawMaterialPurchase(company_id=company_id, **data)
     db.add(db_purchase)
-    
-    # Update Product Stock
+    db.flush()
+
+    # Update Product Stock (and keep secondary synced / recompute from sources)
     if product:
-        product.stock_primary += db_purchase.quantity_primary
+        qty_p, qty_s = _calc_purchase_primary_and_secondary(db_purchase, product)
+        if not sync_product_stock_from_sources(db, company_id, product, skip_if_manually_adjusted=True):
+            product.stock_primary = round(float(product.stock_primary or 0.0) + qty_p, 4)
+            _sync_secondary_stock_from_primary(product, delta_primary=qty_p, delta_secondary=qty_s)
     
     # Atomic Canonical Audit Hook
     GovernanceAuditHook.record_audit(
@@ -833,22 +1280,50 @@ def update_raw_material(
         "vendor_id": db_purchase.vendor_id
     }
     
-    # Adjust Product Stock
+    # Reverse/adjust Product Stock when quantity or product changes
+    old_pid = db_purchase.product_id
+    old_qty_p, old_qty_s = _calc_purchase_primary_and_secondary(db_purchase, db.query(models.Product).filter(models.Product.id == old_pid).first())
+
     product = db.query(models.Product).filter(
         (models.Product.company_id == db_purchase.company_id) | (models.Product.company_id.is_(None)),
         models.Product.id == db_purchase.product_id
     ).first()
-    if product and 'quantity_primary' in update_data:
-        diff = update_data['quantity_primary'] - db_purchase.quantity_primary
-        product.stock_primary += diff
 
     if update_data.get("sub_type_id") is not None:
-        sub_obj = _validate_product_subtype(db, product.type_id if product else None, update_data["sub_type_id"])
+        target_prod_id = update_data.get("product_id") or old_pid
+        target_prod = db.query(models.Product).filter(models.Product.id == target_prod_id).first()
+        sub_obj = _validate_product_subtype(db, target_prod.type_id if target_prod else None, update_data["sub_type_id"])
         if sub_obj and not update_data.get("sub_type_name"):
             update_data["sub_type_name"] = sub_obj.name
-    
+
     for key, value in update_data.items():
         setattr(db_purchase, key, value)
+    db.flush()
+
+    eff_cid = db_purchase.company_id or company_id
+    new_pid = db_purchase.product_id
+    if product and old_pid == new_pid:
+        if any(k in update_data for k in ("quantity_primary", "quantity_secondary", "unit_type")):
+            new_qty_p, new_qty_s = _calc_purchase_primary_and_secondary(db_purchase, product)
+            if not sync_product_stock_from_sources(db, eff_cid, product, skip_if_manually_adjusted=True):
+                diff_p = new_qty_p - old_qty_p
+                diff_s = (new_qty_s - old_qty_s) if (new_qty_s is not None and old_qty_s is not None) else None
+                product.stock_primary = round(float(product.stock_primary or 0.0) + diff_p, 4)
+                _sync_secondary_stock_from_primary(product, delta_primary=diff_p, delta_secondary=diff_s)
+    else:
+        if product:
+            if not sync_product_stock_from_sources(db, eff_cid, product, skip_if_manually_adjusted=True):
+                product.stock_primary = round(float(product.stock_primary or 0.0) - old_qty_p, 4)
+                _sync_secondary_stock_from_primary(product, delta_primary=-old_qty_p, delta_secondary=(-old_qty_s if old_qty_s is not None else None))
+        new_product = db.query(models.Product).filter(
+            (models.Product.company_id == eff_cid) | (models.Product.company_id.is_(None)),
+            models.Product.id == new_pid,
+        ).first()
+        if new_product:
+            new_qty_p, new_qty_s = _calc_purchase_primary_and_secondary(db_purchase, new_product)
+            if not sync_product_stock_from_sources(db, eff_cid, new_product, skip_if_manually_adjusted=True):
+                new_product.stock_primary = round(float(new_product.stock_primary or 0.0) + new_qty_p, 4)
+                _sync_secondary_stock_from_primary(new_product, delta_primary=new_qty_p, delta_secondary=new_qty_s)
 
     if any(k in update_data for k in ("paid_amount", "payment_account", "payment_date", "cost", "discount", "vendor_id", "date")):
         paid_amt = float(db_purchase.paid_amount or 0.0)
@@ -1010,20 +1485,25 @@ def delete_raw_material(
         "vendor_id": db_purchase.vendor_id
     }
 
+    eff_cid = db_purchase.company_id or company_id
     # Reverse Product Stock
     product = db.query(models.Product).filter(
         (models.Product.company_id == db_purchase.company_id) | (models.Product.company_id.is_(None)),
         models.Product.id == db_purchase.product_id
     ).first()
-    if product:
-        product.stock_primary = round(
-            float(product.stock_primary or 0.0) - float(db_purchase.quantity_primary or 0.0), 4
-        )
-        
-    eff_cid = db_purchase.company_id or company_id
+    rev_qty_p, rev_qty_s = _calc_purchase_primary_and_secondary(db_purchase, product) if product else (0.0, None)
     cleanup_raw_material_purchase_dependents(db, eff_cid, purchase_id)
 
     db.delete(db_purchase)
+    db.flush()
+    if product:
+        if not sync_product_stock_from_sources(db, eff_cid, product, skip_if_manually_adjusted=True):
+            product.stock_primary = round(float(product.stock_primary or 0.0) - rev_qty_p, 4)
+            _sync_secondary_stock_from_primary(
+                product,
+                delta_primary=-rev_qty_p,
+                delta_secondary=(-rev_qty_s if rev_qty_s is not None else None),
+            )
 
     # Post-mutation transition (tombstone UUID generation)
     VerificationLockGuard.apply_post_mutation_transition("raw_material_purchases", purchase_id, is_delete=True)
@@ -1049,16 +1529,16 @@ def delete_raw_material(
 def log_production(
     entry: schemas.ProductEntryCreate,
     company_id: int = Depends(auth.get_current_company_id),
-    current_user: models.User = Depends(require_permission("inventory", "create")),
+    current_user: models.User = Depends(require_permission("inventory", "create", fallback="production.logs.create")),
     db: Session = Depends(get_tenant_db)
 ):
-    return crud.create_product_entry(db, entry)
+    return crud.create_product_entry(db, entry, company_id=company_id)
 
 @router.get("/production", response_model=list[schemas.ProductEntry])
 def get_production_entries(
     product_id: int = None,
     company_id: int = Depends(auth.get_current_company_id),
-    current_user: models.User = Depends(require_permission("inventory", "read")),
+    current_user: models.User = Depends(require_permission("inventory", "read", fallback="production.logs.view")),
     db: Session = Depends(get_tenant_db)
 ):
     query = db.query(models.ProductEntry).filter(
@@ -1073,7 +1553,7 @@ def update_production(
     entry_id: int,
     entry_update: schemas.ProductEntryUpdate,
     company_id: int = Depends(auth.get_current_company_id),
-    current_user: models.User = Depends(require_permission("inventory", "update")),
+    current_user: models.User = Depends(require_permission("inventory", "update", fallback="production.logs.edit")),
     db: Session = Depends(get_tenant_db)
 ):
     entry = crud.update_product_entry(db, entry_id, entry_update)
@@ -1085,7 +1565,7 @@ def update_production(
 def delete_production(
     entry_id: int,
     company_id: int = Depends(auth.get_current_company_id),
-    current_user: models.User = Depends(require_permission("inventory", "delete")),
+    current_user: models.User = Depends(require_permission("inventory", "delete", fallback="production.logs.delete")),
     db: Session = Depends(get_tenant_db)
 ):
     success = crud.delete_product_entry(db, entry_id)

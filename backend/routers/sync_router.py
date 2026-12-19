@@ -1310,8 +1310,14 @@ def db_insert(
 
     try:
         res = db.execute(text(sql), data)
-        db.commit()
+        db.flush()
         last_id = res.lastrowid
+        prod_ids_sync, fg_ids_sync = _collect_sync_inventory_targets_from_payload(table, data)
+        if prod_ids_sync or fg_ids_sync:
+            _sync_inventory_after_sync_mutation(
+                db, target_cid, table, prod_ids_sync, fg_ids_sync, data=data
+            )
+        db.commit()
 
         # Automatic Payment Account Balance Recalculation for Transactions
         if table.lower() == "transactions" and data.get("payment_account"):
@@ -1482,6 +1488,10 @@ def db_update(
         params.update(where_params)
         sql += f" WHERE {converted_where}"
 
+    pre_inv_prod_ids, pre_inv_fg_ids = _collect_sync_inventory_targets_from_where(
+        db, table, where, where_args
+    )
+
     try:
         if table.lower() == "employees" and where:
             from services.hr_calculation_service import cleanup_employee_fk_references
@@ -1490,6 +1500,18 @@ def db_update(
                     cleanup_employee_fk_references(db, int(r[0]))
         res = db.execute(text(sql), params)
         db.flush()
+
+        # Recompute stock for affected products (both old and newly linked products)
+        post_inv_prod_ids, post_inv_fg_ids = _collect_sync_inventory_targets_from_where(
+            db, table, where, where_args
+        )
+        pay_inv_prod_ids, pay_inv_fg_ids = _collect_sync_inventory_targets_from_payload(table, data)
+        all_inv_prods = pre_inv_prod_ids | post_inv_prod_ids | pay_inv_prod_ids
+        all_inv_fgs = pre_inv_fg_ids | post_inv_fg_ids | pay_inv_fg_ids
+        if all_inv_prods or all_inv_fgs:
+            _sync_inventory_after_sync_mutation(
+                db, company_id, table, all_inv_prods, all_inv_fgs, data=data
+            )
 
         # Bidirectional cascade when transactions are edited via /sync/update
         if table.lower() == "transactions" and where:
@@ -1633,6 +1655,10 @@ def db_delete(
         converted_where, params = _convert_positional_to_named(where, where_args)
         sql += f" WHERE {converted_where}"
 
+    pre_inv_prod_ids, pre_inv_fg_ids = _collect_sync_inventory_targets_from_where(
+        db, table, where, where_args
+    )
+
     try:
         if table.lower() == "employees" and where:
             from services.hr_calculation_service import cleanup_employee_fk_references
@@ -1686,6 +1712,12 @@ def db_delete(
         if sql:
             res = db.execute(text(sql), params)
 
+        if pre_inv_prod_ids or pre_inv_fg_ids:
+            db.flush()
+            _sync_inventory_after_sync_mutation(
+                db, company_id, table, pre_inv_prod_ids, pre_inv_fg_ids, data=None
+            )
+
         # Apply post-mutation transitions (e.g., tombstone soft-delete, consume unlock grants)
         if where:
             try:
@@ -1713,4 +1745,140 @@ def db_delete(
     except Exception as e:
         db.rollback()
         raise HTTPException(status_code=500, detail=f"Delete failed: {str(e)}")
+
+
+_SYNC_INVENTORY_TABLES = {
+    "raw_material_purchases",
+    "product_entries",
+    "invoice_items",
+    "invoices",
+    "ratio_configs",
+    "inventory_ledger",
+    "products",
+}
+
+
+def _collect_sync_inventory_targets_from_payload(table: str, data: dict) -> tuple[set[int], set[int]]:
+    t = table.lower()
+    prod_ids: set[int] = set()
+    fg_ids: set[int] = set()
+    if t not in _SYNC_INVENTORY_TABLES or not data:
+        return prod_ids, fg_ids
+    if t in ("raw_material_purchases", "invoice_items"):
+        if data.get("product_id"):
+            prod_ids.add(int(data["product_id"]))
+    elif t == "product_entries":
+        if data.get("product_id"):
+            fg_id = int(data["product_id"])
+            prod_ids.add(fg_id)
+            fg_ids.add(fg_id)
+    elif t == "ratio_configs":
+        if data.get("raw_material_product_id"):
+            prod_ids.add(int(data["raw_material_product_id"]))
+        if data.get("product_id"):
+            prod_ids.add(int(data["product_id"]))
+    elif t == "inventory_ledger":
+        if "manual rm" in str(data.get("source_module") or "").lower() and data.get("item_id"):
+            prod_ids.add(int(data["item_id"]))
+    elif t == "products":
+        has_opening_or_conv = any(
+            k in data for k in ("opening_stock_primary", "opening_stock_secondary", "conversion_factor")
+        )
+        if has_opening_or_conv and "stock_primary" not in data and data.get("id"):
+            prod_ids.add(int(data["id"]))
+    return prod_ids, fg_ids
+
+
+def _collect_sync_inventory_targets_from_where(
+    db: Session, table: str, where: Optional[str], where_args: list
+) -> tuple[set[int], set[int]]:
+    t = table.lower()
+    prod_ids: set[int] = set()
+    fg_ids: set[int] = set()
+    if t not in _SYNC_INVENTORY_TABLES or not where:
+        return prod_ids, fg_ids
+    try:
+        converted_w, w_p = _convert_positional_to_named(where, where_args or [])
+        if t == "raw_material_purchases":
+            rows = db.execute(text(f"SELECT product_id FROM raw_material_purchases WHERE {converted_w}"), w_p).fetchall()
+            for r in rows:
+                if r and r[0]:
+                    prod_ids.add(int(r[0]))
+        elif t == "product_entries":
+            rows = db.execute(text(f"SELECT product_id FROM product_entries WHERE {converted_w}"), w_p).fetchall()
+            for r in rows:
+                if r and r[0]:
+                    fg_id = int(r[0])
+                    prod_ids.add(fg_id)
+                    fg_ids.add(fg_id)
+        elif t == "invoice_items":
+            rows = db.execute(text(f"SELECT product_id FROM invoice_items WHERE {converted_w}"), w_p).fetchall()
+            for r in rows:
+                if r and r[0]:
+                    prod_ids.add(int(r[0]))
+        elif t == "invoices":
+            inv_rows = db.execute(text(f"SELECT id FROM invoices WHERE {converted_w}"), w_p).fetchall()
+            inv_ids = [int(r[0]) for r in inv_rows if r and r[0]]
+            if inv_ids:
+                items = db.query(models.InvoiceItem).filter(models.InvoiceItem.invoice_id.in_(inv_ids)).all()
+                for it in items:
+                    if it.product_id:
+                        prod_ids.add(int(it.product_id))
+        elif t == "ratio_configs":
+            rows = db.execute(text(f"SELECT product_id, raw_material_product_id FROM ratio_configs WHERE {converted_w}"), w_p).fetchall()
+            for r in rows:
+                if r and r[0]:
+                    prod_ids.add(int(r[0]))
+                if r and r[1]:
+                    prod_ids.add(int(r[1]))
+        elif t == "inventory_ledger":
+            rows = db.execute(text(f"SELECT item_id, source_module FROM inventory_ledger WHERE {converted_w}"), w_p).fetchall()
+            for r in rows:
+                if r and r[0] and "manual rm" in str(r[1] or "").lower():
+                    prod_ids.add(int(r[0]))
+        elif t == "products":
+            rows = db.execute(text(f"SELECT id FROM products WHERE {converted_w}"), w_p).fetchall()
+            for r in rows:
+                if r and r[0]:
+                    prod_ids.add(int(r[0]))
+    except Exception:
+        pass
+    return prod_ids, fg_ids
+
+
+def _sync_inventory_after_sync_mutation(
+    db: Session,
+    company_id: int,
+    table: str,
+    prod_ids: set[int],
+    fg_ids: set[int],
+    data: Optional[dict] = None,
+):
+    from routers.inventory_router import sync_product_stock_from_sources
+
+    t = table.lower()
+    if t == "products":
+        if not data:
+            return
+        has_opening_or_conv = any(
+            k in data for k in ("opening_stock_primary", "opening_stock_secondary", "conversion_factor")
+        )
+        if not has_opening_or_conv or "stock_primary" in data:
+            return
+
+    target_pids = set(prod_ids)
+    if fg_ids:
+        ratios = db.query(models.RatioConfig).filter(models.RatioConfig.product_id.in_(list(fg_ids))).all()
+        for r in ratios:
+            if r.raw_material_product_id:
+                target_pids.add(int(r.raw_material_product_id))
+
+    if not target_pids:
+        return
+
+    skip_adj = t != "products"
+    products = db.query(models.Product).filter(models.Product.id.in_(list(target_pids))).all()
+    for p in products:
+        eff_cid = getattr(p, "company_id", None) or company_id
+        sync_product_stock_from_sources(db, eff_cid, p, skip_if_manually_adjusted=skip_adj)
 

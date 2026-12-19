@@ -4220,6 +4220,31 @@ class _PayrollBatchScreenState extends State<PayrollBatchScreen> {
     });
   }
 
+  double _resolveBatchRowFinalNetSalary(Map<String, dynamic> emp) {
+    final double gross = (emp['gross_salary'] as num?)?.toDouble() ?? 0.0;
+    final double advDed = (emp['advance_deduction'] as num?)?.toDouble() ?? 0.0;
+    final double rawPerm = (emp['permission_deduction'] as num?)?.toDouble() ?? 0.0;
+    final double? savedNet = (emp['net_salary'] as num?)?.toDouble();
+
+    bool attIncl = false;
+    final rawBd = emp['calculation_breakdown'];
+    if (rawBd is String && rawBd.trim().isNotEmpty) {
+      try {
+        final dec = jsonDecode(rawBd);
+        if (dec is Map) attIncl = dec['attendance_salary_is_final_payable'] == true;
+      } catch (_) {}
+    } else if (rawBd is Map) {
+      attIncl = rawBd['attendance_salary_is_final_payable'] == true;
+    }
+
+    final double unroundedFormulaNet = gross - advDed - (attIncl ? 0.0 : rawPerm);
+    final double autoCeiledNet = CalculationService.ceilTo10(unroundedFormulaNet);
+    if (savedNet != null && (savedNet - unroundedFormulaNet).abs() > 0.01) {
+      return savedNet;
+    }
+    return autoCeiledNet;
+  }
+
   void _openPayslip(Map<String, dynamic> payroll) {
     Navigator.push(
       context,
@@ -4397,16 +4422,27 @@ class _PayrollBatchScreenState extends State<PayrollBatchScreen> {
                               Column(
                                 crossAxisAlignment: CrossAxisAlignment.end,
                                 children: [
-                                  Text(
-                                    '${FormatService.currencySymbol}${((emp['net_salary'] as num?) ?? 0).toStringAsFixed(0)}',
-                                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
-                                  ),
-                                  if (bal.abs() >= 0.5 &&
-                                      (effStatus == 'Partial' || effStatus == 'Overpaid'))
+                                  if (effStatus == 'Unpaid') ...[
                                     Text(
-                                      'Bal: ${FormatService.currencySymbol}${bal.toStringAsFixed(0)}',
-                                      style: TextStyle(fontSize: 11, color: Colors.orange.shade800),
+                                      '${FormatService.currencySymbol}${_resolveBatchRowFinalNetSalary(emp).toStringAsFixed(0)}',
+                                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
                                     ),
+                                    Text(
+                                      'Final Net Salary',
+                                      style: TextStyle(fontSize: 10.5, color: Colors.green.shade700, fontWeight: FontWeight.w600),
+                                    ),
+                                  ] else ...[
+                                    Text(
+                                      '${FormatService.currencySymbol}${((emp['net_salary'] as num?) ?? 0).toStringAsFixed(0)}',
+                                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
+                                    ),
+                                    if (bal.abs() >= 0.5 &&
+                                        (effStatus == 'Partial' || effStatus == 'Overpaid'))
+                                      Text(
+                                        'Bal: ${FormatService.currencySymbol}${bal.toStringAsFixed(0)}',
+                                        style: TextStyle(fontSize: 11, color: Colors.orange.shade800),
+                                      ),
+                                  ],
                                   const SizedBox(height: 4),
                                   Container(
                                     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -4468,6 +4504,8 @@ class PayslipScreen extends StatefulWidget {
 class _PayslipScreenState extends State<PayslipScreen> {
   bool _isLoading = true;
   List<Map<String, dynamic>> _details = [];
+  List<Map<String, dynamic>> _permissionEntries = [];
+  List<Map<String, dynamic>> _advanceEntries = [];
   double _advanceBalance = 0;
   List<Map<String, dynamic>> _paymentAccountOptions = [];
   int? _selectedPaymentAccountId;
@@ -4501,14 +4539,11 @@ class _PayslipScreenState extends State<PayslipScreen> {
   double _rawPermissionDeduction() =>
       ((widget.payroll['permission_deduction'] as num?) ?? 0).toDouble();
 
-  double _flooredPermissionDeduction() =>
-      CalculationService.floorTo5And10(_rawPermissionDeduction());
-
   double _computeAutoNetSalary(double advanceDeduction) {
     final bool attIncl = _isAttendanceIncludesPermAndAdj();
-    final double flooredPerm = _flooredPermissionDeduction();
-    final double rawNet = grossSalary - advanceDeduction - (attIncl ? 0.0 : flooredPerm);
-    return CalculationService.ceilTo5And10(rawNet);
+    final double rawPerm = _rawPermissionDeduction();
+    final double rawNet = grossSalary - advanceDeduction - (attIncl ? 0.0 : rawPerm);
+    return CalculationService.ceilTo10(rawNet);
   }
 
   String _formatEditableNetSalary(double value) {
@@ -4591,6 +4626,11 @@ class _PayslipScreenState extends State<PayslipScreen> {
 
     final details = await api.getPayrollDetail(payrollId);
     if (!mounted) return;
+    Map<String, dynamic> breakdownData = {};
+    try {
+      breakdownData = await api.getPayrollDeductionBreakdown(payrollId);
+    } catch (_) {}
+    if (!mounted) return;
     final toDate = widget.payroll['to_date'] as String;
     final bal = await api.getEmployeeAdvanceBalanceTillDate(empId, toDate);
     if (!mounted) return;
@@ -4667,9 +4707,63 @@ class _PayslipScreenState extends State<PayslipScreen> {
           widget.payroll['wr_payment_date'],
     );
 
+    final List<Map<String, dynamic>> permEntries = [];
+    final rawPermList = breakdownData['permission_entries'];
+    if (rawPermList is List && rawPermList.isNotEmpty) {
+      for (final item in rawPermList) {
+        if (item is Map) permEntries.add(Map<String, dynamic>.from(item));
+      }
+    } else {
+      final rawBd = widget.payroll['calculation_breakdown'];
+      Map<String, dynamic> bd = {};
+      if (rawBd is String && rawBd.trim().isNotEmpty) {
+        try {
+          final dec = jsonDecode(rawBd);
+          if (dec is Map) bd = Map<String, dynamic>.from(dec);
+        } catch (_) {}
+      } else if (rawBd is Map) {
+        bd = Map<String, dynamic>.from(rawBd);
+      }
+      final dailyEntries = bd['daily_entries'];
+      if (dailyEntries is List) {
+        for (final entry in dailyEntries) {
+          if (entry is! Map) continue;
+          final ph = (entry['permission_hours'] as num?)?.toDouble() ?? 0.0;
+          final pd = (entry['permission_deduction'] as num?)?.toDouble() ?? 0.0;
+          final pr = (entry['permission_reason']?.toString() ?? '').trim();
+          if (ph > 0 || pd > 0 || pr.isNotEmpty) {
+            permEntries.add({
+              'date': (entry['date']?.toString() ?? '').split('T').first,
+              'status': entry['status']?.toString() ?? '',
+              'permission_hours': ph,
+              'permission_reason': pr.isNotEmpty ? pr : null,
+              'permission_deduction': pd,
+            });
+          }
+        }
+      }
+    }
+
+    final List<Map<String, dynamic>> advEntries = [];
+    final rawAdvList = breakdownData['advance_entries'];
+    if (rawAdvList is List && rawAdvList.isNotEmpty) {
+      for (final item in rawAdvList) {
+        if (item is Map) advEntries.add(Map<String, dynamic>.from(item));
+      }
+    } else {
+      for (final d in details) {
+        final dDesc = d['description']?.toString().trim() ?? '';
+        if (dDesc == 'Advance' || dDesc == 'Advance Deduction') {
+          advEntries.add(Map<String, dynamic>.from(d));
+        }
+      }
+    }
+
     if (!mounted) return;
     setState(() {
       _details = details;
+      _permissionEntries = permEntries;
+      _advanceEntries = advEntries;
       _advanceBalance = double.parse((bal + alreadyCountedDed).toStringAsFixed(2));
       _paymentAccountOptions = loadedOptions;
       _selectedPaymentAccountId = chosenId;
@@ -4739,7 +4833,7 @@ class _PayslipScreenState extends State<PayslipScreen> {
     final api = Provider.of<ApiService>(context, listen: false);
     final date = FormatService.toIsoDate(_paymentDate);
 
-    final double flooredPermDeduction = _flooredPermissionDeduction();
+    final double rawPermDed = _rawPermissionDeduction();
     final double netSalary = double.parse(editedNetSalary.toStringAsFixed(2));
     final double uiBalance = double.parse((netSalary - paid).toStringAsFixed(2));
     final bool isSettledToZero = uiBalance.abs() < 0.5 && (paid > 0 || deduction > 0 || netSalary.abs() <= 0.5);
@@ -4755,7 +4849,7 @@ class _PayslipScreenState extends State<PayslipScreen> {
         forcePaidWhenZeroBalance: isSettledToZero,
         remarks: _remarkCtrl.text.trim(),
         netSalary: netSalary,
-        permissionDeduction: flooredPermDeduction,
+        permissionDeduction: rawPermDed,
       );
       widget.onUpdated();
 
@@ -4783,7 +4877,7 @@ class _PayslipScreenState extends State<PayslipScreen> {
     final wageType = widget.payroll['wage_type']?.toString() ?? '';
     final hourlyRate = (widget.payroll['hourly_based_salary'] as num? ?? 0).toDouble();
     final totalPermHours = (widget.payroll['permission_hours'] as num? ?? 0).toDouble();
-    final permDeduction = _flooredPermissionDeduction();
+    final permDeduction = _rawPermissionDeduction();
     final dailyWorkingHrs = (widget.payroll['daily_working_hours'] as num? ?? 8).toDouble();
     final effConvRate = (widget.payroll['effective_conversion_rate'] as num? ?? hourlyRate).toDouble();
     final eligDays = (widget.payroll['eligible_working_days'] as num? ?? widget.payroll['payable_days'] as num? ?? 0).toDouble();
@@ -4803,6 +4897,31 @@ class _PayslipScreenState extends State<PayslipScreen> {
     }
     final bool attendanceIncludesPermAndAdj = bdMap['attendance_salary_is_final_payable'] == true;
     final double actualDays = ((bdMap['actual_working_days'] as num?) ?? eligDays).toDouble();
+    final double preDeductionGrossSalary = () {
+      if (bdMap['base_wage'] != null) {
+        final double bw = (bdMap['base_wage'] as num).toDouble();
+        final double ha = (bdMap['holiday_additional_pay'] as num?)?.toDouble() ?? holAddPay;
+        final double adj = (bdMap['daily_salary_adjustments'] as num?)?.toDouble() ??
+            (widget.payroll['daily_salary_adjustments'] as num?)?.toDouble() ??
+            0.0;
+        final double oa = (bdMap['other_allowances'] as num?)?.toDouble() ??
+            ((widget.payroll['allowances'] as num?)?.toDouble() ?? jobworkSalary);
+        return double.parse((bw + ha + adj + oa).toStringAsFixed(2));
+      }
+      if (attendanceIncludesPermAndAdj) {
+        return double.parse((grossSalary + _rawPermissionDeduction()).toStringAsFixed(2));
+      }
+      return grossSalary;
+    }();
+    final double preDeductionAttendanceSalary = attendanceIncludesPermAndAdj
+        ? (bdMap['base_wage'] != null
+            ? ((bdMap['base_wage'] as num).toDouble() +
+                ((bdMap['holiday_additional_pay'] as num?)?.toDouble() ?? holAddPay) +
+                ((bdMap['daily_salary_adjustments'] as num?)?.toDouble() ??
+                    (widget.payroll['daily_salary_adjustments'] as num?)?.toDouble() ??
+                    0.0))
+            : double.parse((attendanceSalary + _rawPermissionDeduction()).toStringAsFixed(2)))
+        : attendanceSalary;
 
     final currentDeduction = double.tryParse(_deductionCtrl.text) ?? 0;
     final currentPaid = double.tryParse(_paidCtrl.text) ?? 0;
@@ -4852,19 +4971,20 @@ class _PayslipScreenState extends State<PayslipScreen> {
                   ),
                   const SizedBox(height: 24),
 
+                  // 1. Gross Salary (Before Any Deductions) & Collapsible Earning Details
                   Card(
                     elevation: 0,
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(10),
-                      side: BorderSide(color: Colors.grey.shade300),
+                      side: BorderSide(color: Colors.blue.shade200),
                     ),
                     child: ExpansionTile(
                       key: const Key('payslip_earning_details_tile'),
                       initiallyExpanded: false,
-                      title: const Text('Earning Details', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                      title: const Text('1. Gross Salary', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
                       subtitle: Text(
-                        'Gross Salary: ${FormatService.formatCurrency(grossSalary)}',
-                        style: TextStyle(fontSize: 12, color: Colors.blue.shade800, fontWeight: FontWeight.w600),
+                        'Gross Salary (Before Deductions): ${FormatService.formatCurrency(preDeductionGrossSalary)}',
+                        style: TextStyle(fontSize: 12.5, color: Colors.blue.shade800, fontWeight: FontWeight.w600),
                       ),
                       childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
                       children: [
@@ -4881,61 +5001,231 @@ class _PayslipScreenState extends State<PayslipScreen> {
                         if (wageType == 'Hourly')
                           _payslipRow('Hourly Based Salary', hourlyRate, Colors.black87),
                         _payslipRow(
-                          attendanceIncludesPermAndAdj ? 'Total Attendance Salary (Final Daily Pay Sum)' : 'Attendance Salary',
-                          attendanceSalary,
+                          'Attendance Salary (Before Permission)',
+                          preDeductionAttendanceSalary,
                           Colors.black87,
                         ),
                         if (holWorkedDays > 0 || holAddPay > 0)
-                          _payslipRow('Holiday Bonus ($holWorkedDays d${attendanceIncludesPermAndAdj ? ', in Attendance Salary' : ''})', holAddPay, Colors.amber.shade900),
+                          _payslipRow('Holiday Bonus ($holWorkedDays d)', holAddPay, Colors.amber.shade900),
                         _payslipRow('Other Allowances (Job Work)', jobworkSalary, Colors.black87),
                         if (widget.payroll['allowances'] != null && (widget.payroll['allowances'] as num).toDouble() - jobworkSalary > 0)
                           _payslipRow('Previous Balance Due', (widget.payroll['allowances'] as num).toDouble() - jobworkSalary, Colors.green.shade700, bold: true),
                         const Divider(height: 16),
-                        _payslipRow('Gross Salary', grossSalary, Colors.blue.shade800, bold: true, fontSize: 16),
+                        _payslipRow('Gross Salary', preDeductionGrossSalary, Colors.blue.shade800, bold: true, fontSize: 16),
                       ],
                     ),
                   ),
-                  const SizedBox(height: 20),
+                  const SizedBox(height: 14),
 
-                  const Text('ATTENDANCE INFO & ADVANCE DEDUCTIONS', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, letterSpacing: 1)),
-                  const Divider(height: 16),
-                  _payslipRow('Total Permission Hours (Info)', totalPermHours, Colors.transparent, customValue: '$totalPermHours hrs'),
-                  _payslipRow(
-                    attendanceIncludesPermAndAdj ? 'Permission Deduction (Included in Daily Pay)' : 'Permission Deduction',
-                    permDeduction,
-                    Colors.red.shade700,
-                  ),
-                  const SizedBox(height: 8),
-                  _payslipRow(
-                    'Total Advance Balance',
-                    currentAdvanceBalance,
-                    currentAdvanceBalance > 0 ? Colors.red.shade700 : Colors.green.shade700,
-                    bold: true,
-                  ),
-                  const SizedBox(height: 8),
-
-                  if (widget.payroll['status'] == 'Paid')
-                    _payslipRow('Advance Recovery / Deduction', double.tryParse(_deductionCtrl.text) ?? 0, Colors.red.shade700)
-                  else
-                    TextField(
-                      controller: _deductionCtrl,
-                      decoration: InputDecoration(
-                        labelText: 'Advance Deduction',
-                        border: const OutlineInputBorder(),
-                        prefixText: '${FormatService.currencySymbol} ',
-                      ),
-                      keyboardType: TextInputType.number,
-                      onChanged: (v) {
-                        final newDed = double.tryParse(v.trim()) ?? 0.0;
-                        setState(() {
-                          if (!_netSalaryManuallyEdited) {
-                            _netSalaryCtrl.text = _formatEditableNetSalary(_computeAutoNetSalary(newDed));
-                          }
-                        });
-                      },
+                  // 2. Permission Deduction Salary & Detailed Breakdown
+                  Card(
+                    key: const Key('payslip_permission_deduction_section'),
+                    elevation: 0,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      side: BorderSide(color: Colors.red.shade200),
                     ),
-                  const SizedBox(height: 20),
+                    child: Padding(
+                      padding: const EdgeInsets.all(14),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            '2. PERMISSION DEDUCTION SALARY',
+                            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, letterSpacing: 0.6),
+                          ),
+                          const Divider(height: 14),
+                          _payslipRow(
+                            'Permission Deduction Salary',
+                            permDeduction,
+                            Colors.red.shade700,
+                            bold: true,
+                            customValue:
+                                '${FormatService.currencySymbol}${permDeduction == permDeduction.roundToDouble() ? permDeduction.toStringAsFixed(0) : permDeduction.toStringAsFixed(2)}',
+                          ),
+                          if (totalPermHours > 0 || attendanceIncludesPermAndAdj)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 2, bottom: 4),
+                              child: Text(
+                                attendanceIncludesPermAndAdj
+                                    ? 'Permission Deduction (Included in Daily Pay) • Total Permission Hours: $totalPermHours hrs'
+                                    : 'Total Permission Hours: $totalPermHours hrs',
+                                style: TextStyle(fontSize: 11.5, color: Colors.grey.shade700),
+                              ),
+                            ),
+                          if (_permissionEntries.isNotEmpty) ...[
+                            const SizedBox(height: 6),
+                            ExpansionTile(
+                              key: const Key('payslip_permission_details_tile'),
+                              tilePadding: EdgeInsets.zero,
+                              childrenPadding: const EdgeInsets.only(top: 4),
+                              initiallyExpanded: true,
+                              title: Text(
+                                'Permission Details (${_permissionEntries.length})',
+                                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                              ),
+                              children: _permissionEntries.map((pe) {
+                                final dDate = pe['date']?.toString() ?? '';
+                                final hrs = (pe['permission_hours'] as num?)?.toDouble() ?? 0.0;
+                                final amt = (pe['permission_deduction'] as num?)?.toDouble() ?? 0.0;
+                                final reason = (pe['permission_reason']?.toString() ?? '').trim();
+                                final st = (pe['status']?.toString() ?? '').trim();
+                                return Padding(
+                                  padding: const EdgeInsets.symmetric(vertical: 4),
+                                  child: Row(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              '${FormatService.formatDate(dDate)} • ${hrs.toStringAsFixed(2)} hrs${st.isNotEmpty ? ' ($st)' : ''}',
+                                              style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500),
+                                            ),
+                                            if (reason.isNotEmpty)
+                                              Text(
+                                                'Reason: $reason',
+                                                style: TextStyle(fontSize: 11.5, color: Colors.grey.shade700),
+                                              ),
+                                          ],
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Text(
+                                        '-${FormatService.currencySymbol}${amt.toStringAsFixed(amt == amt.roundToDouble() ? 0 : 2)}',
+                                        style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold, color: Colors.red.shade700),
+                                      ),
+                                    ],
+                                  ),
+                                );
+                              }).toList(),
+                            ),
+                          ] else if (permDeduction > 0 || totalPermHours > 0)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 4),
+                              child: Text(
+                                'Permission summary: $totalPermHours hrs recorded in period ($fromDate to $toDate)',
+                                style: TextStyle(fontSize: 11.5, color: Colors.grey.shade600),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
 
+                  // 3. Advance Payment Deduction Salary & Detailed Records
+                  Card(
+                    key: const Key('payslip_advance_deduction_section'),
+                    elevation: 0,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      side: BorderSide(color: Colors.orange.shade200),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.all(14),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            '3. ADVANCE PAYMENT DEDUCTION SALARY',
+                            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, letterSpacing: 0.6),
+                          ),
+                          const Divider(height: 14),
+                          _payslipRow(
+                            'Total Advance Balance',
+                            currentAdvanceBalance,
+                            currentAdvanceBalance > 0 ? Colors.red.shade700 : Colors.green.shade700,
+                            bold: true,
+                          ),
+                          const SizedBox(height: 8),
+                          if (widget.payroll['status'] == 'Paid')
+                            _payslipRow(
+                              'Advance Payment Deduction Salary',
+                              double.tryParse(_deductionCtrl.text) ?? 0,
+                              Colors.red.shade700,
+                              bold: true,
+                            )
+                          else
+                            TextField(
+                              controller: _deductionCtrl,
+                              decoration: InputDecoration(
+                                labelText: 'Advance Deduction',
+                                helperText: 'Advance Payment Deduction Salary: ${FormatService.formatCurrency(currentDeduction)}',
+                                border: const OutlineInputBorder(),
+                                prefixText: '${FormatService.currencySymbol} ',
+                              ),
+                              keyboardType: TextInputType.number,
+                              onChanged: (v) {
+                                final newDed = double.tryParse(v.trim()) ?? 0.0;
+                                setState(() {
+                                  if (!_netSalaryManuallyEdited) {
+                                    _netSalaryCtrl.text = _formatEditableNetSalary(_computeAutoNetSalary(newDed));
+                                  }
+                                });
+                              },
+                            ),
+                          if (_advanceEntries.isNotEmpty) ...[
+                            const SizedBox(height: 8),
+                            ExpansionTile(
+                              key: const Key('payslip_advance_details_tile'),
+                              tilePadding: EdgeInsets.zero,
+                              childrenPadding: const EdgeInsets.only(top: 4),
+                              initiallyExpanded: true,
+                              title: Text(
+                                'Advance & Recovery Records (${_advanceEntries.length})',
+                                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                              ),
+                              children: _advanceEntries.map((ae) {
+                                final dDate = ae['date']?.toString() ?? '';
+                                final desc = ae['description']?.toString() ?? 'Advance';
+                                final rem = (ae['remarks']?.toString() ?? '').trim();
+                                final amt = (ae['amount'] as num?)?.toDouble() ?? 0.0;
+                                final isRecovery = desc == 'Advance Deduction';
+                                return Padding(
+                                  padding: const EdgeInsets.symmetric(vertical: 4),
+                                  child: Row(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              '$desc • ${FormatService.formatDate(dDate)}',
+                                              style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500),
+                                            ),
+                                            if (rem.isNotEmpty)
+                                              Text(
+                                                'Reference / Reason: $rem',
+                                                style: TextStyle(fontSize: 11.5, color: Colors.grey.shade700),
+                                              ),
+                                          ],
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Text(
+                                        '${isRecovery ? '-' : '+'}${FormatService.currencySymbol}${amt.toStringAsFixed(amt == amt.roundToDouble() ? 0 : 2)}',
+                                        style: TextStyle(
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.bold,
+                                          color: isRecovery ? Colors.red.shade700 : Colors.orange.shade800,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                );
+                              }).toList(),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+
+                  // 4. Final Net Salary (Gross - Permission Deduction - Advance Deduction)
                   Container(
                     key: const Key('payslip_net_salary_section'),
                     width: double.infinity,
@@ -4952,7 +5242,7 @@ class _PayslipScreenState extends State<PayslipScreen> {
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
                             Text(
-                              'PAYROLL NET PAYABLE',
+                              '4. FINAL NET SALARY',
                               style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12, letterSpacing: 0.8, color: Colors.green.shade900),
                             ),
                             Container(
@@ -4964,6 +5254,11 @@ class _PayslipScreenState extends State<PayslipScreen> {
                               child: Text('Payable Salary', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Colors.green.shade900)),
                             ),
                           ],
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          'Gross (${FormatService.currencySymbol}${preDeductionGrossSalary.toStringAsFixed(0)}) − Permission (${FormatService.currencySymbol}${permDeduction.toStringAsFixed(0)}) − Advance (${FormatService.currencySymbol}${currentDeduction.toStringAsFixed(0)})',
+                          style: TextStyle(fontSize: 11, color: Colors.green.shade800),
                         ),
                         const Divider(height: 14),
                         if (widget.payroll['status'] == 'Paid')
@@ -4978,7 +5273,7 @@ class _PayslipScreenState extends State<PayslipScreen> {
                               prefixText: '${FormatService.currencySymbol} ',
                               helperText: _netSalaryManuallyEdited
                                   ? 'Manual override (auto: ${FormatService.currencySymbol}${_formatEditableNetSalary(autoNetSalary)})'
-                                  : 'Auto-rounded up to 5s & 10s (Ceiling) • Editable',
+                                  : 'Auto-rounded up to nearest ₹10 (Ceiling) • Editable',
                               suffixIcon: _netSalaryManuallyEdited
                                   ? IconButton(
                                       icon: const Icon(Icons.refresh, size: 18),

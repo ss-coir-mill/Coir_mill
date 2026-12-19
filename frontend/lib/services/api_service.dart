@@ -7051,6 +7051,136 @@ class ApiService {
 
   }
 
+  /// Fetches detailed Permission Deduction & Advance Payment Deduction records for a payroll.
+  Future<Map<String, dynamic>> getPayrollDeductionBreakdown(int payrollId) async {
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/hr/payroll/$payrollId/deduction-breakdown');
+      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 12));
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is Map<String, dynamic>) {
+          return decoded;
+        }
+      }
+    } catch (e) {
+      debugPrint('[ApiService] getPayrollDeductionBreakdown fallback to SQLite: $e');
+    }
+
+    final List<Map<String, dynamic>> permEntries = [];
+    final List<Map<String, dynamic>> advEntries = [];
+    try {
+      final db = await _db.database;
+      final pRows = await db.query('payrolls', where: 'id = ?', whereArgs: [payrollId]);
+      if (pRows.isEmpty) {
+        return {'payroll_id': payrollId, 'permission_entries': permEntries, 'advance_entries': advEntries};
+      }
+      final p = pRows.first;
+      final int empId = _safeInt(p['employee_id']) ?? 0;
+      final String fromDate = (p['from_date']?.toString() ?? '').split('T').first;
+      final String toDate = (p['to_date']?.toString() ?? '').split('T').first;
+      final double convRate = _safeDouble(p['effective_conversion_rate'], _safeDouble(p['hourly_based_salary'], 0.0));
+
+      final Map<String, Map<String, dynamic>> bdByDate = {};
+      final rawBd = p['calculation_breakdown'];
+      if (rawBd != null) {
+        try {
+          final bdObj = rawBd is String ? jsonDecode(rawBd) : rawBd;
+          if (bdObj is Map && bdObj['daily_entries'] is List) {
+            for (final e in bdObj['daily_entries']) {
+              if (e is Map) {
+                final dIso = (e['date']?.toString() ?? '').split('T').first;
+                if (dIso.isNotEmpty) bdByDate[dIso] = Map<String, dynamic>.from(e);
+              }
+            }
+          }
+        } catch (_) {}
+      }
+
+      final atts = await db.query(
+        'attendances',
+        where: 'employee_id = ?',
+        whereArgs: [empId],
+        orderBy: 'date ASC, id ASC',
+      );
+      final Map<String, List<Map<String, dynamic>>> attByDate = {};
+      for (final a in atts) {
+        final dIso = (a['date']?.toString() ?? '').split('T').first;
+        if (dIso.isEmpty) continue;
+        if (fromDate.isNotEmpty && dIso.compareTo(fromDate) < 0) continue;
+        if (toDate.isNotEmpty && dIso.compareTo(toDate) > 0) continue;
+        attByDate.putIfAbsent(dIso, () => []).add(a);
+      }
+
+      final allDates = <String>{...bdByDate.keys, ...attByDate.keys}.toList()..sort();
+      for (final dIso in allDates) {
+        final bdRow = bdByDate[dIso] ?? {};
+        final attRows = attByDate[dIso] ?? [];
+        double permHrs = _safeDouble(bdRow['permission_hours'], 0.0);
+        if (permHrs <= 0 && attRows.isNotEmpty) {
+          for (final r in attRows) {
+            final v = _safeDouble(r['permission_hours'], 0.0);
+            if (v > 0) permHrs += v;
+          }
+        }
+        double permDed = _safeDouble(bdRow['permission_deduction'], 0.0);
+        if (permDed <= 0 && permHrs > 0 && convRate > 0) {
+          permDed = double.parse((permHrs * convRate).toStringAsFixed(2));
+        }
+        final reasons = <String>[];
+        final bdR = (bdRow['permission_reason']?.toString() ?? '').trim();
+        if (bdR.isNotEmpty) reasons.add(bdR);
+        for (final r in attRows) {
+          final rr = (r['permission_reason']?.toString() ?? '').trim();
+          if (rr.isNotEmpty && !reasons.contains(rr)) reasons.add(rr);
+        }
+        final reasonStr = reasons.join('; ');
+        if (permHrs > 0 || permDed > 0 || reasonStr.isNotEmpty) {
+          permEntries.add({
+            'date': dIso,
+            'status': (bdRow['status'] ?? (attRows.isNotEmpty ? attRows.last['status'] : '') ?? '').toString(),
+            'permission_hours': double.parse(permHrs.toStringAsFixed(2)),
+            'permission_reason': reasonStr.isNotEmpty ? reasonStr : null,
+            'permission_deduction': double.parse(permDed.toStringAsFixed(2)),
+          });
+        }
+      }
+
+      final wrRows = await db.query(
+        'wage_records',
+        where: "employee_id = ? AND description IN ('Advance', 'Advance Deduction')",
+        whereArgs: [empId],
+        orderBy: 'date ASC, id ASC',
+      );
+      for (final wr in wrRows) {
+        final dIso = (wr['date']?.toString() ?? '').split('T').first;
+        final desc = wr['description']?.toString() ?? '';
+        final wrPid = _safeInt(wr['payroll_id']);
+        final isForPayroll = wrPid == payrollId;
+        final withinCutoff = toDate.isEmpty || dIso.isEmpty || dIso.compareTo(toDate) <= 0;
+        if (desc == 'Advance Deduction' && !isForPayroll) continue;
+        if (desc == 'Advance' && !(isForPayroll || withinCutoff)) continue;
+        advEntries.add({
+          'id': wr['id'],
+          'date': dIso,
+          'description': desc,
+          'remarks': wr['remarks'],
+          'amount': double.parse(_safeDouble(wr['amount'], 0.0).toStringAsFixed(2)),
+          'payroll_id': wrPid,
+        });
+      }
+    } catch (e) {
+      debugPrint('[ApiService] getPayrollDeductionBreakdown SQLite error: $e');
+    }
+
+    return {
+      'payroll_id': payrollId,
+      'permission_entries': permEntries,
+      'advance_entries': advEntries,
+    };
+  }
+
 
 
   // --- Employee Accounts ---
@@ -7433,53 +7563,50 @@ class ApiService {
 
 
 
+  Future<double> _resolvePurchasePrimaryQty(
+    dynamic executor,
+    int prodId,
+    Map<String, dynamic> row,
+  ) async {
+    double qty = _safeDouble(row['quantity_primary'], 0.0);
+    final double qtySec = _safeDouble(row['quantity_secondary'], 0.0);
+    if (qty == 0.0 && qtySec > 0) {
+      final prods = await executor.query('products', where: 'id = ?', whereArgs: [prodId]);
+      double conv = prods.isNotEmpty ? _safeDouble(prods.first['conversion_factor'], 1.0) : 1.0;
+      if (conv <= 0) conv = 1.0;
+      qty = double.parse((qtySec * conv).toStringAsFixed(4));
+    }
+    return qty;
+  }
+
   Future<bool> addRawMaterial(Map<String, dynamic> data) async {
 
     final db = await _db.database;
 
     int? purchaseId;
 
-    
-
     await db.transaction((txn) async {
 
       purchaseId = await txn.insert('raw_material_purchases', data);
 
-      
-
       // Update stock
-
       final int? prodId = _safeInt(data['product_id']);
       if (prodId != null) {
-        final double qty = _safeDouble(data['quantity_primary'], 0.0);
+        final double qty = await _resolvePurchasePrimaryQty(txn, prodId, data);
         await _applyProductStockDelta(prodId, qty, sourceModule: 'Purchase');
 
-        
-
         // Inventory Ledger Integration
-
         await _safeInsertInventoryLedger(txn, {
-
           'date': data['date']?.toString() ?? DateTime.now().toIso8601String().split('T')[0],
-
           'item_id': prodId,
-
           'item_type': 'RawMaterial',
-
           'transaction_type': 'StockIn',
-
           'quantity': qty,
-
           'source_module': 'Purchase',
-
           'source_record_id': purchaseId,
-
           'notes': 'Raw Material Purchase',
-
           'created_at': DateTime.now().toIso8601String()
-
         });
-
       }
 
     });
@@ -7549,10 +7676,9 @@ class ApiService {
       if (old.isNotEmpty) {
 
         // Reverse old stock
-
         final int? oldProdId = _safeInt(old.first['product_id']);
         if (oldProdId != null) {
-          final double oldQty = _safeDouble(old.first['quantity_primary'], 0.0);
+          final double oldQty = await _resolvePurchasePrimaryQty(txn, oldProdId, old.first);
           await _applyProductStockDelta(oldProdId, -oldQty, sourceModule: 'Purchase');
 
           
@@ -7586,10 +7712,9 @@ class ApiService {
       await txn.update('raw_material_purchases', data, where: 'id = ?', whereArgs: [id]);
 
       // Apply new stock
-
       final int? newProdId = _safeInt(data['product_id']);
       if (newProdId != null) {
-        final double newQty = _safeDouble(data['quantity_primary'], 0.0);
+        final double newQty = await _resolvePurchasePrimaryQty(txn, newProdId, data);
         await _applyProductStockDelta(newProdId, newQty, sourceModule: 'Purchase');
 
         
@@ -7703,22 +7828,19 @@ class ApiService {
 
       if (old.isNotEmpty && old.first['product_id'] != null) {
         final int? rmProdId = _safeInt(old.first['product_id']);
-        final double rmQty = _safeDouble(old.first['quantity_primary'], 0.0);
+        final double rmQty = rmProdId != null
+            ? await _resolvePurchasePrimaryQty(txn, rmProdId, old.first)
+            : _safeDouble(old.first['quantity_primary'], 0.0);
         if (rmProdId != null) {
           await _applyProductStockDelta(rmProdId, -rmQty, sourceModule: 'Purchase');
         }
 
         await _safeInsertInventoryLedger(txn, {
-
           'date': DateTime.now().toIso8601String().split('T')[0],
-
           'item_id': old.first['product_id'],
-
           'item_type': 'RawMaterial',
-
           'transaction_type': 'StockOut',
-
-          'quantity': old.first['quantity_primary'],
+          'quantity': rmQty,
 
           'source_module': 'Purchase (Deleted)',
 
@@ -8281,8 +8403,13 @@ class ApiService {
   }
 
   /// Atomically applies a stock delta via backend endpoint with /sync/update fallback.
-  Future<void> _applyProductStockDelta(int productId, double delta, {String? sourceModule}) async {
-    if (delta == 0.0) return;
+  Future<void> _applyProductStockDelta(
+    int productId,
+    double delta, {
+    String? sourceModule,
+    double? deltaSecondary,
+  }) async {
+    if (delta == 0.0 && (deltaSecondary == null || deltaSecondary == 0.0)) return;
     bool hasApiError = false;
     try {
       await initBaseUrl();
@@ -8294,6 +8421,7 @@ class ApiService {
         body: jsonEncode({
           'product_id': productId,
           'delta': delta,
+          if (deltaSecondary != null) 'delta_secondary': deltaSecondary,
           if (sourceModule != null) 'source_module': sourceModule,
         }),
       ).timeout(const Duration(seconds: 15));
@@ -8318,8 +8446,25 @@ class ApiService {
     final db = await _db.database;
     final rows = await db.query('products', where: 'id = ?', whereArgs: [productId]);
     if (rows.isNotEmpty) {
-      final curr = _safeDouble(rows.first['stock_primary'], 0.0);
-      await db.update('products', {'stock_primary': double.parse((curr + delta).toStringAsFixed(4))}, where: 'id = ?', whereArgs: [productId]);
+      final prodRow = rows.first;
+      final curr = _safeDouble(prodRow['stock_primary'], 0.0);
+      final double nextPrimary = double.parse((curr + delta).toStringAsFixed(4));
+      final Map<String, dynamic> updates = {'stock_primary': nextPrimary};
+      final secUnit = (prodRow['secondary_unit'] ?? '').toString().trim();
+      final hasSec = secUnit.isNotEmpty && secUnit.toLowerCase() != 'none';
+      if (hasSec) {
+        double conv = _safeDouble(prodRow['conversion_factor'], 1.0);
+        if (conv <= 0) conv = 1.0;
+        final bool autoConv = prodRow['auto_convert'] == 1 || prodRow['auto_convert'] == true || prodRow['auto_convert'] == '1';
+        if (autoConv || prodRow['stock_secondary'] == null) {
+          updates['stock_secondary'] = double.parse((nextPrimary / conv).toStringAsFixed(4));
+        } else {
+          final double currSec = _safeDouble(prodRow['stock_secondary'], 0.0);
+          final double secStep = deltaSecondary ?? (delta / conv);
+          updates['stock_secondary'] = double.parse((currSec + secStep).toStringAsFixed(4));
+        }
+      }
+      await db.update('products', updates, where: 'id = ?', whereArgs: [productId]);
       SyncService.notifyDataChanged();
     }
   }
@@ -8345,6 +8490,8 @@ class ApiService {
         body: jsonEncode({
           'name': data['name'],
           'type_id': data['type_id'] is int ? data['type_id'] : int.tryParse(data['type_id']?.toString() ?? ''),
+          if (data.containsKey('sub_type_id'))
+            'sub_type_id': data['sub_type_id'] is int ? data['sub_type_id'] : int.tryParse(data['sub_type_id']?.toString() ?? ''),
           'primary_unit': data['primary_unit'],
           'secondary_unit': data['secondary_unit'],
           'conversion_factor': (data['conversion_factor'] is num)
@@ -8353,6 +8500,18 @@ class ApiService {
           'stock_primary': (data['stock_primary'] is num)
               ? (data['stock_primary'] as num).toDouble()
               : (double.tryParse(data['stock_primary']?.toString() ?? '') ?? 0.0),
+          if (data.containsKey('stock_secondary') && data['stock_secondary'] != null)
+            'stock_secondary': (data['stock_secondary'] is num)
+                ? (data['stock_secondary'] as num).toDouble()
+                : double.tryParse(data['stock_secondary']?.toString() ?? ''),
+          if (data.containsKey('opening_stock_primary') && data['opening_stock_primary'] != null)
+            'opening_stock_primary': (data['opening_stock_primary'] is num)
+                ? (data['opening_stock_primary'] as num).toDouble()
+                : (double.tryParse(data['opening_stock_primary']?.toString() ?? '') ?? 0.0),
+          if (data.containsKey('opening_stock_secondary') && data['opening_stock_secondary'] != null)
+            'opening_stock_secondary': (data['opening_stock_secondary'] is num)
+                ? (data['opening_stock_secondary'] as num).toDouble()
+                : double.tryParse(data['opening_stock_secondary']?.toString() ?? ''),
           'hsn_code': data['hsn_code'],
           'gst_rate': (data['gst_rate'] is num)
               ? (data['gst_rate'] as num).toDouble()
@@ -8421,14 +8580,29 @@ class ApiService {
         body: jsonEncode({
           'name': data['name'],
           'type_id': data['type_id'] is int ? data['type_id'] : int.tryParse(data['type_id']?.toString() ?? ''),
+          if (data.containsKey('sub_type_id'))
+            'sub_type_id': data['sub_type_id'] is int ? data['sub_type_id'] : int.tryParse(data['sub_type_id']?.toString() ?? ''),
           'primary_unit': data['primary_unit'],
           'secondary_unit': data['secondary_unit'],
           'conversion_factor': (data['conversion_factor'] is num)
               ? (data['conversion_factor'] as num).toDouble()
               : (double.tryParse(data['conversion_factor']?.toString() ?? '') ?? 1.0),
-          'stock_primary': (data['stock_primary'] is num)
-              ? (data['stock_primary'] as num).toDouble()
-              : (double.tryParse(data['stock_primary']?.toString() ?? '') ?? 0.0),
+          if (data.containsKey('stock_primary') && data['stock_primary'] != null)
+            'stock_primary': (data['stock_primary'] is num)
+                ? (data['stock_primary'] as num).toDouble()
+                : (double.tryParse(data['stock_primary']?.toString() ?? '') ?? 0.0),
+          if (data.containsKey('stock_secondary') && data['stock_secondary'] != null)
+            'stock_secondary': (data['stock_secondary'] is num)
+                ? (data['stock_secondary'] as num).toDouble()
+                : double.tryParse(data['stock_secondary']?.toString() ?? ''),
+          if (data.containsKey('opening_stock_primary') && data['opening_stock_primary'] != null)
+            'opening_stock_primary': (data['opening_stock_primary'] is num)
+                ? (data['opening_stock_primary'] as num).toDouble()
+                : (double.tryParse(data['opening_stock_primary']?.toString() ?? '') ?? 0.0),
+          if (data.containsKey('opening_stock_secondary') && data['opening_stock_secondary'] != null)
+            'opening_stock_secondary': (data['opening_stock_secondary'] is num)
+                ? (data['opening_stock_secondary'] as num).toDouble()
+                : double.tryParse(data['opening_stock_secondary']?.toString() ?? ''),
           'hsn_code': data['hsn_code'],
           'gst_rate': (data['gst_rate'] is num)
               ? (data['gst_rate'] as num).toDouble()
@@ -8512,11 +8686,21 @@ class ApiService {
 
       final Map<int, Map<String, dynamic>> prodMap = {};
       final Map<int, double> stockMap = {};
+      final Map<int, double> secStockMap = {};
       for (var p in products) {
         final pid = _safeInt(p['id']);
         if (pid != null) {
           prodMap[pid] = p;
-          stockMap[pid] = 0.0;
+          final double openPri = _safeDouble(p['opening_stock_primary'], 0.0);
+          stockMap[pid] = openPri;
+          final secUnit = (p['secondary_unit'] ?? '').toString().trim();
+          if (secUnit.isNotEmpty && secUnit.toLowerCase() != 'none') {
+            double conv = _safeDouble(p['conversion_factor'], 1.0);
+            if (conv <= 0) conv = 1.0;
+            secStockMap[pid] = p['opening_stock_secondary'] != null
+                ? _safeDouble(p['opening_stock_secondary'], 0.0)
+                : (openPri / conv);
+          }
         }
       }
 
@@ -8525,11 +8709,17 @@ class ApiService {
       for (var pur in purchases) {
         final pid = _safeInt(pur['product_id']);
         if (pid == null || !stockMap.containsKey(pid)) continue;
+        double conv = _safeDouble(prodMap[pid]!['conversion_factor'], 1.0);
+        if (conv <= 0) conv = 1.0;
         double qty = _safeDouble(pur['quantity_primary'], 0.0);
-        if (qty == 0.0 && _safeDouble(pur['quantity_secondary']) > 0) {
-          qty = _safeDouble(pur['quantity_secondary']) * _safeDouble(prodMap[pid]!['conversion_factor'], 1.0);
+        final double qtySecRaw = _safeDouble(pur['quantity_secondary'], 0.0);
+        if (qty == 0.0 && qtySecRaw > 0) {
+          qty = qtySecRaw * conv;
         }
         stockMap[pid] = stockMap[pid]! + qty;
+        if (secStockMap.containsKey(pid)) {
+          secStockMap[pid] = secStockMap[pid]! + (qtySecRaw > 0 ? qtySecRaw : (qty / conv));
+        }
       }
 
       // 2. Production Finished Goods (+) and Ratio RM Consumption (-)
@@ -8548,13 +8738,20 @@ class ApiService {
         final double qtyEntered = _safeDouble(entry['quantity_entered'], 0.0);
         final String unitType = entry['unit_type']?.toString() ?? 'Primary';
         if (stockMap.containsKey(pid)) {
-          double qtyPrimary = entry['quantity_primary_produced'] != null
-              ? _safeDouble(entry['quantity_primary_produced'], qtyEntered)
+          double conv = _safeDouble(prodMap[pid]!['conversion_factor'], 1.0);
+          if (conv <= 0) conv = 1.0;
+          final double rawQtyPri = _safeDouble(entry['quantity_primary_produced'], -1.0);
+          double qtyPrimary = (entry['quantity_primary_produced'] != null && !(rawQtyPri == 0.0 && qtyEntered > 0.0))
+              ? rawQtyPri
               : qtyEntered;
-          if (entry['quantity_primary_produced'] == null && unitType == 'Secondary') {
-            qtyPrimary *= _safeDouble(prodMap[pid]!['conversion_factor'], 1.0);
+          if ((entry['quantity_primary_produced'] == null || (rawQtyPri == 0.0 && qtyEntered > 0.0)) &&
+              unitType.toLowerCase() == 'secondary') {
+            qtyPrimary *= conv;
           }
           stockMap[pid] = stockMap[pid]! + qtyPrimary;
+          if (secStockMap.containsKey(pid)) {
+            secStockMap[pid] = secStockMap[pid]! + (unitType == 'Secondary' ? qtyEntered : (qtyPrimary / conv));
+          }
         }
         for (var r in ratiosByFg[pid] ?? const []) {
           final rmId = _safeInt(r['raw_material_product_id']);
@@ -8583,6 +8780,11 @@ class ApiService {
             }
           }
           stockMap[rmId] = stockMap[rmId]! - rmUsed;
+          if (secStockMap.containsKey(rmId)) {
+            double rmConv = _safeDouble(prodMap[rmId]?['conversion_factor'], 1.0);
+            if (rmConv <= 0) rmConv = 1.0;
+            secStockMap[rmId] = secStockMap[rmId]! - (rmUsed / rmConv);
+          }
         }
       }
 
@@ -8590,7 +8792,10 @@ class ApiService {
       final invoices = await db.query('invoices', where: compWhere, whereArgs: compArgs);
       final Set<int> validInvIds = {
         for (var inv in invoices)
-          if (_safeInt(inv['id']) != null) _safeInt(inv['id'])!
+          if (_safeInt(inv['id']) != null &&
+              !{'cancelled', 'canceled', 'void', 'rejected', 'deleted', 'draft'}
+                  .contains((inv['payment_status'] ?? inv['status'] ?? '').toString().trim().toLowerCase()))
+            _safeInt(inv['id'])!
       };
       final invItems = await db.query('invoice_items');
       for (var item in invItems) {
@@ -8599,20 +8804,45 @@ class ApiService {
         if (invId == null || !validInvIds.contains(invId) || pid == null || !stockMap.containsKey(pid)) {
           continue;
         }
-        stockMap[pid] = stockMap[pid]! - _calcInvoiceItemPrimaryQty(item, prodMap[pid]!);
+        final prod = prodMap[pid]!;
+        final double soldPri = _calcInvoiceItemPrimaryQty(item, prod);
+        stockMap[pid] = stockMap[pid]! - soldPri;
+        if (secStockMap.containsKey(pid)) {
+          double conv = _safeDouble(prod['conversion_factor'], 1.0);
+          if (conv <= 0) conv = 1.0;
+          final bool autoConv = prod['auto_convert'] == 1 || prod['auto_convert'] == true || prod['auto_convert'] == '1';
+          if (!autoConv && item['secondary_quantity'] != null) {
+            secStockMap[pid] = secStockMap[pid]! - _safeDouble(item['secondary_quantity'], 0.0);
+          } else {
+            secStockMap[pid] = secStockMap[pid]! - (soldPri / conv);
+          }
+        }
       }
 
-      // 4. Ledger Manual RM & Adjustments check
+      // 4. Ledger Manual RM & Adjustments check (chronological order so Opening Balance / Bills Reconciliation clear lock)
       final Set<int> adjustedPids = {};
       try {
-        final ledger = await db.query('inventory_ledger', where: compWhere, whereArgs: compArgs);
+        final ledger = await db.query(
+          'inventory_ledger',
+          where: compWhere,
+          whereArgs: compArgs,
+          orderBy: 'id ASC',
+        );
         for (var row in ledger) {
           final pid = _safeInt(row['item_id']);
           if (pid == null || !stockMap.containsKey(pid)) continue;
-          final src = (row['source_module']?.toString() ?? '').toLowerCase();
+          final src = (row['source_module']?.toString() ?? '').trim().toLowerCase();
           if (src.contains('manual rm')) {
             final q = _safeDouble(row['quantity'], 0.0);
-            stockMap[pid] = stockMap[pid]! + (row['transaction_type'] == 'StockIn' ? q : -q);
+            final deltaQ = row['transaction_type'] == 'StockIn' ? q : -q;
+            stockMap[pid] = stockMap[pid]! + deltaQ;
+            if (secStockMap.containsKey(pid)) {
+              double conv = _safeDouble(prodMap[pid]!['conversion_factor'], 1.0);
+              if (conv <= 0) conv = 1.0;
+              secStockMap[pid] = secStockMap[pid]! + (deltaQ / conv);
+            }
+          } else if (src == 'opening balance' || src == 'bills reconciliation') {
+            adjustedPids.remove(pid);
           } else if (src.contains('adjustment')) {
             adjustedPids.add(pid);
           }
@@ -8625,9 +8855,25 @@ class ApiService {
         final computed = double.parse((stockMap[pid] ?? 0.0).toStringAsFixed(4));
         final current = double.parse(_safeDouble(entry.value['stock_primary'], 0.0).toStringAsFixed(4));
         final shouldUpdate = forceFromBills || !adjustedPids.contains(pid) || (current == 0.0 && computed != 0.0);
-        if (shouldUpdate && (current - computed).abs() > 1e-6) {
-          await db.update('products', {'stock_primary': computed}, where: 'id = ?', whereArgs: [pid]);
-          updated++;
+        if (shouldUpdate) {
+          final Map<String, dynamic> rowUpdates = {};
+          if ((current - computed).abs() > 1e-6) {
+            rowUpdates['stock_primary'] = computed;
+          }
+          if (secStockMap.containsKey(pid)) {
+            double conv = _safeDouble(entry.value['conversion_factor'], 1.0);
+            if (conv <= 0) conv = 1.0;
+            final bool autoConv = entry.value['auto_convert'] == 1 || entry.value['auto_convert'] == true || entry.value['auto_convert'] == '1';
+            final double computedSec = double.parse((autoConv ? (computed / conv) : secStockMap[pid]!).toStringAsFixed(4));
+            final double? currentSec = entry.value['stock_secondary'] != null ? _safeDouble(entry.value['stock_secondary']) : null;
+            if (currentSec == null || (currentSec - computedSec).abs() > 1e-6) {
+              rowUpdates['stock_secondary'] = computedSec;
+            }
+          }
+          if (rowUpdates.isNotEmpty) {
+            await db.update('products', rowUpdates, where: 'id = ?', whereArgs: [pid]);
+            updated++;
+          }
         }
       }
       if (notify && updated > 0) {
@@ -8652,6 +8898,24 @@ class ApiService {
     return qty;
   }
 
+  Future<Map<String, dynamic>?> getProductStockBreakdown(int productId) async {
+    try {
+      await initBaseUrl();
+      final headers = await _getHeaders();
+      final uri = Uri.parse('$_baseUrl/inventory/products/$productId/stock-breakdown');
+      final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 15));
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is Map) {
+          return Map<String, dynamic>.from(decoded);
+        }
+      }
+    } catch (e) {
+      debugPrint('[ApiService] getProductStockBreakdown fallback: $e');
+    }
+    return null;
+  }
+
   /// Directly adjusts the stock of a product to a new value and logs an adjustment entry.
   Future<bool> adjustStock(
     int productId,
@@ -8660,6 +8924,7 @@ class ApiService {
     double? newStockSecondary,
     double? openingStockPrimary,
     double? openingStockSecondary,
+    bool openingOnlyUpdate = false,
     bool allowIndependentSecondary = false,
     String? lastEditedUnit,
     String? idempotencyKey,
@@ -8683,11 +8948,12 @@ class ApiService {
       final headers = await _getHeaders();
       final uri = Uri.parse('$_baseUrl/inventory/products/$productId/adjust-stock');
       final body = <String, dynamic>{
-        'new_stock_primary': newStockPrimary,
+        if (!openingOnlyUpdate) 'new_stock_primary': newStockPrimary,
         'reason': reason,
-        if (newStockSecondary != null) 'new_stock_secondary': newStockSecondary,
+        if (!openingOnlyUpdate && newStockSecondary != null) 'new_stock_secondary': newStockSecondary,
         if (openingStockPrimary != null) 'opening_stock_primary': openingStockPrimary,
         if (openingStockSecondary != null) 'opening_stock_secondary': openingStockSecondary,
+        if (openingOnlyUpdate) 'opening_only_update': true,
         if (allowIndependentSecondary) 'allow_independent_secondary': true,
         if (lastEditedUnit != null && lastEditedUnit.isNotEmpty)
           'last_edited_unit': lastEditedUnit,
@@ -8738,8 +9004,13 @@ class ApiService {
       }
     }
 
+    final double oldOpenPri = (prodRow['opening_stock_primary'] as num? ?? 0).toDouble();
     final double currentStock = (prodRow['stock_primary'] as num? ?? 0).toDouble();
     final double diff = double.parse((newStockPrimary - currentStock).toStringAsFixed(4));
+    final bool isPureOpeningUpdate = openingOnlyUpdate ||
+        (openingStockPrimary != null &&
+            (newStockPrimary - (currentStock + (openingStockPrimary - oldOpenPri)).clamp(0.0, double.infinity)).abs() < 1e-4);
+    final String ledgerSource = isPureOpeningUpdate ? 'Opening Balance' : 'Inventory Adjustment';
     final String pUnit = (prodRow['primary_unit'] ?? 'Primary').toString().trim();
     final double? effectiveSec = newStockSecondary ??
         (hasSecondary && convFactor > 0
@@ -8771,7 +9042,7 @@ class ApiService {
       'item_type': 'Product',
       'transaction_type': diff >= 0 ? 'StockIn' : 'StockOut',
       'quantity': diff.abs(),
-      'source_module': 'Inventory Adjustment',
+      'source_module': ledgerSource,
       'source_record_id': productId,
       'notes': notes,
       'created_at': DateTime.now().toIso8601String(),
@@ -8994,9 +9265,20 @@ class ApiService {
       final insertData = Map<String, dynamic>.from(data);
       insertData.remove('manual_rm_id');
       insertData.remove('manual_rm_qty');
-      await txn.insert('product_entries', insertData);
+      final int entryId = await txn.insert('product_entries', insertData);
 
-      final double qtyPrimary = _safeDouble(data['quantity_primary_produced'], qtyEntered);
+      double qtyPrimary = _safeDouble(data['quantity_primary_produced'], -1.0);
+      if (qtyPrimary < 0 || (qtyPrimary == 0.0 && qtyEntered > 0.0)) {
+        double conv = 1.0;
+        if (prodId > 0) {
+          final prods = await txn.query('products', where: 'id = ?', whereArgs: [prodId]);
+          if (prods.isNotEmpty) {
+            conv = _safeDouble(prods.first['conversion_factor'], 1.0);
+            if (conv <= 0) conv = 1.0;
+          }
+        }
+        qtyPrimary = unitType.toLowerCase() == 'secondary' ? qtyEntered * conv : qtyEntered;
+      }
       if (prodId > 0) {
         await _applyProductStockDelta(prodId, qtyPrimary, sourceModule: 'Production');
       }
@@ -9014,7 +9296,7 @@ class ApiService {
               'transaction_type': 'StockOut',
               'quantity': rmQty,
               'source_module': 'Production (Manual RM)',
-              'source_record_id': prodId,
+              'source_record_id': entryId,
               'notes': 'Manual Raw Material Consumption',
               'created_at': DateTime.now().toIso8601String(),
             });
@@ -9114,6 +9396,7 @@ class ApiService {
 
     }
 
+    bool usedNewManualRm = false;
     if (newConsumptions.isEmpty && data['manual_rm_id'] != null) {
 
       final rmId = _safeInt(data['manual_rm_id']);
@@ -9123,18 +9406,33 @@ class ApiService {
       if (rmId != null && rmQty > 0) {
 
         newConsumptions.add({'rm_id': rmId, 'qty_primary': rmQty});
+        usedNewManualRm = true;
 
       }
 
     }
 
+    final double resolvedOldQtyPrimary = (oldItem['quantity_primary_produced'] != null &&
+            !(_safeDouble(oldItem['quantity_primary_produced'], 0.0) == 0.0 && oldQtyEntered > 0.0))
+        ? oldQtyPrimary
+        : oldQtyEntered;
 
+    double resolvedNewQtyPrimary = newQtyPrimary;
+    if (data['quantity_primary_produced'] == null ||
+        (_safeDouble(data['quantity_primary_produced'], 0.0) == 0.0 && newQtyEntered > 0.0)) {
+      resolvedNewQtyPrimary = newQtyEntered;
+      if (newProdId > 0 && newUnitType.toLowerCase() == 'secondary') {
+        final pRows = await db.query('products', where: 'id = ?', whereArgs: [newProdId]);
+        final conv = pRows.isNotEmpty ? _safeDouble(pRows.first['conversion_factor'], 1.0) : 1.0;
+        resolvedNewQtyPrimary = newQtyEntered * (conv > 0 ? conv : 1.0);
+      }
+    }
 
     await db.transaction((txn) async {
 
-      // 1. Revert old stock impact
+      // 1. Revert old stock impact and any manual RM ledger entries
       if (oldProdId > 0) {
-        await _applyProductStockDelta(oldProdId, -oldQtyPrimary, sourceModule: 'Production');
+        await _applyProductStockDelta(oldProdId, -resolvedOldQtyPrimary, sourceModule: 'Production');
       }
       for (var c in oldConsumptions) {
         final rmId = _safeInt(c['rm_id']);
@@ -9142,6 +9440,25 @@ class ApiService {
           await _applyProductStockDelta(rmId, _safeDouble(c['qty_primary'], 0.0), sourceModule: 'Production');
         }
       }
+      try {
+        final manualRows = await txn.query(
+          'inventory_ledger',
+          where: 'source_module = ? AND source_record_id = ?',
+          whereArgs: ['Production (Manual RM)', id],
+        );
+        for (var mr in manualRows) {
+          final mrProdId = _safeInt(mr['item_id']);
+          final mrQty = _safeDouble(mr['quantity'], 0.0);
+          if (mrProdId != null && mrQty > 0) {
+            await _applyProductStockDelta(mrProdId, mrQty, sourceModule: 'Production');
+          }
+        }
+        await txn.delete(
+          'inventory_ledger',
+          where: 'source_module = ? AND source_record_id = ?',
+          whereArgs: ['Production (Manual RM)', id],
+        );
+      } catch (_) {}
 
       // 2. Update production entry row in-place
       final updateData = Map<String, dynamic>.from(data);
@@ -9152,12 +9469,26 @@ class ApiService {
 
       // 3. Apply new stock impact
       if (newProdId > 0) {
-        await _applyProductStockDelta(newProdId, newQtyPrimary, sourceModule: 'Production');
+        await _applyProductStockDelta(newProdId, resolvedNewQtyPrimary, sourceModule: 'Production');
       }
       for (var c in newConsumptions) {
         final rmId = _safeInt(c['rm_id']);
+        final rmQty = _safeDouble(c['qty_primary'], 0.0);
         if (rmId != null) {
-          await _applyProductStockDelta(rmId, -_safeDouble(c['qty_primary'], 0.0), sourceModule: 'Production');
+          await _applyProductStockDelta(rmId, -rmQty, sourceModule: 'Production');
+          if (usedNewManualRm && rmQty > 0) {
+            await _safeInsertInventoryLedger(txn, {
+              'date': data['date']?.toString() ?? DateTime.now().toIso8601String().split('T')[0],
+              'item_id': rmId,
+              'item_type': 'Product',
+              'transaction_type': 'StockOut',
+              'quantity': rmQty,
+              'source_module': 'Production (Manual RM)',
+              'source_record_id': id,
+              'notes': 'Manual Raw Material Consumption (Updated)',
+              'created_at': DateTime.now().toIso8601String(),
+            });
+          }
         }
       }
 
@@ -9203,7 +9534,10 @@ class ApiService {
 
     await db.transaction((txn) async {
 
-      final double qtyPrimary = _safeDouble(item['quantity_primary_produced'], qtyEntered);
+      final double rawQtyPri = _safeDouble(item['quantity_primary_produced'], -1.0);
+      final double qtyPrimary = (item['quantity_primary_produced'] != null && !(rawQtyPri == 0.0 && qtyEntered > 0.0))
+          ? rawQtyPri
+          : qtyEntered;
       if (prodId > 0) {
         await _applyProductStockDelta(prodId, -qtyPrimary, sourceModule: 'Production');
       }
@@ -9213,6 +9547,25 @@ class ApiService {
           await _applyProductStockDelta(rmId, _safeDouble(c['qty_primary'], 0.0), sourceModule: 'Production');
         }
       }
+      try {
+        final manualRows = await txn.query(
+          'inventory_ledger',
+          where: 'source_module = ? AND source_record_id = ?',
+          whereArgs: ['Production (Manual RM)', id],
+        );
+        for (var mr in manualRows) {
+          final mrProdId = _safeInt(mr['item_id']);
+          final mrQty = _safeDouble(mr['quantity'], 0.0);
+          if (mrProdId != null && mrQty > 0) {
+            await _applyProductStockDelta(mrProdId, mrQty, sourceModule: 'Production');
+          }
+        }
+        await txn.delete(
+          'inventory_ledger',
+          where: 'source_module = ? AND source_record_id = ?',
+          whereArgs: ['Production (Manual RM)', id],
+        );
+      } catch (_) {}
 
       await txn.delete('product_entries', where: 'id = ?', whereArgs: [id]);
 

@@ -61,9 +61,14 @@ def inv_adjust_env():
         invalidate_permissions_cache()
 
         for tbl in (
+            models.InvoiceItem,
+            models.Invoice,
+            models.Client,
+            models.Employee,
             models.InventoryLedger,
             models.RawMaterialPurchase,
             models.ProductEntry,
+            models.RatioConfig,
             models.Product,
             models.ProductType,
             models.UserRole,
@@ -562,3 +567,432 @@ def test_opening_stock_primary_secondary_and_reconcile(inv_adjust_env):
     # Reconcile set pid_d (0 opening, 0 bills) to 0.0; setting opening_stock_primary=15 shifts pid_d to 15.0
     assert res_shift.json()["opening_stock_primary"] == 15.0
     assert res_shift.json()["stock_primary"] == 15.0
+
+
+def test_auto_current_stock_opening_plus_purchases_plus_production_minus_sales(inv_adjust_env):
+    headers = inv_adjust_env["mgr_headers"]
+    db = inv_adjust_env["db"]
+
+    # Ensure manager role has purchase, production, and sales permissions for end-to-end auto stock verification
+    mgr_role = db.query(models.Role).filter(models.Role.code == "INV_ADJ_MGR").first()
+    _grant_role_permissions(
+        db,
+        mgr_role.id,
+        [
+            "purchases.orders.view",
+            "purchases.orders.create",
+            "purchases.orders.edit",
+            "purchases.orders.cancel",
+            "purchases.invoices.delete",
+            "production.logs.view",
+            "production.logs.create",
+            "production.logs.edit",
+            "production.logs.delete",
+            "sales.invoices.view",
+            "sales.invoices.create",
+            "sales.invoices.edit",
+            "sales.invoices.cancel",
+            "inventory.movements.view",
+        ],
+    )
+    invalidate_permissions_cache()
+
+    ptype = db.query(models.ProductType).filter(models.ProductType.company_id == 9601).first()
+    rm_prod = models.Product(
+        company_id=9601,
+        name="Raw Husk Auto",
+        type_id=ptype.id,
+        primary_unit="KG",
+        secondary_unit="Bag",
+        conversion_factor=50.0,
+        auto_convert=True,
+        opening_stock_primary=0.0,
+        opening_stock_secondary=0.0,
+        stock_primary=0.0,
+        stock_secondary=0.0,
+    )
+    fg_prod = models.Product(
+        company_id=9601,
+        name="Coir Yarn Auto",
+        type_id=ptype.id,
+        primary_unit="KG",
+        secondary_unit="Bundle",
+        conversion_factor=25.0,
+        auto_convert=True,
+        opening_stock_primary=0.0,
+        opening_stock_secondary=0.0,
+        stock_primary=0.0,
+        stock_secondary=0.0,
+    )
+    emp = models.Employee(
+        company_id=9601,
+        name="Prod Operator",
+        designation="Operator",
+        wage_type="Daily",
+        wage_rate=500.0,
+    )
+    cli = models.Client(
+        company_id=9601,
+        company_name="Auto Stock Client",
+    )
+    db.add_all([rm_prod, fg_prod, emp, cli])
+    db.commit()
+    for obj in (rm_prod, fg_prod, emp, cli):
+        db.refresh(obj)
+
+    # 1. Set Opening Balance on Finished Good (100 KG / 4 Bundles) via Adjust Stock
+    res_op = client.post(
+        f"/inventory/products/{fg_prod.id}/adjust-stock",
+        headers=headers,
+        json={
+            "opening_stock_primary": 100.0,
+            "opening_stock_secondary": 4.0,
+            "new_stock_primary": 100.0,
+            "new_stock_secondary": 4.0,
+            "reason": "Initial Opening Balance",
+            "idempotency_key": "auto-open-fg-1",
+        },
+    )
+    assert res_op.status_code == 200, res_op.text
+    assert res_op.json()["stock_primary"] == 100.0
+    assert res_op.json()["stock_secondary"] == 4.0
+
+    # 2. Record Purchase (+50 KG -> 150 KG / 6 Bundles) via Purchase endpoint
+    res_pur = client.post(
+        "/inventory/raw_materials",
+        headers=headers,
+        json={
+            "product_id": fg_prod.id,
+            "quantity_primary": 50.0,
+            "quantity_secondary": 2.0,
+            "cost": 2500.0,
+            "paid_amount": 0.0,
+            "supplier": "Local Grower",
+        },
+    )
+    assert res_pur.status_code == 200, res_pur.text
+    pur_id = res_pur.json()["id"]
+
+    # 3. Record Production (+75 KG -> 225 KG / 9 Bundles)
+    res_prod = client.post(
+        "/inventory/production",
+        headers=headers,
+        json={
+            "product_id": fg_prod.id,
+            "quantity_entered": 3.0,
+            "unit_type": "Secondary",
+            "handled_by_employee_id": emp.id,
+        },
+    )
+    assert res_prod.status_code == 200, res_prod.text
+    prod_entry_id = res_prod.json()["id"]
+
+    # 4. Record Sales Invoice (-25 KG -> 200 KG / 8 Bundles)
+    res_sale = client.post(
+        "/sales/invoices",
+        headers=headers,
+        json={
+            "client_id": cli.id,
+            "total_amount": 1500.0,
+            "items": [
+                {
+                    "product_id": fg_prod.id,
+                    "quantity": 25.0,
+                    "unit_type": "KG",
+                    "price_per_unit": 60.0,
+                    "amount": 1500.0,
+                }
+            ],
+        },
+    )
+    assert res_sale.status_code == 200, res_sale.text
+    inv_id = res_sale.json()["id"]
+
+    def _get_fg():
+        rows = client.get("/inventory/products", headers=headers).json()
+        return next(p for p in rows if p["id"] == fg_prod.id)
+
+    fg_now = _get_fg()
+    # 100 Opening + 50 Purchase + 75 Production - 25 Sales = 200 KG (8 Bundles)
+    assert fg_now["stock_primary"] == pytest.approx(200.0)
+    assert fg_now["stock_secondary"] == pytest.approx(8.0)
+
+    # 5. Update Opening Balance to 150 KG (does NOT overwrite Purchases/Production/Sales!)
+    res_op2 = client.post(
+        f"/inventory/products/{fg_prod.id}/adjust-stock",
+        headers=headers,
+        json={
+            "opening_stock_primary": 150.0,
+            "opening_stock_secondary": 6.0,
+            "reason": "Updated Opening Balance",
+            "idempotency_key": "auto-open-fg-2",
+        },
+    )
+    assert res_op2.status_code == 200, res_op2.text
+    fg_after_op2 = _get_fg()
+    # 150 Opening + 50 Purchase + 75 Production - 25 Sales = 250 KG (10 Bundles)
+    assert fg_after_op2["stock_primary"] == pytest.approx(250.0)
+    assert fg_after_op2["stock_secondary"] == pytest.approx(10.0)
+
+    # 6. Auto-reconcile preserves 250 KG cleanly (Opening Balance didn't lock adjusted_pids!)
+    rec = client.post("/inventory/stock/reconcile?force_from_bills=false", headers=headers)
+    assert rec.status_code == 200, rec.text
+    fg_rec = next(p for p in rec.json()["products"] if p["id"] == fg_prod.id)
+    assert fg_rec["stock_primary"] == pytest.approx(250.0)
+    assert fg_rec["stock_secondary"] == pytest.approx(10.0)
+
+    # 7. Delete Production (-75), update Purchase (+50 -> +25) -> 150 + 25 - 25 = 150 KG (6 Bundles)
+    assert client.delete(f"/inventory/production/{prod_entry_id}", headers=headers).status_code == 200
+    assert client.put(
+        f"/inventory/raw_materials/{pur_id}",
+        headers=headers,
+        json={"quantity_primary": 25.0, "quantity_secondary": 1.0},
+    ).status_code == 200
+    fg_final = _get_fg()
+    assert fg_final["stock_primary"] == pytest.approx(150.0)
+    assert fg_final["stock_secondary"] == pytest.approx(6.0)
+    assert client.delete(f"/sales/invoices/{inv_id}", headers=headers).status_code == 200
+    assert _get_fg()["stock_primary"] == pytest.approx(175.0)
+
+
+def test_opening_balance_unlocks_legacy_adjustment_and_sync_mutations_recalculate_stock(inv_adjust_env):
+    """Covers historical manual adjustments, raw material ratio consumption, /sync/* mutations, and stock breakdown."""
+    headers = inv_adjust_env["mgr_headers"]
+    db = inv_adjust_env["db"]
+    mgr_role = db.query(models.Role).filter(models.Role.code == "INV_ADJ_MGR").first()
+    _grant_role_permissions(
+        db,
+        mgr_role.id,
+        [
+            "purchases.orders.view",
+            "purchases.orders.create",
+            "purchases.orders.edit",
+            "production.logs.view",
+            "production.logs.create",
+            "production.logs.edit",
+            "production.logs.delete",
+            "sales.invoices.view",
+            "sales.invoices.create",
+            "sales.invoices.edit",
+        ],
+    )
+    invalidate_permissions_cache()
+
+    pt = db.query(models.ProductType).filter(models.ProductType.company_id == 9601).first()
+    rm_prod = models.Product(
+        company_id=9601,
+        name="Coir Fiber RM Sync",
+        type_id=pt.id,
+        primary_unit="KG",
+        secondary_unit="Bales",
+        conversion_factor=30.0,
+        auto_convert=True,
+        opening_stock_primary=200.0,
+        opening_stock_secondary=200.0 / 30.0,
+        stock_primary=200.0,
+        stock_secondary=200.0 / 30.0,
+        default_purchase_price=40.0,
+    )
+    fg_prod = models.Product(
+        company_id=9601,
+        name="Curled Rope FG Sync",
+        type_id=pt.id,
+        primary_unit="KG",
+        secondary_unit="Coils",
+        conversion_factor=50.0,
+        auto_convert=True,
+        opening_stock_primary=10.0,
+        opening_stock_secondary=0.2,
+        stock_primary=10.0,
+        stock_secondary=0.2,
+        default_selling_price=90.0,
+    )
+    db.add_all([rm_prod, fg_prod])
+    db.flush()
+
+    # Configure ratio: 1 Coil (50 KG) FG consumes 60 KG RM
+    ratio = models.RatioConfig(
+        company_id=9601,
+        product_id=fg_prod.id,
+        raw_material_product_id=rm_prod.id,
+        fg_qty=1.0,
+        fg_unit_type="Secondary",
+        rm_qty=60.0,
+        rm_unit_type="Primary",
+    )
+    cli = models.Client(
+        company_id=9601,
+        company_name="Sync Sales Client",
+        contact_person="Ravi",
+        phone="9000000002",
+    )
+    db.add_all([ratio, cli])
+    db.flush()
+
+    # Simulate a legacy manual 'Inventory Adjustment' that previously locked both products
+    db.add_all([
+        models.InventoryLedger(
+            company_id=9601,
+            date="2026-11-01",
+            item_id=rm_prod.id,
+            item_type="Product",
+            transaction_type="StockIn",
+            quantity=0.0,
+            source_module="Inventory Adjustment",
+            source_record_id=rm_prod.id,
+            notes="Legacy manual adjustment",
+            created_at="2026-11-01T10:00:00",
+        ),
+        models.InventoryLedger(
+            company_id=9601,
+            date="2026-11-01",
+            item_id=fg_prod.id,
+            item_type="Product",
+            transaction_type="StockIn",
+            quantity=0.0,
+            source_module="Inventory Adjustment",
+            source_record_id=fg_prod.id,
+            notes="Legacy manual adjustment",
+            created_at="2026-11-01T10:00:00",
+        ),
+    ])
+    db.commit()
+    rm_id, fg_id, cli_id = rm_prod.id, fg_prod.id, cli.id
+
+    # 1. Insert Raw Material Purchase (+300 KG RM) via /sync/insert
+    ins_pur = client.post(
+        "/sync/insert",
+        headers=headers,
+        json={
+            "table": "raw_material_purchases",
+            "values": {
+                "product_id": rm_id,
+                "supplier": "Sync Vendor",
+                "quantity_primary": 300.0,
+                "quantity_secondary": 10.0,
+                "total_amount": 12000.0,
+                "date": "2026-12-01",
+            },
+        },
+    )
+    assert ins_pur.status_code == 200, ins_pur.text
+    pur_id = ins_pur.json()["id"]
+
+    # 2. Insert Production Entry (2 Coils = 100 KG FG -> consumes 120 KG RM) via /sync/insert
+    ins_prod = client.post(
+        "/sync/insert",
+        headers=headers,
+        json={
+            "table": "product_entries",
+            "values": {
+                "product_id": fg_id,
+                "quantity_entered": 2.0,
+                "unit_type": "Secondary",
+                "quantity_primary_produced": 0.0,
+                "date": "2026-12-02",
+            },
+        },
+    )
+    assert ins_prod.status_code == 200, ins_prod.text
+    pe_id = ins_prod.json()["id"]
+
+    # 3. Insert Sales Invoice + Invoice Item (-25 KG FG) via /sync/insert
+    ins_inv = client.post(
+        "/sync/insert",
+        headers=headers,
+        json={
+            "table": "invoices",
+            "values": {
+                "invoice_number": "INV-SYNC-001",
+                "client_id": cli_id,
+                "date": "2026-12-03",
+                "grand_total": 2250.0,
+                "payment_status": "Unpaid",
+            },
+        },
+    )
+    assert ins_inv.status_code == 200, ins_inv.text
+    inv_id = ins_inv.json()["id"]
+    ins_item = client.post(
+        "/sync/insert",
+        headers=headers,
+        json={
+            "table": "invoice_items",
+            "values": {
+                "invoice_id": inv_id,
+                "product_id": fg_id,
+                "product_name": "Curled Rope FG Sync",
+                "quantity": 25.0,
+                "unit_type": "KG",
+                "price": 90.0,
+                "total": 2250.0,
+            },
+        },
+    )
+    assert ins_item.status_code == 200, ins_item.text
+
+    # 4. Simulate legacy UI bug: client sends opening_only_update=True even if prior Inventory Adjustment existed
+    adj_rm = client.post(
+        f"/inventory/products/{rm_id}/adjust-stock",
+        headers=headers,
+        json={
+            "opening_stock_primary": 250.0,
+            "opening_only_update": True,
+            "reason": "Opening Balance Update RM",
+            "idempotency_key": "unlock-rm-op-1",
+        },
+    )
+    assert adj_rm.status_code == 200, adj_rm.text
+    # Expected RM stock: 250 Open + 300 Purchase - 120 Consumption = 430 KG
+    assert adj_rm.json()["stock_primary"] == pytest.approx(430.0)
+
+    adj_fg = client.post(
+        f"/inventory/products/{fg_id}/adjust-stock",
+        headers=headers,
+        json={
+            "opening_stock_primary": 40.0,
+            "opening_only_update": True,
+            "reason": "Opening Balance Update FG",
+            "idempotency_key": "unlock-fg-op-1",
+        },
+    )
+    assert adj_fg.status_code == 200, adj_fg.text
+    # Expected FG stock: 40 Open + 100 Production - 25 Sales = 115 KG
+    assert adj_fg.json()["stock_primary"] == pytest.approx(115.0)
+
+    # 5. Check breakdown endpoint
+    bd_rm = client.get(f"/inventory/products/{rm_id}/stock-breakdown", headers=headers)
+    assert bd_rm.status_code == 200, bd_rm.text
+    assert bd_rm.json()["opening_stock_primary"] == pytest.approx(250.0)
+    assert bd_rm.json()["purchases_primary"] == pytest.approx(300.0)
+    assert bd_rm.json()["rm_consumption_primary"] == pytest.approx(120.0)
+    assert bd_rm.json()["computed_stock_primary"] == pytest.approx(430.0)
+    assert bd_rm.json()["has_manual_adjustment"] is False
+
+    # 6. Now /sync/update on purchase (300 -> 350 KG) and /sync/delete on production entry automatically update both RM and FG!
+    upd_pur = client.post(
+        "/sync/update",
+        headers=headers,
+        json={
+            "table": "raw_material_purchases",
+            "values": {"quantity_primary": 350.0},
+            "where": "id = ?",
+            "where_args": [pur_id],
+        },
+    )
+    assert upd_pur.status_code == 200, upd_pur.text
+    prods = client.get("/inventory/products", headers=headers).json()
+    assert next(p for p in prods if p["id"] == rm_id)["stock_primary"] == pytest.approx(480.0)
+
+    del_pe = client.post(
+        "/sync/delete",
+        headers=headers,
+        json={"table": "product_entries", "where": "id = ?", "where_args": [pe_id]},
+    )
+    assert del_pe.status_code == 200, del_pe.text
+    prods_after = client.get("/inventory/products", headers=headers).json()
+    # RM: 250 + 350 - 0 = 600 KG; FG: 40 + 0 - 25 = 15 KG
+    assert next(p for p in prods_after if p["id"] == rm_id)["stock_primary"] == pytest.approx(600.0)
+    assert next(p for p in prods_after if p["id"] == fg_id)["stock_primary"] == pytest.approx(15.0)
+
+

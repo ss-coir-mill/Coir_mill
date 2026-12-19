@@ -15,111 +15,184 @@ def get_product_by_name(db: Session, name: str):
 
 # --- Core Business Logic ---
 
-def create_product_entry(db: Session, entry: schemas.ProductEntryCreate):
+def _get_matching_ratios(db: Session, product_id: int, company_id: int | None):
+    q = db.query(models.RatioConfig).filter(models.RatioConfig.product_id == product_id)
+    if company_id is not None:
+        q = q.filter((models.RatioConfig.company_id == company_id) | (models.RatioConfig.company_id.is_(None)))
+    return q.all()
+
+
+def create_product_entry(db: Session, entry: schemas.ProductEntryCreate, company_id: int | None = None):
+    from routers.inventory_router import (
+        _calc_ratio_consumption_qty,
+        _sync_secondary_stock_from_primary,
+        sync_product_stock_from_sources,
+    )
+
+    entry_data = entry.dict()
+    if company_id is not None and "company_id" not in entry_data:
+        entry_data["company_id"] = company_id
     # 1. Create entry
-    db_entry = models.ProductEntry(**entry.dict())
+    db_entry = models.ProductEntry(**entry_data)
     db.add(db_entry)
-    
+    db.flush()
+
+    affected_products = []
     # 2. Update Product Stock
     product = get_product(db, entry.product_id)
     if product:
-        # Calculate primary produced based on selected unit
-        qty_primary = entry.quantity_entered
+        conv = float(getattr(product, "conversion_factor", 1.0) or 1.0)
+        if conv <= 0:
+            conv = 1.0
+        qty_primary = float(entry.quantity_entered or 0.0)
         if entry.unit_type == "Secondary":
-            qty_primary = entry.quantity_entered * product.conversion_factor
-        
+            qty_primary = qty_primary * conv
+        qty_sec = float(entry.quantity_entered or 0.0) if entry.unit_type == "Secondary" else (qty_primary / conv)
+
         db_entry.quantity_primary_produced = qty_primary
-        product.stock_primary += qty_primary
-    
-    # 3. Deduct Raw Material based on Ratio
-    if product:
-        ratio = db.query(models.RatioConfig).filter(
-            models.RatioConfig.product_id == product.id
-        ).first()
-        
-        if ratio:
-            # e.g., 1 KG brown fiber needs 1.5 Coconut husks
-            raw_material_needed = db_entry.quantity_primary_produced * ratio.raw_material_qty_required
-            
-            # Update the main Product stock for the raw material
+        product.stock_primary = round(float(product.stock_primary or 0.0) + qty_primary, 4)
+        _sync_secondary_stock_from_primary(product, delta_primary=qty_primary, delta_secondary=qty_sec)
+        affected_products.append(product)
+
+        # 3. Deduct Raw Material based on all matching RatioConfigs
+        eff_cid = getattr(db_entry, "company_id", None) or getattr(product, "company_id", None) or company_id
+        ratios = _get_matching_ratios(db, product.id, eff_cid)
+        for ratio in ratios:
             raw_material_product = get_product(db, ratio.raw_material_product_id)
             if raw_material_product:
-                raw_material_product.stock_primary -= raw_material_needed
-    
+                raw_material_needed = _calc_ratio_consumption_qty(db_entry, ratio, product, raw_material_product)
+                raw_material_product.stock_primary = round(float(raw_material_product.stock_primary or 0.0) - raw_material_needed, 4)
+                _sync_secondary_stock_from_primary(raw_material_product, delta_primary=-raw_material_needed)
+                affected_products.append(raw_material_product)
+
     # 4. Calculate Wages
     employee = get_employee(db, entry.handled_by_employee_id)
     if employee and product:
-        # Check wage type
         if employee.wage_type == "Per Unit":
-            # wage_rate is per primary unit produced
-            amount = entry.quantity_primary_produced * employee.wage_rate
+            amount = db_entry.quantity_primary_produced * employee.wage_rate
             wage_record = models.WageRecord(
+                company_id=getattr(db_entry, "company_id", None),
                 employee_id=employee.id,
-                description=f"Production of {entry.quantity_primary_produced} {product.primary_unit} {product.name}",
+                description=f"Production of {db_entry.quantity_primary_produced} {product.primary_unit} {product.name}",
                 amount=amount
             )
             db.add(wage_record)
+
+    db.flush()
+    eff_cid = getattr(db_entry, "company_id", None) or company_id
+    if eff_cid is not None:
+        for p_item in affected_products:
+            sync_product_stock_from_sources(db, eff_cid, p_item, skip_if_manually_adjusted=True)
 
     db.commit()
     db.refresh(db_entry)
     return db_entry
 
 def update_product_entry(db: Session, entry_id: int, entry_update: schemas.ProductEntryUpdate):
+    from routers.inventory_router import (
+        _calc_ratio_consumption_qty,
+        _sync_secondary_stock_from_primary,
+        sync_product_stock_from_sources,
+    )
+
     db_entry = db.query(models.ProductEntry).filter(models.ProductEntry.id == entry_id).first()
     if not db_entry:
         return None
-    
-    product = get_product(db, db_entry.product_id)
-    if product:
-        # Reverse old quantity and old consumption
-        product.stock_primary -= db_entry.quantity_primary_produced
-        
-        # Reverse consumption
-        ratio = db.query(models.RatioConfig).filter(models.RatioConfig.product_id == product.id).first()
-        if ratio:
-            raw_material_product = get_product(db, ratio.raw_material_product_id)
-            if raw_material_product:
-                raw_material_product.stock_primary += (db_entry.quantity_primary_produced * ratio.raw_material_qty_required)
-        
-        # Apply new update to db_entry temporarily to calculate new qty
-        update_data = entry_update.dict(exclude_unset=True)
-        for key, value in update_data.items():
-            setattr(db_entry, key, value)
-            
-        # Re-calculate primary produced
-        new_qty_primary = db_entry.quantity_entered
+
+    affected_products = []
+    old_product = get_product(db, db_entry.product_id)
+    eff_cid = getattr(db_entry, "company_id", None) or (getattr(old_product, "company_id", None) if old_product else None)
+    if old_product:
+        old_conv = float(getattr(old_product, "conversion_factor", 1.0) or 1.0) or 1.0
+        old_qty_p = float(db_entry.quantity_primary_produced or 0.0)
+        old_qty_s = float(db_entry.quantity_entered or 0.0) if (db_entry.unit_type or "Primary") == "Secondary" else (old_qty_p / old_conv)
+        old_product.stock_primary = round(float(old_product.stock_primary or 0.0) - old_qty_p, 4)
+        _sync_secondary_stock_from_primary(old_product, delta_primary=-old_qty_p, delta_secondary=-old_qty_s)
+        affected_products.append(old_product)
+
+        for ratio in _get_matching_ratios(db, old_product.id, eff_cid):
+            rm_prod = get_product(db, ratio.raw_material_product_id)
+            if rm_prod:
+                rm_rev = _calc_ratio_consumption_qty(db_entry, ratio, old_product, rm_prod)
+                rm_prod.stock_primary = round(float(rm_prod.stock_primary or 0.0) + rm_rev, 4)
+                _sync_secondary_stock_from_primary(rm_prod, delta_primary=rm_rev)
+                affected_products.append(rm_prod)
+
+    update_data = entry_update.dict(exclude_unset=True)
+    for key, value in update_data.items():
+        setattr(db_entry, key, value)
+
+    new_product = get_product(db, db_entry.product_id)
+    if new_product:
+        new_conv = float(getattr(new_product, "conversion_factor", 1.0) or 1.0) or 1.0
+        new_qty_primary = float(db_entry.quantity_entered or 0.0)
         if db_entry.unit_type == "Secondary":
-            new_qty_primary = db_entry.quantity_entered * product.conversion_factor
-            
+            new_qty_primary = new_qty_primary * new_conv
+        new_qty_s = float(db_entry.quantity_entered or 0.0) if db_entry.unit_type == "Secondary" else (new_qty_primary / new_conv)
+
         db_entry.quantity_primary_produced = new_qty_primary
-        product.stock_primary += new_qty_primary
-        
-        # Re-apply consumption
-        if ratio and raw_material_product:
-            raw_material_product.stock_primary -= (new_qty_primary * ratio.raw_material_qty_required)
-    
+        new_product.stock_primary = round(float(new_product.stock_primary or 0.0) + new_qty_primary, 4)
+        _sync_secondary_stock_from_primary(new_product, delta_primary=new_qty_primary, delta_secondary=new_qty_s)
+        affected_products.append(new_product)
+
+        for ratio in _get_matching_ratios(db, new_product.id, eff_cid):
+            rm_prod = get_product(db, ratio.raw_material_product_id)
+            if rm_prod:
+                rm_need = _calc_ratio_consumption_qty(db_entry, ratio, new_product, rm_prod)
+                rm_prod.stock_primary = round(float(rm_prod.stock_primary or 0.0) - rm_need, 4)
+                _sync_secondary_stock_from_primary(rm_prod, delta_primary=-rm_need)
+                affected_products.append(rm_prod)
+
+    db.flush()
+    if eff_cid is not None:
+        seen_ids = set()
+        for p_item in affected_products:
+            if p_item.id not in seen_ids:
+                seen_ids.add(p_item.id)
+                sync_product_stock_from_sources(db, eff_cid, p_item, skip_if_manually_adjusted=True)
+
     db.commit()
     db.refresh(db_entry)
     return db_entry
 
 def delete_product_entry(db: Session, entry_id: int):
+    from routers.inventory_router import (
+        _calc_ratio_consumption_qty,
+        _sync_secondary_stock_from_primary,
+        sync_product_stock_from_sources,
+    )
+
     db_entry = db.query(models.ProductEntry).filter(models.ProductEntry.id == entry_id).first()
     if not db_entry:
         return False
-    
+
+    affected_products = []
     product = get_product(db, db_entry.product_id)
+    eff_cid = getattr(db_entry, "company_id", None) or (getattr(product, "company_id", None) if product else None)
     if product:
-        # Reverse stock
-        product.stock_primary -= db_entry.quantity_primary_produced
-        
-        # Reverse consumption
-        ratio = db.query(models.RatioConfig).filter(models.RatioConfig.product_id == product.id).first()
-        if ratio:
+        conv = float(getattr(product, "conversion_factor", 1.0) or 1.0) or 1.0
+        old_qty_p = float(db_entry.quantity_primary_produced or 0.0)
+        old_qty_s = float(db_entry.quantity_entered or 0.0) if (db_entry.unit_type or "Primary") == "Secondary" else (old_qty_p / conv)
+        product.stock_primary = round(float(product.stock_primary or 0.0) - old_qty_p, 4)
+        _sync_secondary_stock_from_primary(product, delta_primary=-old_qty_p, delta_secondary=-old_qty_s)
+        affected_products.append(product)
+
+        for ratio in _get_matching_ratios(db, product.id, eff_cid):
             raw_material_product = get_product(db, ratio.raw_material_product_id)
             if raw_material_product:
-                raw_material_product.stock_primary += (db_entry.quantity_primary_produced * ratio.raw_material_qty_required)
-        
+                rm_rev = _calc_ratio_consumption_qty(db_entry, ratio, product, raw_material_product)
+                raw_material_product.stock_primary = round(float(raw_material_product.stock_primary or 0.0) + rm_rev, 4)
+                _sync_secondary_stock_from_primary(raw_material_product, delta_primary=rm_rev)
+                affected_products.append(raw_material_product)
+
     db.delete(db_entry)
+    db.flush()
+    if eff_cid is not None:
+        seen_ids = set()
+        for p_item in affected_products:
+            if p_item.id not in seen_ids:
+                seen_ids.add(p_item.id)
+                sync_product_stock_from_sources(db, eff_cid, p_item, skip_if_manually_adjusted=True)
     db.commit()
     return True
 
@@ -245,7 +318,19 @@ def create_invoice(db: Session, invoice: schemas.InvoiceCreate, company_id: int 
         db.add(db_item)
 
         if product:
-            product.stock_primary -= resolved["quantity"]
+            from routers.inventory_router import _sync_secondary_stock_from_primary, sync_product_stock_from_sources
+            qty_p = float(resolved["quantity"] or 0.0)
+            qty_s = resolved["secondary_quantity"]
+            product.stock_primary = round(float(product.stock_primary or 0.0) - qty_p, 4)
+            _sync_secondary_stock_from_primary(
+                product,
+                delta_primary=-qty_p,
+                delta_secondary=(-float(qty_s) if (not getattr(product, "auto_convert", False) and qty_s is not None) else None),
+            )
+            eff_cid = company_id or getattr(product, "company_id", None)
+            if eff_cid is not None:
+                db.flush()
+                sync_product_stock_from_sources(db, eff_cid, product, skip_if_manually_adjusted=True)
 
     if float(db_invoice.total_amount or 0.0) <= 0.0 and computed_total > 0.0:
         db_invoice.total_amount = round(computed_total, 2)
@@ -259,11 +344,22 @@ def update_invoice(db: Session, invoice_id: int, invoice_update: schemas.Invoice
     if not db_invoice:
         return None
     
+    from routers.inventory_router import _sync_secondary_stock_from_primary, sync_product_stock_from_sources
+
+    affected_products = []
     # 1. Reverse old stock deductions
     for item in db_invoice.items:
         product = get_product(db, item.product_id)
         if product:
-            product.stock_primary += _calc_invoice_item_primary_qty(item, product)
+            rev_p = _calc_invoice_item_primary_qty(item, product)
+            rev_s = getattr(item, "secondary_quantity", None)
+            product.stock_primary = round(float(product.stock_primary or 0.0) + rev_p, 4)
+            _sync_secondary_stock_from_primary(
+                product,
+                delta_primary=rev_p,
+                delta_secondary=(float(rev_s) if (not getattr(product, "auto_convert", False) and rev_s is not None) else None),
+            )
+            affected_products.append(product)
     
     # 2. Delete old items
     db.query(models.InvoiceItem).filter(models.InvoiceItem.invoice_id == invoice_id).delete()
@@ -312,7 +408,24 @@ def update_invoice(db: Session, invoice_id: int, invoice_update: schemas.Invoice
         db.add(db_item)
         
         if product:
-            product.stock_primary -= resolved["quantity"]
+            qty_p = float(resolved["quantity"] or 0.0)
+            qty_s = resolved["secondary_quantity"]
+            product.stock_primary = round(float(product.stock_primary or 0.0) - qty_p, 4)
+            _sync_secondary_stock_from_primary(
+                product,
+                delta_primary=-qty_p,
+                delta_secondary=(-float(qty_s) if (not getattr(product, "auto_convert", False) and qty_s is not None) else None),
+            )
+            affected_products.append(product)
+
+    eff_cid = getattr(db_invoice, "company_id", None)
+    if eff_cid is not None:
+        db.flush()
+        seen_pids = set()
+        for p_item in affected_products:
+            if p_item.id not in seen_pids:
+                seen_pids.add(p_item.id)
+                sync_product_stock_from_sources(db, eff_cid, p_item, skip_if_manually_adjusted=True)
 
     if float(db_invoice.total_amount or 0.0) <= 0.0 and computed_total > 0.0:
         db_invoice.total_amount = round(computed_total, 2)
@@ -326,11 +439,22 @@ def delete_invoice(db: Session, invoice_id: int):
     if not db_invoice:
         return False
     
+    from routers.inventory_router import _sync_secondary_stock_from_primary, sync_product_stock_from_sources
+
+    affected_products = []
     # Reverse stock deductions
     for item in db_invoice.items:
         product = get_product(db, item.product_id)
         if product:
-            product.stock_primary += _calc_invoice_item_primary_qty(item, product)
+            rev_p = _calc_invoice_item_primary_qty(item, product)
+            rev_s = getattr(item, "secondary_quantity", None)
+            product.stock_primary = round(float(product.stock_primary or 0.0) + rev_p, 4)
+            _sync_secondary_stock_from_primary(
+                product,
+                delta_primary=rev_p,
+                delta_secondary=(float(rev_s) if (not getattr(product, "auto_convert", False) and rev_s is not None) else None),
+            )
+            affected_products.append(product)
             
     from services.ledger_cascade_service import delete_linked_ledger_transactions
 
@@ -342,7 +466,15 @@ def delete_invoice(db: Session, invoice_id: int):
         module_names=("Sales",),
     )
 
+    eff_cid = db_invoice.company_id
     db.delete(db_invoice)
+    db.flush()
+    if eff_cid is not None:
+        seen_pids = set()
+        for p_item in affected_products:
+            if p_item.id not in seen_pids:
+                seen_pids.add(p_item.id)
+                sync_product_stock_from_sources(db, eff_cid, p_item, skip_if_manually_adjusted=True)
     db.commit()
     return True
 

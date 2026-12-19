@@ -182,25 +182,31 @@ def round_half_up_rupee(value: float) -> float:
     return 0.0 if rounded == 0.0 else rounded
 
 
-def _round_to_5_step(value: float, rounding_mode: str) -> float:
-    """Rounds finite currency amount toward -inf (ROUND_FLOOR) or +inf (ROUND_CEILING) to a multiple of 5 (5s and 10s)."""
+def _round_to_step(value: float, step: int, rounding_mode: str) -> float:
+    """Rounds finite currency amount toward -inf (ROUND_FLOOR) or +inf (ROUND_CEILING) to a multiple of `step`."""
     raw = float(value or 0.0)
     if not math.isfinite(raw):
         return 0.0
     d = Decimal(f"{raw:.4f}")
-    rounded = (d / Decimal("5")).to_integral_value(rounding=rounding_mode) * Decimal("5")
+    step_dec = Decimal(str(step))
+    rounded = (d / step_dec).to_integral_value(rounding=rounding_mode) * step_dec
     res = float(rounded)
     return 0.0 if res == 0.0 else res
 
 
 def floor_to_5_and_10(value: float) -> float:
     """Rounds Permission Deduction down toward -infinity to the largest multiple of 5 <= x (ending in 5 or 0)."""
-    return _round_to_5_step(value, ROUND_FLOOR)
+    return _round_to_step(value, 5, ROUND_FLOOR)
 
 
 def ceil_to_5_and_10(value: float) -> float:
     """Rounds Final Net Salary up toward +infinity to the smallest multiple of 5 >= x (ending in 5 or 0)."""
-    return _round_to_5_step(value, ROUND_CEILING)
+    return _round_to_step(value, 5, ROUND_CEILING)
+
+
+def ceil_to_10(value: float) -> float:
+    """Rounds Final Net Salary up toward +infinity to the nearest ₹10 multiple (e.g. 12341 -> 12350)."""
+    return _round_to_step(value, 10, ROUND_CEILING)
 
 
 def resolve_payroll_payment_settlement(
@@ -228,16 +234,20 @@ def resolve_payroll_payment_settlement(
         return effective_net, total_deductions, raw_balance, status_val
 
     unrounded_net = round(float(gross or 0.0) - float(adv_ded or 0.0) - applied_perm, 2)
-    ceiled_net = ceil_to_5_and_10(unrounded_net)
+    ceiled_net = ceil_to_10(unrounded_net)
+    ceiled_5_net = ceil_to_5_and_10(unrounded_net)
     rounded_net = round_half_up_rupee(unrounded_net)
 
     raw_balance = round(unrounded_net - float(paid_amt or 0.0), 2)
     ceiled_balance = round(ceiled_net - float(paid_amt or 0.0), 2)
+    ceiled_5_balance = round(ceiled_5_net - float(paid_amt or 0.0), 2)
     rounded_balance = round(rounded_net - float(paid_amt or 0.0), 2)
     if abs(raw_balance) <= 0.01:
         return unrounded_net, total_deductions, 0.0, "Paid"
     if abs(ceiled_balance) <= 0.01:
         return ceiled_net, total_deductions, 0.0, "Paid"
+    if abs(ceiled_5_balance) <= 0.01:
+        return ceiled_5_net, total_deductions, 0.0, "Paid"
     if abs(rounded_balance) <= 0.01:
         return rounded_net, total_deductions, 0.0, "Paid"
 
@@ -757,6 +767,7 @@ def calculate_employee_period_payroll(
         day_hol_add = 0.0
         day_label = "Weekly Off" if is_off else "Missing Attendance"
 
+        day_perm_reason = None
         if is_already_closed:
             day_label = "Already Payrolled"
         elif att is not None:
@@ -769,6 +780,7 @@ def calculate_employee_period_payroll(
             # Combine multiple same-day approved permission entries cleanly, bounded by eligible working hours
             any_raw_perm = False
             approved_perm_sum = 0.0
+            perm_reason_parts = []
             for r in day_rows:
                 r_perm = max(0.0, float(getattr(r, "permission_hours", 0.0) or 0.0))
                 if r_perm > 0:
@@ -778,6 +790,11 @@ def calculate_employee_period_payroll(
                 if (r_id is not None and int(r_id) in rejected_ids) or "reject" in r_st_l:
                     continue
                 approved_perm_sum += r_perm
+                r_reason = str(getattr(r, "permission_reason", None) or "").strip()
+                if r_reason and r_reason not in perm_reason_parts:
+                    perm_reason_parts.append(r_reason)
+            if perm_reason_parts:
+                day_perm_reason = "; ".join(perm_reason_parts)
             elig_cap = get_eligible_working_hours(st, raw_hrs, emp_dh)
             raw_perm = min(approved_perm_sum, elig_cap) if elig_cap > 0 else 0.0
             is_day_perm_rejected = any_raw_perm and approved_perm_sum == 0.0
@@ -858,6 +875,7 @@ def calculate_employee_period_payroll(
                 "daily_salary": round(day_earned, 2),
                 "holiday_additional_pay": round(day_hol_add, 2),
                 "permission_hours": round(day_perm_hrs, 2),
+                "permission_reason": day_perm_reason,
                 "conversion_rate": round(eff_conv, 4),
                 "permission_deduction": round(day_perm_ded, 2),
                 "salary_adjustment": round(day_adj, 2),

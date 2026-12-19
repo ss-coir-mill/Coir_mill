@@ -3102,6 +3102,102 @@ def test_employee_report_and_payroll_permission_day_salary_all_scenarios(hr_env)
     assert rep_m["attendances"][0]["final_payable_salary"] == pytest.approx(750.0)
 
 
+def test_payroll_deduction_breakdown_endpoint_returns_permission_and_advance_details(hr_env):
+    hdrs = hr_env["admin_hdrs"]
+    db = database.SessionLocal()
+    emp_res = client.post(
+        "/hr/employees",
+        json={"name": "Breakdown Worker", "designation": "Helper", "wage_type": "Daily", "wage_rate": 800.0, "daily_working_hours": 8.0},
+        headers=hdrs,
+    )
+    assert emp_res.status_code == 200, emp_res.text
+    emp_id = emp_res.json()["id"]
+
+    # Record attendance with approved permission + reason
+    att_res = client.post(
+        "/hr/attendance",
+        json={
+            "employee_id": emp_id,
+            "date": "2026-12-03",
+            "status": "Present",
+            "hours_worked": 8.0,
+            "permission_hours": 2.0,
+            "permission_reason": "Family Hospital Visit",
+        },
+        headers=hdrs,
+    )
+    assert att_res.status_code == 200, att_res.text
+
+    # Record an Employee Advance with remark
+    try:
+        adv = models.WageRecord(
+            company_id=9901,
+            employee_id=emp_id,
+            date=datetime.datetime(2026, 12, 2),
+            description="Advance",
+            amount=500.0,
+            remarks="Emergency travel advance",
+        )
+        db.add(adv)
+        db.commit()
+    finally:
+        db.close()
+
+    calc_res = client.post(
+        "/hr/payroll/calculate",
+        json={"from_date": "2026-12-01", "to_date": "2026-12-05", "employee_ids": [emp_id]},
+        headers=hdrs,
+    )
+    assert calc_res.status_code == 200, calc_res.text
+    payroll_id = calc_res.json()[0]["id"]
+
+    # Record settlement with advance deduction
+    pay_res = client.post(
+        f"/hr/payroll/{payroll_id}/payment",
+        json={"advance_deduction": 200.0, "paid_amount": 0.0, "remarks": "Deducted first installment"},
+        headers=hdrs,
+    )
+    assert pay_res.status_code == 200, pay_res.text
+
+    bd_res = client.get(f"/hr/payroll/{payroll_id}/deduction-breakdown", headers=hdrs)
+    assert bd_res.status_code == 200, bd_res.text
+    data = bd_res.json()
+    assert len(data["permission_entries"]) == 1
+    assert data["permission_entries"][0]["date"] == "2026-12-03"
+    assert data["permission_entries"][0]["permission_hours"] == pytest.approx(2.0)
+    assert data["permission_entries"][0]["permission_reason"] == "Family Hospital Visit"
+    assert data["permission_entries"][0]["permission_deduction"] > 0
+
+    adv_descs = {a["description"]: a for a in data["advance_entries"]}
+    assert "Advance" in adv_descs
+    assert adv_descs["Advance"]["remarks"] == "Emergency travel advance"
+    assert "Advance Deduction" in adv_descs
+    assert adv_descs["Advance Deduction"]["amount"] == pytest.approx(200.0)
+
+
+def test_payroll_ceil_to_10_rounding_and_settlement(hr_env):
+    from services.hr_calculation_service import ceil_to_10, resolve_payroll_payment_settlement
+
+    assert ceil_to_10(12341.0) == pytest.approx(12350.0)
+    assert ceil_to_10(12350.0) == pytest.approx(12350.0)
+    assert ceil_to_10(12351.0) == pytest.approx(12360.0)
+    assert ceil_to_10(0.0) == pytest.approx(0.0)
+
+    eff_net, total_ded, bal, st = resolve_payroll_payment_settlement(
+        gross=12541.0,
+        perm_ded=0.0,
+        is_final_att_sal=False,
+        adv_ded=200.0,
+        paid_amt=12350.0,
+    )
+    assert eff_net == pytest.approx(12350.0)
+    assert total_ded == pytest.approx(200.0)
+    assert bal == pytest.approx(0.0)
+    assert st == "Paid"
+
+
+
+
 
 
 

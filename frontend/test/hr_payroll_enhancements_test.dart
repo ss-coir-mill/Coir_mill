@@ -89,10 +89,16 @@ class _FakeHrEnhApiService extends ApiService {
   }
 
   Map<int, List<Map<String, dynamic>>> fakeDetailsByPayrollId = {};
+  Map<int, Map<String, dynamic>> fakeDeductionBreakdownByPayrollId = {};
 
   @override
   Future<List<Map<String, dynamic>>> getPayrollDetail(int payrollId) async =>
       (fakeDetailsByPayrollId[payrollId] ?? const []).map((e) => Map<String, dynamic>.from(e)).toList();
+
+  @override
+  Future<Map<String, dynamic>> getPayrollDeductionBreakdown(int payrollId) async =>
+      fakeDeductionBreakdownByPayrollId[payrollId] ??
+      {'payroll_id': payrollId, 'permission_entries': const [], 'advance_entries': const []};
 
   @override
   Future<double> getEmployeeAdvanceBalanceTillDate(int employeeId, String toDate) async => 500.0;
@@ -1271,23 +1277,23 @@ void main() {
 
     await openPayslip(payrollPayload);
 
-    // Permission Deduction: 123.7 floored to 5s/10s -> 120
-    expect(find.text('₹120'), findsOneWidget);
+    // Permission Deduction remains exact (not floored): 123.70
+    expect(find.text('₹123.70'), findsOneWidget);
 
-    // Final Net Salary starts editable and ceiled to 5s/10s: ceil(2422) = 2425
+    // Final Net Salary starts editable and ceiled to nearest ₹10: ceil10(2545.7 - 123.7 - 0 = 2422) = 2430
     final netFinder = find.byKey(const Key('payslip_final_net_salary_field'));
     expect(netFinder, findsOneWidget);
-    expect(tester.widget<TextField>(netFinder).controller?.text, '2425');
+    expect(tester.widget<TextField>(netFinder).controller?.text, '2430');
 
     // Total Advance Balance starts at ₹500
     expect(find.text('₹500'), findsOneWidget);
 
-    // Changing Advance Deduction auto-recalculates ceiling Final Net Salary (ceil(2422 - 100) = 2325)
+    // Changing Advance Deduction auto-recalculates ceiling Final Net Salary (ceil10(2422 - 100) = 2330)
     // AND updates Total Advance Balance live (500 - 100 = ₹400)
     await tester.ensureVisible(find.widgetWithText(TextField, 'Advance Deduction'));
     await tester.enterText(find.widgetWithText(TextField, 'Advance Deduction'), '100');
     await tester.pumpAndSettle();
-    expect(tester.widget<TextField>(netFinder).controller?.text, '2325');
+    expect(tester.widget<TextField>(netFinder).controller?.text, '2330');
     expect(find.text('₹400'), findsOneWidget);
 
     // Manually editing Final Net Salary updates Balance Due live and overrides auto-calc on save
@@ -1315,7 +1321,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(api.lastPayrollPaymentCall?['net_salary'], closeTo(2500.0, 0.01));
-    expect(api.lastPayrollPaymentCall?['permission_deduction'], closeTo(120.0, 0.01));
+    expect(api.lastPayrollPaymentCall?['permission_deduction'], closeTo(123.7, 0.01));
     expect(api.lastPayrollPaymentCall?['paid_amount'], closeTo(2000.0, 0.01));
 
     // Reopening with saved custom net_salary=2500 preserves manual override instead of snapping back
@@ -1653,10 +1659,15 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byKey(const Key('payslip_earning_details_tile')), findsOneWidget);
+    expect(find.byKey(const Key('payslip_permission_deduction_section')), findsOneWidget);
+    expect(find.byKey(const Key('payslip_advance_deduction_section')), findsOneWidget);
     expect(find.byKey(const Key('payslip_transactions_details_tile')), findsOneWidget);
     expect(find.byKey(const Key('payslip_net_salary_section')), findsOneWidget);
     expect(find.byKey(const Key('payslip_payment_count_section')), findsOneWidget);
-    expect(find.text('PAYROLL NET PAYABLE'), findsOneWidget);
+    expect(find.text('1. Gross Salary'), findsOneWidget);
+    expect(find.text('2. PERMISSION DEDUCTION SALARY'), findsOneWidget);
+    expect(find.text('3. ADVANCE PAYMENT DEDUCTION SALARY'), findsOneWidget);
+    expect(find.text('4. FINAL NET SALARY'), findsOneWidget);
     expect(find.text('SETTLEMENT & PAYMENT COUNT'), findsOneWidget);
     expect(find.text('Payment Count: 1'), findsOneWidget);
 
@@ -1665,6 +1676,113 @@ void main() {
     await tester.tap(find.byKey(const Key('payslip_earning_details_tile')));
     await tester.pumpAndSettle();
     expect(find.text('Wage Type'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('PayrollBatchScreen displays Gross Salary for Unpaid employees and ordered deduction details on PayslipScreen', (tester) async {
+    final api = _FakeHrEnhApiService()
+      ..fakeBatchPayrolls = [
+        {
+          'id': 88,
+          'employee_id': 1,
+          'employee_name': 'Unpaid Worker',
+          'designation': 'Helper',
+          'from_date': '2026-12-01',
+          'to_date': '2026-12-05',
+          'gross_salary': 2800.0,
+          'net_salary': 2800.0,
+          'permission_hours': 2.0,
+          'permission_deduction': 200.0,
+          'advance_deduction': 0.0,
+          'paid_amount': 0.0,
+          'balance': 2800.0,
+          'status': 'Unpaid',
+          'calculation_breakdown': '{"attendance_salary_is_final_payable":true,"base_wage":3000.0,"other_allowances":0.0,"daily_entries":[{"date":"2026-12-02","status":"Present","permission_hours":2.0,"permission_reason":"Medical Checkup","permission_deduction":200.0}]}',
+        },
+        {
+          'id': 89,
+          'employee_id': 2,
+          'employee_name': 'Paid Worker',
+          'designation': 'Operator',
+          'from_date': '2026-12-01',
+          'to_date': '2026-12-05',
+          'gross_salary': 3000.0,
+          'net_salary': 2700.0,
+          'permission_deduction': 0.0,
+          'advance_deduction': 300.0,
+          'paid_amount': 2700.0,
+          'balance': 0.0,
+          'status': 'Paid',
+        },
+      ]
+      ..fakeDeductionBreakdownByPayrollId = {
+        88: {
+          'payroll_id': 88,
+          'permission_entries': [
+            {
+              'date': '2026-12-02',
+              'status': 'Present',
+              'permission_hours': 2.0,
+              'permission_reason': 'Medical Checkup',
+              'permission_deduction': 200.0,
+            },
+          ],
+          'advance_entries': [
+            {
+              'id': 91,
+              'date': '2026-12-01',
+              'description': 'Advance',
+              'remarks': 'Festival Advance',
+              'amount': 500.0,
+            },
+            {
+              'id': 92,
+              'date': '2026-12-05',
+              'description': 'Advance Deduction',
+              'remarks': 'Partial recovery',
+              'amount': 300.0,
+            },
+          ],
+        },
+      };
+    final cp = CompanyProvider()..isGlobalAdmin = true;
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          Provider<ApiService>.value(value: api),
+          ChangeNotifierProvider<CompanyProvider>.value(value: cp),
+        ],
+        child: MaterialApp(
+          home: PayrollBatchScreen(
+            batch: const {'from_date': '2026-12-01', 'to_date': '2026-12-05', 'create_date': '2026-12-06'},
+            onPayrollUpdated: () {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Unpaid Worker displays Final Net Salary (3000 - 200 = ₹2800) labeled "Final Net Salary"; Paid Worker shows Net Salary (₹2700)
+    expect(find.text('₹2800'), findsOneWidget);
+    expect(find.text('Final Net Salary'), findsWidgets);
+    expect(find.text('₹2700'), findsOneWidget);
+
+    // Verify ceilTo10 examples: 12341->12350, 12350->12350, 12351->12360
+    expect(CalculationService.ceilTo10(12341), 12350.0);
+    expect(CalculationService.ceilTo10(12350), 12350.0);
+    expect(CalculationService.ceilTo10(12351), 12360.0);
+
+    // Open Unpaid Worker payslip and verify 1 -> 2 -> 3 -> 4 vertical order and permission reason
+    await tester.tap(find.text('Unpaid Worker'));
+    await tester.pumpAndSettle();
+
+    final y1 = tester.getTopLeft(find.byKey(const Key('payslip_earning_details_tile'))).dy;
+    final y2 = tester.getTopLeft(find.byKey(const Key('payslip_permission_deduction_section'))).dy;
+    final y3 = tester.getTopLeft(find.byKey(const Key('payslip_advance_deduction_section'))).dy;
+    final y4 = tester.getTopLeft(find.byKey(const Key('payslip_net_salary_section'))).dy;
+    expect(y1 < y2 && y2 < y3 && y3 < y4, isTrue);
+    expect(find.textContaining('Medical Checkup'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

@@ -34,7 +34,6 @@ class _StockTabState extends State<StockTab> {
   bool _isLoading = true;
   DateTime? _selectedDate;
   String _defaultUnit = 'Primary';
-  bool _didAutoReconcile = false;
   VoidCallback? _dataChangeListener;
 
   @override
@@ -74,10 +73,7 @@ class _StockTabState extends State<StockTab> {
         );
         products = await api.getStockAtDate(endOfDay.toIso8601String());
       } else {
-        if (!_didAutoReconcile) {
-          _didAutoReconcile = true;
-          await api.reconcileStock(forceFromBills: false, notify: false);
-        }
+        await api.reconcileStock(forceFromBills: false, notify: false);
         products = await api.getProducts();
       }
 
@@ -100,12 +96,19 @@ class _StockTabState extends State<StockTab> {
         ? product['id'] as int
         : int.parse(product['id'].toString());
 
+    final breakdown = await api.getProductStockBreakdown(pid);
+    if (!mounted) return;
+    bool openingOnlyUpdate = false;
     Map<String, dynamic>? savedResult;
     final submitted = await showDialog<bool>(
       context: context,
       barrierDismissible: false,
       builder: (ctx) => AdjustStockDialog(
         product: product,
+        stockBreakdown: breakdown,
+        onOpeningOnlyModeChanged: (isOpeningOnly) {
+          openingOnlyUpdate = isOpeningOnly;
+        },
         onSave: ({
           required double primaryQty,
           double? secondaryQty,
@@ -125,6 +128,7 @@ class _StockTabState extends State<StockTab> {
             newStockSecondary: secondaryQty,
             openingStockPrimary: openingPrimaryQty,
             openingStockSecondary: openingSecondaryQty,
+            openingOnlyUpdate: openingOnlyUpdate,
             allowIndependentSecondary: !isAutoConv,
             lastEditedUnit: lastEditedUnit,
             idempotencyKey: idempotencyKey,
@@ -189,8 +193,13 @@ class _StockTabState extends State<StockTab> {
         groupedProducts[category]!.map((p) {
           final double pStock = (p['stock_primary'] as num? ?? 0.0).toDouble();
           final double convFactor = (p['conversion_factor'] as num? ?? 1.0).toDouble();
+          final bool autoConv = p['auto_convert'] == null
+              ? true
+              : CalculationService.isProductAutoConvert(p);
           final double? savedSecStock = (p['stock_secondary'] as num?)?.toDouble();
-          final double sStock = savedSecStock ?? (convFactor > 0 ? (pStock / convFactor) : pStock);
+          final double sStock = (autoConv && convFactor > 0)
+              ? (pStock / convFactor)
+              : (savedSecStock ?? (convFactor > 0 ? (pStock / convFactor) : pStock));
           final double openPri = (p['opening_stock_primary'] as num?)?.toDouble() ?? 0.0;
           final double? openSec = (p['opening_stock_secondary'] as num?)?.toDouble();
           final String sUnit = p['secondary_unit']?.toString() ?? '';
@@ -392,11 +401,15 @@ typedef AdjustStockSaveCallback = Future<void> Function({
 class AdjustStockDialog extends StatefulWidget {
   final Map<String, dynamic> product;
   final AdjustStockSaveCallback onSave;
+  final Map<String, dynamic>? stockBreakdown;
+  final ValueChanged<bool>? onOpeningOnlyModeChanged;
 
   const AdjustStockDialog({
     super.key,
     required this.product,
     required this.onSave,
+    this.stockBreakdown,
+    this.onOpeningOnlyModeChanged,
   });
 
   @override
@@ -420,12 +433,16 @@ class _AdjustStockDialogState extends State<AdjustStockDialog> {
   late final double _currentPrimary;
   late final double? _currentSecondary;
   late final double _initialOpeningPrimary;
+  late final double? _initialOpeningSecondary;
   double _prevOpeningPrimary = 0.0;
   double _prevOpeningSecondary = 0.0;
+  late final double? _netMovementsPrimary;
+  late final double? _netMovementsSecondary;
   late final String _idempotencyKey;
 
   bool _isUpdating = false;
   bool _isSubmitting = false;
+  bool _currentManuallyEdited = false;
   String _lastEditedUnit = 'primary';
   String? _submitError;
 
@@ -441,24 +458,60 @@ class _AdjustStockDialogState extends State<AdjustStockDialog> {
     final rawAc = widget.product['auto_convert'];
     _autoSyncUnits = rawAc == null ? true : CalculationService.isProductAutoConvert(widget.product);
 
-    _initialOpeningPrimary = (widget.product['opening_stock_primary'] as num?)?.toDouble() ?? 0.0;
-    final rawOpenSec = (widget.product['opening_stock_secondary'] as num?)?.toDouble();
-    final openSec = _hasSecondary
-        ? (rawOpenSec ??
-            (_hasValidConv
-                ? CalculationService.convertPrimaryToSecondary(_initialOpeningPrimary, _convFactor)
-                : 0.0))
+    final bd = widget.stockBreakdown;
+    final bool useBreakdown = bd != null &&
+        bd['has_manual_adjustment'] != true &&
+        bd['computed_stock_primary'] != null;
+
+    final double rawOpenPri = useBreakdown && bd['opening_stock_primary'] != null
+        ? (bd['opening_stock_primary'] as num).toDouble()
+        : ((widget.product['opening_stock_primary'] as num?)?.toDouble() ?? 0.0);
+    _initialOpeningPrimary = rawOpenPri;
+
+    final double? rawOpenSec = useBreakdown && bd['opening_stock_secondary'] != null
+        ? (bd['opening_stock_secondary'] as num).toDouble()
+        : (widget.product['opening_stock_secondary'] as num?)?.toDouble();
+    final double? openSec = _hasSecondary
+        ? (_autoSyncUnits && _hasValidConv
+            ? CalculationService.convertPrimaryToSecondary(_initialOpeningPrimary, _convFactor)
+            : (rawOpenSec ??
+                (_hasValidConv
+                    ? CalculationService.convertPrimaryToSecondary(_initialOpeningPrimary, _convFactor)
+                    : 0.0)))
         : null;
+    _initialOpeningSecondary = openSec;
     _prevOpeningPrimary = _initialOpeningPrimary;
     _prevOpeningSecondary = openSec ?? 0.0;
 
-    _currentPrimary = (widget.product['stock_primary'] as num? ?? 0.0).toDouble();
-    final rawCurSec = (widget.product['stock_secondary'] as num?)?.toDouble();
-    final curSec = _hasSecondary
-        ? (rawCurSec ??
-            (_hasValidConv
-                ? CalculationService.convertPrimaryToSecondary(_currentPrimary, _convFactor)
-                : null))
+    if (bd != null && bd['computed_stock_primary'] != null) {
+      final bdOpen = (bd['opening_stock_primary'] as num?)?.toDouble() ?? _initialOpeningPrimary;
+      final bdComp = (bd['computed_stock_primary'] as num?)?.toDouble() ?? 0.0;
+      _netMovementsPrimary = bdComp - bdOpen;
+      if (_hasSecondary && bd['computed_stock_secondary'] != null) {
+        final bdOpenSec = (bd['opening_stock_secondary'] as num?)?.toDouble() ?? (openSec ?? 0.0);
+        final bdCompSec = (bd['computed_stock_secondary'] as num).toDouble();
+        _netMovementsSecondary = bdCompSec - bdOpenSec;
+      } else {
+        _netMovementsSecondary = null;
+      }
+    } else {
+      _netMovementsPrimary = null;
+      _netMovementsSecondary = null;
+    }
+
+    _currentPrimary = useBreakdown
+        ? (bd['computed_stock_primary'] as num).toDouble()
+        : (widget.product['stock_primary'] as num? ?? 0.0).toDouble();
+    final double? rawCurSec = useBreakdown && bd['computed_stock_secondary'] != null
+        ? (bd['computed_stock_secondary'] as num).toDouble()
+        : (widget.product['stock_secondary'] as num?)?.toDouble();
+    final double? curSec = _hasSecondary
+        ? (_autoSyncUnits && _hasValidConv
+            ? CalculationService.convertPrimaryToSecondary(_currentPrimary, _convFactor)
+            : (rawCurSec ??
+                (_hasValidConv
+                    ? CalculationService.convertPrimaryToSecondary(_currentPrimary, _convFactor)
+                    : null)))
         : null;
     _currentSecondary = curSec;
 
@@ -526,8 +579,13 @@ class _AdjustStockDialogState extends State<AdjustStockDialog> {
         _prevOpeningPrimary = newOpenPri;
         _prevOpeningSecondary = newOpenSec;
 
-        final oldCurPri = double.tryParse(_primaryCtrl.text.trim()) ?? _currentPrimary;
-        final nextCurPri = (oldCurPri + deltaPri).clamp(0.0, double.infinity);
+        final double nextCurPri;
+        if (!_currentManuallyEdited && _netMovementsPrimary != null) {
+          nextCurPri = (newOpenPri + _netMovementsPrimary!).clamp(0.0, double.infinity);
+        } else {
+          final oldCurPri = double.tryParse(_primaryCtrl.text.trim()) ?? _currentPrimary;
+          nextCurPri = (oldCurPri + deltaPri).clamp(0.0, double.infinity);
+        }
         final nextCurSec = CalculationService.convertPrimaryToSecondary(nextCurPri, _convFactor);
         _setCtrlText(_primaryCtrl, CalculationService.formatStockQuantity(nextCurPri));
         _setCtrlText(_secondaryCtrl, CalculationService.formatStockQuantity(nextCurSec));
@@ -535,14 +593,24 @@ class _AdjustStockDialogState extends State<AdjustStockDialog> {
         if (fromPrimary) {
           final deltaPri = parsed - _prevOpeningPrimary;
           _prevOpeningPrimary = parsed;
-          final oldCurPri = double.tryParse(_primaryCtrl.text.trim()) ?? _currentPrimary;
-          final nextCurPri = (oldCurPri + deltaPri).clamp(0.0, double.infinity);
+          final double nextCurPri;
+          if (!_currentManuallyEdited && _netMovementsPrimary != null) {
+            nextCurPri = (parsed + _netMovementsPrimary!).clamp(0.0, double.infinity);
+          } else {
+            final oldCurPri = double.tryParse(_primaryCtrl.text.trim()) ?? _currentPrimary;
+            nextCurPri = (oldCurPri + deltaPri).clamp(0.0, double.infinity);
+          }
           _setCtrlText(_primaryCtrl, CalculationService.formatStockQuantity(nextCurPri));
         } else {
           final deltaSec = parsed - _prevOpeningSecondary;
           _prevOpeningSecondary = parsed;
-          final oldCurSec = double.tryParse(_secondaryCtrl.text.trim()) ?? (_currentSecondary ?? 0.0);
-          final nextCurSec = (oldCurSec + deltaSec).clamp(0.0, double.infinity);
+          final double nextCurSec;
+          if (!_currentManuallyEdited && _netMovementsSecondary != null) {
+            nextCurSec = (parsed + _netMovementsSecondary!).clamp(0.0, double.infinity);
+          } else {
+            final oldCurSec = double.tryParse(_secondaryCtrl.text.trim()) ?? (_currentSecondary ?? 0.0);
+            nextCurSec = (oldCurSec + deltaSec).clamp(0.0, double.infinity);
+          }
           _setCtrlText(_secondaryCtrl, CalculationService.formatStockQuantity(nextCurSec));
         }
       }
@@ -553,6 +621,7 @@ class _AdjustStockDialogState extends State<AdjustStockDialog> {
 
   void _onQuantityChanged(String rawValue, {required bool fromPrimary}) {
     if (_isUpdating) return;
+    _currentManuallyEdited = true;
     _lastEditedUnit = fromPrimary ? 'primary' : 'secondary';
     if (_submitError != null) {
       setState(() => _submitError = null);
@@ -635,6 +704,13 @@ class _AdjustStockDialogState extends State<AdjustStockDialog> {
       finalSecondary = null;
     }
 
+    final bool openingChanged = (rawOpenPri - _initialOpeningPrimary).abs() > 1e-6 ||
+        (rawOpenSec != null &&
+            _initialOpeningSecondary != null &&
+            (rawOpenSec - _initialOpeningSecondary!).abs() > 1e-6);
+    final bool isOpeningOnlyMode = !_currentManuallyEdited && openingChanged;
+    widget.onOpeningOnlyModeChanged?.call(isOpeningOnlyMode);
+
     setState(() {
       _isSubmitting = true;
       _submitError = null;
@@ -715,6 +791,23 @@ class _AdjustStockDialogState extends State<AdjustStockDialog> {
                               fontSize: 12,
                             ),
                           ),
+                          if (widget.stockBreakdown != null) ...[
+                            const SizedBox(height: 4),
+                            Text(
+                              () {
+                                final bd = widget.stockBreakdown!;
+                                final p = (bd['purchases_primary'] as num?)?.toDouble() ?? 0.0;
+                                final pr = (bd['production_primary'] as num?)?.toDouble() ?? 0.0;
+                                final rm = (bd['rm_consumption_primary'] as num?)?.toDouble() ?? 0.0;
+                                final s = (bd['sales_primary'] as num?)?.toDouble() ?? 0.0;
+                                return 'Bills: +${CalculationService.formatStockQuantity(p)} Pur, +${CalculationService.formatStockQuantity(pr)} Prod, -${CalculationService.formatStockQuantity(rm)} Used, -${CalculationService.formatStockQuantity(s)} Sales';
+                              }(),
+                              style: TextStyle(
+                                color: Colors.blueGrey.shade700,
+                                fontSize: 11,
+                              ),
+                            ),
+                          ],
                         ],
                       ),
                     ),
